@@ -1,0 +1,16 @@
+# nats-sets-one-tag-for-both-stops: what is signed for the stop of one set verifies at the other.
+# package: ./internal/holdrecord/
+# must fail: TestARecordOfOneSetIsNoneOfTheOther/signed_for_todays_servers
+# must fail: TestARecordOfOneSetIsNoneOfTheOther/signed_for_the_new_servers
+--- a/packages/envoy/internal/bus/signedrecord/signedrecord.go
++++ b/packages/envoy/internal/bus/signedrecord/signedrecord.go
+@@ -61,9 +61,6 @@
+ const Native Set = "native"
+ 
+ func (s Set) tag(name string) string {
+-	if s != "" {
+-		name += "-" + string(s)
+-	}
+ 	return name + "-v1"
+ }
+ 

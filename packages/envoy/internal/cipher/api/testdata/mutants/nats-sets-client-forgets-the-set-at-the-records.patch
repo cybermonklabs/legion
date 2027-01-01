@@ -1,0 +1,14 @@
+# nats-sets-client-forgets-the-set-at-the-records: the operator's client sends the records of the new servers' stop to the routes of today's.
+# package: ./internal/holdrecord/
+# must fail: TestAnOlderBrokerStopsNoWrongSet
+--- a/packages/envoy/internal/holdrecord/client.go
++++ b/packages/envoy/internal/holdrecord/client.go
+@@ -516,7 +516,7 @@
+ // route names the set in the path, and not in the query: a broker that does not know the sets then answers 404,
+ // where it would overlook a query and answer with today's stop.
+ func (c *Client) route(path string) string {
+-	if c.cfg.Set == "" {
++	if c.cfg.Set == "" || path == recordsPath {
+ 		return path
+ 	}
+ 	return holdPath + "/" + string(c.cfg.Set) + strings.TrimPrefix(path, holdPath)

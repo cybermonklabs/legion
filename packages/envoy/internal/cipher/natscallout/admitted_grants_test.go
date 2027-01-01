@@ -138,11 +138,12 @@ func catchupSessionPublishes(grant natsgrant.Permissions) []string {
 // At each step and in each hold phase, no client this service places in CLIENTS publishes on
 // catch-up's session subjects: an allow entry that meets them outside a deny covering that meeting is
 // refused. The clients are a session, ClickHouse's reader and the service user of every kind config
-// declares, each as this service answers it, but for connection-cut, which no step places in CLIENTS
-// and a hold refuses. A session on native has such a subject, so this service refuses it there. Each
-// grant that this service admits with no step, wherever a step would place its client, is held to the
-// same, but for that session's: it publishes the subjects that this test names, under its own id and
-// its own context, and no other.
+// declares, each as this service answers it, but for connection-cut, which no step places in CLIENTS.
+// While the hold row reads held, the operator's user service is the one such client, and every other is
+// refused held. A session on native has such a subject, so this service refuses it there in every
+// phase. Each grant that this service admits with no step, wherever a step would place its client, is
+// held to the same, but for that session's: it publishes the subjects that this test names, under its
+// own id and its own context, and no other.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	contextID := roleContextID(t, newSession(t, "ses_a", time.Hour))
@@ -174,9 +175,17 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 			onNative.deps.Lists = listAnswer("a-list", nil, nil)
 			for _, phase := range operatorPhases {
 				r.setPhase(t, phase)
-				onNative.refusedAs(t, labelPathTryAgain, sessionOccupant, tag)
+				nativeRefusal := labelPathTryAgain
+				if phase == natsgrant.OperatorPhaseHeld {
+					nativeRefusal = labelHeld
+				}
+				onNative.refusedAs(t, nativeRefusal, sessionOccupant, tag)
 				var clients []natslayout.Occupant
 				for _, occupant := range occupants {
+					if phase == natsgrant.OperatorPhaseHeld && occupant != operatorService {
+						r.refusedAs(t, labelHeld, occupant, tag)
+						continue
+					}
 					decision, user, refused := r.placed(t, occupant, tag)
 					require.Nil(t, refused, "%+v under %s", occupant, phase)
 					if user.Audience != "CLIENTS" {
@@ -184,6 +193,10 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 					}
 					clients = append(clients, occupant)
 					require.Empty(t, catchupSessionPublishes(decision.Grant), "the catch-up session subjects that %+v publishes under %s", occupant, phase)
+				}
+				if phase == natsgrant.OperatorPhaseHeld {
+					require.Equal(t, []natslayout.Occupant{operatorService}, clients)
+					continue
 				}
 				require.Contains(t, clients, sessionOccupant)
 			}

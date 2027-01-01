@@ -6,7 +6,7 @@
 # must fail: TestFrozenMoveDoesNotWaitForItsCut
 --- a/packages/envoy/internal/cipher/ends/ends.go
 +++ b/packages/envoy/internal/cipher/ends/ends.go
-@@ -73,6 +73,10 @@
+@@ -140,6 +140,10 @@
  	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set found_at = clock_timestamp()
  		where finished_at is null and found_at is null`); err != nil {
  		return nil, fmt.Errorf("ends: find the new rows: %w", err)
@@ -16,4 +16,4 @@
 +		return nil, err
  	}
  	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at from `+s.table("nats_cuts")+`
- 		where finished_at is null and found_at is not null order by number`)
+ 		where finished_at is null and found_at is not null`+asked+` order by number`)
