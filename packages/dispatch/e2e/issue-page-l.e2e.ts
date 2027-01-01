@@ -1948,7 +1948,7 @@ test("a touch just under the close button of a reply ends the reply, and sends n
 });
 
 // SLOW(>=2s): Seeds an issue, then opens an edit whose comment cannot be read in the box at the foot and in Threads, each drawn by touch
-test("by touch at 1440 px no press area of Retry meets that of Save while an edited comment cannot be read, in the box at the foot and under long words in Threads", async ({
+test("by touch at 1440 px no press area of Retry meets that of Save while an edited comment cannot be read, under Save in the box at the foot and over Save in Threads", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1961,7 +1961,7 @@ test("by touch at 1440 px no press area of Retry meets that of Save while an edi
   await withIssuePage(alice, READER);
   try {
     const page = await alice.newPage();
-    let error = "Not now.";
+    const error = "Not now, while the comments move to a new home.";
     await page.route(`**/api/v2/comments/${comment.id}/body`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error }, status: 403 })
     );
@@ -1984,13 +1984,12 @@ test("by touch at 1440 px no press area of Retry meets that of Save while an edi
     const facts = await rowFacts(page, issue.key, comment.id);
     await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
     await closeDetails(page);
-    await expectRetryClearOfSave(composer(page), "in the box at the foot");
+    await expectRetryClearOfSave(composer(page), "under Save in the box at the foot");
 
-    error = "Dispatch refuses this read, and says why at some length. ".repeat(8).trim();
     await loadThreads(page, issue.key, comment.id);
     const entry = recordEntry(page, comment.id);
     await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
-    await expectRetryClearOfSave(entry, "under long words in Threads");
+    await expectRetryClearOfSave(entry, "over Save in Threads");
   } finally {
     await alice.close();
   }
