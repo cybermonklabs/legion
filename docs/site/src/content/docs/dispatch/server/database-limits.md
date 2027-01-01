@@ -78,7 +78,7 @@ It takes a connection for each read or transaction, and can wait several times.
 
 - A request that has committed waits without a limit, so it answers its own result.
   An undo that has reversed a part of its changes counts as one that has committed.
-  The store of a renewed login or GitHub link, and a request whose answer has begun, such as an open socket, wait without a limit too.
+  The store of a renewed login or GitHub link, the record of a stop that a session has performed, and a request whose answer has begun, such as an open socket, wait without a limit too.
 
 Both answers carry a `Retry-After` of 1 to 3 seconds, drawn for each answer, so that the refused requests do not all come back together.
 A request that is one of several waiting for one shared read, such as the read of a person's session, is refused by its own limit and leaves the read to the others.

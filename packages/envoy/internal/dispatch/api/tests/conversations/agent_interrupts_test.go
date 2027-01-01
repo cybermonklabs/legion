@@ -1114,6 +1114,31 @@ func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
 	}
 }
 
+func TestAStopThatTheSessionPerformedRecordsItsWithdrawalsHoweverLongItWaitsForAConnection(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: withdrawalListenerURL(t)})
+	var turn string
+	var message model.Message
+	apitest.RefuseEachWait(t, handler, func(nth int) *http.Request {
+		turn = fmt.Sprintf("turn-%d", nth)
+		message = testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+		apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return request
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
+		if !slices.Contains(stream.Interrupts(apitest.InterruptTestSession), turn) {
+			apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+			return
+		}
+		expectInterrupt(t, response, turn, agentstream.Stopped, []string{message.ID}, "")
+		if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
+			t.Errorf("%s: withdrawal marks = %+v, want one", what, got)
+		}
+	})
+}
+
 // A Stop's press time is read from the database's clock, and here that read is held, as a slow
 // database would hold it. The session is still asked. An answer that withdraws nothing reaches the
 // caller while the read is held. An answer that withdraws a message waits for the read, which ends
