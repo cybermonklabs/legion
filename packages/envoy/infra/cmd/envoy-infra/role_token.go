@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -13,7 +14,9 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
@@ -22,9 +25,10 @@ import (
 )
 
 const (
-	roleTokenReadTimeout = 10 * time.Second
-	roleTokenCallTimeout = 10 * time.Second
-	roleTokenRetryDelay  = 2 * time.Second
+	roleTokenReadTimeout     = 10 * time.Second
+	roleTokenCallTimeout     = 10 * time.Second
+	roleTokenEndpointTimeout = 8 * time.Second
+	roleTokenRetryDelay      = 2 * time.Second
 )
 
 // roleTokenRefreshLead is how much of a token is left when the command asks for the next one, where
@@ -45,7 +49,7 @@ func awsRoleTokenUsage(stderr io.Writer) {
 	stderrf(stderr, "usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]\n")
 	stderrf(stderr, "       envoy-infra aws-role-token --check --file <absolute path>\n")
 	stderrf(stderr, "Uses the AWS SDK region and credentials. The output directory must already exist.\n")
-	stderrf(stderr, "Requests a token of up to %d seconds, shorter only when the role session ends sooner, and replaces it with %s left. Keeps the last file on errors.\n",
+	stderrf(stderr, "Requests a token of up to %d seconds, shorter only when the role session ends sooner, and starts renewal with %s left. Keeps the last file on errors.\n",
 		core.AWSRoleTokenSeconds, roleTokenRefreshLead)
 	stderrf(stderr, "--check exits 0 while the token is current and 1 otherwise. The file's modification time records its STS expiration.\n")
 }
@@ -100,7 +104,7 @@ func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 
 	loadCtx, cancelLoad := context.WithTimeout(ctx, roleTokenCallTimeout)
-	cfg, err := loadRoleTokenConfig(loadCtx)
+	cfg, err := loadRoleTokenConfig(loadCtx, roleTokenEndpointTimeout)
 	cancelLoad()
 	if ctx.Err() != nil {
 		return 0
@@ -154,10 +158,13 @@ func roleTokenFileExpiry(path string) time.Time {
 // loadRoleTokenConfig loads the AWS SDK configuration. Its credential cache keeps the role session's
 // real expiration, which the SDK's default window for container credentials shortens by five
 // minutes, so the command can size a token to the session.
-func loadRoleTokenConfig(ctx context.Context) (aws.Config, error) {
+func loadRoleTokenConfig(ctx context.Context, endpointTimeout time.Duration) (aws.Config, error) {
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithClientLogMode(0),
 		config.WithCredentialsCacheOptions(func(options *aws.CredentialsCacheOptions) {
 			options.ExpiryWindow = 0
+		}),
+		config.WithEndpointCredentialOptions(func(options *endpointcreds.Options) {
+			options.HTTPClient = awshttp.NewBuildableClient().WithTimeout(endpointTimeout)
 		}))
 	if err != nil {
 		return cfg, redact.Masked(err, "could not load AWS SDK configuration: check AWS_REGION, AWS_PROFILE and the shared AWS configuration files")
@@ -201,40 +208,44 @@ func roleTokenSeconds(session aws.Credentials, now time.Time) int32 {
 }
 
 type roleTokenWriter struct {
-	client         *sts.Client
-	credentials    aws.CredentialsProvider
-	audience       string
-	path           string
-	uid            int
-	current        time.Time
-	session        aws.Credentials
-	lookupTimedOut bool
+	client      *sts.Client
+	credentials aws.CredentialsProvider
+	audience    string
+	path        string
+	uid         int
+	current     time.Time
+	session     aws.Credentials
 }
 
 // refresh publishes a new token when the role session allows one that outlives the published token
 // by roleTokenLeast, and returns its expiration. It signs the request with the session it measured.
 func (w *roleTokenWriter) refresh(ctx context.Context) (time.Time, error) {
+	const unavailable = "could not read the task role's AWS credentials: check the task role and its credentials endpoint"
 	freshCtx, cancelFresh := context.WithTimeout(ctx, roleTokenReadTimeout)
-	if cache, ok := w.credentials.(*aws.CredentialsCache); ok && !w.lookupTimedOut {
-		cache.Invalidate()
-	}
-	session, err := w.credentials.Retrieve(freshCtx)
-	w.lookupTimedOut = err != nil && errors.Is(freshCtx.Err(), context.DeadlineExceeded)
+	session, readErr := w.credentials.Retrieve(freshCtx)
 	cancelFresh()
-	if err == nil && (!session.HasKeys() || session.Expired()) {
-		err = errors.New("the credentials source returned empty or expired AWS credentials")
+	if readErr == nil {
+		if cache, ok := w.credentials.(*aws.CredentialsCache); ok {
+			cache.Invalidate()
+		}
+		if !session.HasKeys() || session.Expired() {
+			readErr = errors.New("the credentials source returned empty or expired AWS credentials")
+		}
 	}
-	if err == nil {
+	if readErr == nil {
 		w.session = session
 	} else {
 		session = w.session
 		if !session.HasKeys() || session.Expired() {
-			return time.Time{}, redact.Masked(err, "could not read the task role's AWS credentials: check the task role and its credentials endpoint")
+			return time.Time{}, redact.Masked(readErr, unavailable)
 		}
 	}
 	now := time.Now()
 	seconds := roleTokenSeconds(session, now)
 	if end := now.Add(time.Duration(seconds) * time.Second); seconds < int32(roleTokenLeast/time.Second) || !end.After(w.current.Add(roleTokenLeast)) {
+		if readErr != nil {
+			return time.Time{}, redact.Masked(readErr, unavailable)
+		}
 		return time.Time{}, fmt.Errorf("the task role's session allows a token of %d seconds, which would not outlive the published token by %s. The command keeps the published token and reads the session again", seconds, roleTokenLeast)
 	}
 	callCtx, cancelCall := context.WithTimeout(ctx, roleTokenCallTimeout)
@@ -258,7 +269,6 @@ func (w *roleTokenWriter) refresh(ctx context.Context) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("publish the token file: %w", err)
 	}
 	w.current = *out.Expiration
-	w.lookupTimedOut = false
 	return w.current, nil
 }
 
@@ -267,7 +277,7 @@ func roleTokenCallFailure(callCtx context.Context, err error) error {
 	var api smithy.APIError
 	var response interface{ HTTPStatusCode() int }
 	status := ""
-	if errors.As(err, &response) {
+	if errors.As(err, &response) && response.HTTPStatusCode() != 0 {
 		status = fmt.Sprintf(" (HTTP %d)", response.HTTPStatusCode())
 	}
 	switch {
@@ -293,15 +303,8 @@ func roleTokenRefusal(code string) string {
 			code, core.AWSRoleTokenSeconds, core.AWSRoleTokenSigningAlgorithm)
 	case "ExpiredToken", "ExpiredTokenException":
 		return code + ": the task role's credentials have expired"
-	case "IncompleteSignature", "InternalFailure", "InvalidClientTokenId",
-		"InvalidParameterCombination", "InvalidParameterValue", "InvalidQueryParameter",
-		"JWTPayloadSizeExceededException", "MalformedQueryString", "MissingAction",
-		"MissingAuthenticationToken", "MissingParameter", "NotAuthorized", "OptInRequired",
-		"RegionDisabledException", "RequestExpired", "ServiceUnavailable", "SignatureDoesNotMatch",
-		"ThrottlingException", "UnrecognizedClientException", "ValidationError":
-		return code
 	default:
-		return "an unrecognized AWS error code"
+		return cmp.Or(redact.Code(code), "an error code that is not printed")
 	}
 }
 

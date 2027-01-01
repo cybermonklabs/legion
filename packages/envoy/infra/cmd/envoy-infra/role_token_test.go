@@ -351,8 +351,8 @@ func waitForRoleTokenFile(t *testing.T, ctx context.Context, done <-chan int, pa
 // less than that left, the command tries again every two seconds, never in a tight loop. A token is
 // as long as the role session allows, up to an hour.
 func TestAWSRoleTokenReplacesAnHourTokenWithTwelveMinutesLeft(t *testing.T) {
-	if core.AWSRoleTokenSeconds != 3600 || core.AWSRoleTokenLifetime != time.Hour {
-		t.Fatalf("the command asks for a %s token, want the hour STS allows at most", core.AWSRoleTokenLifetime)
+	if core.AWSRoleTokenSeconds != 3600 {
+		t.Fatalf("the command asks for a %d-second token, want 3600", core.AWSRoleTokenSeconds)
 	}
 	if roleTokenRefreshLead != 12*time.Minute || roleTokenRefreshLead <= natscred.ServiceRenewBefore {
 		t.Fatalf("the command replaces a token with %s left, want 12m0s, more than the %s the keeper needs", roleTokenRefreshLead, natscred.ServiceRenewBefore)
@@ -392,7 +392,7 @@ func TestAWSRoleTokenReplacesAnHourTokenWithTwelveMinutesLeft(t *testing.T) {
 }
 
 // TestAWSRoleTokenNamesWhyAWSRefusedWithoutItsMessage checks the error code and HTTP status.
-// The error keeps the SDK cause and excludes the service's message or an unrecognized code.
+// The error keeps the SDK cause and excludes the service's message or a malformed code.
 func TestAWSRoleTokenNamesWhyAWSRefusedWithoutItsMessage(t *testing.T) {
 	const secret = "fixture.refusal-message.must-stay-private"
 	for _, row := range []struct {
@@ -412,29 +412,9 @@ func TestAWSRoleTokenNamesWhyAWSRefusedWithoutItsMessage(t *testing.T) {
 		{"a session that ends before the token", "SessionDurationEscalationException",
 			"refused: SessionDurationEscalationException: the task role's session ends sooner than the requested token would",
 			http.StatusBadRequest, false, func(err error) bool { return errors.As(err, new(*types.SessionDurationEscalationException)) }},
-		{"throttled", "ThrottlingException", "refused: ThrottlingException",
-			http.StatusTooManyRequests, false, roleTokenErrorCode("ThrottlingException")},
-		{"service unavailable", "ServiceUnavailable", "refused: ServiceUnavailable",
-			http.StatusServiceUnavailable, false, roleTokenErrorCode("ServiceUnavailable")},
-		{"internal failure", "InternalFailure", "refused: InternalFailure",
-			http.StatusInternalServerError, false, roleTokenErrorCode("InternalFailure")},
-		{"an invalid credential", "InvalidClientTokenId", "refused: InvalidClientTokenId",
-			http.StatusForbidden, false, roleTokenErrorCode("InvalidClientTokenId")},
-		{"an unrecognized client", "UnrecognizedClientException", "refused: UnrecognizedClientException",
-			http.StatusForbidden, false, roleTokenErrorCode("UnrecognizedClientException")},
-		{"an invalid request signature", "SignatureDoesNotMatch", "refused: SignatureDoesNotMatch",
-			http.StatusForbidden, false, roleTokenErrorCode("SignatureDoesNotMatch")},
-		{"an expired request", "RequestExpired", "refused: RequestExpired",
-			http.StatusBadRequest, false, roleTokenErrorCode("RequestExpired")},
-		{"STS disabled in the region", "RegionDisabledException", "refused: RegionDisabledException",
-			http.StatusForbidden, false, roleTokenErrorCode("RegionDisabledException")},
-		{"an invalid STS input", "ValidationError", "refused: ValidationError",
-			http.StatusBadRequest, false, roleTokenErrorCode("ValidationError")},
-		{"the token payload is too large", "JWTPayloadSizeExceededException", "refused: JWTPayloadSizeExceededException",
-			http.StatusBadRequest, false, func(err error) bool { return errors.As(err, new(*types.JWTPayloadSizeExceededException)) }},
-		{"an unrecognized alphabetic code", "FixturePrivateCredentialCanary", "refused: an unrecognized AWS error code",
-			http.StatusBadRequest, true, roleTokenErrorCode("FixturePrivateCredentialCanary")},
-		{"a malformed code", "fixture.code.must-stay-private", "refused: an unrecognized AWS error code",
+		{"an unfamiliar code", "FixturePrivateCredentialCanary", "refused: FixturePrivateCredentialCanary",
+			http.StatusBadRequest, false, roleTokenErrorCode("FixturePrivateCredentialCanary")},
+		{"a malformed code", "fixture.code.must-stay-private", "refused: an error code that is not printed",
 			http.StatusBadRequest, true, roleTokenErrorCode("fixture.code.must-stay-private")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -479,7 +459,7 @@ func TestAWSRoleTokenNamesWhyAWSRefusedWithoutItsMessage(t *testing.T) {
 		defer server.Close()
 		setRoleTokenFixtureEnv(t, server.URL)
 		withoutAWSCredentials(t)
-		cfg, err := loadRoleTokenConfig(t.Context())
+		cfg, err := loadRoleTokenConfig(t.Context(), roleTokenEndpointTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -502,7 +482,7 @@ func TestAWSRoleTokenReportsHTTPStatusWhenSTSBodyTimesOut(t *testing.T) {
 	}))
 	defer server.Close()
 	setRoleTokenFixtureEnv(t, server.URL)
-	cfg, err := loadRoleTokenConfig(t.Context())
+	cfg, err := loadRoleTokenConfig(t.Context(), roleTokenEndpointTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +642,7 @@ func TestAWSRoleTokenReadsNewSessionEvenWhenCachedOneFits(t *testing.T) {
 
 func checkRoleTokenReadsFreshSession(t *testing.T, oldLifetime time.Duration) {
 	t.Helper()
-	var reads atomic.Int32
+	var reads, calls atomic.Int32
 	sessions := aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 		key, expiry := "ASIAOLDSESSION", time.Now().Add(oldLifetime)
 		if reads.Add(1) > 1 {
@@ -671,72 +651,89 @@ func checkRoleTokenReadsFreshSession(t *testing.T, oldLifetime time.Duration) {
 		return aws.Credentials{AccessKeyID: key, SecretAccessKey: "fixture-key", SessionToken: "fixture-session",
 			CanExpire: true, Expires: expiry}, nil
 	}))
-	if _, err := sessions.Retrieve(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		if calls.Add(1) == 1 {
+			if !strings.Contains(r.Header.Get("Authorization"), "Credential=ASIAOLDSESSION/") {
+				t.Error("the first STS request did not use the first session")
+			}
+			writeRoleTokenFixture(w, "fixture.old.role-token", time.Now().Add(5*time.Minute))
+			return
+		}
 		if r.FormValue("DurationSeconds") != "3600" ||
 			!strings.Contains(r.Header.Get("Authorization"), "Credential=ASIANEWSESSION/") {
 			t.Error("STS received a request signed with the old session while a new session was available")
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Type", "text/xml")
 		writeRoleTokenFixture(w, "fixture.new.role-token", time.Now().Add(time.Hour))
 	}))
 	defer server.Close()
 	setRoleTokenFixtureEnv(t, server.URL)
-	cfg, err := loadRoleTokenConfig(t.Context())
+	cfg, err := loadRoleTokenConfig(t.Context(), roleTokenEndpointTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.Credentials = sessions
 	writer := &roleTokenWriter{client: roleTokenClient(cfg), credentials: sessions, audience: "fixture-audience",
 		path: filepath.Join(t.TempDir(), "token"), uid: -1}
+	if _, err := writer.refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if expiry, err := writer.refresh(t.Context()); err != nil || expiry.Before(time.Now().Add(59*time.Minute)) {
 		t.Fatalf("the available new role session did not yield an hour of validity: %v", err)
 	}
 }
 
 func TestAWSRoleTokenRenewsWithValidSessionWhenFreshReadFails(t *testing.T) {
+	lookupErr := errors.New("the fixture credentials endpoint is unavailable")
 	t.Run("endpoint unavailable", func(t *testing.T) {
-		checkRoleTokenFallback(t, aws.Credentials{}, errors.New("the fixture credentials endpoint is unavailable"))
+		checkRoleTokenFallback(t, aws.Credentials{}, lookupErr, true)
+	})
+	t.Run("endpoint unavailable and fallback too short", func(t *testing.T) {
+		checkRoleTokenFallback(t, aws.Credentials{}, lookupErr, false)
 	})
 	t.Run("empty credentials", func(t *testing.T) {
-		checkRoleTokenFallback(t, aws.Credentials{}, nil)
+		checkRoleTokenFallback(t, aws.Credentials{}, nil, true)
 	})
 	t.Run("expired credentials", func(t *testing.T) {
 		expired := aws.Credentials{AccessKeyID: "ASIAEXPIRED", SecretAccessKey: "fixture-expired-key",
 			SessionToken: "fixture-expired-session", CanExpire: true, Expires: time.Now().Add(-time.Minute)}
-		checkRoleTokenFallback(t, expired, nil)
+		checkRoleTokenFallback(t, expired, nil, true)
 	})
 }
 
-func checkRoleTokenFallback(t *testing.T, unusable aws.Credentials, lookupErr error) {
+func checkRoleTokenFallback(t *testing.T, unusable aws.Credentials, lookupErr error, extends bool) {
 	t.Helper()
 	var reads, calls atomic.Int32
+	expires := time.Now().Add(2 * time.Hour)
+	firstTokenEnds := time.Now().Add(5 * time.Minute)
+	if !extends {
+		expires = time.Now().Add(5 * time.Minute)
+		firstTokenEnds = expires.Add(-30 * time.Second)
+	}
 	sessions := aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 		if reads.Add(1) > 1 {
 			return unusable, lookupErr
 		}
 		return aws.Credentials{AccessKeyID: "ASIAOLDSESSION", SecretAccessKey: "fixture-key", SessionToken: "fixture-session",
-			CanExpire: true, Expires: time.Now().Add(2 * time.Hour)}, nil
+			CanExpire: true, Expires: expires}, nil
 	}))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.FormValue("DurationSeconds") != "3600" ||
-			!strings.Contains(r.Header.Get("Authorization"), "Credential=ASIAOLDSESSION/") {
-			t.Error("STS did not receive an hour-long request signed with the usable session")
+		if !strings.Contains(r.Header.Get("Authorization"), "Credential=ASIAOLDSESSION/") ||
+			(extends && r.FormValue("DurationSeconds") != "3600") {
+			t.Error("STS did not receive a request signed with the usable session")
 		}
 		w.Header().Set("Content-Type", "text/xml")
 		if calls.Add(1) == 1 {
-			writeRoleTokenFixture(w, "fixture.first.role-token", time.Now().Add(5*time.Minute))
+			writeRoleTokenFixture(w, "fixture.first.role-token", firstTokenEnds)
 			return
 		}
 		writeRoleTokenFixture(w, "fixture.next.role-token", time.Now().Add(time.Hour))
 	}))
 	defer server.Close()
 	setRoleTokenFixtureEnv(t, server.URL)
-	cfg, err := loadRoleTokenConfig(t.Context())
+	cfg, err := loadRoleTokenConfig(t.Context(), roleTokenEndpointTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -745,49 +742,129 @@ func checkRoleTokenFallback(t *testing.T, unusable aws.Credentials, lookupErr er
 	if _, err := writer.refresh(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if expiry, err := writer.refresh(t.Context()); err != nil || expiry.Before(time.Now().Add(59*time.Minute)) {
-		t.Fatalf("the usable previous session did not renew the token after an unusable response: %v", err)
+	expiry, err := writer.refresh(t.Context())
+	wantCalls, wantToken := int32(2), "fixture.next.role-token"
+	if extends {
+		if err != nil || expiry.Before(time.Now().Add(59*time.Minute)) {
+			t.Fatalf("the usable previous session did not renew the token after an unusable response: %v", err)
+		}
+	} else {
+		wantCalls, wantToken = 1, "fixture.first.role-token"
+		if !errors.Is(err, lookupErr) || !strings.Contains(err.Error(), "could not read the task role's AWS credentials") {
+			t.Fatalf("a fallback too short to extend should explain the failed source read: %v", err)
+		}
 	}
-	if reads.Load() != 2 || calls.Load() != 2 {
-		t.Fatalf("got %d source reads and %d STS requests, want two of each", reads.Load(), calls.Load())
+	if reads.Load() != 2 || calls.Load() != wantCalls {
+		t.Fatalf("got %d source reads and %d STS requests, want two reads and %d requests", reads.Load(), calls.Load(), wantCalls)
 	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != "fixture.next.role-token" {
-		t.Fatalf("the writer did not publish the replacement token: %v", err)
+	if data, err := os.ReadFile(path); err != nil || string(data) != wantToken {
+		t.Fatalf("the writer did not keep the expected token file: %v", err)
 	}
 }
 
-func TestAWSRoleTokenWaitsForASlowInitialCredentialRead(t *testing.T) {
-	var calls atomic.Int32
-	stsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		w.Header().Set("Content-Type", "text/xml")
-		writeRoleTokenFixture(w, "fixture.first.role-token", time.Now().Add(time.Hour))
-	}))
-	defer stsServer.Close()
-	credentialsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		timer := time.NewTimer(6 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-r.Context().Done():
+func TestAWSRoleTokenCredentialEndpointKeepsSDKRedirectPolicy(t *testing.T) {
+	var redirected atomic.Bool
+	credentials := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/credentials" {
+			http.Redirect(w, r, "/replacement", http.StatusFound)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		expires := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
-		_, _ = fmt.Fprintf(w, `{"AccessKeyId":"ASIASLOWSESSION","SecretAccessKey":"fixture-key","Token":"fixture-session","Expiration":%q}`, expires)
+		redirected.Store(true)
+		w.WriteHeader(http.StatusForbidden)
 	}))
-	defer credentialsServer.Close()
-	setRoleTokenFixtureEnv(t, stsServer.URL)
+	defer credentials.Close()
+	setRoleTokenFixtureEnv(t, credentials.URL)
 	withoutAWSCredentials(t)
-	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", credentialsServer.URL+"/credentials")
-	cfg, err := loadRoleTokenConfig(t.Context())
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", credentials.URL+"/credentials")
+	cfg, err := loadRoleTokenConfig(t.Context(), roleTokenEndpointTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer := &roleTokenWriter{client: roleTokenClient(cfg), credentials: cfg.Credentials, audience: "fixture-audience",
-		path: filepath.Join(t.TempDir(), "token"), uid: -1}
-	if expiry, err := writer.refresh(t.Context()); err != nil || expiry.Before(time.Now().Add(59*time.Minute)) || calls.Load() != 1 {
-		t.Fatalf("the initial credentials read should still yield an hour-long token, got expiration %s and %d STS calls: %v", expiry, calls.Load(), err)
+	if _, err := cfg.Credentials.Retrieve(t.Context()); err == nil || redirected.Load() {
+		t.Fatalf("the SDK credential client followed a 302 redirect or accepted it: %v", err)
+	}
+}
+
+func TestAWSRoleTokenRecoversFromAStalledEndpointAndExplainsRefusals(t *testing.T) {
+	const private = "fixture.refusal-detail.must-stay-private"
+	var reads, calls atomic.Int32
+	var unavailable atomic.Bool
+	releaseStall := make(chan struct{})
+	credentials := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 1 {
+			select {
+			case <-r.Context().Done():
+			case <-releaseStall:
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"Code":"AccessDenied","Message":%q}`, private)
+			return
+		}
+		expires := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+		_, _ = fmt.Fprintf(w, `{"AccessKeyId":"ASIAUSABLE","SecretAccessKey":"fixture-key","Token":"fixture-session","Expiration":%q}`, expires)
+	}))
+	defer credentials.Close()
+	defer close(releaseStall)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		if !strings.Contains(r.Header.Get("Authorization"), "Credential=ASIAUSABLE/") {
+			t.Error("STS did not receive a request signed with the usable session")
+		}
+		switch calls.Add(1) {
+		case 1:
+			writeRoleTokenFixture(w, "fixture.first.role-token", time.Now().Add(5*time.Minute))
+		case 2:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, roleTokenRefusalBody("Throttling", private))
+		case 3:
+			writeRoleTokenFixture(w, "fixture.full-hour.role-token", time.Now().Add(time.Hour))
+		default:
+			t.Error("STS received a request after the current token could no longer be extended")
+		}
+	}))
+	defer service.Close()
+	setRoleTokenFixtureEnv(t, service.URL)
+	withoutAWSCredentials(t)
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", credentials.URL+"/credentials")
+	cfg, err := loadRoleTokenConfig(t.Context(), 100*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "token")
+	writer := &roleTokenWriter{client: roleTokenClient(cfg), credentials: cfg.Credentials, audience: "fixture-audience", path: path, uid: -1}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if _, err = writer.refresh(ctx); err != nil {
+		_, err = writer.refresh(ctx)
+	}
+	if err != nil || reads.Load() < 2 || calls.Load() != 1 {
+		t.Fatalf("the credential endpoint did not recover after its first stalled request: %v", err)
+	}
+	if _, err := writer.refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "refused: Throttling (HTTP 400)") ||
+		strings.Contains(err.Error(), private) || !roleTokenErrorCode("Throttling")(err) {
+		t.Fatalf("STS throttling should show its code and status without the response text: %v", err)
+	}
+	unavailable.Store(true)
+	if _, err := writer.refresh(t.Context()); err != nil {
+		t.Fatalf("the writer could not use its previous session during the outage: %v", err)
+	}
+	if _, err := writer.refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "could not read the task role's AWS credentials") ||
+		strings.Contains(err.Error(), private) || calls.Load() != 3 {
+		t.Fatalf("the writer should explain the outage once the saved session cannot extend the file: %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "fixture.full-hour.role-token" {
+		t.Fatalf("the writer did not keep the last published token: %v", err)
+	}
+	service.Close()
+	unavailable.Store(false)
+	writer.current = time.Time{}
+	if _, err := writer.refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "check the regional STS endpoint and task network") ||
+		strings.Contains(err.Error(), "HTTP 0") {
+		t.Fatalf("a refused connection should name the endpoint and network without an HTTP status: %v", err)
 	}
 }
 
@@ -817,7 +894,7 @@ func TestAWSRoleTokenUsesCredentialsThatArrivedAfterDeadline(t *testing.T) {
 	}))
 	defer server.Close()
 	setRoleTokenFixtureEnv(t, server.URL)
-	cfg, err := loadRoleTokenConfig(t.Context())
+	cfg, err := loadRoleTokenConfig(t.Context(), roleTokenEndpointTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -838,61 +915,6 @@ func TestAWSRoleTokenUsesCredentialsThatArrivedAfterDeadline(t *testing.T) {
 	}
 	if reads.Load() != 1 || calls.Load() != 1 {
 		t.Fatalf("got %d source reads and %d STS requests, want one of each", reads.Load(), calls.Load())
-	}
-}
-
-func TestAWSRoleTokenReadsFreshAfterPublishingWithFallback(t *testing.T) {
-	var reads, calls atomic.Int32
-	release := make(chan struct{})
-	sessions := aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-		key := "ASIAOLDSESSION"
-		switch reads.Add(1) {
-		case 1:
-		case 2:
-			<-release
-			key = "ASIALATESESSION"
-		default:
-			key = "ASIANEWSESSION"
-		}
-		return aws.Credentials{AccessKeyID: key, SecretAccessKey: "fixture-key", SessionToken: "fixture-session",
-			CanExpire: true, Expires: time.Now().Add(2 * time.Hour)}, nil
-	}))
-	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		keys := []string{"ASIAOLDSESSION", "ASIAOLDSESSION", "ASIANEWSESSION"}
-		lifetimes := []time.Duration{3 * time.Minute, 6 * time.Minute, time.Hour}
-		call := int(calls.Add(1)) - 1
-		if call >= len(keys) || !strings.Contains(r.Header.Get("Authorization"), "Credential="+keys[call]+"/") {
-			t.Errorf("STS request %d did not use the expected signing session", call+1)
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		w.Header().Set("Content-Type", "text/xml")
-		writeRoleTokenFixture(w, "fixture.role-token", time.Now().Add(lifetimes[call]))
-	}))
-	defer service.Close()
-	setRoleTokenFixtureEnv(t, service.URL)
-	cfg, err := loadRoleTokenConfig(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer := &roleTokenWriter{client: roleTokenClient(cfg), credentials: sessions, audience: "fixture-audience",
-		path: filepath.Join(t.TempDir(), "token"), uid: -1}
-	if _, err := writer.refresh(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	_, err = writer.refresh(t.Context())
-	close(release)
-	if err != nil || calls.Load() != 2 {
-		t.Fatalf("the expired lookup deadline should still allow a fallback publication: %v", err)
-	}
-	if cached, err := sessions.Retrieve(t.Context()); err != nil || cached.AccessKeyID != "ASIALATESESSION" {
-		t.Fatalf("the timed-out SDK read did not leave its own completed result: %v", err)
-	}
-	if expiry, err := writer.refresh(t.Context()); err != nil || expiry.Before(time.Now().Add(59*time.Minute)) {
-		t.Fatalf("the renewal after successful fallback should read the newly available session: %v", err)
-	}
-	if reads.Load() != 3 || calls.Load() != 3 {
-		t.Fatalf("got %d credential reads and %d STS requests, want three of each", reads.Load(), calls.Load())
 	}
 }
 
@@ -945,7 +967,7 @@ func TestAWSRoleTokenKeepsFileWhenSTSExpiresBeforeIt(t *testing.T) {
 	}))
 	defer server.Close()
 	setRoleTokenFixtureEnv(t, server.URL)
-	cfg, err := loadRoleTokenConfig(t.Context())
+	cfg, err := loadRoleTokenConfig(t.Context(), roleTokenEndpointTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -965,7 +987,7 @@ func roleTokenAttempt(t *testing.T, sts http.HandlerFunc) (string, error) {
 	server := httptest.NewServer(sts)
 	t.Cleanup(server.Close)
 	setRoleTokenFixtureEnv(t, server.URL)
-	cfg, err := loadRoleTokenConfig(t.Context())
+	cfg, err := loadRoleTokenConfig(t.Context(), roleTokenEndpointTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}

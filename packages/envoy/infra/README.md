@@ -63,7 +63,7 @@ For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
 Register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
 Pass the bucket operator's secret ARN in `aws:WebhookListener.bucketsSeedSecretArn`.
 This one-off job has its own identity, including when the listener uses a token.
-Use this static bucket operator on a hub with `privateProjects` off.
+Use this static bucket operator when `privateProjects` and `authorization.heldRender` are off.
 On a private-project hub, make the copied buckets first with the [authorized operator procedure](docs/buckets.md#first-deployment-replacement-and-restore).
 When the same update creates the secrets, pass each `SecretVersion` resource's `secretArn` output so the task waits for the value.
 Give the listener the explicit `aws` and `command` providers.
