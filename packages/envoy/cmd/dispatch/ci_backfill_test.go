@@ -829,19 +829,30 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 // of its own spelling (ReadStatusBackfillContexts). A context hidden behind a receipt of its own
 // spelling is not wanted: the read stops at page 1 wherever its status lies, and the receipt stays
 // owed when that status is on page 2. One behind a receipt of another spelling is still wanted, so
-// the read goes on to page 2 to see it. Mutant: the paging set taken from Read, which hides a
-// context behind a receipt without case (the CI/HELD row stops at page 1; fails).
+// the read goes on to page 2 to see it. A receipt whose delivery an answer in another copy stream
+// incarnation settled no longer hides its context from the served head, but still hides it from the
+// paging set, so the read stops at page 1 as it did before the settlement; an unanswered receipt of
+// another context keeps the head owed. Mutants: the paging set taken from Read, which hides a
+// context behind a receipt without case (the CI/HELD row stops at page 1; fails); the paging set
+// taken from ci_receipt_uncovered, which the settled receipt leaves (the settled row reads page 2;
+// fails).
 func TestTheBackfillWantsAContextHeldBehindAReceiptOnlyUnderAnotherSpelling(t *testing.T) {
 	for _, row := range []struct {
 		receiptContext string
 		page           int
 		wantPages      []string
+		settled        bool
 	}{
-		{"ci/held", 1, []string{"1"}},
-		{"ci/held", 2, []string{"1"}},
-		{"CI/HELD", 2, []string{"1", "2"}},
+		{"ci/held", 1, []string{"1"}, false},
+		{"ci/held", 2, []string{"1"}, false},
+		{"CI/HELD", 2, []string{"1", "2"}, false},
+		{"ci/held", 2, []string{"1"}, true},
 	} {
-		t.Run(fmt.Sprintf("receipt %s, status on page %d", row.receiptContext, row.page), func(t *testing.T) {
+		name := fmt.Sprintf("receipt %s, status on page %d", row.receiptContext, row.page)
+		if row.settled {
+			name += ", its delivery answered in another incarnation"
+		}
+		t.Run(name, func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
 			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
@@ -852,19 +863,32 @@ func TestTheBackfillWantsAContextHeldBehindAReceiptOnlyUnderAnotherSpelling(t *t
 			if _, err := rig.js.Publish("envoy.ci.copies.acme.widgets.status.success", []byte("{}")); err != nil {
 				t.Fatal(err)
 			}
+			statusCreated := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 			rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
 				stream_epoch, raw_seq, received_at, raw_stream, status_created_at, status_id)
 				select $1, 1, $2, 'status', 0, $6, 0, 'held-delivery', stream_epoch, 1, now(), $3, $4, 1
 				from ci_event_positions where durable = $5 and worker = 0`,
-				backfillRepo, sha, "ENVOY_CI_COPIES", time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), envoybustest.DispatchCICopiesPosition, row.receiptContext)
+				backfillRepo, sha, "ENVOY_CI_COPIES", statusCreated, envoybustest.DispatchCICopiesPosition, row.receiptContext)
+			if row.settled {
+				rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+					stream_epoch, raw_seq, received_at, raw_stream, status_created_at, status_id, answered_through)
+					select $1, 1, $2, 'status', 0, $6, 0, 'held-delivery', stream_epoch - 1, 1, now(), $3, $4, 1, 1
+					from ci_event_positions where durable = $5 and worker = 0
+					union all
+					select $1, 1, $2, 'status', 0, 'ci/third', 0, 'third-delivery', stream_epoch, 2, now(), $3, $4, 2, 0
+					from ci_event_positions where durable = $5 and worker = 0`,
+					backfillRepo, sha, "ENVOY_CI_COPIES", statusCreated, envoybustest.DispatchCICopiesPosition, row.receiptContext)
+			}
 			before, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
 			if err != nil {
 				t.Fatal(err)
 			}
+			exposed := false
 			for _, status := range before.Statuses {
-				if status.Context == "ci/held" {
-					t.Errorf("the served head exposes ci/held behind a receipt for %s", row.receiptContext)
-				}
+				exposed = exposed || status.Context == "ci/held"
+			}
+			if exposed != row.settled {
+				t.Errorf("the served head exposes ci/held %t behind a receipt for %s, want %t", exposed, row.receiptContext, row.settled)
 			}
 			statuses := statusContexts(101, func(n int) string {
 				if n == 100*(row.page-1)+1 {
@@ -886,8 +910,8 @@ func TestTheBackfillWantsAContextHeldBehindAReceiptOnlyUnderAnotherSpelling(t *t
 			}
 			if row.receiptContext == "ci/held" && slices.ContainsFunc(head.Missing, func(g cievents.Gap) bool {
 				return g.Reason == cievents.GapCICopyNotApplied && g.Name == "ci/held"
-			}) != (row.page == 2) {
-				t.Errorf("after the read, missing = %+v, want receipt debt only when ci/held was on page 2", head.Missing)
+			}) != (row.page == 2 && !row.settled) {
+				t.Errorf("after the read, missing = %+v, want receipt debt only when ci/held was on page 2 and its delivery is not settled", head.Missing)
 			}
 		})
 	}
