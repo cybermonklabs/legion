@@ -7,6 +7,7 @@ import type { PiHost } from "./host-records-pi-host";
 import { asJsonl, piRows } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { claimedRole } from "./host-records-role";
+import { confirmedPlace, newestOf } from "./host-records-real-native-pace";
 import { type Json, jsonl, matching, Refusal, record, until } from "./host-records-runtime";
 
 /**
@@ -80,6 +81,13 @@ class Stores {
       .getMessage("ENVOY_NOTIFICATIONS", { last_by_subj: `notifications.envoy.list.${this.session}` })
       .catch(() => null);
     return stored ? new TextDecoder().decode(stored.data) : undefined;
+  }
+  /** The newest list, with its place and its time. */
+  async newest(): ReturnType<typeof newestOf> {
+    return newestOf(this.manager, "ENVOY_NOTIFICATIONS", `notifications.envoy.list.${this.session}`);
+  }
+  async confirmed(): ReturnType<typeof confirmedPlace> {
+    return confirmedPlace(this.manager, this.session);
   }
   /** Every list that the log holds from the session, with its place, its time and its text. */
   async lists(): Promise<readonly Json[]> {
@@ -521,6 +529,124 @@ export async function piClearsOnNative(scenarios: PiScenarios, dir: string): Pro
   assert(toTheNew.inTheNew === 1 && toTheNew.inTheOneBefore === 0, `The message to the new conversation does not show there once: ${JSON.stringify(toTheNew)}`);
   assert(toTheOld.inTheNew + toTheOld.inTheOneBefore === 1, `The message to the conversation before the /clear does not show once: ${JSON.stringify(toTheOld)}`);
   assert(again.inTheNew === 1 && again.inTheOneBefore === 0, `The second message to the conversation before the /clear does not show once in the new one: ${JSON.stringify(again)}`);
+}
+
+const CLEARS = 6;
+/** After those, the person clears this often just after a message to the conversation was sent. Envoy may then make the new one wait. */
+const CLEARS_WITH_MAIL = 3;
+const FIRST_MAIL_MS = 5_000;
+/** A message that the log holds later than this after the handover says nothing of the program's own time. */
+const SENT_LATE_MS = 1_000;
+
+/**
+ * The person starts a new conversation six times in one session on native, each time in a free session with no unread mail. Each time a
+ * message goes to the new conversation as soon as the log holds the handover. It shows there once, soon after the handover, and nowhere else.
+ * Three more times a message to the old conversation is under way at that moment. It shows once in one of the conversations.
+ */
+export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string): Promise<void> {
+  servicesOf(scenarios);
+  const host = scenarios.pi(dir);
+  let before = await startNative(scenarios, host);
+  const sessions = [host.id];
+  await until("the first conversation to have its list on native", async () => ((await before.list()) !== undefined ? true : undefined), 180_000, () => host.programLog().slice(-3_000));
+  await Bun.sleep(Number(process.env.HOST_RECORDS_SERVICES_AGE_MS ?? "0"));
+  const times: Json[] = [];
+  const rowsIn = async (of: string, words: string): Promise<number> => matching(asJsonl(piRows(await host.journal(of), of)), of, words).length;
+  const rowsInAll = async (words: string): Promise<number> => (await Promise.all(sessions.map((each) => rowsIn(each, words).catch(() => 0)))).reduce((sum, rows) => sum + rows, 0);
+  for (let number = 1; number <= CLEARS + CLEARS_WITH_MAIL; number += 1) {
+    const old = sessions.at(-1)!;
+    const listed = (await before.newest())?.seq ?? 0;
+    const left = number > CLEARS ? marker(`under-way-at-clear-${number}`) : undefined;
+    const leftSeq = left === undefined ? undefined : (await scenarios.relay.publish(old, left)).ack.seq;
+    const clearedAt = Date.now();
+    assert.notEqual((await host.omp({ type: "new_session" })).cancelled, true);
+    const session = (await host.state()).session as string;
+    assert(!sessions.includes(session), "The program did not open a new conversation");
+    sessions.push(session);
+    await registersForThePodOf(scenarios.rig.realServices!, host, session);
+    const answered = host.promptStarted(`HOST-RECORDS-START-AGAIN-${number}`).then((ended) => ended());
+    answered.catch((error: unknown) => console.error(`native-clear-again: the first prompt of ${session} failed: ${String(error).slice(0, 600)}`));
+    const registeredAfterMs = Date.now() - clearedAt;
+    await until(
+      `the log to hold the handover of ${old}`,
+      async () => {
+        const list = await before.newest().catch(() => undefined);
+        return list !== undefined && list.seq > listed && list.text.includes("handover") ? list : undefined;
+      },
+      180_000,
+      () => host.programLog().slice(-3_000)
+    );
+    const words = marker(`first-after-clear-${number}`);
+    const { ack } = await scenarios.relay.publish(session, words);
+    const wasUnread = leftSeq === undefined ? undefined : ((await before.confirmed())?.seq ?? 0) < leftSeq;
+    const shownAt = await until(
+      `the new conversation to show ${words}`,
+      async () => ((await rowsIn(session, words).catch(() => 0)) > 0 ? Date.now() : undefined),
+      180_000,
+      () => host.programLog().slice(-3_000)
+    );
+    if (left !== undefined)
+      await until(`a conversation to show ${left}`, async () => ((await rowsInAll(left)) > 0 ? true : undefined), 180_000, () => host.programLog().slice(-3_000));
+    const leftShownAt = Date.now();
+    await answered;
+    const firstHandover = (await before.lists()).find(({ seq, isHandover }) => seq > listed && isHandover === true);
+    assert(firstHandover !== undefined, `The log holds no handover of ${old} any more`);
+    const handover = { seq: firstHandover.seq as number, at: Date.parse(String(firstHandover.at)) };
+    const fresh = await Stores.of(scenarios, { id: session });
+    const [logged] = await fresh.entries("ENVOY_NOTIFICATIONS", words);
+    assert(logged !== undefined && logged.seq === ack.seq && logged.seq > handover.seq, `The message does not stand behind the handover: ${JSON.stringify({ handover, logged })}`);
+    const [ownList] = await fresh.lists();
+    const listedAt = Date.parse(String(ownList?.at));
+    const timed = {
+      number,
+      old,
+      session,
+      words,
+      handoverAfterMs: handover.at - clearedAt,
+      storedSinceHandoverMs: logged.at - handover.at,
+      shownSinceHandoverMs: shownAt - handover.at,
+      shownSinceStoredMs: shownAt - logged.at,
+      shownSinceOwnListMs: shownAt - listedAt,
+      storedSinceOwnListMs: logged.at - listedAt,
+      left,
+      wasUnread,
+      leftSinceHandoverMs: left === undefined ? undefined : leftShownAt - handover.at,
+      registeredAfterMs,
+      mailboxCopies: (await fresh.copies(words)).length,
+    };
+    times.push(timed);
+    record(join(host.dir, "clears-again.jsonl"), { at: Date.now(), ...timed });
+    console.log(`native-clear-again ${JSON.stringify(timed)}`);
+    await until(
+      `the session to confirm ${words} and be free`,
+      async () => {
+        const { streaming, settled, queued } = await host.state();
+        const isFree = streaming === false && settled === true && queued === 0 && scenarios.door.requests(words).length > 0;
+        return isFree && ((await fresh.confirmed().catch(() => undefined))?.seq ?? 0) >= logged.seq ? true : undefined;
+      },
+      120_000,
+      () => host.programLog().slice(-3_000)
+    );
+    before = fresh;
+  }
+  await Bun.sleep(LATE_COPY_MS);
+  await host.capture("final-native");
+  for (const [place, session] of sessions.entries()) writeFileSync(join(host.dir, `conversation-${place}.jsonl`), await host.journal(session), { mode: 0o600 });
+  const counts = await Promise.all(times.map(async ({ session, words }) => ({ inItsOwn: await rowsIn(session, words), elsewhere: (await Promise.all(sessions.filter((each) => each !== session).map((each) => rowsIn(each, words)))).reduce((sum, rows) => sum + rows, 0) })));
+  const under = await Promise.all(times.filter(({ left }) => left !== undefined).map(async ({ left, wasUnread, shownSinceHandoverMs, leftSinceHandoverMs }) => ({ rows: await rowsInAll(left), wasUnread, shownSinceHandoverMs, leftSinceHandoverMs })));
+  console.log(`native-clears-with-mail ${JSON.stringify(under)}`);
+  const shown = times.slice(0, CLEARS).map(({ shownSinceHandoverMs }) => shownSinceHandoverMs as number);
+  console.log(`native-clears-again ${JSON.stringify({ counts, shownSinceHandoverMs: shown, storedSinceHandoverMs: times.map(({ storedSinceHandoverMs }) => storedSinceHandoverMs), shownSinceOwnListMs: times.map(({ shownSinceOwnListMs }) => shownSinceOwnListMs) })}`);
+  assert(counts.every(({ inItsOwn, elsewhere }) => inItsOwn === 1 && elsewhere === 0), `A first message does not show once in its own conversation alone: ${JSON.stringify(counts)}`);
+  const sent = times.flatMap(({ words, left }) => (left === undefined ? [words] : [words, left]) as string[]);
+  const relayFrames = scenarios.relay.deliveries.filter((row) => sessions.includes(row.session) && sent.some((each) => String(row.data).includes(each))).length;
+  assert(relayFrames === 0 && times.every(({ mailboxCopies }) => mailboxCopies > 0), `The messages did not come by the mailbox alone: ${JSON.stringify({ relayFrames, copies: times.map(({ mailboxCopies }) => mailboxCopies) })}`);
+  assert(under.every(({ rows }) => rows === 1), `A message under way at a /clear does not show once: ${JSON.stringify(under)}`);
+  const late = times.slice(0, CLEARS).filter(({ shownSinceStoredMs }) => shownSinceStoredMs > FIRST_MAIL_MS).length;
+  assert.equal(late, 0, `${late} of ${CLEARS} first messages showed more than ${FIRST_MAIL_MS} ms after they were sent`);
+  if (times.some(({ storedSinceHandoverMs }) => storedSinceHandoverMs > SENT_LATE_MS)) throw new Refusal(`The driver sent a message later than ${SENT_LATE_MS} ms after the handover`);
+  const slow = shown.filter((ms) => ms > FIRST_MAIL_MS).length;
+  assert.equal(slow, 0, `${slow} of ${CLEARS} first messages showed more than ${FIRST_MAIL_MS} ms after the handover`);
 }
 
 /**

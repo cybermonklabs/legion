@@ -195,6 +195,7 @@ const schedules: readonly Schedule[] = [
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"] },
   { case: "expiry", name: "unread-losses", placement: ["local"] },
+  { case: "follows", name: "native-paced", placement: ["local"] },
   { case: "receipt-time", name: "requested-save", placement: ["local", "pod"] },
   { case: "receipt-time", name: "terminal-save", placement: ["local"] },
   { case: "receipt-time", name: "database-save", placement: ["local"] },

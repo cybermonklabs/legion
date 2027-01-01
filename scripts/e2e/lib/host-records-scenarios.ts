@@ -159,6 +159,7 @@ import {
   removedRecords,
   silentRecords,
 } from "./host-records-unanswered-records";
+import { claudePacedOnNative } from "./host-records-real-native-pace";
 import { unreadLosses } from "./host-records-unread-losses";
 import {
   unsubscribeRefusedAtTheKill,
@@ -1183,6 +1184,10 @@ export class Scenarios {
     }
     if (schedule.name === "older-bridge") {
       await this.inOwnSessions(() => olderBridge(this, dir));
+      return;
+    }
+    if (schedule.name === "native-paced") {
+      await this.inOwnSessions(() => claudePacedOnNative(this, dir));
       return;
     }
     if (schedule.name === "return-on-the-database") {
