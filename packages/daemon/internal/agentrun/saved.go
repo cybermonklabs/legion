@@ -57,6 +57,10 @@ func (s savedRequest) wait() bool {
 	return is
 }
 
+func (s savedRequest) of(launch journal.Launch) bool {
+	return s.attempt != "" && s.attempt == launch.Attempt && s.launch == launch.Number
+}
+
 func (s savedRequest) unsent() bool {
 	return s.request != nil && !s.answered && !s.earlier && s.over == "" && !errors.Is(s.failure, ErrNoLogin)
 }
@@ -138,7 +142,7 @@ func savedKeys(directory string) (keys []string, err error) {
 	}
 	for _, name := range names {
 		key, found := strings.CutSuffix(name, launcherwire.SavedRequestSuffix)
-		if found && !strings.HasSuffix(name, launcherwire.SavedAnswerSuffix) {
+		if found && name != launcherwire.TaskFile && !strings.HasSuffix(name, launcherwire.SavedAnswerSuffix) {
 			keys = append(keys, key)
 		}
 	}
@@ -167,11 +171,13 @@ func (r *runner) savedRequests() (requests []savedRequest, all bool) {
 		}
 		requests = append(requests, request)
 	}
-	var launch journal.Launch
-	if r.journal != nil {
-		launch, _ = r.journal.Launch()
+	state, err := r.taskState()
+	launch, started := taskLaunch(state)
+	if !started {
+		launch = journal.Launch{}
 	}
 	inOrder(requests, launch, !r.programEnded.Load(), time.Now())
+	all = all && !OutOfReach(err)
 	return requests, all
 }
 
@@ -423,26 +429,23 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	return true, dir.Sync()
 }
 
-func (r *runner) earlier(launch journal.Launch, is func(savedRequest) bool) (path string) {
-	requests, _ := r.savedRequests()
-	for _, request := range slices.Backward(requests) {
-		if is(request) && request.attempt == launch.Attempt && request.launch < launch.Number {
-			return request.path
-		}
-	}
-	return ""
-}
-
 func (r *runner) dropSaved() {
+	state, err := r.taskState()
+	if err != nil {
+		return
+	}
+	launch, _ := taskLaunch(state)
+	if launch.Attempt == "" {
+		launch = r.left
+	}
 	requests, _ := r.savedRequests()
-	launch, _ := r.journal.Launch()
 	counts := counted(requests)
 	counts[""] = len(counts) > 0
 	for _, request := range requests {
 		stays := (request.wait() || request.countsNot()) && !counts[request.attempt] &&
 			(launch.Attempt == "" || request.attempt == "" || launch.Attempt == request.attempt)
 		settled := request.answered || request.over != ""
-		if stays || !request.earlier && (!settled || !r.journal.Given(request.key)) {
+		if stays || request.of(launch) || !request.earlier && (!settled || !r.journal.Given(request.key)) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix

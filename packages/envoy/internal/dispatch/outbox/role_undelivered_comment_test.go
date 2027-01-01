@@ -286,7 +286,7 @@ func projectEventCopy(t *testing.T, rig *roleRig, role string) model.Event {
 		ProjectKey: new("TT"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: "Renamed"}},
 	})
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set published_at = now(), published_destinations = array[$2] where id = $1
+		update event_delivery_state set published_at = now(), published_destinations = array[$2] where id = $1
 	`, event.ID, contracts.RoleTopicPrefix+role); err != nil {
 		t.Fatalf("name role %s among event %d's destinations: %v", role, event.ID, err)
 	}
@@ -322,7 +322,8 @@ func TestAnEndThatIsNotStoredSaysNothingInTheLog(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			_, err = commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			return err
 		})
 		if !errors.Is(err, row.last) {
 			t.Fatalf("the end of the copy answered %v, want %v", err, row.last)
@@ -576,7 +577,7 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 				t.Helper()
 				var ends int
 				if err := rig.database.Pool.QueryRow(t.Context(), `
-					select (select count(*) from events where refused_destinations is not null)
+					select (select count(*) from event_delivery where refused_destinations is not null)
 					     + (select count(*) from outbox_role_copy_expiries where outcome = $1)
 				`, expiryUndelivered).Scan(&ends); err != nil {
 					t.Fatalf("count the ends: %v", err)

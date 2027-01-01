@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -156,7 +155,7 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 		apitest.RequireTaken(t, "owner reads "+path, f.rig.AsPerson(t, http.MethodGet, path, nil), http.StatusOK)
 		f.expectStatus(t, f.judge, http.MethodGet, path, http.StatusNotFound)
 	}
-	apitest.HoldBrokerExchanges(t, "packages/envoy/internal/cipher/judge/testdata/dispatch-answers.json",
+	holdBrokerExchanges(t, "packages/envoy/internal/cipher/judge/testdata/dispatch-answers.json",
 		f.issueExchange(t, public), f.specExchange(t, public), f.askExchange(t, publicAsk),
 		f.issueExchange(t, private), f.askExchange(t, privateAsk),
 		f.personExchange(t, apitest.BrokerTestPerson), f.membershipExchange(t, apitest.PrivateTestProject, ""), f.membershipExchange(t, apitest.BrokerTestProject, ""),
@@ -231,12 +230,7 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	caller := testserver.NewBrokerCaller(t)
-	targets, policy := titleUpdate(apitest.BrokerTestProject+"-1", "A malformed service token must not write")
-	body := apitest.CapabilityRequest(apitest.CredentialClass{}, "dispatch_issue_update", targets, policy)
-	type routeProbe struct {
-		name, path string
-		body       any
-	}
+	type routeProbe struct{ name, path string }
 	for _, row := range []struct {
 		name, service, scope, projectScope, resolvedScope string
 		projects                                          []string
@@ -266,25 +260,21 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 			}
 			var routes []routeProbe
 			for _, route := range mountedIntrospectionRoutes(t, rig.Served) {
-				probe := routeProbe{name: route.Method + " " + route.Pattern, path: testserver.ReadOnlyProbePath(route.Pattern)}
-				if probe.name == apitest.IntrospectionCheck {
-					probe.body = body
-				}
-				routes = append(routes, probe)
+				routes = append(routes, routeProbe{route.Method + " " + route.Pattern, testserver.ReadOnlyProbePath(route.Pattern)})
 			}
 			if row.service == judgeFixtureService {
 				for name, path := range judgeReads(apitest.BrokerTestProject+"-1", "00000000-0000-0000-0000-000000000001") {
-					routes = append(routes, routeProbe{name, path, nil})
+					routes = append(routes, routeProbe{name, path})
 				}
 			} else {
-				routes = append(routes, routeProbe{"GET /api/v2/merge-bot/staging", "/api/v2/merge-bot/staging?day=2026-12-07&repo=cybermonklabs%2Flegion", nil})
+				routes = append(routes, routeProbe{"GET /api/v2/merge-bot/staging", "/api/v2/merge-bot/staging?day=2026-12-07&repo=cybermonklabs%2Flegion"})
 			}
 			want := serviceTokenRefusal(t, rig.Served, row.service)
 			judgedCaller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Credential: actor.Credential, Broker: true})
 			for _, probe := range routes {
 				t.Run(probe.name, func(t *testing.T) {
 					route := testserver.TableRoute(t, probe.name)
-					request := caller.Presenting(t, route.Method, probe.path, row.name, probe.body)
+					request := caller.Presenting(t, route.Method, probe.path, row.name, nil)
 					response := rig.Serve(request)
 					refusal := apitest.GateRefusalOf(response)
 					if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want {
@@ -342,71 +332,29 @@ func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
 	}
 }
 
-func TestAServiceTokenGetsAdviceButStillCannotWrite(t *testing.T) {
+func TestAServiceTokenWritesNothing(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
 	public := f.rig.Issue(t, apitest.BrokerTestProject, "Public service-token fixture", nil)
 	private := f.rig.Issue(t, apitest.PrivateTestProject, "Private service-token fixture", nil)
-	privateComment := apitest.CreateThreadComment(t, f.rig.Handler, private,
-		map[string]any{"body": "Private service-token comment."}, apitest.BrokerTestPerson)
 	f.rig.MakePrivate(t)
 	apitest.RequireTaken(t, "the owner reads the private issue", f.rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+private, nil), http.StatusOK)
-	rig := testserver.CapabilityRig{Check: f.rig.BrokerTokenRig, Call: f.rig.BrokerTokenRig}
+	rig := testserver.WriteRig{BrokerTokenRig: f.rig.BrokerTokenRig}
 	const renamed = "Renamed by a service token"
 	for _, service := range []string{judgeFixtureService, publisherFixtureService} {
-		class, refusal := f.Class(service), serviceTokenRefusal(t, f.rig.Served, service)
-		advice := func(t *testing.T, issue string) string {
-			t.Helper()
-			targets, policy := titleUpdate(issue, renamed)
-			answered := rig.Ask(t, class, "dispatch_issue_update", targets, policy)
-			want := apitest.CapabilityStepForTest{
-				Method: http.MethodPatch, Route: "/api/v2/issues/{key}", Path: "/api/v2/issues/" + issue,
-				Verdict: "denied", Code: requestkit.HandlerRefusalCodeForTest(&refusal), Message: requestkit.HandlerRefusalMessageForTest(&refusal),
-			}
-			if step := apitest.OneStep(t, issue, answered.Answer); step != want || answered.Answer.Decision != "denied" || len(answered.Answer.Gaps) != 0 {
-				t.Errorf("%s's advice on %s is %+v, want the one step %+v and no gap", service, issue, answered.Answer, want)
-			}
-			call := rig.MakeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil)
-			var refused apitest.RefusalAnswer
-			if err := json.Unmarshal([]byte(call.Body), &refused); err != nil {
-				t.Fatalf("%s's PATCH of %s answered %d %s, which is no refusal: %v", service, issue, call.Status, call.Body, err)
-			}
-			if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: call.Status, Code: refused.Code, Message: refused.Error})); got != refusal ||
-				call.Method != want.Method || call.Path != want.Path {
-				t.Errorf("%s's %s %s answered %+v, want PATCH %s refused %+v", service, call.Method, call.Path, got, want.Path, refusal)
-			}
-			return strings.ReplaceAll(answered.Response.Body.String(), issue, "<supplied-issue>")
-		}
 		t.Run(service, func(t *testing.T) {
-			t.Run("openapi", func(t *testing.T) {
-				apitest.RequireTaken(t, service+" reads the API document", f.rig.Serve(class.Request(t, http.MethodGet, requestkit.OpenAPIV2Path, nil)), http.StatusOK)
-			})
-			t.Run("title-update", func(t *testing.T) {
-				advice(t, public)
-			})
-			t.Run("hidden-and-missing-issue", func(t *testing.T) {
-				if hidden, missing := advice(t, private), advice(t, apitest.MissingIssue); hidden != missing {
-					t.Errorf("the advice differs beyond the supplied key:\nhidden  %s\nmissing %s", hidden, missing)
+			class, want := f.Class(service), serviceTokenRefusal(t, f.rig.Served, service)
+			apitest.RequireTaken(t, service+" reads the API document", f.rig.Serve(class.Request(t, http.MethodGet, requestkit.OpenAPIV2Path, nil)), http.StatusOK)
+			for _, issue := range []string{public, private, apitest.MissingIssue} {
+				call := rig.MakeCall(t, class, "dispatch_issue_update", map[string]any{"issue": issue, "title": renamed}, nil)
+				var refused apitest.RefusalAnswer
+				if err := json.Unmarshal([]byte(call.Body), &refused); err != nil {
+					t.Fatalf("the PATCH of %s answered %d %s, which is no refusal: %v", issue, call.Status, call.Body, err)
 				}
-			})
-			t.Run("hidden-and-missing-reply-to-only", func(t *testing.T) {
-				var answers [2]string
-				for i, replyTo := range []string{privateComment.ID, capabilityMissingID} {
-					answered := rig.Ask(t, class, "dispatch_comment", nil,
-						map[string]any{"reply_to": replyTo})
-					requireReplyOnEachRoute(t, "reply_to-only advice", answered.Answer,
-						apitest.CapabilityStepForTest{Verdict: "denied", Code: requestkit.HandlerRefusalCodeForTest(&refusal), Message: requestkit.HandlerRefusalMessageForTest(&refusal)})
-					answers[i] = strings.ReplaceAll(answered.Response.Body.String(), replyTo, "<supplied-comment>")
+				if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: call.Status, Code: refused.Code, Message: refused.Error})); got != want {
+					t.Errorf("the PATCH of %s answered %+v, want %+v", issue, got, want)
 				}
-				if answers[0] != answers[1] {
-					t.Errorf("hidden and missing reply_to-only advice differs beyond the supplied identifier:\n%s\n%s", answers[0], answers[1])
-				}
-				for _, hidden := range []string{private, apitest.PrivateTestProject, "Private service-token fixture", privateComment.Body, apitest.BrokerTestPerson} {
-					if strings.Contains(answers[0], hidden) {
-						t.Errorf("reply_to-only advice disclosed %q: %s", hidden, answers[0])
-					}
-				}
-			})
+			}
 		})
 	}
 	if written := apitest.CountRows(t, f.rig.Database, `select count(*) from issues where title = $1`, renamed); written != 0 {
@@ -506,7 +454,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	if reads != len(own) {
 		t.Errorf("the walk met %d of the %s token's own reads, want %d", reads, service, len(own))
 	}
-	for _, name := range []string{apitest.IntrospectionDocument, apitest.IntrospectionCheck, apitest.IntrospectionInvocation} {
+	for _, name := range []string{apitest.IntrospectionDocument, apitest.IntrospectionInvocation} {
 		if !slices.Contains(introspection, name) {
 			t.Errorf("the walk met no caller-introspection route %s, only %v", name, introspection)
 		}

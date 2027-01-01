@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { DisplayTree } from "@legion/contracts";
+import type { SearchAsk } from "@legion/contracts/dispatch-api-v2";
 import { cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { DisplayTree, SearchAsk } from "../../api/types";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";

@@ -506,6 +506,7 @@ type recipientPublisher struct {
 func (p *recipientPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 func (p *recipientPublisher) Connected() bool                                  { return true }
 func (p *recipientPublisher) ConnectionChanged() <-chan struct{}               { return p.changed }
+func (*recipientPublisher) AcknowledgedAt(<-chan error) time.Time              { return time.Time{} }
 func (p *recipientPublisher) Probe(time.Duration) error                        { return nil }
 func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
@@ -679,7 +680,8 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !slices.Contains(f.subjects, base+".comment.created") || slices.Contains(f.subjects, base+".marker") {
+	project := contracts.DispatchIssueSubject("RECIP", f.issue, "")
+	if !slices.Contains(f.subjects, project+"comment.created") || slices.Contains(f.subjects, project+"marker") {
 		t.Fatalf("ListInterests subjects = %v", f.subjects)
 	}
 }
@@ -770,7 +772,7 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	firstResponse := f.request(t, http.MethodPost, path, body, false, key, false)
 	first := audienceOf(t, firstResponse)
 	for _, id := range first.EventIDs {
-		unmark(t, f.db, id)
+		storetest.ForgetRecipients(t, f.db, id)
 	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
@@ -805,7 +807,7 @@ func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
 	f := newRecipientFixture(t)
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Route can move."}, false, uuid.NewString(), false))
 	for _, id := range answer.EventIDs {
-		unmark(t, f.db, id)
+		storetest.ForgetRecipients(t, f.db, id)
 	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
@@ -1146,17 +1148,5 @@ func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 				t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
 			}
 		})
-	}
-}
-
-func unmark(t *testing.T, database *store.Store, eventID int64) {
-	t.Helper()
-	for _, statement := range []string{
-		`delete from event_recipients_written where event_id = $1`,
-		`delete from event_recipients where event_id = $1`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement, eventID); err != nil {
-			t.Fatalf("unmark event %d: %s: %v", eventID, statement, err)
-		}
 	}
 }

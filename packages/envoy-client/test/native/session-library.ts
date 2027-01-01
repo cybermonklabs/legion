@@ -1,10 +1,12 @@
 import {
   decodeSessionListAnswer,
   decodeSessionMailAnswer,
+  decodeSessionReadOneAnswer,
   decodeSessionReceiptAnswer,
   decodeSessionRefuseAnswer,
   encodeSessionListRequest,
   encodeSessionMailRequest,
+  encodeSessionReadOneRequest,
   encodeSessionReceiptRequest,
   encodeSessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
@@ -123,6 +125,10 @@ export class LibraryProgram {
       case "refuse": {
         const body = encodeSessionRefuseRequest({ ...request, request_id });
         return decodeSessionRefuseAnswer(await program.ask(verb, body));
+      }
+      case "read": {
+        const body = encodeSessionReadOneRequest({ ...request, request_id });
+        return decodeSessionReadOneAnswer(await program.ask(verb, body));
       }
     }
   }

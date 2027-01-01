@@ -121,7 +121,7 @@ type AgentTask struct {
 	Attempt   string    `json:"attempt" description:"The run of the task, a UUID. It is the run in the path of the report."`
 	Launch    uint64    `json:"launch" minimum:"1" description:"The number of this start of the worker in the attempt."`
 	BindingID string    `json:"binding_id"`
-	TeamRun   string    `json:"team_run,omitempty"`
+	TeamRun   string    `json:"team_run" description:"The run of the team that took the task, a UUID. The team can be one of another project."`
 	Text      string    `json:"text"`
 	ReadAt    time.Time `json:"read_at" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
