@@ -832,6 +832,8 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			requireInOrder(t, "the holder, once the lane's drain has run", rig.forwards(t, passHolder), first)
 		},
 		"every forward of the first event fails until its hour is over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			js := rig.harness.client.JS()
+			provisionMarkedExpiryTestQueue(t, js)
 			delivery := *rig.deps.delivery
 			publish, now := delivery.publishAutomaticEnvelope, delivery.now
 			tried := make(chan struct{})
@@ -875,11 +877,20 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first)
 			later.Store(int64(2 * roleKeepWindow))
 			sweep := newKeptRoleSweep()
-			testwait.Eventually(t, "the first event to end with its notice", func() bool {
+			testwait.Eventually(t, "the first event to end with its marked expiry", func() bool {
 				drains.Advance(roleKeepDrainRetryPause)
 				sweepKeptRoleLanes(testwait.Context(t), delivery, sweep)
-				return len(rig.copies(t, bus.KeptExpiredSubject(passRole))) == 1
+				info, err := js.StreamInfo(markedExpiryTestStream)
+				return err == nil && info.State.Msgs == 1
 			})
+			marked, err := js.GetLastMsg(markedExpiryTestStream, markedExpiryTestSubject)
+			if err != nil {
+				t.Fatalf("read the first event's marked expiry: %v", err)
+			}
+			var notice bus.KeptCopyExpiry
+			if err := json.Unmarshal(marked.Data, &notice); err != nil || notice.Role != passRole || notice.EventID != first.EventID || !notice.DeferredForOrdinaryHolder {
+				t.Fatalf("Dispatch was told %s (%v), want the marked expiry of role %s's parked copy of %s", marked.Data, err, passRole, first.EventID)
+			}
 			rig.send(t, request).require(t, "the second event again", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), second)
 		},
