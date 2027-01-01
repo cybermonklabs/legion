@@ -230,11 +230,8 @@ type LauncherHelloAck struct {
 	AgentKills  bool                 `json:"agentKills,omitempty"`
 	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
 	// neither without it, because an unknown frame ends the connection.
-	AgentRuns bool `json:"agentRuns,omitempty"`
-	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
-	// keeps each one and the runner goes on with the ends of its turns.
-	DeclaredWaits bool `json:"declaredWaits,omitempty"`
-	ActorFrames   bool `json:"actorFrames,omitempty"`
+	AgentRuns   bool `json:"agentRuns,omitempty"`
+	ActorFrames bool `json:"actorFrames,omitempty"`
 }
 
 // LauncherSavedList asks an actor's launcher, on its actor link, for the saved reports of its roles
@@ -425,10 +422,12 @@ const LauncherExitMissingCheckout = -3
 
 // LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
 // saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
+// UnansweredReports counts those of them about which Dispatch has not said anything yet.
 type LauncherState struct {
 	Child                *LauncherChild `json:"child,omitempty"`
 	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
 	UnsentReports        int            `json:"unsentReports,omitempty"`
+	UnansweredReports    int            `json:"unansweredReports,omitempty"`
 	UnsentReportsUnknown bool           `json:"unsentReportsUnknown,omitempty"`
 
 	LateReports []LauncherLateReport `json:"lateReports,omitempty"`
