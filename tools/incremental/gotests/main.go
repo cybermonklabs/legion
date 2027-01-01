@@ -74,8 +74,8 @@ type plugin struct {
 	time           time.Duration
 	// byUse lets a start-up variable whose first value does nothing else count only for its users (groups.Rule).
 	byUse bool
-	// programs lets a process that can have started another program be kept as go test keeps it.
-	programs bool
+	// asGoTest lets a process that can have started another program be kept as go test keeps it.
+	asGoTest bool
 	// makers are the tests that run first and alone, by package, and what each has to have run for its record to be whole.
 	makers map[string]maker
 	// where are the variables that only say where a server is.
@@ -137,7 +137,7 @@ func run() error {
 	flag.IntVar(&p.parallel, "parallel", 4, "how many tests of a process that call t.Parallel run at the same time")
 	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
 	flag.BoolVar(&p.byUse, "start-by-use", false, "let a start-up variable whose first value does nothing else count only for a process that uses it")
-	flag.BoolVar(&p.programs, "programs", false, "keep a process that can have started another program while all code of its own program is as it was, as go test does; without it such a process runs each time")
+	flag.BoolVar(&p.asGoTest, "programs", false, "keep a process that can have started another program while all code of its own program is as it was, as go test does; without it such a process runs each time")
 	at := flag.Int("p", max(1, processors/4), "how many processes of tests run at the same time")
 	flag.Func("maker", "<package>=<test>[,<declaration>]: a test that makes what the others of its package copy, such as a database, and what it runs only then", func(text string) error {
 		of, rest, ok := strings.Cut(text, "=")

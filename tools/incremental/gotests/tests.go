@@ -143,8 +143,11 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 			bad = append(bad, test+": "+cmp.Or(outcomes[test].word, "it did not start"))
 		}
 	}
-	if ended != nil || len(bad) > 0 {
-		return fmt.Errorf("%s\n%s", strings.Join(append(bad, fmt.Sprint("the process ended with ", cmp.Or(fmt.Sprint(ended), "0"))), ", "), shown.String())
+	if ended != nil {
+		bad = append(bad, "the process ended with "+ended.Error())
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("%s\n%s", strings.Join(bad, ", "), shown.String())
 	}
 	if skipped > 0 {
 		r.Outputs = map[string]inline{"word": {fmt.Sprintf("%d of %d skipped", skipped, len(w.tests))}}
@@ -212,7 +215,7 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 	switch {
 	case !all:
 		r.Used = &used{Keys: keysOf(keys)}
-	case !p.programs:
+	case !p.asGoTest:
 		return incomplete("code ran in it that can start another program, and nobody hears what that one uses")
 	}
 	// Where used is missing, the process counts as one that used all of the table.
