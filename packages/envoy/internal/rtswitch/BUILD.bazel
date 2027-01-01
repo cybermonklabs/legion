@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test")
+
+go_test(
+    name = "ordinary_test",
+    srcs = ["ordinary_test.go"],
+    args = ["-test.run", anchored(["TestWriteToolchain"])],
+    services = ["postgres"],
+)
+
+go_test(
+    name = "statistics_test",
+    srcs = ["statistics_test.go"],
+    args = ["-test.run", anchored(["TestSwitchStatistics"])],
+    services = ["postgres_pg_stat"],
+)
