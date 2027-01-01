@@ -119,11 +119,11 @@ func check(t *testing.T, conn *pgx.Conn, function string) []string {
 	if _, err := tx.Exec(t.Context(), function); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := TriggerFunctions(t.Context(), tx)
+	roots, err := TriggerFunctions(t.Context(), conn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := Check(t.Context(), tx, roots)
+	report, err := Check(t.Context(), conn, roots)
 	if err != nil {
 		t.Fatal(err)
 	}

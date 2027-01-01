@@ -128,7 +128,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 
 	_, pemText := githubtest.Key(t)
 	app := &auth.AppConfig{ID: 5151, ClientID: "Iv1.callers", PEM: pemText}
-	boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": server.URL()})
+	boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": server.URL})
 	broker := events.NewBroker()
 	attributor := delivery.NewAttributor()
 	appCtx, err := appContextFor(t, boot, routes.AppContextOptions{
@@ -395,7 +395,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
 				t.Fatalf("store the record that owes a read: %v", err)
 			}
-			loop, err := mergeStateLoop(natsClient, database, app, server.URL(), counter, nil)
+			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter, nil)
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
@@ -512,10 +512,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 		}},
 		{"ci_repair", "the CI repair step's pass (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairCaller, func(t *testing.T) {
-			repair.drive(t, natsClient, database, app, server.URL(), counter)
+			repair.drive(t, natsClient, database, app, server.URL, counter)
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL(), boot.NATSReplicas, "", 0, counter, nil)
+			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter, nil)
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}
@@ -601,13 +601,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Logf("%s: the counter recorded %v", row.caller, counted)
 			if len(counted) == 0 {
 				t.Fatalf("%s made no call to GitHub the counter recorded", row.caller)
-			}
-			if row.name == "ci_results_repair" {
-				if counted[delivery.CIResultsRepairCaller] == 0 || counted[string(githubreads.DeliveryReconcile)] != 1 || len(counted) != 2 {
-					t.Errorf("%s's calls to GitHub counted under %v, want CI-results repair calls under %s and one identity GET under %s",
-						row.caller, counted, delivery.CIResultsRepairCaller, githubreads.DeliveryReconcile)
-				}
-				return
 			}
 			if _, own := counted[row.kind]; !own || len(counted) > 1 {
 				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s", row.caller, counted, row.kind)
