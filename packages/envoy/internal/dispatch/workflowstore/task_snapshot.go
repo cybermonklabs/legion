@@ -2103,7 +2103,7 @@ func (w *TaskWorkflow) derive() {
 		}
 	}
 	for i := range w.Attempts {
-		if merged := w.MergedWork(&w.Attempts[i]); merged != nil {
+		if merged := w.heldWork(&w.Attempts[i]); merged != nil {
 			w.Attempts[i].MergedWork = merged.ID
 		}
 	}

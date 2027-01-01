@@ -1321,7 +1321,7 @@ The four share one module, which pins their dependency versions, and one image; 
   That write tells each running task that depends on the work which fix is active, as a failure that starts its fix at once does.
   A required check that failed at the head of a released task's kept result starts one fix of that task too, and the release leaves that fix to the next take: so the failure still starts its fix when the producer's task was released before the hold ended, whichever of the two tasks opens first.
   A closed issue starts no fix, so a failure that a merger held, or that a required check reported while the issue was closed, starts its fix when the issue, or an ancestor that the write reopens, opens again.
-  The workflow read names the work that each generated or converted merger merges (`merged_work`).
+  The workflow read names the work that each generated or converted merger merges (`merged_work`): for a converted merger, the producer whose result binds its pull request, also after a plan stops that producer from merging by itself, since the merger's worker still writes to that branch.
   The daemon holds back its CI notice for a pull request by the same rules, and only for a merger that names merged work or whose slot serves a task.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).

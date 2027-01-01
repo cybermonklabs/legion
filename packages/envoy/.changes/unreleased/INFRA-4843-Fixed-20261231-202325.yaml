@@ -6,7 +6,7 @@ body: |-
   This applies to a generated merger, whose hold ended when its task closed, and to a merger that the import converted from the older workflow.
   A converted merger's pass with no merge commit no longer ends the hold while its worker runs.
   A merger with no report holds the work until Dispatch retires its launch, so its own failing report can still return the work.
-  A merger whose pass stands, or whose task a plan cancelled or removed, holds it until Dispatch retires its launch or the daemon records the launch's end.
+  A merger whose pass stands, or whose task a plan cancelled or removed, also with a plan that stops the producer from merging by itself, holds it until Dispatch retires its launch or the daemon records the launch's end.
   A failure held in that window starts its fix at the write that ends the hold, and each running task that depends on the work is told which fix is active.
   A failure that a merger held, or that a required check reported while the issue was closed, now starts its fix when the issue opens again, also when no merger was involved and the producer's team still holds its task.
   The workflow read names the work that each generated or converted merger merges, in the attempt's new `merged_work`.
