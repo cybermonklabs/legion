@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work. A limited member whom the caller rule admits, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read.",
+    "description": "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "putApiV2IssuesByKeyWorkflowImport",
     "parameters": [
       {

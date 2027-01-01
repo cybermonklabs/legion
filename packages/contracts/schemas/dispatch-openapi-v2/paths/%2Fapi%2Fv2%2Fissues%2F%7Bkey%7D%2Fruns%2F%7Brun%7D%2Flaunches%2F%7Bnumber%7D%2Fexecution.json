@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. Repeating the same observation succeeds; replacing it is refused. A limited member whom the caller rule admits, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read.",
+    "description": "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. Repeating the same observation succeeds; replacing it is refused. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "putApiV2IssuesByKeyRunsByRunLaunchesByNumberExecution",
     "parameters": [
       {

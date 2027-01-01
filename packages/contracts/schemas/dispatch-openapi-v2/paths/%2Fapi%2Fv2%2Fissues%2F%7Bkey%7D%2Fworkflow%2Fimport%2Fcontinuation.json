@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity. A limited member whom the caller rule admits, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read.",
+    "description": "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "putApiV2IssuesByKeyWorkflowImportContinuation",
     "parameters": [
       {

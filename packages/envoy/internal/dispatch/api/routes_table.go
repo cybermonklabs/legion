@@ -145,7 +145,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		switch {
 		case route.FullMembersOnly:
-			route.Description += " A limited member whom the caller rule admits, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read."
+			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them."
 		case route.Sight == routing.SightProjectSettings:
 			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
