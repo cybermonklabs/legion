@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/files"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -33,7 +32,6 @@ import (
 )
 
 const (
-	MaxArtifactBlobSize      = files.MaxObjectSize
 	MaxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
 
 	MaxNewArtifactNameBytes = 2692
@@ -78,11 +76,6 @@ func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
 		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
 	}
 	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
-}
-
-type UploadRecovery struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
 }
 
 func MarksFilePicker(form *multipart.Form) bool {

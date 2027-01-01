@@ -4,11 +4,10 @@ package core
 
 import (
 	"context"
-	"net/http"
-
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"net/http"
 )
 
 // TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).

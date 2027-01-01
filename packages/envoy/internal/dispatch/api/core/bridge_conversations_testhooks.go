@@ -93,8 +93,6 @@ type CommentListStampFieldsForTest struct {
 
 type CommentListStampForTest = CommentListStamp
 
-type CreateMessageInputForTest = CreateMessageInput
-
 var ErrLiveSocketClosedForTest = errLiveSocketClosed
 
 func HubGenerationConnsForTest(v *hubGeneration) map[deliveryLiveConn]map[string]*deliverySub {
@@ -151,8 +149,6 @@ func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
-
-type ShapedMessageForTest = ShapedMessage
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 

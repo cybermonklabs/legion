@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -425,16 +424,6 @@ type Server struct {
 	ServerSessionsState    `dispatch:"private"`
 }
 
-// Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
-// serves both the plain-read and in-transaction paths. A loader that reads
-// several statements at once queues them in one batch on it (LoadArtifactDetails)
-// rather than spending a round trip on each.
-type Queryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-}
-
 // detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
 // which runs on past the request: the request's values without its cancellation
 // (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
@@ -637,10 +626,6 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 		return "", Errorf(apicode.IdentityError, "identity service unavailable")
 	}
 	return s.Deps.Identity.Login(r)
-}
-
-func Errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
-	return apicode.Refuse(code, format, args...)
 }
 
 var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
@@ -1562,11 +1547,6 @@ func RequireUUIDPath(w http.ResponseWriter, r *http.Request, kind string, code a
 	return true
 }
 
-// maxJSONRequestBytes is the most bytes of a JSON body a route reads when its body has no limit of
-// its own (routeRow.BodyLimit): the contract's bound, contracts.JSONRequestMaxBytes, which the dashboard
-// holds a write of a priority's text within, as the int64 http.MaxBytesReader takes.
-const MaxJSONRequestBytes int64 = contracts.JSONRequestMaxBytes
-
 type MaxBytesDiscarder struct{}
 
 func (MaxBytesDiscarder) Header() http.Header { return nil }
@@ -1687,18 +1667,6 @@ type endsWith struct{ err error }
 
 func (e endsWith) Read([]byte) (int, error) { return 0, cmp.Or(e.err, io.EOF) }
 
-// RefusedBodyError is the end of a body whose request the server refused while it read that body.
-type RefusedBodyError struct{ Refusal error }
-
-func (e RefusedBodyError) Error() string { return e.Refusal.Error() }
-
-func (e RefusedBodyError) Unwrap() error { return e.Refusal }
-
-func BodyRefused(err error) bool {
-	_, refused := errors.AsType[RefusedBodyError](err)
-	return refused
-}
-
 // ReadPastForm reads what follows a form's last boundary, as ReadWholeJSON reads a body to its end.
 // A connection that breaks there doesn't fail it, since the form is whole. A body past its limit
 // does, and so does a refused one.
@@ -1737,16 +1705,6 @@ func WriteTreesJSON(w http.ResponseWriter, r *http.Request, body any) {
 		slog.Warn("dispatch: an answer with trees ended before its last byte", "error", err)
 	}
 	panic(http.ErrAbortHandler)
-}
-
-func encodeJSONLine(out io.Writer, body any) error {
-	if err := jsonv2.MarshalWrite(out, body, json.DefaultOptionsV1()); err != nil {
-		return fmt.Errorf("encode JSON: %w", err)
-	}
-	if _, err := io.WriteString(out, "\n"); err != nil {
-		return fmt.Errorf("end the JSON line: %w", err)
-	}
-	return nil
 }
 
 type ErrorBody = refusalform.ErrorBody
@@ -1927,9 +1885,9 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 		return fencedInTurn(ctx, opening, pool.BeginInTurn)
 	}
 	tx, err := fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
-		return pool.BeginInTurnWithin(ctx, bound.start, opening)
+		return pool.BeginInTurnWithin(ctx, bound.Start, opening)
 	})
-	if err != nil && bound.passed {
+	if err != nil && bound.Passed {
 		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
 	}
 	return tx, err

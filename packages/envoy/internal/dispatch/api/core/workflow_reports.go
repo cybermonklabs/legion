@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-type RunReportRecovery struct {
-	Receipt string          `json:"receipt"`
-	Answer  *report.Receipt `json:"answer,omitempty"`
-}
-
 type RunReportTarget struct {
 	Issue, Run, Receipt string `json:"-" dispatch:"private"`
 }

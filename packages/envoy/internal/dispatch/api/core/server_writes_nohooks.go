@@ -2,7 +2,9 @@
 
 package core
 
-import "time"
+import (
+	"time"
+)
 
 type writesTestHooks struct{}
 
