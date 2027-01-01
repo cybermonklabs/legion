@@ -23,9 +23,8 @@ through a personal agent token.
 The project page has these tabs.
 
 - **Issues** shows the project's issues as a List or a Board.
+  The List has a view of the open issues and a view of the done ones.
 - **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
-- **Finished** lists closed, completed issues with their recorded plan selections, elapsed time,
-  attempts, failures, fixes and ratings.
 - **Architecture** shows the project's components and how much tracked work each has. The tab
   appears when you add an architecture source in **Settings → Architecture sources**.
 - **Access** shows who can see the project.
@@ -146,7 +145,7 @@ gets one more comment that lists those changes.
 The **List** and **Board** buttons switch between two views of the same issues. Press `v` to
 toggle. Dispatch remembers your choice.
 
-The **List** is a sortable table, initially ordered by **Queue**, with Done excluded.
+The **List** opens on the open issues: a sortable table, initially ordered by **Queue**, with Done excluded.
 Queue numbers are the waiting order of Todo issues labelled `legion`, using the Board's rank order.
 Click a column heading to sort; hold Shift to add another sort column.
 Use **Group by** for status, priority, assignee, created by, claimed by, or an age band.
@@ -188,6 +187,33 @@ A move can place an issue between issues of any project you may see, with
 `GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
+
+### Open and Done
+
+Two tabs stand above the List: **Open** and **Done**, each with its count of issues.
+The count of the view on screen follows its filters.
+The address of Done is `/projects/<KEY>/issues?view=done`, and a link to `/projects/<KEY>/finished` opens it too.
+Done is always a table.
+Pick **Board**, or press `v`, to leave it for the Board.
+
+Done lists the project's done issues, the one closed last first.
+It shows what Legion recorded for each issue:
+
+- **Plan**: whose plan it is, its number of tasks, and the number of runs when there were several.
+  Press it to read each plan with its source, run and version, and each task with its steps.
+- **Duration**: the time from the first start to the last end, or `n/a` when Dispatch does not know both.
+- **Attempts**, **Failures** and **Fixes**: how many of each the issue had.
+- **Rating**: each rating out of 5 with its reason.
+  Press it to read the whole.
+
+Those columns do not sort or filter the table.
+The others do, as in the open view.
+The filter on **Closed** keeps the issues closed in the last 1, 7, 28 or 90 days, or between two days in UTC.
+The open view has the **Closed** column too, hidden until you show it in **Columns**.
+
+Done has no status strip, no checkboxes and no bulk actions, and shows at most 250 rows per page.
+It keeps its own column widths, order and visibility.
+While a new version of Dispatch goes out, Done can list the issues before it can show what Legion recorded for them.
 
 ### Moving cards
 
