@@ -341,10 +341,11 @@ where case when shared then pg_advisory_xact_lock_shared(` + key + `) else pg_ad
 
 // ErrNotRun is the error that KeyAnswer.Err answers, to a sender that keeps Batch.Send's rule, for
 // a statement over keys that holds no key and whose wait the registry does not time: Postgres
-// skipped it behind a failure of the server's before it in its pgx batch, pgx did not send the pgx
-// batch that carries it, as where it cannot encode an argument, its batch's context ended or its
-// connection broke or ended before pgx read its answer, or its batch was left unsent. It wraps no
-// other error, so a caller that reads a SQLSTATE from Err finds none.
+// skipped it behind a failure of the server's before it in its pgx batch; pgx did not send the pgx
+// batch that carries it, as where it cannot encode an argument or its batch was left unsent; or its
+// batch's context ended, or its connection broke or ended, before pgx read its probe's answer or,
+// where it is the first statement of its pgx batch, its own. It wraps no other error, so a caller
+// that reads a SQLSTATE from Err finds none.
 var ErrNotRun = errors.New("advisorystore: the statement over keys holds no key: it did not run, or its connection ended before it answered")
 
 // ErrNotRead is the error that KeyAnswer.Err answers for a statement over keys that Postgres may
