@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "schemanodes",
     srcs = [
+        "baseline.go",
         "install.go",
         "nohooks.go",
         "schemanodes.go",
@@ -28,10 +29,12 @@ go_test(
     srcs = [
         "atomic_schema_hooks_test.go",
         "atomic_schema_test.go",
+        "baseline_test.go",
         "creation_versions_hooks_test.go",
         "main_test.go",
         "read_snapshot_test.go",
         "store_names_test.go",
+        "stored_trees_install_test.go",
         "typed_attributes_hooks_test.go",
         "typed_attributes_test.go",
     ],
@@ -46,6 +49,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
