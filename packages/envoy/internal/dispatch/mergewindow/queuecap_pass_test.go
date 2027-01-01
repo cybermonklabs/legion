@@ -58,8 +58,6 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
-	// FactWait is negative, which is no wait: the pass posts Not judged for the unread queue at once
-	// (TestARequiredCheckWaitsForAFact has the wait where the window's check is required).
 	h.Evaluator.FactWait = -1
 	setting("o/r=1")
 	h.Pass()
@@ -536,8 +534,6 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
-	// FactWait is negative, which is no wait: the pass posts Not judged for the new head's unread
-	// facts at once (TestARequiredCheckWaitsForAFact has the wait where the window's check is required).
 	h.Evaluator.FactWait = -1
 	setting("o/r=1")
 	h.Reconcile()

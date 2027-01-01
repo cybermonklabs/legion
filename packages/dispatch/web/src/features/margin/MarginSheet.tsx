@@ -27,7 +27,7 @@ import {
 } from "./CommentsTab";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
-import type { PinnedAsksStatus } from "./useAnsweredAsks";
+import type { AnsweredAsksFailure, PinnedAsksStatus } from "./useAnsweredAsks";
 import { useCardReturn } from "./useCardReturn";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
@@ -55,7 +55,6 @@ export interface MarginSheetModel {
     discardKeptDraft: (away: AwayDraft) => void;
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
-    onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
     onRetryComments: () => Promise<unknown>;
     onRetryIssue: () => Promise<unknown>;
     onToggleThread: (key: string) => void;
@@ -65,16 +64,17 @@ export interface MarginSheetModel {
   composer: MarginComposer | undefined;
   items: {
     actionFailures: ReadonlyMap<string, CommentActionFailure>;
+    answeredAsksFailure: AnsweredAsksFailure | undefined;
     answeredAsksPending: boolean;
     arriving: boolean;
-    commentsError: boolean;
+    commentsError: Error | undefined;
     commentsFetching: boolean;
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
-    issueError: boolean;
+    issueError: Error | null;
     issueFetching: boolean;
     owner: MarginOwner | undefined;
     issuePending: boolean;
@@ -150,6 +150,7 @@ export function MarginSheet({
     composer,
     items: {
       actionFailures,
+      answeredAsksFailure,
       answeredAsksPending,
       arriving,
       commentsError,
@@ -389,9 +390,10 @@ export function MarginSheet({
               {owner?.kind === "issue" && visibleArtifact === undefined && issuePending ? (
                 <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading margin…</p>
               ) : null}
-              {owner?.kind === "issue" && visibleArtifact === undefined && issueError ? (
+              {owner?.kind === "issue" && visibleArtifact === undefined && issueError !== null ? (
                 <div className="pt-3">
                   <QueryError
+                    error={issueError}
                     message="Could not load this issue's margin."
                     onRetry={actions.onRetryIssue}
                     retryLabel={issueFetching ? "Retrying…" : "Retry"}
@@ -468,6 +470,7 @@ export function MarginSheet({
           visibleArtifact !== undefined ? (
             <CommentsTab
               actionFailures={actionFailures}
+              answeredAsksFailure={answeredAsksFailure}
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
@@ -490,7 +493,6 @@ export function MarginSheet({
               onAction={actions.onAction}
               onEdit={actions.onEdit}
               onRetryAction={actions.onRetryAction}
-              onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
               onRetryComments={actions.onRetryComments}
               onSelectCard={(id, blockId) => {
                 threadCard.pressed(id);
