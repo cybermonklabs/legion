@@ -403,7 +403,11 @@ const starlarkMethods = [
 // fails here until this list takes it after such a read. What these programs do (the shell scripts,
 // build-preview.sh, perf/preview.ts, Playwright) is not read here.
 const reviewedSteps: Record<string, string[]> = {
-  "BUILD.bazel": ["bun_script_test: bun run typecheck", "bun_script_test: bun run build"],
+  "BUILD.bazel": [
+    "bun_script_test: bun run typecheck",
+    "bun_script_test: bun run build",
+    'bun_script_test: command = ["bun","scripts/pulls-design.ts"]',
+  ],
   "preview.bzl": [
     'bun_build: command = ["bash","build-preview.sh"]',
     'bun_script_test: command = ["bash","stage-preview.test.sh"]',

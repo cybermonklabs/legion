@@ -235,6 +235,19 @@ bun_script_test(
     tools = ["node"],
 )
 
+# The design rules read the Pulls interface's source, as typecheck reads every file. Their type
+# rules build a TypeScript program of the interface and all it imports, so they run in this step,
+# with its own limit, and in no Bun test run.
+bun_script_test(
+    name = "pulls_design",
+    size = "small",
+    command = [
+        "bun",
+        "scripts/pulls-design.ts",
+    ],
+    data = _APP + ["scripts/pulls-design.ts"],
+)
+
 activity_preview_targets()
 
 exports_files(
