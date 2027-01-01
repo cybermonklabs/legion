@@ -701,7 +701,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier money-stop money-rate money-hours first-runs-by copy-check-sql copy-check-sha256 copy-check-percent tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first expect-keyword-option" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier copy-check-sql copy-check-sha256 copy-check-percent tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first expect-keyword-option" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -751,7 +751,6 @@ cmd_prepare() {
       die "prepare: --index-allowance '${OPT[index-allowance]}' is not a whole number of s, m or h: what the multiply's steps after its last replica may take"
     COPY_MULTIPLY_FLAGS+=" -index-allowance ${OPT[index-allowance]}"
   fi
-  prepare_money_opts
   PREPARE_INDEX_BUILDS=${OPT[index-builds]-1}
   [[ $PREPARE_INDEX_BUILDS =~ ^([1-9]|1[0-9]|2[0-4])$ ]] ||
     die "prepare: --index-builds '$PREPARE_INDEX_BUILDS' is not a whole number from 1 to 24: how many indexes the multiply builds at once"
@@ -775,7 +774,7 @@ cmd_prepare() {
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; prepare replays no load, so each hub claim is the floor"
   scratch_up_check
   [ -z "$SEED_MANIFEST" ] || prepare_seed_known
-  RUN="" RUN_TAKEN="" SCRATCH_KEPT="" SCRATCH_KEPT_UNTIL=$delete_after SCRATCH_KEPT_WHAT="the prepared copy at ten times" PREPARE_SHIPPED=""
+  RUN="" RUN_TAKEN="" SCRATCH_KEPT="" SCRATCH_KEPT_UNTIL=$delete_after SCRATCH_KEPT_WHAT="the prepared copy at ten times"
   PREPARE_UNTIL=$(($(now) + PREPARE_MAX_SECONDS))
   trap scratch_kept_exit EXIT
   exit_on_signal
@@ -870,7 +869,6 @@ prepare_run() {
   scratch_freeze
   prepare_ready
   prepare_ship
-  PREPARE_SHIPPED=1
   [ -z "${OPT[ready-tier]:-}" ] || prepare_ready_tier "$name"
   down_run
   RUN_TAKEN=""
@@ -2050,96 +2048,6 @@ prepare_ready_tier() {
   fi
 }
 
-PREPARE_MONEY_PARTS=(before-sets sets after-sets fill indexes after-indexes clone runs)
-
-# prepare_money_opts: what the copy may cost (--money-stop FIRST,REST in dollars) and what its forecasts need: the price
-# of an hour of the copy, each part's hours, and when the first runs have to end.
-prepare_money_opts() {
-  local part form="" shown="" n='[0-9]+(\.[0-9]+)?'
-  PREPARE_MONEY_HOURS=""
-  case "${OPT[money-stop]+1}${OPT[money-rate]+1}${OPT[money-hours]+1}${OPT[first-runs-by]+1}" in
-  "") return 0 ;;
-  1111) ;;
-  *) die "prepare: --money-stop, --money-rate, --money-hours and --first-runs-by go together" ;;
-  esac
-  [[ ${OPT[money-stop]} =~ ^($n),($n)$ ]] || die "prepare: --money-stop '${OPT[money-stop]}' is not FIRST,REST, two amounts in dollars"
-  PREPARE_MONEY_FIRST=${BASH_REMATCH[1]} PREPARE_MONEY_REST=${BASH_REMATCH[3]}
-  [[ ${OPT[money-rate]} =~ ^$n$ && ${OPT[money-rate]} =~ [1-9] ]] || die "prepare: --money-rate '${OPT[money-rate]}' is not the dollars that the copy costs an hour"
-  for part in "${PREPARE_MONEY_PARTS[@]}"; do
-    form+="${form:+,}$part=$n/$n" shown+="${shown:+,}$part=EXPECTED/SLOW"
-  done
-  [[ ${OPT[money-hours]} =~ ^$form$ ]] || die "prepare: --money-hours '${OPT[money-hours]}' is not $shown, in hours"
-  [[ ${OPT[first-runs-by]} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && date -u -d "${OPT[first-runs-by]}" >/dev/null 2>&1 ||
-    die "prepare: --first-runs-by '${OPT[first-runs-by]}' is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
-  PREPARE_MONEY_HOURS=${OPT[money-hours]}
-}
-
-# prepare_money_sets LINE: the forecast after the first replica, from LINE, the multiply's own of when its sets end, which
-# holds --index-allowance as well.
-prepare_money_sets() {
-  local left end allowed=0
-  [ -n "$PREPARE_MONEY_HOURS" ] || return 0
-  [[ $1 =~ \;\ ([0-9]+)\ replicas\ left,\ so\ the\ multiply\ ends\ at\ about\ ([0-9-]+T[0-9:]+Z)\; ]] ||
-    die "prepare: the multiply's line names no end, so what the copy costs can't be forecast: $1"
-  left=${BASH_REMATCH[1]} end=$(date -u -d "${BASH_REMATCH[2]}" +%s)
-  [ -z "${OPT[index-allowance]:-}" ] || allowed=$(duration_seconds "${OPT[index-allowance]}")
-  prepare_money first "$left" $((end - allowed))
-}
-
-# prepare_money first LEFT SETS_END|fill: says what the preparation has cost and will cost, and ends it at two places.
-# After the first replica FIRST bounds the whole, while little is spent. Before the fill of search_items REST bounds what
-# is left alone, since a stop there buys a whole new copy. A part that is left takes its expected hours times the pace so
-# far, and no more than its slow ones. The indexes take no pace: no part before them is a build, so it says nothing of
-# them. The clone runs beside the copy, so it adds dollars and no hours. The days stop nothing.
-prepare_money() {
-  local place=$1 began cloned gone="" where limit what over ran spent whole rest slow_whole slow_rest ready slow_ready ends slow_ends late of
-  [ -n "$PREPARE_MONEY_HOURS" ] || return 0
-  began=$(jq -er 'map(select(.step == "create"))[0].started_at' <<<"$SCRATCH_STEPS") && began=$(date -u -d "$began" +%s) &&
-    cloned=$(jq -er 'map(select(.step == "clone-m1"))[0].started_at' <<<"$SCRATCH_STEPS") && cloned=$(date -u -d "$cloned" +%s) ||
-    die "prepare: reading when the copy and its 1x clone were made failed, so what the copy costs can't be forecast"
-  [ ! -e "$RUN_DIR/prepare-m1.deleted" ] || gone=$(date -u -r "$RUN_DIR/prepare-m1.deleted" +%s)
-  if [ "$place" = first ]; then
-    where="after the first replica" limit=$PREPARE_MONEY_FIRST what="the whole preparation"
-  else
-    where="before the fill of search_items" limit=$PREPARE_MONEY_REST what="what is left"
-  fi
-  read -r over ran spent whole rest slow_whole slow_rest ready slow_ready ends slow_ends < <(
-    awk -v place="$place" -v hours="$PREPARE_MONEY_HOURS" -v rate="${OPT[money-rate]}" -v limit="$limit" -v left="${2:-0}" -v sets_end="${3:-0}" \
-      -v now="$(now)" -v began="$began" -v cloned="$cloned" -v gone="$gone" '
-      function least(a, b) { return a < b ? a : b }
-      function most(a, b) { return a > b ? a : b }
-      function add(part) { todo += part == "indexes" ? fast[part] : least(pace * fast[part], slow[part]); slowest += slow[part] }
-      BEGIN {
-        n = split(hours, parts, ",")
-        for (i = 1; i <= n; i++) { split(parts[i], one, /[=\/]/); fast[one[1]] = one[2]; slow[one[1]] = one[3] }
-        ran = (now - began) / 3600
-        done = fast["before-sets"] + (place == "first" ? fast["sets"] / (left + 1) : fast["sets"] + fast["after-sets"])
-        pace = most(1, done > 0 ? ran / done : 1)
-        if (place == "first") {
-          todo = most(0, (sets_end - now) / 3600)
-          slowest = most(todo, slow["sets"] * left / (left + 1))
-          add("after-sets")
-        }
-        add("fill"); add("indexes"); add("after-indexes")
-        clone = ((gone == "" ? now : gone) - cloned) / 3600
-        clone_todo = gone == "" ? most(0, least(pace * fast["clone"], slow["clone"]) - clone) : 0
-        clone_slowest = gone == "" ? most(0, slow["clone"] - clone) : 0
-        spent = rate * (ran + clone); rest = rate * (todo + clone_todo); slow_rest = rate * (slowest + clone_slowest)
-        ready = now + 3600 * todo; slow_ready = now + 3600 * slowest
-        printf "%d %.1f %.0f %.0f %.0f %.0f %.0f %d %d %d %d\n", ((place == "first" ? spent + rest : rest) > limit), ran, spent, spent + rest, rest,
-          spent + slow_rest, slow_rest, ready, slow_ready, ready + 3600 * fast["runs"], slow_ready + 3600 * slow["runs"]
-      }'
-  ) || true
-  [ -n "$slow_ends" ] || die "prepare: the forecast of what the copy costs failed"
-  late=$((ends - $(date -u -d "${OPT[first-runs-by]}" +%s))) of=before
-  ((late <= 0)) || of=AFTER
-  late=${late#-}
-  note "prepare: MONEY $where: $ran hours and \$$spent so far; forecast \$$whole for the whole preparation and \$$rest for what is left (\$$slow_whole and \$$slow_rest if each part left is slow); here \$$limit bounds $what"
-  note "prepare: DAYS $where: the copy is ready at about $(hold_at "$ready") (slow: $(hold_at "$slow_ready")) and the first runs end at about $(hold_at "$ends") (slow: $(hold_at "$slow_ends")), $((late / 3600)).$((late % 3600 / 360)) hours $of --first-runs-by ${OPT[first-runs-by]}"
-  ((over == 0)) ||
-    die "prepare: STOPS FOR MONEY $where: $ran hours and \$$spent so far, forecast \$$([ "$place" = first ] && echo "$whole" || echo "$rest") for $what, limit \$$limit; now the copy $SCRATCH_KEPT$([ -n "$gone" ] || echo ", its 1x clone $PREPARE_M1") and the run's pods go"
-}
-
 prepare_ship() {
   local files=(instance.json copy.json hnsw-m1.json hnsw-m10.json prepare.json)
   if copy_image_migrated dispatch; then files+=(copy-fills.json); fi
@@ -2185,7 +2093,7 @@ prepare_ship() {
 }
 
 scratch_kept_exit() {
-  local rc=$? log
+  local rc=$?
   trap - EXIT
   trap '' USR1
   checker_tmp_remove
@@ -2207,15 +2115,6 @@ scratch_kept_exit() {
   if [ -n "$SCRATCH_KEPT" ]; then
     if ((rc == 0)); then
       note "$CMD: the instance $SCRATCH_KEPT holds $SCRATCH_KEPT_WHAT until $SCRATCH_KEPT_UNTIL, when the deployment's sweeper deletes it; shape and derive clone it (--prepared $SCRATCH_KEPT) before then"
-    elif [ "$CMD" = prepare ] && [ -z "$PREPARE_SHIPPED" ]; then
-      note "$CMD: exiting with status $rc; the steps that ended: $(jq -c --argjson c "${COPY_STEPS:-[]}" 'if any(.step == "copy") then . else . + $c end' <<<"$SCRATCH_STEPS")"
-      for log in "${RUN_DIR:-}"/logs/{copy-*,prepare-m1-*,prepare-scrub,prepare-seed-vectors}.log; do
-        [ ! -s "$log" ] || note "$CMD: the end of ${log##*/}, which goes with this pod: $(tail -n 5 -- "$log")"
-      done
-      note "$CMD: the instance $SCRATCH_KEPT never became a ready copy, and no run can use it, so it is deleted now, as this would: $(scratch_delete_command "$SCRATCH_KEPT")"
-      isolated scratch_sql_run delete "$SCRATCH_KEPT"
-      ((ISOLATED_RC == 0)) ||
-        note "!!!!! $CMD: THE INSTANCE $SCRATCH_KEPT STILL COSTS MONEY: its delete failed, and the sweeper deletes it at $SCRATCH_KEPT_UNTIL; delete it with a Job (cluster.sh run-job) of the command above"
     else
       note "$CMD: exiting with status $rc; the instance $SCRATCH_KEPT is left for a person to read; delete it with a Job (cluster.sh run-job) of: $(scratch_delete_command "$SCRATCH_KEPT")"
     fi

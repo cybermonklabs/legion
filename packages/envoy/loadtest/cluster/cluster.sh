@@ -1045,7 +1045,6 @@
 #                  [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N]
-#                  [--money-stop FIRST,REST --money-rate USD --money-hours PART=EXPECTED/SLOW,... --first-runs-by TIME]
 #                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
 #                  --copy-check-percent N] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
@@ -1210,8 +1209,8 @@
 #       and down, which keeps the instance
 #       until --delete-after, when the sweeper deletes it: shape and derive clone it before then, and
 #       every shape run starts within 24 hours of the copy's ready time, which the judge holds it to
-#       (run.ready_to_start_hours). Any failure after the create and before the records are in the log runs
-#       down, writes the steps that ended to the log and deletes the instance. prepare refuses a --flag of
+#       (run.ready_to_start_hours). Any failure after the create runs down and leaves the instance for a
+#       person to read, naming it and its delete command. prepare refuses a --flag of
 #       shared_buffers or effective_cache_size: every shape keeps Cloud SQL's default of each. Each
 #       --dispatch-env and --production-env NAME=VALUE is up's (above): set on every Dispatch
 #       Deployment the run starts, dispatch-rank among them, before it serves. derive takes none: it starts no Dispatch. The
@@ -1230,12 +1229,6 @@
 #       it is read back at 1 s before anything else runs there.
 #       --multiply-end-by and --index-allowance are the instance's multiply's -end-by and -index-allowance:
 #       after each replica it posts when it will end, and stops where that is later. Without them it only posts.
-#       --money-stop FIRST,REST bounds in dollars what the copy and its 1x clone cost at --money-rate an hour each.
-#       After the first replica prepare stops if the forecast of the whole preparation passes FIRST, and before
-#       the fill of search_items if that of what is left passes REST, the price of a new start. Each time
-#       it also says when the first runs end against --first-runs-by, for which it never stops. --money-hours
-#       gives each part's hours in this order: before-sets, sets, after-sets, fill, indexes, after-indexes, clone
-#       and runs, the last from the ready copy to the end of the first runs. A stop deletes copy and clone.
 #       --index-builds (default 1) is its -index-builds, how many indexes it builds at once. Above 1 the instance
 #       has max_worker_processes 32 while it multiplies, set and read back with deadlock_timeout.
 #       --dump-claim is that order for the dump of a copy that was scrubbed before it was dumped: neither
@@ -2583,8 +2576,7 @@ PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_LIFE_DEFAULT=
 PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT=20h PREPARE_GRAPH_BUILD_MARGIN_SECONDS=1800 PREPARE_GRAPH_BUILD_TIMEOUT=""
 SEED_FINISH_TIMEOUT=15m SEED_FINISH_JOB_SECONDS=2400
 PREPARE_M1="" PREPARE_M1_ADDRESS="" PREPARE_M1_SECRET="" PREPARE_M1_PID="" PREPARE_M1_DELETE_AFTER=""
-PREPARE_SCRUBBED_ORDER="" PREPARE_SHIPPED=""
-PREPARE_MONEY_HOURS="" PREPARE_MONEY_FIRST="" PREPARE_MONEY_REST=""
+PREPARE_SCRUBBED_ORDER=""
 RENDER_WITHOUT_GITHUB_FAKE=""
 SCRATCH_SQL_IMAGE_DEFAULT=gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:98c1ee595323614b2047419ac313080c65c033d166eca1f8d642ea6925d47a25
 SCRATCH_SQL_VERBS=" create clone set restart failover stop start delete "
@@ -5991,7 +5983,6 @@ copy_sets_say() {
       late+="${late:+; }${line%%;*}" left=${line#*; }
     fi
     ((i < COPY_SETS_SAID)) || note "copy: $line"
-    [[ $line != 'replica 1 took '* ]] || ((i < COPY_SETS_SAID)) || prepare_money_sets "$line"
   done
   COPY_SETS_SAID=${#lines[@]}
   if [ -n "$forecast" ]; then
@@ -6180,7 +6171,6 @@ copy_run() {
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
     bound=$(copy_step_bound) || exit 1
-    prepare_money fill
     copy_detached copy-fills "$bound" "the explicit search_items copy fill (loadgen copy-fills)" "$(copy_fills_script copy-fills "$COPY_DIR")"
     copy_fill_counts_check
     copy_step search-items-rebuild "$started"

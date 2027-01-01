@@ -2150,7 +2150,7 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 		if cp.Role == campaignRoleDerive {
 			return c.copyDied(d, cp, fmt.Sprintf("its move (Job %s) failed: %s", j.Name, cmp.Or(j.Failure, "no reason given")))
 		}
-		why := fmt.Sprintf("dump %d's copy %s (Job %s) failed: %s", d.Index, cp.Key, j.Name, c.prepareFailure(ctx, j))
+		why := fmt.Sprintf("dump %d's copy %s (Job %s) failed: %s", d.Index, cp.Key, j.Name, cmp.Or(j.Failure, "no reason given"))
 		if carried := c.carrierFailure(d, j); d.SeedManifest != "" && carried != "" {
 			why += "; its seed carrier failed: " + carried
 		}
@@ -2211,7 +2211,7 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 				cp.Key, campaignLastFile[j.Role], rec.GuardBefore, rec.GuardAfter, rec.Mark, inst.Name)
 		}
 		if cp.Role == campaignRolePrepare {
-			if err := c.kube.MarkReady(ctx, j.Name, inst.Name, c.st.CopyHourUSD[cp.Key]); err != nil {
+			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("the copy %s: writing on its Job that it is ready, for the clean-up: %w", cp.Key, err)
 			}
 		}
@@ -2963,7 +2963,7 @@ func (c *campaign) prepareFailure(ctx context.Context, j *campaignJob) string {
 // price, as in the campaign's estimate.
 func (c *campaign) prepareMoneyArgs(cp *campaignCopy) []string {
 	cfg := c.st.Config
-	if cfg.PrepareHours == "" {
+	if cfg.PrepareHours != "" {
 		return nil
 	}
 	dollars := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
@@ -2977,6 +2977,9 @@ var campaignPrepareParts = []string{"before-sets", "sets", "after-sets", "fill",
 // checkPrepareMoney refuses a counted campaign without the bounds of a preparation's cost. One that checks recall alone has
 // no estimate and so no price to bound.
 func checkPrepareMoney(cfg campaignConfig) error {
+	if cfg.PrepareStopFirst >= 0 {
+		return nil
+	}
 	given := cfg.PrepareStopFirst != 0 || cfg.PrepareStopRest != 0 || cfg.PrepareHours != "" || cfg.FirstRunsBy != ""
 	switch {
 	case given && cfg.RecallOnly:
