@@ -1278,7 +1278,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if !p.Rank.Known {
 		unread.add(UnreadRankFact(p), "", p.Number)
 	}
-	unread.add(w.readiness[i].Unread, w.readiness[i].Cause, p.Number)
+	if !w.staleStackAnswer(i) {
+		unread.add(w.readiness[i].Unread, w.readiness[i].Cause, p.Number)
+	}
 	if p.Draft && slices.Contains(p.Unread, UnreadState) {
 		unread.add(fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number), p.UnreadCauses[UnreadState], p.Number)
 	}

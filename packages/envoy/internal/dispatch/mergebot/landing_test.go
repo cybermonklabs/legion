@@ -557,6 +557,11 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set completed=$2 where repo=$1`, r.group.Repo, e.InputFingerprint); err != nil {
 				t.Fatal(err)
 			}
+			// The window's repository row follows the push of main, as the window applies it: the
+			// bot reads a member's stored facts only at the main that row holds (LandingObservations).
+			if _, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha=$2 where lower(repo)=lower($1)`, r.group.Repo, g.main); err != nil {
+				t.Fatal(err)
+			}
 			if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&e.PassAt); err != nil {
 				t.Fatal(err)
 			}

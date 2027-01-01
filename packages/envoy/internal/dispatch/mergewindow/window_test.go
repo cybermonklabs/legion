@@ -2352,6 +2352,9 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Run("a repository whose judgement fails", func(t *testing.T) {
 		t.Parallel()
 		h := mergewindowtest.NewHarness(t, storetest.Open(t))
+		// These heads are not commits of the origin, so the git worker's answer that each merges
+		// with main stands in for the real worker's, which cannot fetch them.
+		h.AnswerGitForEveryHead(conflicts.VerdictClean)
 		h.Evaluator.FactWait = -1
 		start := time.Now().UTC().Truncate(time.Second)
 		h.Clock = clocktest.New(start)

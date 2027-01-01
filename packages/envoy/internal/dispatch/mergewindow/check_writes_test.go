@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -267,6 +268,27 @@ func unansweringWorker(t *testing.T) *conflicts.Client {
 	return conflicts.NewClient(server.URL, server.Client())
 }
 
+// baseOnlyWorker is a conflict worker that answers each head's conflict with main clean, which
+// every head here merges with, and every other request 503, so each question of two pull requests
+// a pass asks it stays unanswered.
+func baseOnlyWorker(t *testing.T) *conflicts.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if json.NewDecoder(r.Body).Decode(&req) != nil || !baseRequest(req) {
+			http.Error(w, "the worker is down", http.StatusServiceUnavailable)
+			return
+		}
+		out := conflicts.Response{Answers: []conflicts.Answer{}}
+		for _, q := range req.Questions {
+			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(server.Close)
+	return conflicts.NewClient(server.URL, server.Client())
+}
+
 // A hold that revokes a pass at GitHub posts before the changes of its repository that free a pull
 // request, so GitHub never shows passing both a pull request just freed and one that change now
 // holds. P (#1) passes; Q (#2), ranked above P, is approved, which frees Q and turns P's pass into
@@ -343,7 +365,7 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 				}
 			}
 			if row.unanswered {
-				h.Evaluator.Worker = unansweringWorker(t)
+				h.Evaluator.Worker = baseOnlyWorker(t)
 			}
 			spendHourBut(t, h, 1)
 			h.Approve(2, x.q)

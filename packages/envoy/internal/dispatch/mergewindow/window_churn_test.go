@@ -366,6 +366,18 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// Every head merges with its base without a conflict: no head edits the churn line any base
+		// edits. The server answers the pass's questions of each head's conflict with the base, which
+		// the pass asks before the others and waits for, so the paused work, the held fetch and the
+		// requests this test counts are those of the questions of two pull requests.
+		if baseRequest(req) {
+			res := conflicts.Response{Answers: []conflicts.Answer{}}
+			for _, q := range req.Questions {
+				res.Answers = append(res.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
+			}
+			_ = json.NewEncoder(w).Encode(res)
+			return
+		}
 		wave, full := req.Base == waveBase, len(req.Questions) == batchSize
 		if wave && full {
 			mu.Lock()

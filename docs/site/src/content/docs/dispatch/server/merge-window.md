@@ -5,7 +5,7 @@ title: Merge window
 
 `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` gives repositories of that list a running-holder limit: comma-separated `owner/name=<limit>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each limit a Go duration of at least `1m`, such as `cybermonklabs/legion=90m`.
 A repository with no entry has no running holder, and Dispatch refuses to start on any other entry, naming the setting and the entry.
-A running holder is a pull request of higher effective delivery rank that GitHub's facts at its head and base would make ready if each required check that is queued or runs had passed (`mergewindow.RunningHolder` judges a copy of those facts with `mergewindow.GitHubAdmission`, the readiness rule): GitHub's review decision is `APPROVED`, or empty where the rules require no approving review, its conflict result is `MERGEABLE`, every other fact holds, and no required check failed, was cancelled or ended without passing; a neutral or skipped conclusion passes, as it does for readiness.
+A running holder is a pull request of higher effective delivery rank that GitHub's facts at its head and base would make ready if each required check that is queued or runs had passed (`mergewindow.RunningHolder` judges a copy of those facts with `mergewindow.GitHubAdmission`, the readiness rule): GitHub's review decision is `APPROVED`, or empty where the rules require no approving review, Dispatch's git worker answers that its head merges with the head of the default branch without a conflict, every other fact holds, and no required check at its head failed, was cancelled or ended without passing; a neutral or skipped conclusion passes, as it does for readiness.
 A queued pull request, or one whose queue place was not read, is no running holder.
 A required check runs where the newest run that readiness reads of it has not completed, or its commit status is pending or expected: readiness reads a check at the merge commit where GitHub's rollup there has it, and `ci-ok` under the merge bot's strict head checks also at the head.
 A check that the window or the merge bot posts itself, from that App, is skipped as readiness skips it, so it is no input of a running holder.
@@ -149,11 +149,11 @@ Where the merge bot is off, the complete read passes over a pull request that Gi
 It still passes over one that the same pass reads directly (a queue place, an unread queue place, or a head that GitHub's review decision admits), and one whose `event_at`, the latest GitHub update time that an event or a read gave, is later than the list's update time or where the list gives none, so that the list's older answer replaces nothing that an event wrote.
 A repair owed again during the read, one of a pull request that the read passed over, and one of a pull request that the read left part unread stay owed.
 The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
-The window uses a conflict result only at the pull request’s current head and base commit, with one exception.
-After a push to the default branch, the last result of a pull request into it counts, with the checks of its test merge, until a newer read replaces it.
+The window uses GitHub's facts of a pull request only at its current head and base commit, with one exception.
+After a push to the default branch, the last read of a pull request into it counts until a newer read replaces it: its review decision, its rules and the checks at its head.
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the head of the default branch, where the readiness repair reads it at once.
-An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
-Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
+GitHub's own conflict result (`mergeable`) decides nothing, whatever it answers: Dispatch's git worker answers each head's conflict with the head of the default branch, and the window asks it again at each new head of the default branch, so an answer at an older head counts for nothing.
+A required check counts only at the head, never at GitHub's test merge, which GitHub can keep on an older base for hours after another pull request merges.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
 The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.
@@ -276,12 +276,13 @@ After a failed read of an issue's results or design gate the pass is due again b
 Where the bot's facts as a whole cannot be read, the pass does not complete, and it is due again after the same waits.
 No other unread fact sets a retry of its own, though the retry of another issue's read reads it again too.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
+It first asks the git worker whether each head merges with the head of the default branch, for each pull request whose admission waits only on that answer, with at most half of the time the pass gives the worker, so the questions of two pull requests keep the rest; it keeps the answers for that head of the default branch and asks only of a head it has none for.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow`'s `window.evaluate`), and posts changed verdicts.
-GitHub drops its conflict result (`mergeable`) for many pull requests at each push to the default branch, and computes it again only once it is asked, so the next read can answer `UNKNOWN`.
-Until it answers again, a pull request holds another one, or keeps it Not judged, only where some answer would let it: the window judges the facts that GitHub did give with the best answer to the one it owes.
+After a push to the default branch, no answer of the git worker holds until the worker answers at the new head, and an answer it could not give (no worker reached, no answer in time, a stack not up to date, or an answer by another method) is not clean.
+Until it answers, a pull request holds another one, or keeps it Not judged, only where some answer would let it: the window judges the facts that GitHub did give with the best answer to the one it owes.
 So a pull request whose required check failed or has no run at its head holds nothing meanwhile, and where the merge bot is on, neither does one that its own CI, its design gate or its issue's results keep out.
 One whose required check still runs holds nothing meanwhile either, except within its repository's running-holder limit, where it may still become a holder.
-One that nothing else keeps out may be ready, so the other pull request is Not judged until GitHub answers.
+One that nothing else keeps out may be ready, so the other pull request is Not judged until the git worker answers.
 The same applies while GitHub's review decision is unread.
 
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.

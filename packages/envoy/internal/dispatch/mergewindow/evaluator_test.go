@@ -230,12 +230,14 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Pass()
 	w.require(t, "7. Q's issue back above P's", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
-	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet.
+	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet. Q's
+	// own edit of s.txt now conflicts with main's, as Dispatch's git worker answers, so Q frees P,
+	// and Q's run only takes the summary of a conflict with main, which GitHub holds.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
 	h.ReadGitHubSweep()
 	h.Pass()
-	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)))
+	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)), patch(q2))
 
 	r := h.Commit(x.base, "r adds a file", map[string]string{"r.txt": "r\n"})
 	h.Issue("ACME-3", "ACME", 2, "0039")

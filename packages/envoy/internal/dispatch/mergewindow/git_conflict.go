@@ -171,6 +171,22 @@ func (w *window) baseAsks() ([]conflicts.Question, map[conflicts.Question][]int,
 	return questions, at, got
 }
 
+// staleStackAnswer is whether pull request i waits for the git worker's answer only because its
+// stack is not up to date at its head: the worker's stale landing of its head on the layer below
+// (staleLandings) is then a fact of its run, which judgeRun adds as the stack not up to date, and
+// not a fact of the pull request itself, so it moves no other member's admission at the head.
+func (w *window) staleStackAnswer(i int) bool {
+	r := w.readiness[i]
+	if r.Fact != UnreadMergeability || r.Cause != gitCauseStaleStack {
+		return false
+	}
+	below := ""
+	if chain := w.chain[i]; len(chain) > 1 {
+		below = w.prs[chain[len(chain)-2]].Head
+	}
+	return w.staleLandings[landingChange{below, w.prs[i].Head}]
+}
+
 // withGitAnswers is s with each pull request's answer in got, by number, set where it was given at
 // the pull request's head.
 func withGitAnswers(s Snapshot, got map[int]GitConflict) Snapshot {
