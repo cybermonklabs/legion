@@ -125,10 +125,14 @@ sign_in() {
   install -d -m 700 "$dir/raw"
   echo 'Build service: signed in. The actions run on its workers.' >&2
   # The instance is not private: agent-infra's build-service admits this account on it alone.
+  # The service announces ZSTD, so the transfers between the runner and the service are compressed. Bazel
+  # downloads each test's test.log, the test's standard output, whatever --remote_download_regex says
+  # (Bazel 8.9.0 RemoteExecutionService downloads every remote action's stdout and stderr), and those logs
+  # are most of what a job downloads.
   printf '%s\n' --config=remote "--remote_executor=$endpoint" --remote_instance_name=rocq/legion-ci \
     "--tls_certificate=$dir/ca-certificate" "--credential_helper=$host=$dir/helper" \
     "--remote_default_exec_properties=container-image=$image" \
-    --build_event_json_file_path_conversion=false
+    --build_event_json_file_path_conversion=false --remote_cache_compression
 }
 
 publish() {
