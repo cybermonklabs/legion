@@ -481,11 +481,7 @@ export async function readCommand(
       edgesSetOnPurposeIn(client, issueRef, cut),
       linksEndingInside(client, issueRef, cut),
       graphReferences(client, { from: issueRef }, cut),
-      liveAgents(
-        client,
-        sessionsNamedBy({ ...routeOf(read.issue), claim: read.issue.claim }),
-        cut
-      ),
+      liveAgents(client, sessionsNamedBy({ ...routeOf(read.issue), claim: read.issue.claim }), cut),
       picturesOf([
         ...(read.issue.open_asks ?? []).flatMap((ask) => {
           const question: string | undefined = ask.question;
