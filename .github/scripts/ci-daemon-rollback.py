@@ -10,11 +10,14 @@ wait              in ci.yaml's ci job: when the tested merge needs a check, wait
                   daemon-rollback.yaml, the file the run used.
 """
 
+import ast
 import datetime
 import http.client
 import json
 import os
+import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,6 +100,35 @@ POLL_SECONDS = 60
 START_SECONDS = 600
 WAIT_SECONDS = 79 * 60
 
+# The template replay runs `go test -c` over replayPackages in the checker's module (replay.go,
+# replayMigrations), and each template those tests make takes one more migration. A change to any file
+# that build reads can break the next release's replay with no migration of its own (#18075's head
+# e5661271: a second template, stopped at an old version, applied 33 of 1). plan selects the template
+# replay for a change to the Go dependency closure, with tests, of: replayPackages and the module
+# directory, read from the checker's own source; each package under TESTPG, the test-database setup;
+# and each dependency of the checker's go_library and go_binary in its BUILD.bazel, which apply the
+# migrations. `go list -deps -test` closes the set, in each of the base's and the merge's trees, so a
+# file that the merge deletes from the base's closure counts. When the set cannot be computed, plan
+# selects the template replay.
+TESTPG = "packages/daemon/internal/testpg/"
+REPLAY_SOURCE = CHECKER + "replay.go"
+CHECKER_BUILD = CHECKER + "BUILD.bazel"
+# The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form,
+# or a second assignment of replayPackages in the checker's package, leaves the closure unknown.
+REPLAY_MODULE = re.compile(r'(?m)^const replayModule = "([^"\\\n]*)"$')
+REPLAY_DIRECTORY = re.compile(r'(?m)^const daemon = "([^"\\\n]+)"$')
+REPLAY_PACKAGES = re.compile(r"(?m)^var replayPackages = \[\]string\{\n((?:\t[^\n]*\n)*?)\}$")
+REPLAY_PACKAGE = re.compile(r'\t(replayModule \+ )?"([^"\\\n]+)",')
+REPLAY_PACKAGES_SET = re.compile(r"(?<![\w.])replayPackages\s*(?:\[[^\]\n]*\]\s*)?(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)")
+# The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo.
+GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
+GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Incomplete,Error,DepsErrors,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
+# The longest one tree's extraction or go list may take; then the closure is unknown.
+CLOSURE_SECONDS = 300
+# The names of the files that state a module's or a workspace's dependencies.
+GO_MODULE_FILES = ("go.mod", "go.sum", "go.work", "go.work.sum")
+JSON_SPACE = re.compile(r"\s*")
+
 
 def git(*args, env=None, data=None):
     result = subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE, input=data,
@@ -159,12 +191,218 @@ def wait_steps(source):
     return [step for step in steps if isinstance(step, dict) and step.get("name") == WAIT_STEP]
 
 
+class ClosureError(Exception):
+    """Why the template replay's package closure at a commit is unknown."""
+
+
+def go_directories(commit):
+    """Return (the directories that hold a Go file, the directories that hold a go.mod) at commit."""
+    packages, modules = set(), set()
+    for name in os.fsdecode(git("ls-tree", "-r", "-z", "--name-only", "--full-tree", commit)).split("\0"):
+        if name.endswith(".go"):
+            packages.add(posixpath.dirname(name))
+        elif posixpath.basename(name) == "go.mod":
+            modules.add(posixpath.dirname(name))
+    return packages, modules
+
+
+def ignored_by_go(directory):
+    """Whether go never makes a package of directory: it is in a testdata directory, or in one whose name
+    starts with a dot or an underscore."""
+    return any(part == "testdata" or part.startswith((".", "_")) for part in directory.split("/") if part)
+
+
+def package_directory(path, packages, modules, closure=frozenset()):
+    """Return the directory of the package that path belongs to, or None when it belongs to none.
+
+    A file belongs to the package of the nearest directory above it that holds a Go file or a go.mod,
+    outside the directories go ignores, so a data file in a subdirectory belongs to the package above it.
+    A directory in closure, which go listed, is a package's."""
+    directory = posixpath.dirname(path)
+    while True:
+        if directory in closure or ((directory in packages or directory in modules) and not ignored_by_go(directory)):
+            return directory
+        if not directory:
+            return None
+        directory = posixpath.dirname(directory)
+
+
+def extract(commit, tree, beside):
+    """Write commit's files into the new directory tree, as the replay's extractTree writes a tree."""
+    # A blob:none clone, as the plan job's, holds few of the files, and fetches each file it reads by
+    # itself. A diff that counts lines fetches the files that beside lacks in one request first.
+    subprocess.run(["git", "--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", beside,
+                    commit], check=True, stdout=subprocess.DEVNULL, timeout=CLOSURE_SECONDS)
+    os.mkdir(tree)
+    archive = subprocess.Popen(["git", "archive", "--format=tar", commit], stdout=subprocess.PIPE,
+                               env=os.environ | {"GIT_NO_LAZY_FETCH": "1"})
+    try:
+        unpacked = subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout, timeout=CLOSURE_SECONDS)
+    finally:
+        archive.stdout.close()
+        archived = archive.wait()
+    if archived or unpacked.returncode:
+        raise ClosureError(f"git archive {commit} exited {archived}, and tar {unpacked.returncode}")
+
+
+def replay_roots(tree):
+    """Return (the directory the replay builds in, the packages it builds as it names them), from the
+    checker's non-test Go files in tree."""
+    checker = os.path.join(tree, CHECKER)
+    text = "\n".join(read_text(os.path.join(checker, name)) for name in sorted(os.listdir(checker))
+                     if name.endswith(".go") and not name.endswith("_test.go"))
+    found = {name: pattern.findall(text) for name, pattern in (
+        ("const replayModule", REPLAY_MODULE), ("const daemon", REPLAY_DIRECTORY), ("var replayPackages", REPLAY_PACKAGES))}
+    for name, matches in found.items():
+        if len(matches) != 1:
+            raise ClosureError(f"{CHECKER} holds {len(matches)} declarations of the form `{name} = ...` that plan reads, not 1")
+    if len(REPLAY_PACKAGES_SET.findall(text)) != 1:
+        raise ClosureError(f"{CHECKER} assigns replayPackages outside its declaration")
+    module, packages = found["const replayModule"][0], []
+    for line in found["var replayPackages"][0].splitlines():
+        element = REPLAY_PACKAGE.fullmatch(line)
+        if not element:
+            raise ClosureError(f"{REPLAY_SOURCE}: replayPackages holds {line.strip()!r}, not a string literal")
+        packages.append((module if element[1] else "") + element[2])
+    if not packages:
+        raise ClosureError(f"{REPLAY_SOURCE}: replayPackages names no package")
+    # replay.go: build = append(build, "./"+strings.TrimPrefix(pkg, replayModule)), in tree/daemon.
+    return found["const daemon"][0], ["./" + (pkg[len(module):] if pkg.startswith(module) else pkg) for pkg in packages]
+
+
+def checker_dependencies(text):
+    """Return the repository directories of the deps of the go_library and go_binary rules in the checker's
+    BUILD.bazel. A label of the checker's own package, or of an external repository, names none."""
+    rules = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id in ("go_library", "go_binary")]
+    if not rules:
+        raise ClosureError(f"{CHECKER_BUILD} holds no go_library or go_binary")
+    directories = set()
+    for rule in rules:
+        for argument in rule.keywords:
+            if argument.arg is None:
+                raise ClosureError(f"{CHECKER_BUILD}: a {rule.func.id} takes arguments from **")
+            if argument.arg not in ("deps", "embed"):
+                continue
+            if not (isinstance(argument.value, ast.List)
+                    and all(isinstance(label, ast.Constant) and isinstance(label.value, str) for label in argument.value.elts)):
+                raise ClosureError(f"{CHECKER_BUILD}: the {argument.arg} of a {rule.func.id} is not a list of labels")
+            for element in argument.value.elts:
+                label = element.value
+                if label.startswith(("//", "@//", "@@//")):
+                    directories.add(label.split("//", 1)[1].split(":", 1)[0])
+                elif not label.startswith((":", "@")):
+                    raise ClosureError(f"{CHECKER_BUILD}: {argument.arg} label {label!r} is of no form plan reads")
+    # The checker's own package is in CHECK; its tests are not the replay's.
+    return sorted(directory for directory in directories if directory != CHECKER.rstrip("/"))
+
+
+def go_list(directory, *args):
+    """Run go in directory with the replay runner's build, as the replay's go finds its workspace."""
+    env = {name: value for name, value in os.environ.items() if name not in ("GOWORK", *GO_ENV)} | GO_ENV
+    try:
+        result = subprocess.run(["go", *args], cwd=directory, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=CLOSURE_SECONDS)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ClosureError(f"go {args[0]}: {error}") from None
+    if result.returncode:
+        raise ClosureError(f"go {args[0]} exited {result.returncode}: {os.fsdecode(result.stderr).strip()[-2000:]}")
+    return os.fsdecode(result.stdout)
+
+
+def replay_closure(tree):
+    """Return (directories, files) of tree: the directories of the packages in the template replay's
+    closure, and the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum), as
+    repository paths. Raise ClosureError when go cannot list all of them."""
+    try:
+        directory, roots = replay_roots(tree)
+        roots += [os.path.join(tree, TESTPG) + "..."]
+        roots += [os.path.join(tree, path) for path in checker_dependencies(read_text(os.path.join(tree, CHECKER_BUILD)))]
+    except (OSError, UnicodeError, SyntaxError, ValueError) as error:
+        raise ClosureError(f"the checker's source cannot be read: {error}") from None
+    module = os.path.join(tree, directory)
+    out = go_list(module, "list", "-e", "-deps", "-test", "-json=" + GO_LIST_FIELDS, *roots)
+    decoder, listed, position = json.JSONDecoder(), [], 0
+    try:
+        while (position := JSON_SPACE.match(out, position).end()) < len(out):
+            package, position = decoder.raw_decode(out, position)
+            listed.append(package)
+    except json.JSONDecodeError as error:
+        raise ClosureError(f"go list printed {len(out)} characters that are not a list of packages: {error}") from None
+    root = os.path.realpath(tree) + os.sep
+    directories, files, matched = set(), set(), set()
+
+    def inside(path):
+        path = os.path.realpath(path)
+        return path[len(root):].replace(os.sep, "/") if path.startswith(root) else None
+
+    for package in listed:
+        if not isinstance(package, dict) or not package.get("ImportPath") or not package.get("Dir"):
+            raise ClosureError(f"go list printed a package without its import path or directory: {package!r:.200}")
+        if package.get("Incomplete") or package.get("Error") or package.get("DepsErrors"):
+            problems = [package.get("Error")] + (package.get("DepsErrors") or [])
+            raise ClosureError(f"go list cannot load {package['ImportPath']}: {problems!r:.1000}")
+        matched.update(package.get("Match") or [])
+        if package.get("Standard"):
+            continue
+        place = inside(package["Dir"])
+        if place is not None:
+            directories.add(place)
+            for name in (package.get("EmbedFiles") or []) + (package.get("TestEmbedFiles") or []) + (package.get("XTestEmbedFiles") or []):
+                files.add(posixpath.join(place, name))
+        for module_of in (package.get("Module") or {}, (package.get("Module") or {}).get("Replace") or {}):
+            if module_of.get("GoMod") and (go_mod := inside(module_of["GoMod"])) is not None:
+                files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
+    if missing := [pattern for pattern in roots if pattern not in matched]:
+        raise ClosureError(f"go list listed no package for {', '.join(missing)}")
+    workspace = go_list(module, "env", "GOWORK").strip()
+    if workspace not in ("", "off"):
+        if (work := inside(workspace)) is None:
+            raise ClosureError(f"go uses the workspace {workspace}, outside the tree")
+        files.update((work, work + ".sum"))
+    return frozenset(directories), frozenset(files)
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as file:
+        return file.read()
+
+
+def replayed_changes(base, merge, paths):
+    """Return (whether the merge needs the template replay for its Go closure, reasons).
+
+    A changed path needs it when the base's or the merge's closure holds it: a file that closure embeds or
+    builds with, or a file of one of its packages (package_directory). When no changed path is in a
+    package, or is a go.mod, go.sum, go.work or go.work.sum, no closure can hold one, and none is computed."""
+    listings = {commit: go_directories(commit) for commit in (base, merge)}
+    if not any(posixpath.basename(path) in GO_MODULE_FILES or package_directory(path, *listings[commit]) is not None
+               for path in paths for commit in listings):
+        return False, []
+    selected = []
+    with tempfile.TemporaryDirectory() as scratch:
+        beside = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
+        for commit in (merge, base):
+            tree = os.path.join(scratch, commit)
+            try:
+                extract(commit, tree, beside)
+                directories, files = replay_closure(tree)
+            except (ClosureError, OSError, subprocess.SubprocessError) as error:
+                return True, [f"the template replay's Go closure at {commit} is unknown, so it runs: {error}"]
+            beside = commit
+            selected += [path for path in paths if path not in selected and (
+                path in files or package_directory(path, *listings[commit], directories) in directories)]
+            shutil.rmtree(tree, ignore_errors=True)
+    if not selected:
+        return False, []
+    return True, ["the template replay's Go closure changes: " + ", ".join(selected)]
+
+
 def plan(base, merge):
     """Return (migrations, templates, reasons): which checks the merge needs, and why.
 
     The template replay runs with the migration jobs: a pull request that adds a migration usually adds
-    a store test of it, which the next release's replay runs over one more migration. A change to test
-    setup alone selects no check here."""
+    a store test of it, which the next release's replay runs over one more migration. It also runs alone
+    for a change to the Go closure of what it builds (replayed_changes)."""
     paths = changed_paths(base, merge)
     reasons = []
     check = [path for path in paths if path.startswith(CHECK)]
@@ -187,7 +425,11 @@ def plan(base, merge):
     if migrations:
         reasons.append("daemon migrations change: " + ", ".join(migrations))
     needed = bool(check or migrations)
-    templates = needed
+    replayed = False
+    if not needed:
+        replayed, closure = replayed_changes(base, merge, paths)
+        reasons += closure
+    templates = needed or replayed
     return needed, templates, reasons
 
 
@@ -256,7 +498,7 @@ def run_plan(base, merge):
     if faults:
         sys.exit("\n".join(faults))
     migrations, templates, reasons = plan(base, merge)
-    for reason in reasons or ["no daemon migration or rollback check changes"]:
+    for reason in reasons or ["no daemon migration, rollback check or Go closure of the template replay changes"]:
         print(f"{merge} against {base}: {reason}")
     output([f"{key}={str(value).lower()}" for key, value in zip(OUTPUTS, (migrations, templates))])
 
