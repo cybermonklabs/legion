@@ -10,11 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // MaxCheckInReminders is how many of an issue's newest reminders include=check_in_reminders gives.
@@ -235,36 +233,4 @@ func CheckInSessionKeys(ctx context.Context, q core.Queryer, session string) ([]
 		keys = []string{}
 	}
 	return keys, nil
-}
-
-func checkInFilterRefusal(filters IssueFiltersV2) error {
-	switch {
-	case filters.CheckIn == nil:
-		return nil
-	case !native.ValidNativeSessionID(*filters.CheckIn):
-		return core.Errorf(apicode.InvalidInput, "check_in %q is no session id that Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
-			*filters.CheckIn, native.NativeSessionIDMaxBytes)
-	case filters.ChangedAfter != nil:
-		return core.Errorf(apicode.InvalidQuery, "check_in takes no changed_after: when an issue's check-in goes to another session, "+
-			"the issue leaves the filter and such a list never says so, and a reminder moves next_due_at without an event of the issue; "+
-			"read the list with check_in alone")
-	}
-	return nil
-}
-
-func (s *Server) fillIssueListCheckIns(ctx context.Context, q core.Queryer, items []issueListItemV2) error {
-	keys := make([]string, len(items))
-	for index := range items {
-		keys[index] = items[index].Key
-	}
-	views, err := s.IssueCheckIns(ctx, q, keys)
-	if err != nil {
-		return err
-	}
-	for index := range items {
-		if items[index].CheckIn, err = CheckInMember(views, items[index].Key); err != nil {
-			return err
-		}
-	}
-	return nil
 }

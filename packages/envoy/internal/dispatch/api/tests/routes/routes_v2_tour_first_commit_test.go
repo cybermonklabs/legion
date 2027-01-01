@@ -32,25 +32,30 @@ import (
 type firstCommitDifference struct {
 	Reason       string
 	Status       int
-	Leaves       string
+	Tables       []string
 	WritesByPath func(*testing.T, *testserver.RouteTour) string
 }
 
-var recordsAFailedSync = firstCommitDifference{
-	Status: http.StatusInternalServerError,
-	Reason: "The first write is the record that the sync failed, since the tour's GitHub lists no tree. The sync is started work, so no second attempt runs and the handler's own answer stands.",
-}
+const (
+	failedSyncRecord = "The first write is the record that the sync failed, since the tour's GitHub lists no tree. The sync is started work, so no second attempt runs and the handler's own answer stands."
+	refusedSyncWrite = "The first write stores what the sync read of GitHub. The sync is started work, so no second attempt runs and the handler's own answer stands."
+)
+
+var (
+	recordsAFailedSync = firstCommitDifference{Status: http.StatusInternalServerError, Reason: failedSyncRecord}
+	storesASyncedTree  = firstCommitDifference{Status: http.StatusInternalServerError, Reason: refusedSyncWrite}
+)
 
 var firstCommitDifferences = map[string]firstCommitDifference{
-	"POST /api/v2/issues: an import of a reference already imported": {
-		Status: http.StatusOK, Leaves: "related_checks",
-		Reason: "The import writes only its related-item record. The answer does not depend on that record, and the server's background tracker writes it again after the refusal.",
+	"POST /api/v2/projects/{key}/architecture-syncs":                                recordsAFailedSync,
+	"POST /api/v2/projects/{key}/architecture-syncs: every source":                  recordsAFailedSync,
+	"POST /api/v2/projects/{key}/architecture-syncs: one source that GitHub grants": storesASyncedTree,
+	"POST /api/v1/projects/{key}/architecture-source/sync":                          recordsAFailedSync,
+	"POST /api/v1/projects/{key}/architecture-sources/sync":                         recordsAFailedSync,
+	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync":          recordsAFailedSync,
+	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
+		Tables: []string{"message_deliveries", "events", "event_delivery_state"}, Reason: stopsAnAgent,
 	},
-	"POST /api/v2/projects/{key}/architecture-syncs":                       recordsAFailedSync,
-	"POST /api/v2/projects/{key}/architecture-syncs: every source":         recordsAFailedSync,
-	"POST /api/v1/projects/{key}/architecture-source/sync":                 recordsAFailedSync,
-	"POST /api/v1/projects/{key}/architecture-sources/sync":                recordsAFailedSync,
-	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync": recordsAFailedSync,
 	"PUT /api/v2/going-runs/{id}/reversal": {
 		Reason: "The reversal writes through a PATCH of the issue, which has attempts of its own.",
 		WritesByPath: func(t *testing.T, tour *testserver.RouteTour) string {
@@ -69,7 +74,7 @@ const (
 	storesNoText   = "It answers what a text converts to and stores nothing."
 	onlyDryRun     = "A dry run stores nothing."
 	refusesRestore = "Dispatch refuses every restore."
-	turnHasEnded   = "It writes only for messages that a stopped turn hands back, and the tour names a turn that has ended."
+	stopsAnAgent   = "It writes only for messages that a stopped turn hands back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
 	storesNoSearch = "It answers the items that it reads and stores nothing."
@@ -79,7 +84,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"DELETE /api/v2/credential-grants/{id}":                  brokerWrites,
 	"DELETE /api/v2/machine-logins/{id}":                     brokerWrites,
 	"DELETE /api/v2/me/signins/{id}":                         brokerWrites,
-	"POST /api/v2/agents/{session_id}/interrupts":            turnHasEnded,
+	"POST /api/v2/agents/{session_id}/interrupts":            stopsAnAgent,
 	"POST /api/v2/artifacts/{id}/restores":                   refusesRestore,
 	"POST /api/v2/issues/{key}/result-carries/dry-run":       onlyDryRun,
 	"POST /api/v2/issues/{key}/results/dry-run":              onlyDryRun,
@@ -91,7 +96,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v2/delivery-rank":                             storesNoRank,
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": storesNoCheck,
 	"POST /api/v2/projects/{key}/delivery-rank":              storesNoRank,
-	"POST /api/v1/agents/{session_id}/interrupts":            turnHasEnded,
+	"POST /api/v1/agents/{session_id}/interrupts":            stopsAnAgent,
 	"POST /api/v1/artifacts/{id}/restores":                   refusesRestore,
 	"POST /api/v1/credential-grants/{id}/revoke":             brokerWrites,
 	"POST /api/v1/credential-requests/machine-lookup":        brokerWrites,
@@ -184,13 +189,7 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 	ran := attempts()
 
 	refused := slices.ContainsFunc(ran, func(attempt core.WriteAttemptTraceForTest) bool { return attempt.CaseID != "" })
-	var allowed []string
-	if differs.Leaves != "" {
-		allowed = append(allowed, differs.Leaves)
-		if !slices.Contains(problems, "changed table "+differs.Leaves) {
-			t.Errorf("%s left %s as it was, want its row there: %s", name, differs.Leaves, differs.Reason)
-		}
-	}
+	allowed := slices.Clone(differs.Tables)
 	if first.Code < http.StatusInternalServerError {
 		allowed = append(allowed, "request_keys")
 	}
@@ -363,6 +362,12 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 			}, alice)
 		}
 	}
+	onATourSource := func(path string) prepare {
+		return func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
+			project, _ := tour.ArchitectureSource(t)
+			return tour, firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost, Target: "/api/v1/projects/" + project + path}, alice)
+		}
+	}
 	writes := map[string]prepare{
 		"POST /api/v1/comments/{id}/reply":                       byTheAgent("POST /api/v1/comments/{id}/reply"),
 		"POST /api/v1/messages/{id}/reply":                       byTheAgent("POST /api/v1/messages/{id}/reply"),
@@ -383,6 +388,8 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 		"POST /api/v1/me/inbox/dismiss-by-type": onAnAnsweredComment("/api/v1/me/inbox/dismiss-by-type", func(_, now string) map[string]any {
 			return map[string]any{"type": []string{"comment"}, "dismiss_through": now}
 		}),
+		"POST /api/v1/projects/{key}/architecture-source/sync":  onATourSource("/architecture-source/sync"),
+		"POST /api/v1/projects/{key}/architecture-sources/sync": onATourSource("/architecture-sources/sync"),
 		"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync": func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			project, repo := tour.ArchitectureSource(t)
 			sync := firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost, Target: "/api/v1/projects/" + project + "/architecture-sources/" + repo + "/sync"}, alice)
