@@ -190,6 +190,51 @@ func privateConn(t *testing.T, database *store.Store) *pgx.Conn {
 	return conn
 }
 
+func seedReplayPlanLog(t *testing.T, pool *store.Pool, issue string, past int64, logged int) {
+	t.Helper()
+	ctx := t.Context()
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		// Take the lock needed to change the trigger before inserting the first event.
+		// The rest of the fixture has the same issue, actor and event type, and only
+		// the sequence changes in the payload. Copy the first event's security stamp
+		// and leave the other triggers active, including the issue's last-event update.
+		for _, step := range []struct {
+			name string
+			sql  string
+			args []any
+		}{
+			{name: "lock the event table", sql: `lock table events in share row exclusive mode`},
+			{name: "move event ids past 2^32", sql: `select setval(pg_get_serial_sequence('events', 'id'), $1::bigint)`, args: []any{past}},
+			{name: "insert the first event", sql: `
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				select key, last_seq + 1, 'decision.kept', jsonb_build_object('kind', 'user', 'id', 'seed'), jsonb_build_object('seq', 1), false
+				from issues where key = $1`, args: []any{issue}},
+			{name: "pause stamping", sql: `alter table events disable trigger zz_row_security_stamp`},
+			{name: "copy the first event's stamp", sql: `
+				insert into events (
+					issue_key, seq, type, actor, payload, notify, created_at,
+					subject_project, owner, parties, target_project_keys, target_owner_required, target_parties,
+					copied_project_keys, copied_owner_required, copied_parties, writer_project, writer_person,
+					writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project
+				)
+				select seed.issue_key, seed.seq + (value - 1), seed.type, seed.actor, jsonb_build_object('seq', value), seed.notify, seed.created_at,
+					seed.subject_project, seed.owner, seed.parties, seed.target_project_keys, seed.target_owner_required, seed.target_parties,
+					seed.copied_project_keys, seed.copied_owner_required, seed.copied_parties, seed.writer_project, seed.writer_person,
+					seed.writer_recorded, seed.writer_decides, seed.writer_project_known, seed.writer_origin, seed.recipient_project
+				from events seed, generate_series(2, $2::int) as value
+				where seed.id = $1`, args: []any{past + 1, logged}},
+			{name: "restore stamping", sql: `alter table events enable trigger zz_row_security_stamp`},
+		} {
+			if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+				return fmt.Errorf("%s: %w", step.name, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the log: %v", err)
+	}
+}
+
 // The count and the read of a replay each scan only the ids they replay, as one range of the events
 // table's primary key: in the plan PostgreSQL makes for a call's own values, and in the generic plan
 // that a connection keeps for the statement once it has run it often enough, whose scan would
@@ -201,12 +246,7 @@ func TestTheReplayReadsOnlyItsRangeOfTheLogInEveryPlan(t *testing.T) {
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Tracer: traced}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "PLAN")
 	const logged, past = 100_000, int64(5_000_000_000)
-	apitest.SeedExec(t, rig.Database, "move the event ids past 2^32", `select setval(pg_get_serial_sequence('events', 'id'), $1::bigint)`, past)
-	apitest.SeedExec(t, rig.Database, "seed the log", `
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, issues.last_seq + value, 'decision.kept', jsonb_build_object('kind', 'user', 'id', 'seed'), jsonb_build_object('seq', value), false
-		from issues, generate_series(1, $2::int) as value
-		where issues.key = $1`, issue, logged)
+	seedReplayPlanLog(t, rig.Database.Pool, issue, past, logged)
 	apitest.SeedExec(t, rig.Database, "move the issue's sequence past the log", `update issues set last_seq = last_seq + $2::int where key = $1`, issue, logged)
 	head := apitest.EventHead(t, rig.Database)
 	if head != past+logged {
