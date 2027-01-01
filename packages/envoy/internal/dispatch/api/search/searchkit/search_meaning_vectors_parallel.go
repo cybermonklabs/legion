@@ -537,7 +537,7 @@ func meaningQueueLocks(projects, relations []string) *pgx.Batch {
 }
 
 func (q *meaningQueue) lockRelations() []string {
-	relations := []string{"embeddings", "graph_nodes"}
+	relations := []string{"embedding_queue", "embeddings", "graph_nodes"}
 	for _, arm := range q.arms {
 		relations = append(relations, arm.relations...)
 	}

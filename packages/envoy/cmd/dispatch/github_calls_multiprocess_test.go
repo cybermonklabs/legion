@@ -70,7 +70,7 @@ func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProx
 
 func startRedeliverWebhooks(t *testing.T, binary string, env map[string]string) *cmdtest.Process {
 	t.Helper()
-	return startCommand(t, "redeliver-webhooks", dispatchCommand(t, binary, env, "redeliver-webhooks", "--since", "1h"))
+	return cmdtest.Start(t, "redeliver-webhooks", dispatchCommand(t, binary, env, "redeliver-webhooks", "--since", "1h"))
 }
 
 func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duration) {
