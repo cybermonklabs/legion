@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "flags",
+    srcs = [
+        "decls.go",
+        "flags.go",
+        "read.go",
+    ],
+    embedsrcs = ["//tools/incremental/gotests/flags/legionran:ran.go"],  # keep
+    importpath = "github.com/sjawhar/legion/tools/incremental/gotests/flags",
+    visibility = ["//visibility:public"],
+    deps = ["//tools/incremental/gotests/testkeys/analysis"],
+)

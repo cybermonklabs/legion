@@ -4,11 +4,10 @@ go_library(
     name = "summary",
     srcs = [
         "analyze.go",
+        "first.go",
         "mentions.go",
-        "subtests.go",
         "summary.go",
         "tokens.go",
-        "writes.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/summary",
     visibility = ["//tools/incremental/gotests/testkeys:__subpackages__"],
@@ -18,6 +17,9 @@ go_library(
 go_test(
     name = "summary_test",
     size = "small",  # keep
-    srcs = ["summary_test.go"],
+    srcs = [
+        "first_test.go",
+        "summary_test.go",
+    ],
     embed = [":summary"],
 )

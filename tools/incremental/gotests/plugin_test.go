@@ -51,10 +51,31 @@ func (h *host) write(name, text string) {
 	}
 }
 
+// pass returns once the clock of the file system has moved on by this much.
+func (h *host) pass(span time.Duration) {
+	h.t.Helper()
+	clock, first := filepath.Join(h.t.TempDir(), "clock"), time.Time{}
+	for {
+		if err := os.WriteFile(clock, nil, 0o644); err != nil {
+			h.t.Fatal(err)
+		}
+		at, err := changed(clock)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if first.IsZero() {
+			first = at
+		}
+		if at.Sub(first) >= span {
+			return
+		}
+	}
+}
+
 // run lets the engine decide and run, and gives the units that ran. One that failed has "failed " before its name.
 func (h *host) run() (ran []string) {
 	h.t.Helper()
-	time.Sleep(3 * tick) // the plug-in doubts a file that changed just before it began
+	h.pass(3 * tick) // the plug-in doubts a file that changed just before it began
 	args := slices.Concat([]string{"run", "--store", h.store, "--root", h.root, "--", os.Args[0]}, h.args, []string{"."})
 	cmd := exec.Command(os.Getenv("INCREMENTAL_ENGINE"), args...)
 	cmd.Env = append(append(os.Environ(), "GOTESTS_PLUGIN=1"), h.env...)

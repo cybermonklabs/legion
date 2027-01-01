@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "groups",
+    srcs = ["groups.go"],
+    importpath = "github.com/sjawhar/legion/tools/incremental/gotests/groups",
+    visibility = ["//visibility:public"],
+    deps = ["//tools/incremental/gotests/testkeys/analysis"],
+)
+
+go_test(
+    name = "groups_test",
+    size = "medium",  # keep
+    srcs = ["groups_test.go"],
+    tools = ["go_sdk"],  # keep
+    deps = [
+        ":groups",
+        "//tools/incremental/gotests/flags",
+        "//tools/incremental/gotests/testkeys/analysis",
+    ],
+)

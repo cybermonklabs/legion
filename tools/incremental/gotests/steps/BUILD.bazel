@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "steps",
+    srcs = [
+        "ask.go",
+        "steps.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/incremental/gotests/steps",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "steps_test",
+    srcs = ["steps_test.go"],
+    embed = [":steps"],
+)
