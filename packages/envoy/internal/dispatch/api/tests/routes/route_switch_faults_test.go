@@ -191,6 +191,7 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 			row.Body.Arms["answered"] = reflect.TypeFor[faultOpen]()
 			return []core.RouteRowForTest{row}
 		}(), words: []string{"the entry of state", "differs from it in Body"}},
+		{name: "a route that leaves its request undecoded", row: faultPosts, change: func(row *core.RouteRowForTest) { row.Undecoded = true }, words: []string{"it states Cases and Undecoded"}},
 		{name: "a dry run without a case", row: faultList, change: func(row *core.RouteRowForTest) {
 			*row = faultPosts()
 			row.By = core.CaseChoice{Sent: []string{"issue"}, None: "none"}

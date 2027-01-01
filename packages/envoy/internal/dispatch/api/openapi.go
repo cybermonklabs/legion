@@ -849,7 +849,7 @@ func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 	if len(p.TimeFields) > 0 {
 		members["x-time-fields"] = slices.Clone(p.TimeFields)
 	}
-	if len(p.Authorities) > 0 {
+	if p.ChangesNeedScope() {
 		authorities := make([]authorityExtension, 0, len(p.Authorities))
 		for _, rule := range p.Authorities {
 			if rule.Anyone {
@@ -931,7 +931,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	if p.Caller.Kind == routing.CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(requestkit.CallerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0
+	gated := len(requestkit.CallerRuleScopes(p.Caller)) > 0 || p.ChangesNeedScope()
 	if facts.List != nil {
 		codes = append(codes, apicode.InvalidLimit)
 	}

@@ -127,7 +127,7 @@ func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member,
 	}
 	gated := map[string]bool{}
 	for _, rule := range route.Authorities {
-		if rule.Where.In == core.PartBodyForTest && rule.Where.Name == member {
+		if !rule.Anyone && rule.Where.In == core.PartBodyForTest && rule.Where.Name == member {
 			gated[rule.Value] = true
 		}
 	}

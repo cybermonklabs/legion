@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -24,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type layerRefusal struct {
@@ -323,5 +327,28 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 				t.Errorf("%s /api/v2%s answers %s, which its x-refusal-codes does not list", refusal.method, refusal.pattern, code)
 			}
 		})
+	}
+}
+
+// The document names the refusal of a scope for an operation where some change needs one, and for
+// none where whom the row admits may change all that it lists.
+func TestTheDocumentNamesAScopesRefusalWhereAChangeNeedsAScope(t *testing.T) {
+	t.Parallel()
+	anyone := routing.AnyoneChanges("title", "text")
+	owner := routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: routing.Scopes{model.ScopePerson}}
+	for name, stated := range map[string]struct {
+		rules []routing.AuthorityRule
+		named bool
+	}{
+		"no rule":                   {nil, false},
+		"each for anyone":           {anyone, false},
+		"one for a person's scope":  {append(slices.Clone(anyone), owner), true},
+		"only one for such a scope": {[]routing.AuthorityRule{owner}, true},
+	} {
+		policy := routing.Policy{Caller: routing.Caller{Kind: routing.CallerSignedIn}, Authorities: stated.rules}
+		_, named := api.RefusalCodes(policy, api.RouteFacts{Method: http.MethodPatch})[apicode.OAuthScopeRequired.Name()]
+		if named != stated.named {
+			t.Errorf("%s: the document names the refusal of a scope: %t, want %t", name, named, stated.named)
+		}
 	}
 }

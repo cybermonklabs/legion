@@ -37,6 +37,10 @@ type lookedUpComment struct {
 	core.CommentInput
 }
 
+type lookedUpQuery struct {
+	ID string `query:"id"`
+}
+
 type lookedUp struct{ kind, project, issue string }
 
 type lookUpRig struct {
@@ -82,7 +86,9 @@ func newLookUpRigOn(t *testing.T, on *switchRig) *lookUpRig {
 	vote.Handler = ran
 	comment := testserver.ServedRow(t, rig.Served, http.MethodPost, "/issues/{key}/comments")
 	missing := []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}}
-	rig.entries = []core.RouteRowForTest{note, tried}
+	read := faultEntry(http.MethodGet, "/issues/{key}/made-up-notes", nil)
+	read.Handler, read.Read.Writes = ran, core.ReadWritesNothingForTest
+	rig.entries = []core.RouteRowForTest{note, tried, read}
 	found := map[string]string{"key": "key"}
 	lookUp := func(names ...string) core.CaseChoice {
 		return core.CaseChoice{Fields: []string{"id"}, Finds: []string{"key"}, Names: names,
@@ -116,6 +122,9 @@ func newLookUpRigOn(t *testing.T, on *switchRig) *lookUpRig {
 			"vote": {Entry: vote, Path: found, Takes: []string{"id"}},
 		},
 		DryRun: core.Cases{"note": {Entry: tried, Path: found, Takes: []string{"id"}}},
+	}, core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: "/made-up-posts", Versions: core.OnlyV2ForAPI, Query: lookedUpQuery{}, Shape: read.Shape,
+		Refusals: missing, By: lookUp("note"), Cases: core.Cases{"note": {Entry: read, Path: found, Takes: []string{"id"}}},
 	})
 	return rig
 }
@@ -282,6 +291,20 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 		hidden, missing := atTheSwitch(sent.token, sent.write, sent.id), atTheSwitch(sent.token, sent.write, "note-missing")
 		if missing.Code < http.StatusBadRequest || missing.Code == http.StatusUnauthorized || answerOf(hidden) != answerOf(missing) || (old.Code < http.StatusBadRequest) != sent.servedThere {
 			t.Errorf("%s: the switch answered %s\nfor a missing thing %s\nthe address of the case %d %s", sent.name, answerOf(hidden), answerOf(missing), old.Code, old.Body.String())
+		}
+	}
+
+	reader := delegated(lookedUpThird, third)
+	read := func(handler http.Handler, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, caller.Presenting(t, http.MethodGet, target, reader, nil))
+		return answer
+	}
+	for id, issue := range map[string]string{openNote: rig.issue, otherNote: rig.third} {
+		old, switched := read(plain, "/api/v2/issues/"+issue+note.old), read(rig.Handler, note.switched+"?id="+id)
+		if old.Code != http.StatusOK || switched.Code != http.StatusOK || !strings.Contains(switched.Body.String(), `"`+issue+`"`) {
+			t.Errorf("a delegated token that reads %s: the switch answered %d %s\nthe address of the case %d %s", id, switched.Code, switched.Body.String(), old.Code, old.Body.String())
 		}
 	}
 }

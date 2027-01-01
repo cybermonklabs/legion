@@ -229,7 +229,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			switch rule.Kind {
 			case core.CallerSignedInForTest, core.CallerOwnSessionForTest:
 				expectAdmitted(t, route, cookie)
-				if slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool { return rule.Absent }) {
+				if slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool { return rule.Absent && !rule.Anyone }) {
 					expectRefusedWith(t, route, bearer, http.StatusForbidden, apicode.OAuthScopeRequired)
 					expectAdmitted(t, route, personal)
 					expectAdmitted(t, route, withP0)

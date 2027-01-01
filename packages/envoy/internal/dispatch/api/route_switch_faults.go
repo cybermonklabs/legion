@@ -250,27 +250,21 @@ func (held *switchCase) reads(field string) bool {
 	return slices.Contains(slices.Collect(maps.Values(held.path)), field)
 }
 
-var (
-	columnsOfSwitch = rowColumns("Method", "Pattern", "Description", "Versions", "Internal", "Undecoded", "Resource", "Kind", "Key", "TimeFields", "Position", "CrossProject",
-		"Query", "Body", "Shape", "Refusals", "RefusalForm", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun")
-	columnsThatMayDiffer = rowColumns("Handler", "Description", "CLI", "NoCommand", "Versions", "By", "Cases", "DryRun")
-)
-
-func rowColumns(names ...string) []string {
-	for _, name := range names {
-		if _, column := reflect.TypeFor[core.RouteRow]().FieldByName(name); !column {
-			panic("core.RouteRow has no column " + name)
-		}
+func zero(columns ...any) {
+	for _, column := range columns {
+		reflect.ValueOf(column).Elem().SetZero()
 	}
-	return names
 }
 
 func columnsOfEntries(row core.RouteRow) []string {
+	zero(&row.Method, &row.Pattern, &row.Description, &row.Versions, &row.Internal, &row.Resource, &row.Kind, &row.Key, &row.TimeFields, &row.Position, &row.CrossProject,
+		&row.Query, &row.Body, &row.Shape, &row.Refusals, &row.RefusalForm, &row.List, &row.CLI, &row.NoCommand, &row.DataChecks, &row.BodyLimit, &row.NoSession,
+		&row.By, &row.Cases, &row.DryRun)
 	var stated []string
 	value := reflect.ValueOf(row)
 	for index := range value.NumField() {
-		if name := value.Type().Field(index).Name; !value.Field(index).IsZero() && !slices.Contains(columnsOfSwitch, name) {
-			stated = append(stated, name)
+		if !value.Field(index).IsZero() {
+			stated = append(stated, value.Type().Field(index).Name)
 		}
 	}
 	return stated
@@ -290,21 +284,54 @@ func driftFaults(routes []core.ApiRoute) []string {
 			row, served := rows[name]
 			if !served {
 				rows[name] = entry.Route.RouteRow
-			} else if columns := differingColumns(row, entry.Route.RouteRow); len(columns) > 0 {
-				faults = append(faults, fmt.Sprintf("%s %s: the entry of %s is %s, and another row of that name differs from it in %s",
-					route.Method, route.Pattern, entry.Name, name, strings.Join(columns, ", ")))
+				continue
+			}
+			refuse := func(format string, words ...any) {
+				faults = append(faults, fmt.Sprintf("%s %s: the entry of %s is %s, and another row of that name ", route.Method, route.Pattern, entry.Name, name)+fmt.Sprintf(format, words...))
+			}
+			if columns := differingColumns(withoutForm(row), withoutForm(entry.Route.RouteRow)); len(columns) > 0 {
+				refuse("differs from it in %s", strings.Join(columns, ", "))
+			}
+			if row.Method == http.MethodGet {
+				continue
+			}
+			if here, there := apiusecases.KeptCutsOf(entry.Route.Shape), apiusecases.KeptCutsOf(row.Shape); !slices.Equal(here, there) {
+				refuse("hides other things in a kept answer: this one cuts %s, and that one %s, and a repeat under an Idempotency-Key at either address gets the answer of the other",
+					cutsIn(here), cutsIn(there))
+			}
+			if here, there := answersDeliveries(entry.Route), answersDeliveries(core.ApiRoute{RouteRow: row}); here != there {
+				refuse("answers other deliveries: one of the two answers what became of a message and the other does not, and a kept answer of both is cut by one rule")
 			}
 		}
 	}
 	return faults
 }
 
+func withoutForm(row core.RouteRow) core.RouteRow {
+	zero(&row.Shape.Status, &row.Shape.Response, &row.Shape.Also, &row.Shape.Refusals, &row.Shape.Headers, &row.Shape.Nullable, &row.Shape.Advice, &row.Shape.OtherAdvice,
+		&row.Refusals, &row.RefusalForm, &row.Caller.Refusal)
+	if row.Method == http.MethodGet {
+		zero(&row.Query, &row.Position, &row.List)
+	}
+	return row
+}
+
+func cutsIn(cuts []string) string {
+	if len(cuts) == 0 {
+		return "nothing"
+	}
+	return strings.Join(cuts, " and ")
+}
+
 func differingColumns(left, right core.RouteRow) []string {
+	for _, row := range []*core.RouteRow{&left, &right} {
+		zero(&row.Handler, &row.Description, &row.CLI, &row.NoCommand, &row.Versions, &row.By, &row.Cases, &row.DryRun)
+	}
 	var columns []string
 	one, other := reflect.ValueOf(left), reflect.ValueOf(right)
 	for index := range one.NumField() {
-		if name := one.Type().Field(index).Name; !slices.Contains(columnsThatMayDiffer, name) && !alike(one.Field(index), other.Field(index)) {
-			columns = append(columns, name)
+		if !alike(one.Field(index), other.Field(index)) {
+			columns = append(columns, one.Type().Field(index).Name)
 		}
 	}
 	return columns

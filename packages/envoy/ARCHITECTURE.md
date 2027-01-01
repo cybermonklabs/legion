@@ -1366,6 +1366,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A right stands on the entry and never beside `Cases`, so no kind takes the rule of another.
   An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.
   Of a rule that is a function, it compares only whether both rows state one.
+  The two may answer in two forms: another answer, other refusals, and for a read other parameters and pages.
+  Both keep the answer of a write under one key, so the server does not start while one of them hides in a kept answer what the other shows, and a repeat gets the form in which the answer was first given.
   The switch asks the gates of the cases before it looks anything up or reads the body.
   Where the choice of the case looks a thing up, it sees what the caller sees, and for a write by a results token or a delegated one the project of that token alone.
   A delegated token keeps the caller's view where a case that the request can reach states `DelegationRead`.

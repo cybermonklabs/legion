@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"net/url"
 	"reflect"
+	"slices"
 	"time"
 )
 
@@ -285,6 +286,12 @@ func AnyoneChanges(fields ...string) []AuthorityRule {
 		rules = append(rules, AuthorityRule{Where: AuthorityWhere{In: PartBody, Name: field}, Anyone: true})
 	}
 	return rules
+}
+
+// ChangesNeedScope reports whether a request of the route needs a scope for something that it sends:
+// one of its Authorities is for the holders of a scope, and not for anyone whom the row admits.
+func (p Policy) ChangesNeedScope() bool {
+	return slices.ContainsFunc(p.Authorities, func(rule AuthorityRule) bool { return !rule.Anyone })
 }
 
 type AuthorityWhere struct {
