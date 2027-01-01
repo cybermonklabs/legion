@@ -43,8 +43,15 @@ func TestARestrictedWriterReadsItsSendToARoleSpeltWithItsDaemonsTokenQueuedThenS
 	const role, holder = "legion-e2elegion-test-1-reviewer", "ses_later_confirmed_holder"
 	target := "role:" + role
 
-	messageID, message := testserver.MessageRole(t, handler, database, "TEST-1", role, apitest.RestrictedCarol)
-	commentID, mention := testserver.MentionRole(t, handler, database, "TEST-1", role, apitest.RestrictedCarol)
+	var messageID, commentID string
+	var message model.MessageDelivery
+	var mention model.CommentDelivery
+	if !t.Run("carol's posts to the role", func(t *testing.T) {
+		messageID, message = testserver.MessageRole(t, handler, database, "TEST-1", role, apitest.RestrictedCarol)
+		commentID, mention = testserver.MentionRole(t, handler, database, "TEST-1", role, apitest.RestrictedCarol)
+	}) {
+		return
+	}
 	if message.State != model.DeliveryStateQueued || message.EnvelopeID == nil || mention.State != model.DeliveryStateQueued || mention.EnvelopeID == nil {
 		t.Fatalf("control: carol's message to and mention of %s are %+v and %+v, want each kept for the role, queued under its copy's envelope",
 			target, message, mention)
