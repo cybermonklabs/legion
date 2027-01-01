@@ -334,7 +334,7 @@ func TestWriterCutoverDayFromFile(t *testing.T) {
 		{"known-limit-merge-as-merge-commit", func(r *writerRecord) { commitOf(r, sha("c107")).Parents = []string{sha("d0d1"), sha("d0d0")} }, 1,
 			"commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-22T23:05:00Z) has no journal row and 2 parents: from the cutover's write a merge within the known limit is one squash commit with one parent"},
 		{"stack-layers-out-of-stack-order", func(r *writerRecord) { slices.Reverse(r.Journal[0].Layers) }, 1,
-			"#103's squash commit " + sha("c103") + " is on " + sha("c102") + ", not on " + sha("0a0a") + ", the commit its row read"},
+			"#103's squash commit " + sha("c103") + " is on " + sha("c102") + ", which holds the bot's merge of #102 (" + sha("c102") + ") above " + sha("0a0a") + ", the commit its row read"},
 		{"success-stands-at-day-end-on-unmerged-head", func(r *writerRecord) {
 			r.Checks[sha("a106")] = append(r.Checks[sha("a106")], botRun(9108, "success", "2026-12-22T05:00:00Z"))
 		}, 1, "a merge-bot success from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the day's end on #106's head " + sha("a106") + ", which the bot is not merging"},
