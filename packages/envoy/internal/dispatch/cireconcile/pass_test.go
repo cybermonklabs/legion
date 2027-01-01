@@ -88,8 +88,8 @@ func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHea
 	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
-// failWrites makes the pass and the verify loop bind a writer whose first records writes of check
-// runs fail. Every pass binds its writer through Open, so the wrapping goes around Open.
+// failWrites makes the verify loop bind a writer whose first records writes of check runs fail.
+// Every pass binds its writer through Open, so the wrapping goes around Open.
 func (h *harness) failWrites(records int) *failingWriter {
 	h.t.Helper()
 	failing := &failingWriter{records: records}
@@ -108,8 +108,7 @@ func (h *harness) failWrites(records int) *failingWriter {
 // A read of an unread head records by the record's own rules, which every read shares (record):
 // a run GitHub has not finished holds the head. The read records completed Actions suites,
 // not queued suites or suites of another App. It drops untrusted verdict checks and records
-// commit statuses if the token can read them. No webhook writes the record, so the head
-// stays unread for the next pass and the pass counts it as waiting.
+// commit statuses if the token can read them.
 func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -135,7 +134,7 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 
 	state, _, ok := h.record()
 	if !ok {
-		t.Fatal("the head has no record after the pass")
+		t.Fatal("the head has no record after the read")
 	}
 	if got := state.Checks["deploy"]; got.Status != "in_progress" {
 		t.Fatalf("the record holds deploy as %+v, want in_progress", got)
@@ -247,9 +246,8 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 }
 
 // The verify loop's reads of the listener's read requests count under the verify loop's caller
-// kind (verifyCaller), as its answers to verify requests do, apart from the pass's own reads
-// (ci_reconcile), so the rate reading and the GitHub series on /metrics say what the verify loop
-// costs. The control is the same read untagged, whose calls count as other.
+// kind (verifyCaller), as its answers to verify requests do, so the rate reading and the GitHub
+// series on /metrics say what the verify loop costs. The control is the same read untagged, whose calls count as other.
 func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

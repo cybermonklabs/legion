@@ -620,7 +620,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 			t.Fatalf("the reconcile's stand-in was asked %d times about H1, which no open pull request is at", asked)
 		}
 		if after := rig.Listener.Revision(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); after != h1 {
-			t.Fatalf("the CI reconcile wrote H1's record (revision %d to %d), want it as it was", h1, after)
+			t.Fatalf("the CI verify loop wrote H1's record (revision %d to %d), want it as it was", h1, after)
 		}
 		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != checkkit.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, checkkit.CiCaseNotCompletedForTest)

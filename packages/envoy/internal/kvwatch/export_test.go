@@ -17,7 +17,7 @@ func ScanFilteredKeysOn(ctx context.Context, kv bus.KeyValue, keys []string, wha
 
 func ScanDelivery(ctx context.Context, watch func(context.Context) jetstream.KeyWatcher, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
 	watchCtx, cancel := context.WithCancel(ctx)
-	return scanFirstDelivery(ctx, watch(watchCtx), cancel, what, idle, nil, log, visitLive, func(Entry) bool { return true })
+	return scanFirstDelivery(ctx, watch(watchCtx), cancel, what, idle, nil, log, visitLive, func(Entry) {})
 }
 
 func WatchOn(w *Watcher, kv bus.KeyValue) error {

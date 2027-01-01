@@ -1005,7 +1005,7 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 		return false
 	}
 	if !retirementStopped(outcome) {
-		if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, ""); err != nil {
+		if err := r.markPullRequest(ctx, head.Owner+"/"+head.Repo, number, ""); err != nil {
 			failedStorageOperation(ctx)
 			r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
 			return false
@@ -1044,7 +1044,7 @@ func (r *Reconciler) markGivenUp(ctx context.Context, request contracts.CIVerify
 	if err != nil {
 		return true
 	}
-	if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, head.SHA); err != nil {
+	if err := r.markPullRequest(ctx, head.Owner+"/"+head.Repo, number, head.SHA); err != nil {
 		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not mark the issues that hold a pull request whose verification it gave up; it marks them at its next pass", append(fields, "error", err)...)
 		return false

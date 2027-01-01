@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const needsPassHooks = "this test sets a hook of the CI reconcile: run it with -tags testhooks"
+const needsPassHooks = "this test sets a hook of the CI verify loop: run it with -tags testhooks"
 
 func setAfterHeadLocked(t testing.TB, _ *Reconciler, _ func(string, int, string)) {
 	t.Helper()

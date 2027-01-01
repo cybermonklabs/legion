@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -23,20 +22,16 @@ const markHeadQuery = `
 	      limit 1) w
 	where w.state = 'open' and ($3::text = '' or w.head_sha = $3::text)`
 
-func (r *Reconciler) markPullRequest(ctx context.Context, q execer, repo string, number int, sha string) error {
+func (r *Reconciler) markPullRequest(ctx context.Context, repo string, number int, sha string) error {
 	if r.Pool == nil {
 		return nil
 	}
-	_, err := q.Exec(ctx, markHeadQuery, repo, number, sha)
+	_, err := r.Pool.Exec(ctx, markHeadQuery, repo, number, sha)
 	return err
 }
 
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-type execer interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 type winningRow struct {

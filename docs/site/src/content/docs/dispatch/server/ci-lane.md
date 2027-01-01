@@ -218,6 +218,10 @@ When the copies are to carry every delivery again, and every Dispatch process ru
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies ([The way back](#the-way-back)).
 
+7. Run [`ci-backfill --needed`](/legion/dispatch/server/ci-backfill/#the-commits-that-issues-need) once an hour from then on.
+   It reads a commit from before the activation that an issue comes to need later, and nothing else does.
+   Run `ci-backfill --needed=all` once, for the closed issues: until then a check that CI proves there can read unread.
+
 ## The way back
 
 Go back from `ci-lane serve` in two steps, in this order:
@@ -237,10 +241,6 @@ Between the two steps, some answers are missing:
   Nor does the listener ask for a read of a commit whose record has ended.
 
 - **A result whose webhook was lost stays missing** until step 2, or until a later webhook, a listener's request or a CI backfill has its commit read.
-
-7. Run [`ci-backfill --needed`](/legion/dispatch/server/ci-backfill/#the-commits-that-issues-need) once an hour from then on.
-   It reads a commit from before the activation that an issue comes to need later, and nothing else does.
-   Run `ci-backfill --needed=all` once, for the closed issues: until then a check that CI proves there can read unread.
 
 ## Before the first serve
 

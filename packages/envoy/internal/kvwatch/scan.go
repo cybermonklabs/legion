@@ -117,10 +117,9 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 	}
 
 	var last uint64
-	scan, stalled := scanFirstDelivery(ctx, watcher, cancel, what, idle, idleClock, log, visitLive, func(live Entry) bool {
+	scan, stalled := scanFirstDelivery(ctx, watcher, cancel, what, idle, idleClock, log, visitLive, func(live Entry) {
 		last = live.Revision
 		settled[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
-		return true
 	})
 	if stalled != nil {
 		if !errors.Is(stalled, ErrScanTimedOut) {
@@ -167,7 +166,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 	return scan, nil
 }
 
-func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, take func(Entry) bool) (KeyScan, error) {
+func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, observe func(Entry)) (KeyScan, error) {
 	if idleClock == nil {
 		idleClock = clock.Real()
 	}
@@ -212,9 +211,7 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 			}
 			timer.Reset(idle)
 			live := JetStreamEntry(entry)
-			if !take(live) {
-				continue
-			}
+			observe(live)
 			if !scan.count(live) {
 				continue
 			}

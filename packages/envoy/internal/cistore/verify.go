@@ -264,10 +264,6 @@ func (w *Writer) VerifyRequest(head contracts.CIHead) (request contracts.CIVerif
 
 var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request or stop was read")
 
-func IsStreamChanged(err error) bool {
-	return errors.Is(err, errStreamChanged)
-}
-
 func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
