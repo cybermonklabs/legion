@@ -32,7 +32,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		if err := json.Unmarshal(object, &read[index]); err != nil {
 			return fmt.Errorf("read a row of a meaning %s item: %w", meaningItemMarker[item.kind], err)
 		}
-		read[index].raw, read[index].project = object, item.project
+		read[index].project = item.project
 		if read[index].Project != nil {
 			read[index].project = *read[index].Project
 		}
@@ -120,9 +120,6 @@ func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {
 }
 
 func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
-	if q.cutItems != nil {
-		return []any{meaningRawRows(walk), meaningRawRows(exact)}
-	}
 	walkProjects, walkIDs, walkOwners := make([]string, len(walk)), make([]string, len(walk)), make([]string, len(walk))
 	for index, row := range walk {
 		walkProjects[index], walkIDs[index], walkOwners[index] = row.project, row.ID, row.Owner
@@ -134,15 +131,6 @@ func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
 		exactProjects[index], exactIDs[index], exactOwners[index], distances[index] = row.project, row.ID, row.Owner, row.Distance
 	}
 	return []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
-}
-
-func meaningRawRows(rows []meaningRow) string {
-	raw := make([]json.RawMessage, len(rows))
-	for index, row := range rows {
-		raw[index] = row.raw
-	}
-	encoded, _ := json.Marshal(raw)
-	return string(encoded)
 }
 
 func (q *meaningQueue) answers(arms []*meaningVectorArmKind) []any {

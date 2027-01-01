@@ -170,7 +170,8 @@ func (s mergeBotSight) hidesDeparture(reason string, batchHidden bool) bool {
 	switch reason {
 	case mergebot.LeftOwnFailure, mergebot.LeftConflict, mergebot.LeftLayerBelow:
 		return false
-	case mergebot.LeftNotReady:
+	case mergebot.LeftNotReady, mergebot.LeftCheckNotProven:
+		// A readiness fact and an issue's check ID come from project issues.
 		return s.missesProject
 	}
 	return batchHidden

@@ -127,6 +127,7 @@ type DispatchArgs struct {
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
+	MergeBotProfiles                   map[string]string `pulumi:"mergeBotProfiles,optional"`
 	MergeBotStagingChecks              checkLists        `pulumi:"mergeBotStagingChecks,optional"`
 	MergeBotCheckWait                  string            `pulumi:"mergeBotCheckWait,optional"`
 	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
@@ -572,6 +573,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, repo := range args.MergeBotStacks {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeBotStacks[%d]", i), true
+		}
+	}
+	for repo, prefix := range args.MergeBotProfiles {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(prefix) {
+			return "mergeBotProfiles", true
 		}
 	}
 	for repo, names := range args.MergeBotStagingChecks {
@@ -1161,8 +1167,9 @@ func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
 		}
 	}
 	size -= shared.indexBuildsShare(mask)
+	size -= min(dispatchRequestPoolConnections, size-dispatchSystemPoolFloor)
 	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
-		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of the system pool, which pool %s (%s) leaves beside the request pool where api runs: the holder of a slot can have %d at once",
 			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
 	}
 	return nil
@@ -1294,6 +1301,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeBotProfiles", len(args.MergeBotProfiles) > 0},
 		{"mergeBotStagingChecks", len(args.MergeBotStagingChecks) > 0},
 		{"mergeBotCheckWait", args.MergeBotCheckWait != ""},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
@@ -2125,6 +2133,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRepositoryList("mergeBotStacks", args.MergeBotStacks, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotProfiles(args.MergeBotProfiles, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotStagingChecks(args.MergeBotStagingChecks, args.MergeWindowRepos); err != nil {

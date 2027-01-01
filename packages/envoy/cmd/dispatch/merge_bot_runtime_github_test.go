@@ -190,21 +190,26 @@ func (h *mergeBotRuntime) sawChecksTurnGreen(s mergebot.Staging, name string) bo
 	return false
 }
 
-func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion string) bool {
-	p := fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs", runtimeRepoPath, s.Pushes[0].Run)
+// sawStagedEnd is whether the bot read name ending with conclusion at the staging commit: in the
+// jobs of the push run's first attempt, or, where the listed checks decided first (spec R21) and
+// the bot read no job, in the check runs at the staging commit.
+func (h *mergeBotRuntime) sawStagedEnd(s mergebot.Staging, name, conclusion string) bool {
+	jobs := fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs", runtimeRepoPath, s.Pushes[0].Run)
+	checks := fmt.Sprintf("%s/commits/%s/check-runs", runtimeRepoPath, s.SHA)
 	for _, call := range h.recorder.all() {
 		path, _, _ := strings.Cut(call.URL, "?")
-		if path != p || call.Method != http.MethodGet || call.Status != http.StatusOK {
+		if path != jobs && path != checks || call.Method != http.MethodGet || call.Status != http.StatusOK {
 			continue
 		}
 		var listing struct {
-			Jobs []runtimeCheck `json:"jobs"`
+			Jobs   []runtimeCheck `json:"jobs"`
+			Checks []runtimeCheck `json:"check_runs"`
 		}
-		if json.Unmarshal([]byte(call.Answer), &listing) != nil || (name == mergebot.CICheck && len(listing.Jobs) != 1) {
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil || (path == jobs && name == mergebot.CICheck && len(listing.Jobs) != 1) {
 			continue
 		}
-		for _, job := range listing.Jobs {
-			if job.ID > 0 && job.Name == name && job.Head == s.SHA && job.Status == "completed" && job.Conclusion == conclusion {
+		for _, end := range append(listing.Jobs, listing.Checks...) {
+			if end.ID > 0 && end.Name == name && end.Head == s.SHA && end.Status == "completed" && end.Conclusion == conclusion {
 				return true
 			}
 		}
@@ -536,7 +541,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		for _, run := range h.runs {
 			aid, _, b := h.artifact(run)
 			if aid == id {
-				h.stagingArtifactRead = h.stagingArtifactRead || run.Event == "push"
+				h.stagingArtifactRead = true
 				return 200, b
 			}
 		}
@@ -650,10 +655,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				return http.StatusNotFound, []byte("unmodeled runtime GitHub pull subpath: " + r.URL.RequestURI())
 			}
 			head := p.Head
-			// The stale scenario moves every head after the staging was built, and no earlier: the bot's
-			// cause read follows its read of the failed staging run's artifact. A moved head served to the
-			// window's own reads before its first complete judgement gives every pull request the same
-			// unknown head, no pull request is ready, and no staging starts.
 			if h.scenario.Failure == "stale" && h.stagingArtifactRead {
 				head = strings.Repeat("f", 40)
 			}

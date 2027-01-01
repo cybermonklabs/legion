@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 type deletedStagingRun struct{ *stagingReads }
@@ -20,11 +22,11 @@ type unreadableRunListing struct {
 	listingErr error
 }
 
-func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
 	if d.listingErr != nil {
 		return nil, d.listingErr
 	}
-	return d.StagingReads.EventRuns(ctx, repo, sha, event)
+	return d.StagingReads.EventRuns(ctx, repo, sha, event, ref)
 }
 
 func (d *unreadableRunListing) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
@@ -119,8 +121,8 @@ var runListingNotFound = errors.New("GET /repos/acme/widgets/actions/workflows/c
 
 // The checks of a staging's list at its commit decide it where the bot cannot see its push run
 // (spec R21): GitHub cannot list the runs, or lists none. Checks that all passed pass it with no
-// run. A check that failed on the staging's first push fails it. An earlier push of the same
-// commit leaves its checks there, so on a later push only a pass decides without the run.
+// run. A check that failed fails it, on a later push too: that push's checks leave out the earlier
+// push's (pushChecks), so only the push's own failure decides it.
 func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
 	t.Parallel()
 	t.Run("passed_checks_pass_an_unlisted_run", func(t *testing.T) {
@@ -151,13 +153,14 @@ func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
 		requireRed(t, r.steps(t, 4))
 	})
 	t.Run("a_later_push_does_not_read_an_earlier_pushs_end", func(t *testing.T) {
-		// ci-ok was cancelled at the commit: the first push has no result, and the second push,
-		// of the same commit, finds that cancelled check there still. It waits for its own.
+		// ci-ok was cancelled at the commit, in the check suite of the first push's run (100): the
+		// first push has no result, and the second push, of the same commit, finds that cancelled
+		// check there still. It is not the second push's, which waits for its own.
 		t.Parallel()
 		r := newStagingRig(t)
 		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
 		checks := passingChecks()
-		checks[0].Conclusion = "cancelled"
+		checks[0].Conclusion, checks[0].Suite = "cancelled", 100
 		r.atStagingCommit(checks, verdictStatus)
 		if s := r.steps(t, 4); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels[mergebot.CIOKCheck] != 1 {
 			t.Fatalf("staging = %+v; want the first push with no result, and the second push waiting, not ended on the first push's cancelled check", s)
@@ -165,6 +168,24 @@ func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
 		r.atStagingCommit(passingChecks(), verdictStatus)
 		if s := r.steps(t, 2); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 2 {
 			t.Fatalf("staging = %+v; want the second push passed once its checks passed", s)
+		}
+	})
+	t.Run("a_later_push_fails_on_its_own_failed_status", func(t *testing.T) {
+		// The first push has no result, as above. The second push's own status fails, set after
+		// that push was intended: it fails the group as on a first push, and the commit is not
+		// tested a third time.
+		t.Parallel()
+		r := newStagingRig(t)
+		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
+		checks := passingChecks()
+		checks[0].Conclusion, checks[0].Suite = "cancelled", 100
+		r.atStagingCommit(checks, verdictStatus)
+		if s := r.steps(t, 4); s.Verdict != "" || len(s.Pushes) != 2 {
+			t.Fatalf("control: staging = %+v; want the first push with no result, and a second push", s)
+		}
+		r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: verdictStatus.Context, State: "failure", At: time.Now().Add(time.Minute)})
+		if s := r.steps(t, 2); s.Verdict == "" || s.Verdict == mergebot.StagingPassed || s.Verdict == mergebot.StagingCancelledThrice || len(s.Pushes) != 2 {
+			t.Fatalf("staging = %+v; want the group failed on its second push's own failed status", s)
 		}
 	})
 }
@@ -235,6 +256,39 @@ func TestStagingASentPushWithNoCompletionHasNoResultAtItsLimit(t *testing.T) {
 	for _, row := range recoveryLeft(t, r) {
 		if row.Reason != mergebot.LeftCancelledThrice || row.Test != mergebot.CIOKCheck || row.Run != 300 {
 			t.Fatalf("departure = %+v; want each member left as cancelled three times on %s in run 300", row, mergebot.CIOKCheck)
+		}
+	}
+}
+
+// A push whose run listing stays unreadable before it binds a run waits while the read fails. It
+// does not stall StagingStallAfter after its send: the start grace and both waits for a check end
+// first (spec R21), and then the run has no result, so the bot tests the same commit again. The
+// unbound stall comes StagingStallAfter past the start grace. The control: at 29 minutes the same
+// failing read ends and cancels nothing.
+func TestStagingUnboundPushWithAnUnreadableListingHasNoResultBeforeItStalls(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.noRuns = true
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Pushes[0].Run != 0 {
+		t.Fatalf("the push was not sent unbound: %+v", s)
+	}
+	r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("listing unavailable")}
+	for _, row := range []struct {
+		age      string
+		noResult bool
+	}{{"29 minutes", false}, {"31 minutes", true}} {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$2::interval where staging=$1`, s.ID, row.age); err != nil {
+			t.Fatal(err)
+		}
+		r.step(t)
+		got := r.first(t)
+		if row.noResult && (got.Verdict != "" || len(got.Pushes) != 2 || got.Pushes[1].Reason != mergebot.PushOutsideCancel) {
+			t.Fatalf("an unbound push whose run listing stayed unreadable %s after its send ended or stalled, not the same commit tested again: %+v", row.age, got)
+		}
+		if !row.noResult && (got.Verdict != "" || len(got.Cancels) != 0 || len(got.Pushes) != 1) {
+			t.Fatalf("an unreadable run listing ended or cancelled the push %s after its send: %+v", row.age, got)
 		}
 	}
 }

@@ -121,9 +121,9 @@ const GitHubCaller = "merge_bot"
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
 // fact. Now is the bot's time, time.Now when nil.
 type Bot struct {
-	Modes         Modes
-	GroupSizes    GroupSizes
-	Stacks        Stacks
+	Modes      Modes
+	GroupSizes GroupSizes
+	Stacks     Stacks
 	// StagingChecks is the deployment's own list of the checks that must pass at a GitHub-tested
 	// staging commit, by repository; a repository it names no list for takes the checks its rules
 	// require (stagingChecks, spec R21).
@@ -158,8 +158,9 @@ type Bot struct {
 	// rules are never current, so the bot starts and lands nothing.
 	Rules mergewindow.BranchRulesReader
 
-	rulesNoticed  map[string]string
-	rulesFailures map[string]rulesFailure
+	rulesNoticed     map[string]string
+	rulesFailures    map[string]rulesFailure
+	staleBaseNoticed map[string]string
 
 	stagingLogs stagingLogState
 
@@ -424,10 +425,13 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
-		candidates := make([]Member, len(seen.snapshot.PullRequests))
-		for i, pr := range seen.snapshot.PullRequests {
-			candidates[i] = Member{Number: pr.Number, Head: pr.Head}
+		var landed map[int][]string
+		if landed, err = b.Stagings.LandedHeads(ctx, repo, stagingCandidates(seen.snapshot)); err != nil {
+			log.Error("dispatch: merge bot: read the heads it landed", "error", err)
+			return false, err
 		}
+		seen = withoutLanded(seen, landed)
+		candidates := stagingCandidates(seen.snapshot)
 		excluded, err = b.Stagings.ExcludedHeads(ctx, repo, candidates)
 		if err != nil {
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
@@ -478,6 +482,41 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 // head waits for a judgment made after its deadline.
 func windowLeavesOut(s mergewindow.Snapshot, m Member) bool {
 	return s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: m.Number, Head: m.Head})
+}
+
+func stagingCandidates(s mergewindow.Snapshot) []Member {
+	candidates := make([]Member, len(s.PullRequests))
+	for i, pr := range s.PullRequests {
+		candidates[i] = Member{Number: pr.Number, Head: pr.Head}
+	}
+	return candidates
+}
+
+func withoutLanded(seen evaluated, landed map[int][]string) evaluated {
+	if len(landed) == 0 {
+		return seen
+	}
+	gone := map[int]bool{}
+	seen.snapshot.PullRequests = slices.DeleteFunc(slices.Clone(seen.snapshot.PullRequests), func(pr mergewindow.PullRequest) bool {
+		gone[pr.Number] = gone[pr.Number] || slices.Contains(landed[pr.Number], pr.Head)
+		return gone[pr.Number]
+	})
+	seen.evaluation.Admissions = slices.DeleteFunc(slices.Clone(seen.evaluation.Admissions), func(a mergewindow.Admission) bool {
+		return gone[a.Number]
+	})
+	return seen
+}
+
+func (b *Bot) noticeStaleBase(repo, base, main string) {
+	if b.staleBaseNoticed[repo] == base {
+		return
+	}
+	if b.staleBaseNoticed == nil {
+		b.staleBaseNoticed = map[string]string{}
+	}
+	b.staleBaseNoticed[repo] = base
+	b.log().Info("dispatch: merge bot waits for the window to read main: main moved from the base of the group",
+		"repo", repo, "base", base, "main", main)
 }
 
 func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewindow.Snapshot) bool {

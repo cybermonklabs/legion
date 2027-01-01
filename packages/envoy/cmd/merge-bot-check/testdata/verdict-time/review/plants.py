@@ -98,7 +98,7 @@ def trust_gap_write(condition):
     return before_answer('''
             if row.inPeerGap() && !row.PeerReadUntil.Before(LOWER) {
                 for _, issue := range pulls[number].IssueEvents {
-                    if !labelEventKind(issue.Event) || issue.Label == nil || issue.Label.Name != heldLabel || issue.App == nil || issue.App.ID != labelWriterAppID {
+                    if !labelEventKind(issue.Event) || issue.Label == nil || issue.Label.Name != heldLabel || issue.App == nil || issue.App.ID != r.MergeBotAppID {
                         continue
                     }
                     moment := labelGitHubMoment(issue.CreatedAt, labelGitHubProcessSkew, true)
@@ -166,7 +166,7 @@ plants = {
         'moment: labelGitHubMoment(e.CreatedAt, labelGitHubProcessSkew, true)',
         'moment: labelGitHubMoment(e.CreatedAt, labelGitHubProcessSkew + 2*time.Second, true)')]),
     '18-manifest-coverage': ('met', 'unknown', [
-        (label, '\t\ttimeline, matches := labelTimeline(pulls[number], day, end, population[number])', '''
+        (label, '\t\ttimeline, matches := labelTimeline(pulls[number], day, end, population[number], r.MergeBotAppID)', '''
         expected := population[number]
         if len(r.SourceManifest) == 0 && pulls[number] != nil {
             expected = make(map[labelPopulationKey]int)
@@ -176,7 +176,7 @@ plants = {
                 }
             }
         }
-        timeline, matches := labelTimeline(pulls[number], day, end, expected)'''),
+        timeline, matches := labelTimeline(pulls[number], day, end, expected, r.MergeBotAppID)'''),
         (label, '!bounded || len(r.SourceManifest) == 0 || !matches', '!bounded || !matches'),
     ]),
 }

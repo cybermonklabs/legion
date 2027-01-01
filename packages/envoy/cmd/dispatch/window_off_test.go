@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -174,8 +174,13 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	reviewPublished := false
+	var last struct {
+		metadataBranch, windowBranch, base, readinessText, queueText string
+		complete, queue, pull, readiness                             bool
+	}
+	var lastErr error
 	for {
-		var metadataBranch, windowBranch, base string
+		var metadataBranch, windowBranch, base, readinessText, queueText string
 		var complete, queue, pull, readiness bool
 		err := database.Pool.QueryRow(ctx, `
 			select b.default_branch, w.default_branch, w.base_sha, w.complete_read_at is not null,
@@ -194,14 +199,22 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 						'contexts', jsonb_build_array(
 							jsonb_build_object('name', 'gate', 'app', 15368, 'run', 7001, 'state', 'COMPLETED',
 								'conclusion', 'SUCCESS', 'at', $6::text),
-							jsonb_build_object('name', 'gate', 'state', 'SUCCESS', 'at', $6::text))), false)
+							jsonb_build_object('name', 'gate', 'state', 'SUCCESS', 'at', $6::text))), false),
+				coalesce(subject.github_readiness::text, ''), coalesce(q.entries::text, '')
 			from repository_default_branches b join merge_window_repositories w using (repo)
 			left join merge_window_queues q using (repo)
 			left join pull_request_heads h on h.repo = b.repo and h.number = 8
 			left join pull_request_window_facts peer on peer.repo = b.repo and peer.number = 8
 			left join pull_request_window_facts subject on subject.repo = b.repo and subject.number = 7
 			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at, f.merge).
-			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness)
+			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness, &readinessText, &queueText)
+		if err == nil {
+			last.metadataBranch, last.windowBranch, last.base = metadataBranch, windowBranch, base
+			last.readinessText, last.queueText = readinessText, queueText
+			last.complete, last.queue, last.pull, last.readiness = complete, queue, pull, readiness
+		} else if ctx.Err() == nil {
+			lastErr = err
+		}
 		if err == nil && complete && windowBranch == "main" && base == f.base && !readiness && !reviewPublished {
 			g.publishBrokerReview(ctx, publisher)
 			reviewPublished = true
@@ -221,9 +234,9 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		}
 		select {
 		case <-ctx.Done():
-			last := requests[max(0, len(requests)-8):]
-			t.Fatalf("broker window: metadata branch=%q window branch=%q base=%q complete=%t queue=%t peer=%t readiness=%t missing=%q recent=%q db error=%v",
-				metadataBranch, windowBranch, base, complete, queue, pull, readiness, missing, last, err)
+			recent := requests[max(0, len(requests)-8):]
+			t.Fatalf("broker window, as last read: metadata branch=%q window branch=%q base=%q complete=%t queue=%t peer=%t readiness=%t missing=%q recent=%q review published=%t; stored queue %s; #7's stored readiness %s; last read error before the deadline: %v",
+				last.metadataBranch, last.windowBranch, last.base, last.complete, last.queue, last.pull, last.readiness, missing, recent, reviewPublished, last.queueText, last.readinessText, lastErr)
 		case <-ticker.C:
 		}
 	}
@@ -242,7 +255,7 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/launcher-credentials/token":
 			body := readComparisonBrokerBody(t, r)
-			claims, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+			claims, err := ciphertest.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
 			if err != nil || body["token"] != podToken || claims.Service() != comparisonTestService {
 				t.Errorf("the launch did not authenticate the configured broker service: %v", err)
 				http.Error(w, "invalid launch", http.StatusForbidden)
@@ -259,7 +272,7 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 			writeComparisonBrokerAnswer(t, w, map[string]any{"enrollment_id": "window-pod", "lease_expires_at": time.Now().Add(time.Hour)})
 		case "POST /v1/requests":
 			body := readComparisonBrokerBody(t, r)
-			claims, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+			claims, err := ciphertest.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
 			if err != nil || len(claims.Details) != 1 || r.Header.Get("Proof") == "" ||
 				!slices.Equal(claims.Details[0].Locations, []string{target}) {
 				t.Error("the window did not sign a grant for the exact repository")

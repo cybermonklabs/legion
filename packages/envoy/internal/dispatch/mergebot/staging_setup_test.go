@@ -181,7 +181,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	}
 	r.g.mu.Lock()
 	r.g.checks = map[string][]mergebot.StagingCheck{"sha": checks}
-	r.g.statuses = map[string][]mergewindow.CommitStatus{"sha": {{Context: "legion-verdict", State: "success"}}}
+	r.g.statuses = map[string][]mergewindow.CommitStatus{"sha": {{Context: "review-status", State: "success"}}}
 	r.g.actionsRuns = func(ids []int64) []mergebot.GroupRun {
 		if len(ids) == 0 {
 			return nil

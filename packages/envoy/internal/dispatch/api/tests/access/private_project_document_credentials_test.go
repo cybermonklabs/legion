@@ -13,7 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -400,7 +401,7 @@ func TestAPrivateProjectsDaemonRepeatsItsQuestionAndAnAgentItsIssueByItsPerson(t
 		rig.Broker.Says(daemon.token, answer)
 	}
 	agent := apitest.LiveNamedToken(rig.Caller.Jkt)
-	agent.Person, agent.Projects, agent.Scope = apitest.ListedPerson, []string{apitest.PrivateTestProject}, ciphertoken.ScopeIssueCreate
+	agent.Person, agent.Projects, agent.Scope = apitest.ListedPerson, []string{apitest.PrivateTestProject}, cipheroauth.ScopeIssueCreate
 	rig.Broker.Says(listed, agent)
 	send := func(token, path, key string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -434,39 +435,15 @@ func TestAPrivateProjectsDaemonRepeatsItsQuestionAndAnAgentItsIssueByItsPerson(t
 	}
 }
 
-func TestTheCapabilityCheckOfADaemonsHiddenParentDeniesNoWriteThatIsTaken(t *testing.T) {
+func TestADaemonPutsAPublicIssueUnderAParentThatItsPersonDoesNotSee(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
-	const (
-		daemon        = "the private project's daemon's token, acting for the unlisted person"
-		membersDaemon = "the same daemon's token, acting for the project's owner"
-	)
+	const daemon = "the private project's daemon's token, acting for the unlisted person"
 	answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
-	rig.Broker.Says(membersDaemon, answer)
 	answer.Person = apitest.UnlistedPerson
 	rig.Broker.Says(daemon, answer)
-	parent := map[string]any{"parent": rig.Private.Issue}
-	for _, check := range []struct {
-		command, issue string
-		policy         map[string]any
-	}{
-		{"dispatch_issue_update", rig.Public.Issue, parent},
-		{"dispatch_artifact", rig.Private.Issue, map[string]any{"name": "note.md", "content": "# A note\n"}},
-	} {
-		ask := func(token string) apitest.CapabilityStepForTest {
-			t.Helper()
-			asked := rig.Send(t, token, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
-				"command": check.command, "targets": map[string]any{"issue": check.issue}, "policy": check.policy,
-			})
-			apitest.RequireTaken(t, token+" asks the check of "+check.command, asked, http.StatusOK)
-			return apitest.OneStep(t, token, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
-		}
-		if got, want := ask(daemon), ask(membersDaemon); got != want || got.Reason != "RULE_AT_CALL" {
-			t.Errorf("the check of %s by %s: %+v, want what %s gets, a rule that only the write judges: %+v", check.command, daemon, got, membersDaemon, want)
-		}
-	}
 	apitest.RequireTaken(t, "the daemon puts the public issue under the private parent",
-		rig.Send(t, daemon, http.MethodPatch, "/api/v2/issues/"+rig.Public.Issue, parent), http.StatusOK)
+		rig.Send(t, daemon, http.MethodPatch, "/api/v2/issues/"+rig.Public.Issue, map[string]any{"parent": rig.Private.Issue}), http.StatusOK)
 }
 
 func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {

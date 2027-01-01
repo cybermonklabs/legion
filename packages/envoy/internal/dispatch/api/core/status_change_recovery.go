@@ -8,6 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+const (
+	pointChanged  = "changed"
+	pointEvents   = "events"
+	pointMoved    = "moved"
+	PointFinished = "finished"
+	pointIssue    = "issue"
+)
+
 // StatusChangeRecovery is what a keyed status change has done so far, for a repeat of the call to
 // finish or to answer from.
 type StatusChangeRecovery struct {

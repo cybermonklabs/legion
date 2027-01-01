@@ -987,7 +987,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return w.noticeTaskPlacementRefused(ctx, c.Role, launch, bindingErr)
 	}
 	plannedCheck := openingPullForDefaultCheck(snapshot, attempt) == nil && taskHasPlannedPullCheck(attempt)
-	if binding.Revision == "" && !plannedCheck && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
+	if binding.Revision == "" && !(plannedCheck && identifiedPullHead(snapshot, binding.PullRequest)) &&
+		(binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
 		if !podRuntime || podWorktrees {
 			retained, err = w.revisionlessImportedPull(ctx, snapshot, attempt, issue, launch, binding)
@@ -1333,6 +1334,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		// As an error it would bring each notification of the issue back every second.
 		w.log.Warn("a task waits for what its agent's last process left", "error", err)
 		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		return nil
+	}
+	if errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errPodTriesStopped) {
+		if w.taskIssues != nil {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
 		return nil
 	}
 	var refusal taskLaunchRefusal
@@ -2057,6 +2064,14 @@ func taskHasPlannedPullCheck(attempt dispatch.WorkflowAttempt) bool {
 		task.Role == "acceptance" || task.Type == "testing" || task.Type == "reviewing" || len(task.Attests) > 0)
 }
 
+// identifiedPullHead reports whether Dispatch has read the head of an identified pull request with this
+// number, under any repository name. Only then can Dispatch choose the revision of a planned check.
+func identifiedPullHead(snapshot dispatch.WorkflowSnapshot, number int) bool {
+	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
+		return pull.Number == number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0)
+	})
+}
+
 func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
 	definition := attempt.Definition
 	plan := snapshot.Plan
@@ -2750,6 +2765,9 @@ type ownStartWait struct{ claim.TaskLaunch }
 // under its lock, after it has written the end of the last process and before it lets that process go,
 // so no end can come between the check and the start.
 func (w *workflowRuntime) checkProcessStart(ctx context.Context, c supervise.Claim) error {
+	if err := w.podTriesStopped(ctx, c); err != nil {
+		return err
+	}
 	if err := w.checkArchitectProcessStart(ctx, c); err != nil {
 		return err
 	}

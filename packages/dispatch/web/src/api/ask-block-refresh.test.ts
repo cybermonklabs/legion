@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { eventRefreshTargets } from "./event-refresh";
 import { refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 function askEvent(type: string, artifact: string, issueKey: string | null): DispatchEvent {
   return {

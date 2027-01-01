@@ -586,25 +586,30 @@ func (r Reads) CheckRunForPost(ctx context.Context, repo string, post githubapp.
 	return id, nil
 }
 
-// EventRuns lists ci.yaml's runs of event at the exact commit that the App making the bot's writes
-// started (writerSlug), each as its first attempt: a staging's push run (mergebot.StagingRunEvent).
-// A run another account's push started at the same commit is none of the bot's, whatever its
-// branch. The caller picks the run of its own branch.
-func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
-	return r.eventRuns(ctx, repo, sha, event, 0)
+// EventRuns lists ci.yaml's runs of event at the exact commit on branch ref that the App making the
+// bot's writes started (writerSlug), each as its first attempt: a staging push's run
+// (mergebot.StagingRunEvent). A run another account's push started at the same commit is none of
+// the bot's, whatever its branch. It reads no attempt of a run on another branch, so another
+// staging's rerun at the same commit cannot fail it.
+func (r Reads) EventRuns(ctx context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
+	return r.eventRuns(ctx, repo, sha, event, func(run delivery.FetchedRun) bool {
+		return run.HeadBranch != nil && *run.HeadBranch == ref
+	})
 }
 
-// EventRun is the bot's run among EventRuns' answer whose id is run, as its first attempt. It reads
-// no other run's attempts, so another run of the bot at the same commit, such as one a retried
-// staging's older ref started, cannot fail it.
+// EventRun is the bot's run of event at the exact commit whose id is run, as its first attempt. It
+// reads no other run's attempts, so another run of the bot at the same commit, such as one a
+// retried staging's older ref started, cannot fail it.
 func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
 	if run == 0 {
 		return nil, nil
 	}
-	return r.eventRuns(ctx, repo, sha, event, run)
+	return r.eventRuns(ctx, repo, sha, event, func(listed delivery.FetchedRun) bool {
+		return listed.RunID == run
+	})
 }
 
-func (r Reads) eventRuns(ctx context.Context, repo, sha, event string, only int64) ([]mergebot.StagingRun, error) {
+func (r Reads) eventRuns(ctx context.Context, repo, sha, event string, keep func(delivery.FetchedRun) bool) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
@@ -619,7 +624,7 @@ func (r Reads) eventRuns(ctx context.Context, repo, sha, event string, only int6
 	}
 	var out []mergebot.StagingRun
 	for _, run := range runs {
-		if only != 0 && run.RunID != only || run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
+		if !keep(run) || run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
 			continue
 		}
 		if run.RunAttempt != nil && *run.RunAttempt > 1 {

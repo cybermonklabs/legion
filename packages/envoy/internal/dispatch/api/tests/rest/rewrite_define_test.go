@@ -558,6 +558,284 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 	rig.WaitRewrite(id, model.RewriteRewritten)
 }
 
+// sideQuestionWaitLine is the line a Rewrite run logs when it must wait for its side question to
+// settle before it writes its outcome.
+const sideQuestionWaitLine = `msg="dispatch: a rewrite waits for its side question before it writes its outcome"`
+
+// sideQuestionInsert is the first words of the statement that stores a side question's message
+// (conversationkit's PrepareStoredMessage).
+const sideQuestionInsert = "insert into messages (id, issue_key, author, body, target, in_reply_to"
+
+// A Rewrite run writes its outcome, its rewrite or its failure, only once its side question has
+// settled: stored, with the run's row naming it, or none going out. Until then the row reads
+// rewriting, so a second press finds the run going and starts nothing: the asking session is asked
+// one side question, and the first run's row names it. In each held case the test holds the
+// question's insert behind a lock on messages and presses again once the first run's row has left
+// rewriting or the run has logged that it waits; a run that wrote its outcome first, whether its
+// rewrite was applied, its model call failed or its rewrite was refused, would let that press start
+// a run that finds no question stored and asks one of its own. With nothing held the second press
+// races the run as a person's would. A run of an ask no session opened knows without a call that
+// no side question goes, so it logs no wait line.
+func TestARewriteWritesItsOutcomeOnlyOnceItsSideQuestionIsSettled(t *testing.T) {
+	t.Parallel()
+	failing := modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Status: http.StatusBadRequest, Text: "the stand-in refuses this request"}}
+	// One option where the ask has two breaks what a rewrite keeps (reviewer.Preserve).
+	refused := modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, apitest.RewriteBody, false, apitest.Option("Ship it", "Release it today."))}}
+	for _, c := range []struct {
+		name         string
+		rules        []modeltest.Rule
+		ends, reason string
+	}{
+		{name: "its insert held", ends: model.RewriteRewritten},
+		{name: "its insert held and the model failing", rules: []modeltest.Rule{failing}, ends: model.RewriteFailed, reason: "the model gave no rewrite"},
+		{name: "its insert held and the rewrite refused", rules: []modeltest.Rule{refused}, ends: model.RewriteFailed, reason: "the rewrite has 1 option"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := apitest.ServerLog()
+			rig := testserver.NewRewriteRigWith(t, []string{"btw", "steer"}, apitest.RewriteRigOptions{Logger: logger, Rules: c.rules})
+			id := rig.Ask(apitest.RewriteQuestion)
+			hold := apitest.BeginGateHold(t, rig.Database, "the messages table, in share mode")
+			if _, err := hold.Tx.Exec(context.Background(), `lock table messages in share mode`); err != nil {
+				t.Fatalf("lock the messages table in share mode: %v", err)
+			}
+			rig.Rewrite(id)
+			first := rig.RunRow(id).Run
+			// A count of the backends behind the lock would take any statement queued there for the
+			// side question's insert.
+			waitForStatementStartingBehind(t, rig.Database, hold.Tx, sideQuestionInsert)
+			awaitRunEndOrWait(t, rig, logged, id, first)
+			second := rig.Rewrite(id)
+			runs := apitest.CountRows(t, rig.Database, `select count(*) from events where type = 'ask.rewriting' and payload->>'id' = $1`, id)
+			hold.Release()
+			// The lock kept every side question unstored until both presses had answered, so no run
+			// could join an earlier run's question: each run started asks one of its own.
+			asked := testwait.Until(t, fmt.Sprintf("the side questions of the %d runs started to be stored", runs), func() (int64, bool) {
+				asked := sideQuestionMessages(t, rig)
+				return asked, asked >= runs
+			})
+			if asked != 1 {
+				t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
+			}
+			if second.Started {
+				t.Fatalf("the press while run %s waited for its side question answered %+v, want that run's state", first, second)
+			}
+			row, question := endedNamingQuestion(t, rig, id, c.ends), rig.SideQuestionOf(id)
+			if row.Run != first || core.DerefForTest(row.QuestionMessage) != question || !strings.HasPrefix(core.DerefForTest(row.Reason), c.reason) {
+				t.Fatalf("the ask's row is run %s naming the side question %q with reason %q, want the first run %s naming %s with a reason starting %q",
+					row.Run, core.DerefForTest(row.QuestionMessage), core.DerefForTest(row.Reason), first, question, c.reason)
+			}
+		})
+	}
+	t.Run("nothing held", func(t *testing.T) {
+		t.Parallel()
+		logged, logger := apitest.ServerLog()
+		rig := testserver.NewRewriteRigWith(t, []string{"btw", "steer"}, apitest.RewriteRigOptions{Logger: logger})
+		id := rig.Ask(apitest.RewriteQuestion)
+		rig.Rewrite(id)
+		awaitRunEndOrWait(t, rig, logged, id, rig.RunRow(id).Run)
+		rig.Rewrite(id)
+		row := endedNamingQuestion(t, rig, id, model.RewriteRewritten)
+		if asked := sideQuestionMessages(t, rig); asked != 1 {
+			t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
+		}
+		if question := rig.SideQuestionOf(id); core.DerefForTest(row.QuestionMessage) != question {
+			t.Fatalf("the ask's row names the side question %q, want %s", core.DerefForTest(row.QuestionMessage), question)
+		}
+	})
+	t.Run("no side question", func(t *testing.T) {
+		t.Parallel()
+		logged, logger := apitest.ServerLog()
+		rig := testserver.NewRewriteRigWith(t, []string{"btw", "steer"}, apitest.RewriteRigOptions{Logger: logger})
+		// A person's own ask has no asking session to send a side question to.
+		opened := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
+			"question": apitest.RewriteQuestion, "options": []map[string]string{
+				{"label": "Ship it", "description": "Release it today."}, {"label": "Do not file", "description": "Wait."},
+			},
+		}, "alice")
+		if opened.Code != http.StatusCreated {
+			t.Fatalf("alice's ask: %d %s", opened.Code, opened.Body.String())
+		}
+		id := apitest.DecodeBody[struct {
+			ID string `json:"id"`
+		}](t, opened).ID
+		rig.Rewrite(id)
+		run := rig.RunRow(id).Run
+		rig.WaitRewrite(id, model.RewriteRewritten)
+		if lines := logged.Lines(sideQuestionWaitLine); lines != "" {
+			t.Fatalf("run %s, of an ask with no side question, logged %q, want no wait", run, lines)
+		}
+		if asked := sideQuestionMessages(t, rig); asked != 0 {
+			t.Fatalf("%d side question messages, want none", asked)
+		}
+	})
+}
+
+// awaitRunEndOrWait waits until the Rewrite run run of the ask id has written its outcome, its row
+// out of rewriting, or has logged in logged that it waits for its side question.
+func awaitRunEndOrWait(t *testing.T, rig *testserver.RewriteRig, logged *apitest.LogBuffer, id, run string) {
+	t.Helper()
+	testwait.Until(t, "run "+run+" to end or log that it waits for its side question", func() (string, bool) {
+		state := rig.RunRow(id).State
+		waits := strings.Contains(logged.Lines(sideQuestionWaitLine), "run="+run)
+		return fmt.Sprintf("its row is %s and its wait line logged is %v", state, waits), state != model.RewriteRewriting || waits
+	})
+}
+
+// endedNamingQuestion waits for the ask id's last run to end in state with its row naming a side
+// question, and answers the row.
+func endedNamingQuestion(t *testing.T, rig *testserver.RewriteRig, id, state string) apitest.RewriteRun {
+	t.Helper()
+	return testwait.Until(t, "the ask's last run to end "+state+" and name a side question", func() (apitest.RewriteRun, bool) {
+		row := rig.RunRow(id)
+		return row, row.State == state && row.QuestionMessage != nil
+	})
+}
+
+// sideQuestionMessages is how many messages Dispatch has written, every one of them in the rig a
+// side question to the writer session.
+func sideQuestionMessages(t *testing.T, rig *testserver.RewriteRig) int64 {
+	t.Helper()
+	return apitest.CountRows(t, rig.Database, `select count(*) from messages where author->>'kind' = 'system'`)
+}
+
+// waitForStatementStartingBehind waits until a session of database whose statement starts with one
+// of prefixes, its white space collapsed, waits on a lock that holder's backend holds
+// (pg_blocking_pids). storetest.WaitForStatementBehind matches a whole statement instead, which
+// the test cannot name here: the side question's insert is a literal in PrepareStoredMessage. The
+// store refuses a transaction's Conn, so the holder's backend is read through the transaction.
+func waitForStatementStartingBehind(t *testing.T, database *store.Store, holder pgx.Tx, prefixes ...string) {
+	t.Helper()
+	var blocker int32
+	if err := holder.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&blocker); err != nil {
+		t.Fatalf("read the backend that holds the lock: %v", err)
+	}
+	want := make([]string, len(prefixes))
+	for i, prefix := range prefixes {
+		want[i] = strings.Join(strings.Fields(prefix), " ")
+	}
+	testwait.Until(t, fmt.Sprintf("a session whose statement starts with one of %q to queue behind backend %d (the sessions queued behind it, last read)", want, blocker), func() ([]string, bool) {
+		rows, err := database.Pool.Query(context.Background(), `
+			select pid, coalesce(query, '') from pg_stat_activity
+			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))
+			order by pid`, blocker)
+		if err != nil {
+			t.Fatalf("read the sessions queued behind backend %d: %v", blocker, err)
+		}
+		var (
+			seen  []string
+			found bool
+			pid   int32
+			query string
+		)
+		if _, err := pgx.ForEachRow(rows, []any{&pid, &query}, func() error {
+			statement := strings.Join(strings.Fields(query), " ")
+			seen = append(seen, fmt.Sprintf("backend %d: %s", pid, statement))
+			for _, prefix := range want {
+				found = found || strings.HasPrefix(statement, prefix)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read the sessions queued behind backend %d: %v", blocker, err)
+		}
+		return seen, found
+	})
+}
+
+// A run whose heartbeat lapsed, which a read of its ask gives as failed because the rewrite did not
+// finish, writes no rewrite once its model answers: the ask keeps its words, and a read still gives
+// the run as it did. The run's model call is held until its heartbeat has been dated back past the
+// lapse and a read has given the run as stopped.
+func TestARunWhoseHeartbeatLapsedWritesNoRewrite(t *testing.T) {
+	t.Parallel()
+	hold, release := apitest.HeldReply(t)
+	logged, logger := apitest.ServerLog()
+	rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Logger: logger, Rules: []modeltest.Rule{
+		{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Hold: hold, Text: apitest.KeptRewrite(t)}},
+	}})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.Rewrite(id)
+	run := rig.RunRow(id).Run
+	apitest.WaitUntil(t, "the run's model call", func() bool { return len(rig.RewriteRequests()) == 1 })
+	rig.AgeHeartbeat(id, askrows.RewriteHeartbeatLapse+time.Second)
+	stopped := func(when string) {
+		t.Helper()
+		if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
+			rewrite.State != model.RewriteFailed || rewrite.Reason != apitest.AskRewriteStopped {
+			t.Fatalf("%s, the ask's read of run %s carries %+v, want failed with %q", when, run, rewrite, apitest.AskRewriteStopped)
+		}
+	}
+	stopped("once the run's heartbeat lapsed")
+	release()
+	if record := apitest.AwaitRunRecord(t, logged, run); record["outcome"] != "not_applied" {
+		t.Fatalf("the record of run %s, whose heartbeat lapsed, is %v, want its words not applied", run, record)
+	}
+	if got := rig.Question(id); got != apitest.RewriteQuestion {
+		t.Fatalf("the ask asks %q after its run's heartbeat lapsed, want the agent's %q", got, apitest.RewriteQuestion)
+	}
+	stopped("after the run ended")
+}
+
+// A press that takes over a run whose heartbeat lapsed while the run's side question was being
+// stored reads that question once its store has committed, and joins it: the writer session is
+// asked one side question. The test stands in for that store with a transaction that names the
+// question on the run's row and dates the run's heartbeat back past the lapse, and holds the row
+// while the press comes. A press that looked for a waiting question before it took the row's lock
+// would find none, take the row over once the transaction committed, and ask a second question.
+func TestAPressThatTakesOverALapsedRunJoinsTheQuestionItsStoreHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := testserver.NewRewriteRigWith(t, []string{"btw", "steer"}, apitest.RewriteRigOptions{})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.Rewrite(id)
+	question := core.DerefForTest(endedNamingQuestion(t, rig, id, model.RewriteRewritten).QuestionMessage)
+	const lapsed = "66666666-6666-4666-8666-666666666666"
+	if _, err := rig.Database.Pool.Exec(ctx, `
+		update ask_rewrites set run = $2, state = 'rewriting', question_message = null, reason = null, finished_at = null,
+			started_at = now(), heartbeat_at = now()
+		where ask_id = $1`, id, lapsed); err != nil {
+		t.Fatalf("start run %s of ask %s, whose side question is not stored yet: %v", lapsed, id, err)
+	}
+	storing, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the side question's store: %v", err)
+	}
+	defer func() { _ = storing.Rollback(ctx) }()
+	if _, err := storing.Exec(ctx, `
+		update ask_rewrites set question_message = $2,
+			started_at = now() - interval '25 seconds', heartbeat_at = now() - interval '20 seconds'
+		where ask_id = $1`, id, question); err != nil {
+		t.Fatalf("name the side question on run %s's row and date its heartbeat back: %v", lapsed, err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- rig.RewriteWithout(id)
+	}()
+	// Behind the row's lock waits either the lock a press takes before its look for a waiting
+	// question or, where it took none, the start of its run.
+	waitForStatementStartingBehind(t, rig.Database, storing, "select 1 from ask_rewrites where ask_id", "insert into ask_rewrites")
+	if err := storing.Commit(ctx); err != nil {
+		t.Fatalf("commit the side question's store: %v", err)
+	}
+	response := testwait.Receive(t, "the press once the side question's store committed", answered)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("the press: %d %s", response.Code, response.Body.String())
+	}
+	if pressed := apitest.DecodeBody[askroutes.AskRewriteAnswer](t, response); !pressed.Started {
+		t.Fatalf("the press answered %+v, want a run started in place of run %s, whose heartbeat lapsed", pressed, lapsed)
+	}
+	row := testwait.Until(t, "the run the press started to end", func() (apitest.RewriteRun, bool) {
+		row := rig.RunRow(id)
+		return row, row.Run != lapsed && row.State != model.RewriteRewriting
+	})
+	if asked := sideQuestionMessages(t, rig); asked != 1 {
+		t.Fatalf("the writer session was asked %d side questions of ask %s, want the one whose store the press waited for", asked, id)
+	}
+	if core.DerefForTest(row.QuestionMessage) != question {
+		t.Fatalf("run %s names the side question %q, want %s, which it joined", row.Run, core.DerefForTest(row.QuestionMessage), question)
+	}
+}
+
 // A refine writes nothing once the ask changed after the run's rewrite, and records no failure:
 // the person answered the ask, declined it, or its agent edited it. A change before the session's
 // answer reaches the run costs no refine call (refineTakes); a change while the refine call is out
@@ -780,7 +1058,7 @@ func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 
 // A rewrite's ask.rewriting and ask.rewrite_failed notify nobody: each is stored with notify
 // false, the broker holds each quiet (events.Quiet), the outbox beside the server publishes each
-// on its issue's topics alone, which carry it to an open page and to no session as a card, and no
+// on its issue's topic alone, which carries it to an open page and to no session as a card, and no
 // session is sent either.
 func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	t.Parallel()
@@ -790,6 +1068,9 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
 	rig.WaitRewrite(id, model.RewriteFailed)
+	testwait.Eventually(t, "the outbox to publish the issue's events", func() bool {
+		return apitest.UnpublishedEvents(t, rig.Database, rig.Issue) == 0
+	})
 	rows, err := rig.Database.Pool.Query(context.Background(), `
 		select type, notify, payload, published_destinations from event_delivery
 		where type in ('ask.rewriting', 'ask.rewrite_failed') and payload->>'id' = $1 order by id`, id)
@@ -812,11 +1093,9 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 		if err := json.Unmarshal(payload, &decoded); err != nil {
 			t.Fatal(err)
 		}
-		onIssueTopics := !slices.ContainsFunc(destinations, func(subject string) bool {
-			return !strings.HasPrefix(subject, "notifications.dispatch.issue.") || !strings.HasSuffix(subject, "."+eventType)
-		})
-		if notify || !onIssueTopics || !events.Quiet(model.Event{Type: eventType, Payload: decoded}) {
-			t.Errorf("%s: notify %v, published to %q, quiet %v; want a quiet event published on its issue's topics alone",
+		onIssueTopic := slices.Equal(destinations, []string{contracts.DispatchIssueSubject("RWD", rig.Issue, eventType)})
+		if notify || !onIssueTopic || !events.Quiet(model.Event{Type: eventType, Payload: decoded}) {
+			t.Errorf("%s: notify %v, published to %q, quiet %v; want a quiet event published on its issue's topic alone",
 				eventType, notify, destinations, events.Quiet(model.Event{Type: eventType, Payload: decoded}))
 		}
 		types = append(types, eventType)
@@ -2573,6 +2852,93 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 			}
 			counted("the repeat of the Define whose answer was lost", 2)
 		})
+	}
+}
+
+func TestAKeyedDefineWhoseInsertConflictsRunsAgainAndStoresOneDefinition(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/definitions"
+	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{TestHooks: true})
+	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
+	apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, 1, store.BeforeStatement, "insert into definitions")
+	response := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path,
+		map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-conflict")
+	attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPost, path)
+	if response.Code != http.StatusCreated || apitest.Replayed(response) || len(attempts) != 2 ||
+		len(attempts[0].Refusals) != 1 || len(attempts[0].Durable) != 0 {
+		t.Fatalf("the Define answered %d %s after %+v, want 201 from its second attempt", response.Code, response.Body.String(), attempts)
+	}
+	if read := rig.CompletedDefinition("alice", apitest.DecodeBody[graphkit.DefinitionReadForTest](t, response)); read.State != graphkit.DefinitionDefinedForTest {
+		t.Fatalf("the Define ended as %+v, want it defined", read)
+	}
+	if calls, stored := rig.DefineCalls(), apitest.CountRows(t, rig.Database, `select count(*) from definitions`); calls != 1 || stored != 1 {
+		t.Fatalf("the Define called its model %d times and stored %d definitions, want one of each", calls, stored)
+	}
+}
+
+func TestARewriteThatConflictsRecordsOnlyTheRequestThatStarts(t *testing.T) {
+	t.Parallel()
+	for _, conflict := range []struct {
+		name                   string
+		attempts               any
+		status, runs, recorded int
+	}{
+		{"once", 1, http.StatusAccepted, 2, 1},
+		{"at each attempt", "every", http.StatusServiceUnavailable, 3, 0},
+	} {
+		t.Run(conflict.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{TestHooks: true})
+			askID := rig.Ask(apitest.RewriteQuestion)
+			path := "/api/v2/asks/" + askID + "/rewrites"
+			apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, conflict.attempts, store.BeforeStatement, "insert into ask_rewrites")
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, nil, "alice")
+			if attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPost, path); response.Code != conflict.status || len(attempts) != conflict.runs {
+				t.Fatalf("the Rewrite answered %d %s after %+v, want %d from attempt %d", response.Code, response.Body.String(), attempts, conflict.status, conflict.runs)
+			}
+			if conflict.recorded == 1 {
+				rig.WaitRewrite(askID, model.RewriteRewritten)
+			}
+			started := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, askID)
+			recorded := apitest.CountRows(t, rig.Database, `select count(*) from writing_check_events where outcome = 'rewrite_requested'`)
+			if started != int64(conflict.recorded) || recorded != int64(conflict.recorded) {
+				t.Fatalf("the Rewrite stored %d runs and recorded %d requests, want %d of each", started, recorded, conflict.recorded)
+			}
+		})
+	}
+}
+
+func TestAKeyedDefineWhoseRetryFailsBeforeItsWriteKeepsNothingUnderItsKey(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/definitions"
+	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{TestHooks: true})
+	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
+	rename := func(statement string) {
+		if _, err := rig.Database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Error(err)
+		}
+	}
+	api.SetServerWriteAttemptWaitForTest(rig.Served, func() time.Duration {
+		rename(`alter table definitions rename to definitions_away`)
+		return 0
+	})
+	apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, 1, store.BeforeStatement, "insert into definitions")
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path,
+			map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-retry-failed")
+	}
+	failed := send()
+	attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPost, path)
+	if failed.Code != http.StatusInternalServerError || len(attempts) != 2 || len(attempts[1].Refusals) != 0 {
+		t.Fatalf("the Define answered %d %s after %+v, want its second attempt's 500", failed.Code, failed.Body.String(), attempts)
+	}
+	if keys := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = 'define-retry-failed'`); keys != 0 {
+		t.Fatalf("%d keys hold the failure, want none", keys)
+	}
+	rename(`alter table definitions_away rename to definitions`)
+	api.SetServerWriteAttemptWaitForTest(rig.Served, nil)
+	if again := send(); again.Code != http.StatusCreated || apitest.Replayed(again) {
+		t.Fatalf("the repeat answered %d %s (replayed %v), want 201 from a new run", again.Code, again.Body.String(), apitest.Replayed(again))
 	}
 }
 

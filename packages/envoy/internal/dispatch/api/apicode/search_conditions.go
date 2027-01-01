@@ -5,7 +5,7 @@ var (
 	// /api/v2/search-records/{id}/opened-hits) that names no record the caller may list: no search
 	// made it, the caller may not list it (GET /api/v2/search-records), or the search's record is not
 	// stored yet, which a hit opened before that store ends meets.
-	SearchRecordMissing = Condition{"search record missing"}
+	SearchRecordMissing = shared("search record missing", SearchRecordNotFound)
 )
 
 var (

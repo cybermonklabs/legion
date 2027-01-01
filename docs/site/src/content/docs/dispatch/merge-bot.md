@@ -65,20 +65,21 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
 - `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
-  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is 2 to 64
-  capital letters, digits and underscores, from a letter to a letter or digit. Any other entry
-  refuses startup, naming the setting and the entry. The bot of a named repository takes the
-  broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and
-  `<prefix>_LAND_WORKFLOWS` wherever the text below names `GITHUB_MERGE_BOT_STAGE`, its
-  `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS` profile, at startup and for
-  each write. So a test repository can hold grants that Legion's profiles do not, and Legion's
-  profiles can stay on Legion alone. Every repository posts `merge-bot` with
-  `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is capital
+  letters and digits in words joined by single underscores, from a letter, as the secrets
+  broker's names are. Any other entry refuses startup, naming the setting and the entry. The bot
+  of a named repository takes the broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`,
+  `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` wherever the text below names
+  `GITHUB_MERGE_BOT_STAGE`, its `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS`
+  profile, at startup and for each write. So a test repository can hold grants that Legion's
+  profiles do not, and Legion's profiles can stay on Legion alone. Every repository posts
+  `merge-bot` with `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
 - `DISPATCH_MERGE_BOT_STAGING_CHECKS` is a JSON object from `owner/name` to a list of check names,
-  such as `{"acme/widgets": ["ci-ok"]}`: a deployment's own list of the checks that must pass at a
+  such as `{"acme/widgets": ["ci"]}`: a deployment's own list of the checks that must pass at a
   GitHub-tested staging commit. A repository it names no list for takes the checks that its default
-  branch's rules require, less `merge-window`, `merge-order`, `dispatch-verification` and
-  `merge-bot`, which Dispatch posts on pull request heads alone. Name a list where a required check
+  branch's rules require, less `merge-window`, `Legion merge order`, `Dispatch verification`,
+  `Legion verification` and `legion-verdict`, which Dispatch and Legion post on pull request heads
+  alone, and less `merge-bot` unless the rules take it from another App. Name a list where a required check
   does not run on a test branch, such as a check of pull requests alone (`pr-title`): a listed
   check that never comes leaves each group with no result. The bot finds each listed check by its
   name and by the App the rules take it from, never by a job's name. `success`, `neutral` and
@@ -199,16 +200,23 @@ A required `Dispatch verification` passes only with a passing run from Dispatch'
 `DISPATCH_APP_ID` names or else the one its key authenticates as, beside any App the rules pin; a
 run from another App or a commit status of that name does not pass. Where Dispatch has no GitHub
 App, a required `Dispatch verification` never passes.
-The bot omits only `merge-bot` from its own App, and only for admission. The required check still
-applies to the merge. A stale or incomplete observation does not admit a candidate.
+The bot omits `merge-bot` from its own App and `merge-window` from Dispatch's own App, which the
+window posts it with, and only for admission; the window's readiness omits them the same way, so a
+held pull request's own failed `merge-window` run does not make it unready. Both required checks
+still apply to the merge. A stale or incomplete observation does not admit a candidate.
 
 In every mode but off, the window publishes a verdict for each open pull request, draft or not.
 A draft holds nobody, and the window never admits it.
 If GitHub definitively refuses readiness, the window still posts a verdict but does not add
 the pull request to the group's admission list.
-A pull request holds others by rank only if the bot would take it at its current head. A member
-of a group in flight holds a conflicting pull request at any rank. An unread issue result or
-design gate leaves the verdicts it could change not judged.
+A pull request holds others by rank only if the bot would take it at its current head, or GitHub's
+merge queue holds it. A member of a group in flight on the default branch holds a conflicting pull
+request outside its stack at any rank, unless it is a draft. A place in GitHub's merge queue holds
+nobody by itself. The check's summary names other conflicts with pull requests of higher rank as
+information only, after the pull request's line, as far as the conflict worker has answered and
+the summary has room, and they hold nothing. The line that the bot keeps as a group's evidence
+holds no information. An unread issue result or design gate leaves the verdicts it could change
+not judged.
 
 Issue acceptance is a separate fact from the `before_merge` checks. A pull request with a
 Dispatch issue needs its own acceptance, even if the newest plan names no acceptance step.
@@ -328,7 +336,11 @@ including its class prefix when present. The check still needs a `negative_contr
 Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
 The build-service bot takes eligible heads without a direct result for this staging check.
 Before the first merge, it requires a result from the accepted staging run for each applicable staging check.
-A failure, a missing result or a target absent from that run holds the member at its tested head.
+A failure, a missing result or a target absent from that run makes the member leave the landing
+alone as `check_not_proven`, with the check's ID as its test, and its issue is told. The stack
+layers above it leave too, as `layer_below_left`. The other members merge from the same staging
+commit with no new test, and the full run on `main` tests the tree they land. Later groups leave
+the member's head out until the head changes. Where no member stays, the landing fails.
 The bot records the checks it proved and compares them with the checks of each unit when it rereads readiness for that unit.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
@@ -419,7 +431,8 @@ For a repository that publishes GitHub Actions CI on staging pushes, the staging
 `push` run of `ci.yaml` on the intended branch and staged commit, the lowest matching run ID, for
 the run's completion and its recovery. The verdict is the checks of the staging's list at the
 staged commit: by default the checks that the rules of `main` require, less the checks Dispatch
-posts itself (`merge-bot`, `merge-window`, the merge order and the verification checks), or the
+and Legion post on pull request heads (`merge-bot`, `merge-window`, the merge order, the
+verification checks and `legion-verdict`), or the
 deployment's own list (`DISPATCH_MERGE_BOT_STAGING_CHECKS`). The bot finds each check by its name
 and by the App the rules take it from, and reads no job name. `success`, `neutral` and `skipped`
 pass, and one listed check at least must end with `success`; `cancelled`, `stale` and
@@ -436,18 +449,25 @@ A run that ended short of success while no listed check runs, with a listed chec
 recovered the same way. A cancelled job no list names does not cut the wait for a listed
 check that still runs. A failed status, a failed check run of another App, or a failed check of
 another workflow's run is no job of the push's run, so no such job, and no end of that run,
-explains it. A failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure`
+explains it; a failed check in another check suite than the push's run fails the group even where
+the bot cannot read that run's jobs. A failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure`
 is no result, unless another listed check failed with a result: a failed status or a failed check
 run of another App also keeps the group from landing or running again on evidence from Actions
 alone. A later push of the staging tests the same commit again, whose checks still hold the earlier
 push's: it counts a GitHub Actions check run only in a check suite of a run on its own branch, and
 a check run of another App or a status only where it did not start, end or get set before the push
-was intended. The landing's read of the checks keeps the same checks. A listed check that is
+was intended. Of those, it takes the newest run of each name from each App, so a newer rerun of the
+earlier push's run does not hide the push's own. The landing's read of the checks keeps the same
+checks. Where the bot cannot see the push's run, the checks decide on any push once they all
+ended, as those of a push's own run do. A verdict that waits for the window's judgment, or for a
+peer's read, keeps the completed run past the check waits: only failure evidence that the bot
+cannot read ends the wait with no result. A listed check that is
 missing or still runs, a pending status included, waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT`
 from the run's completion as GitHub gives it, or from 10 minutes after the send where the bot
 cannot see the push's run, and while the run still runs, up to **6 hours** after the send. A job that timed out does not fail a listed check
 that still runs. After the same waits, checks, jobs or failure evidence that the bot still cannot
-read, and a list it cannot derive, also give no result. Then the bot tests the same commit again,
+read, and a list it cannot derive, also give no result, except that a failed status or a failed
+check run of another App still fails the group when the failed-test files cannot be read. Then the bot tests the same commit again,
 at most twice. A run that ended at a job's time limit once the listed checks ended keeps that end
 as its result: where its verdict still cannot be read, the group stalls after 30 minutes from the
 completion. For each failed check, the bot reads the failed-test file of the Actions run and
@@ -747,6 +767,9 @@ not discarded merely because its deadline passed. [stagingStallReason](https://g
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
+A GitHub-tested push whose run is still unbound stalls **40 minutes** after its send: 30 minutes
+past the 10-minute start grace, so the grace and both waits for a listed check end first, and the
+run has no result and the commit is tested again before that deadline.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, and the number of the push's stored lost works
@@ -770,8 +793,9 @@ A layer cannot stay in a staging without the layer below it. When a staging ends
 departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
 of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
 leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
-landing stops and the staging is discarded. A `layer_below_left` departure keeps no head out of a later group:
-the layer goes in again once the layer below it does.
+landing stops and the staging is discarded. The bot writes that departure and the landing's failure
+in one transaction, so a stop between them leaves neither. A `layer_below_left` departure keeps no
+head out of a later group: the layer goes in again once the layer below it does.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a
@@ -902,7 +926,10 @@ each unit not merged yet it:
    bot parses each layer's squash footer with `git interpret-trailers --parse --no-divider`.
    If `git` is missing or fails, the bot leaves the squash unconfirmed and retries. A squash
    returned by the bot's direct merge call must carry the exact `Train-Run` and ordered
-   `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by` or
+   `Train-Member` trailers for the unit. Where the staging's last push has no run, such as a
+   GitHub-tested push that passed on its checks while the bot never saw its Actions run, the bot
+   sent no trailers, so a squash with none is the bot's own, also after a lost reply and for a
+   stack; a squash that carries Train trailers is not. Other Git trailers, such as `Signed-off-by` or
    `Release-Lane`, may share the footer. The bot journals a direct attempt before it sends the
    request. A refused proxy
    tunnel or an HTTP 407 marked `Cipher-Proxy-Forwarded: false` clears that attempt. If the
@@ -961,8 +988,9 @@ request that is merged already, and the bot then applies the same rule. The jour
 unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
 A squash can count without Train trailers when the journal names the tested heads, records the
 parent before the success post, and holds no unresolved direct attempt or recorded direct reply
-for that head in this staging. A refusal of a squash returned by the direct merge call stays in
-the journal through recovery.
+for that head in this staging. It also counts without them where the staging's push passed with no
+Actions run: that push lands with no Train trailers, so its squash has none to carry. A refusal of
+a squash returned by the direct merge call stays in the journal through recovery.
 If a squash found done carries any `Train-*` trailer, it must carry exactly the expected Train
 run and ordered members. The same rule applies when the bot settles the journal after a restart.
 If only the lowest layers merged at their tested heads on that commit chain, they count as the
@@ -984,9 +1012,10 @@ in a later group, before which no success stands on its head.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
-success (spec R21). The list leaves out the window's checks and `Dispatch verification`, and leaves
-out `merge-bot` unless the rules also take it from an App other than the bot's own: Dispatch posts
-these on pull request heads alone. Every other check keeps each App the rules name. Where a check is
+success (spec R21). The list leaves out the checks Dispatch and Legion post on pull request heads
+alone (`merge-window`, `Legion merge order`, `Dispatch verification`, `Legion verification` and
+`legion-verdict`), and leaves out `merge-bot` unless the rules also take it from an App other than
+the bot's own. Every other check keeps each App the rules name. Where a check is
 missing, still running or pending, failed or cancelled, or none ended with success, the landing
 stops with a reason that names the check and the staging commit. The staging then ends `stalled`,
 not `not_ready`, and the bot stores that before the landing fails, so a rollback that takes
@@ -1165,6 +1194,11 @@ and Arm Jobs carry no `MB_REMOTE_CACHE` or `MB_CACHE_CREDENTIAL_HELPER`, and a K
 empty, even where the template sets them. The native and Arm scripts then run Bazel with no remote
 cache, and a Kata entrypoint must do the same for an empty `MB_REMOTE_CACHE`.
 `cache_credential_helper` without `remote_cache` refuses startup.
+The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is rules_go's `@rules_go//go/toolchain:linux_arm64`; the Arm part tests on it.
+Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
+Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.
+Each Bazel command of a plan or part Job starts Bazel's server with a 4 GiB heap, the heap main's CI gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan's query runs out of memory.
+The plan reads each target's label from `str(target)` in its compatibility query, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label, and a part runs only targets that the plan's queries listed.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or
@@ -1413,9 +1447,16 @@ retains the collected evidence, including an unsuccessful check.
   and on the same commit as `ci`. A successful run with the helpers needs complete build and test records.
   The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
-  job's name expression only when the job runs. The check refuses a `ci` job that could pass a
-  skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a
-  draft. The check accepts the prescribed draft condition and job name together, or an unconditional job.
+  job's name expression only when the job runs. A draft's event also starts `prepare-packages`, which
+  reads whether the pull request is ready now at the run's head; when it is, `ci` tests the head.
+  GitHub can start a draft event's run after the run of "ready for review" at the same head, and a
+  required check counts only the newest run of its workflow at a head, so a run that skips on the
+  event's draft flag alone hides the ready run's `ci`. The check refuses a `ci` job
+  that could pass a skipped run as `ci`, or never start at a staging push or a head of a pull request
+  that is not a draft. It accepts `ci` alone under the prescribed draft condition and job name, or
+  unconditional, and `ci` with the helpers only under the condition and name that read
+  `prepare-packages`' answer. It compares only job conditions and names: it does not read the
+  steps that give that answer, so a pass does not show that a late draft run starts `ci`.
   The draft condition under the name `ci` fails, as do `pull_request` types that leave out
   `opened`, `synchronize` or `reopened`, or `ready_for_review` for the job that skips drafts.
   `ci` must run for every pull request into the selected branch, so any branch or path filter

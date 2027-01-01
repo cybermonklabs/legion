@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On Claude Code the two `thermonuclear` reviewers start with their rubric. Their text told them to apply it from their
+  context, but Claude Code loads no skill for a helper that only a person may start. The plugin's build now puts the
+  text of such a skill into the helper's own file.
+time: 2027-01-01T11:45:15Z
+custom:
+  Issue: INFRA-8609

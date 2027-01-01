@@ -3,7 +3,6 @@ package mergebotgithub
 import (
 	"cmp"
 	"context"
-	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -70,11 +69,13 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	return out, nil
 }
 
-// ChecksAt reads, at the commit sha of repo, the newest run of each of names from each App: the
-// largest id of GitHub's listing of every attempt of that name (CheckRunsAt, filter=all), with when
-// it started and its check suite. Each name is its own listing, so the runs of other names, however
-// many, cost no page. The statuses are those of names in the commit's combined status, which holds
-// the newest status of each context, each with when GitHub last set it.
+// ChecksAt reads, at the commit sha of repo, every run of each of names from each App: GitHub's
+// listing of every attempt of that name (CheckRunsAt, filter=all), with when each started and its
+// check suite, in order of name, App and id. The bot keeps a push's own runs before it takes the
+// newest of each name (readPushChecks), so a newer run of an earlier push does not hide the push's
+// own. Each name is its own listing, so the runs of other names, however many, cost no page. The
+// statuses are those of names in the commit's combined status, which holds the newest status of
+// each context, each with when GitHub last set it.
 func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -84,28 +85,22 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 	if err != nil {
 		return nil, nil, err
 	}
-	type key struct {
-		name string
-		app  int64
-	}
-	newest := map[key]mergebot.StagingCheck{}
+	var runs []mergebot.StagingCheck
 	for _, check := range names {
 		listed, err := r.client.CheckRunsAt(ctx, token, owner, name, sha, check)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, run := range listed {
-			k := key{run.Name, run.AppID}
-			if earlier, found := newest[k]; found && earlier.ID > run.ID {
+			if slices.ContainsFunc(runs, func(kept mergebot.StagingCheck) bool { return kept.ID == run.ID }) {
 				continue
 			}
-			newest[k] = mergebot.StagingCheck{ID: run.ID, Name: k.name, App: k.app, Status: run.Status, Conclusion: run.Conclusion,
-				StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, Suite: run.CheckSuiteID}
+			runs = append(runs, mergebot.StagingCheck{ID: run.ID, Name: run.Name, App: run.AppID, Status: run.Status, Conclusion: run.Conclusion,
+				StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, Suite: run.CheckSuiteID})
 		}
 	}
-	runs := slices.Collect(maps.Values(newest))
 	slices.SortFunc(runs, func(a, b mergebot.StagingCheck) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.App, b.App))
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.App, b.App), cmp.Compare(a.ID, b.ID))
 	})
 	combined, err := r.client.CommitStatuses(ctx, token, owner, name, sha, stagingStatusPages, nil)
 	if err != nil {
@@ -145,16 +140,28 @@ func (r Reads) ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[
 }
 
 // ActionsRunsOfChecks is the Actions run and attempt behind each check run of checks at the commit
-// sha of repo, each run and attempt once, in order of run and attempt. It lists every Actions run of
-// the commit, of any workflow and event, and the jobs of each attempt of each run; a job whose
-// check_run_url names one of checks gives its run and attempt (delivery.FetchedJob.CheckRunID).
+// sha of repo, each run and attempt once, in order of run and attempt. It lists the Actions runs of
+// the commit, of any workflow and event, and reads the jobs of each attempt of each run whose check
+// suite holds one of checks, of every run where GitHub gave a check no suite: the runs of an earlier
+// push of the same commit, in other suites, are not read. A job whose check_run_url names one of
+// checks gives its run and attempt (delivery.FetchedJob.CheckRunID).
 // GitHub does not document that a job's id is its check run's, so the match reads that URL alone.
 // A check run that no job names, such as one another App posted, gives none. Each attempt carries
 // its own conclusion where it completed: the run's for the newest, and GitHub's read of the attempt
 // (delivery.FetchMergeGroupAttempt) for an earlier one.
-func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []int64) ([]mergebot.GroupRun, error) {
+func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []mergebot.StagingCheck) ([]mergebot.GroupRun, error) {
 	if len(checks) == 0 {
 		return nil, nil
+	}
+	ids := make([]int64, len(checks))
+	suites, everyRun := map[int64]bool{}, false
+	for i, check := range checks {
+		ids[i] = check.ID
+		if check.Suite > 0 {
+			suites[check.Suite] = true
+		} else {
+			everyRun = true
+		}
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -166,7 +173,7 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 	}
 	var out []mergebot.GroupRun
 	for _, run := range runs {
-		if run.HeadSHA != sha {
+		if run.HeadSHA != sha || !everyRun && !suites[run.CheckSuiteID] {
 			continue
 		}
 		last := 1
@@ -178,7 +185,7 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 			if err != nil {
 				return nil, err
 			}
-			if slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool { return job.CheckRunID > 0 && slices.Contains(checks, job.CheckRunID) }) {
+			if slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool { return job.CheckRunID > 0 && slices.Contains(ids, job.CheckRunID) }) {
 				found := mergebot.GroupRun{ID: run.RunID, Attempt: attempt, HeadSHA: sha}
 				ended := run
 				if attempt != last {
@@ -193,6 +200,8 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b mergebot.GroupRun) int { return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Attempt, b.Attempt)) })
+	slices.SortFunc(out, func(a, b mergebot.GroupRun) int {
+		return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Attempt, b.Attempt))
+	})
 	return out, nil
 }

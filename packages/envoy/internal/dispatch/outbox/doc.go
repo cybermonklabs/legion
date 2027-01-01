@@ -33,7 +33,7 @@
 // kept again waits for the answer of the one before it for the same role (keepAgainInTurn), so that
 // the role reads its events in order.
 //
-// A copy that the service gave up ends before its batch is recorded (endRefusedSends): the refused
+// A copy that the service gave up ends before its batch is recorded (endUntakenSends): the refused
 // destination and the comment about it commit together. That transaction locks the event's issue or
 // document before the event's row, as a writer of an earlier event does. Where it does not commit, the
 // copy is a failed send, since recordBatch writes a refusal whoever holds the publisher hold.
@@ -48,6 +48,11 @@
 //
 // The expiry pass starts the keeps of one role side by side, so the record of what a batch handed
 // to a holder never moves back to a copy before the one it names (keptHandovers).
+//
+// Before its first send, a batch writes for each role that it is about to try when that try begins
+// (openRoleTries), and its record closes those tries. The expiry pass's claim opens the try of each copy
+// that it keeps again. So the limit of a role's copy counts from before its first send, and a process
+// that stops before its record leaves an open try, which every later end tells as a doubt.
 //
 // An event counts as sent once its copy is on the kept lane. So a later event of the same issue,
 // forwarded straight to the role's holder, can pass a copy that the batch left there: where the

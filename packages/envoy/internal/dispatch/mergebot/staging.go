@@ -34,6 +34,13 @@ type StagingRun struct {
 	Branch string
 	Suite  int64
 }
+
+type stagingPushListing struct {
+	staging uuid.UUID
+	n       int
+	runs    []StagingRun
+}
+
 type RunJob struct {
 	CheckRunID                        int64
 	Name, HeadSHA, Status, Conclusion string
@@ -293,6 +300,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if _, current := b.currentRules(ctx, repo, seen); !current {
 			return false, nil
 		}
+		if b.mainMovedFrom(ctx, repo, mode, seen, group.BaseSHA) {
+			return false, nil
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return false, err
@@ -475,9 +485,15 @@ func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	var runs []StagingRun
 	var completionErr error
-	if push.Run == 0 {
-		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
-	} else {
+	switch listed := cache.pushRuns; {
+	case push.Run == 0:
+		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent, push.Ref)
+		if completionErr == nil {
+			cache.pushRuns = &stagingPushListing{staging: s.ID, n: push.N, runs: runs}
+		}
+	case listed != nil && listed.staging == s.ID && listed.n == push.N:
+		runs = listed.runs
+	default:
 		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
 	}
 	var pushRun StagingRun
@@ -533,12 +549,14 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return dbNow.Sub(completedAt) >= b.checkWaits()
 	}
 	// judge judges the checks with what the bot read of the run, and gives the push no result
-	// where its wait ended with no verdict: a read of the failure's evidence that still fails, or a
-	// judgment of the window that still does not come.
+	// where its wait ended on a read of the failure's evidence that still fails. Any other end with
+	// no verdict keeps the push and its run: a judgment of the window that has not come, a peer
+	// read that is pending, or a store write that failed waits for the next step, and the stall
+	// bounds still apply.
 	judge := func(jobs []RunJob, failedJobs []FailedJob) (bool, error) {
 		waitEnded := ended()
 		moved, err := b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, waitEnded, dbNow, cache)
-		if moved || !waitEnded {
+		if moved || !waitEnded || !unreadEvidence(err) {
 			return moved, err
 		}
 		return lostWork(lostChecks()...)
@@ -552,12 +570,12 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	lostStart := completionErr == nil && pushRun.ID == 0 && push.CompletedAt.IsZero() && !storedTimeout &&
 		dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace && !(readable && checks.Running)
 	var judgeErr error
-	if unseen && readable && (state == RunGreen || len(s.Pushes) == 1 && !wait) {
-		// The checks decide without the push's run where they all passed, and on the staging's
-		// first push where they ended otherwise. A later push decides only on a pass here. A
-		// verdict whose evidence the bot cannot read yet falls to the deadlines of an unseen run.
+	if unseen && readable && !wait {
+		// The checks decide without the push's run once they all ended, on a later push too: its
+		// checks leave out the earlier push's (pushChecks). A verdict whose evidence the bot cannot
+		// read yet falls to the deadlines of an unseen run; any other end with no verdict waits.
 		moved, err := judge(nil, nil)
-		if moved {
+		if moved || !unreadEvidence(err) {
 			return moved, err
 		}
 		judgeErr = err
@@ -620,8 +638,18 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		return b.cancelStaging(ctx, s, push, works, named, PushOutsideCancel)
 	}
+	// knownOutside is whether a listed check failed in another check suite than the push's run, where
+	// GitHub gives both: it is no job of that run whatever the run's jobs say, so the group fails on
+	// it (spec R3), read from its own run and attempt, also where the bot cannot read the push run's
+	// jobs.
+	knownOutside := state == RunRed && pushRun.Suite > 0 && slices.ContainsFunc(checks.Failed, func(check StagingCheck) bool {
+		return check.Suite > 0 && check.Suite != pushRun.Suite
+	})
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
+		if knownOutside {
+			return judge(nil, nil)
+		}
 		switch {
 		case noResult:
 			return lost(nil)
@@ -715,6 +743,21 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	return judge(jobs, failedJobs)
 }
 
+// unreadEvidenceError is a read of a failure's evidence that failed in judgeStagingChecksRun: the
+// Actions runs behind the failed checks, or their failed-test files or members' changes. It is the
+// one judgment error that the end of a push's wait makes lost work.
+type unreadEvidenceError struct{ err error }
+
+func (e unreadEvidenceError) Error() string { return e.err.Error() }
+
+func (e unreadEvidenceError) Unwrap() error { return e.err }
+
+// unreadEvidence is whether err is a read of a failure's evidence that failed (unreadEvidenceError).
+func unreadEvidence(err error) bool {
+	var unread unreadEvidenceError
+	return errors.As(err, &unread)
+}
+
 // unreadChecksWork, unreadJobsWork and unreadEvidenceWork are the lost work of a push whose listed
 // checks, whose run's jobs, or whose run's failure evidence the bot could not read until its wait
 // ended.
@@ -794,17 +837,18 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 		// A failed status, or a failed check run of another App, has no Actions run to look for.
 		evidence := []GroupRun{evidenceRun}
 		var ids []int64
+		var actions []StagingCheck
 		if len(checks.FailedNames) > 0 {
 			for _, check := range checks.Failed {
 				if check.App == githubActionsApp {
-					ids = append(ids, check.ID)
+					ids, actions = append(ids, check.ID), append(actions, check)
 				}
 			}
 			evidence = nil
-			if len(ids) > 0 {
-				if evidence, err = b.StagingGitHub.ActionsRunsOfChecks(ctx, s.Repo, s.SHA, ids); err != nil {
+			if len(actions) > 0 {
+				if evidence, err = b.StagingGitHub.ActionsRunsOfChecks(ctx, s.Repo, s.SHA, actions); err != nil {
 					if !checks.Foreign || !waitEnded {
-						return false, err
+						return false, unreadEvidenceError{err}
 					}
 					evidence = nil
 				}
@@ -826,7 +870,16 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 		}
 		cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, evidence, ids, members, cache)
 		if err != nil {
-			return false, err
+			if !checks.Foreign || !waitEnded {
+				return false, unreadEvidenceError{err}
+			}
+			// A failed status, or a failed check run of another App, fails the group whatever the
+			// Actions runs' failed-test files say: once both waits end, the bot judges it with no
+			// file, as where it cannot list those runs.
+			causeRun = evidenceRun
+			if cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, nil, ids, members, cache); err != nil {
+				return false, unreadEvidenceError{err}
+			}
 		}
 		timedOut := ""
 		if storedTimeout {
@@ -1050,6 +1103,27 @@ func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) 
 	b.log().Info("dispatch: merge bot: a stack merge GitHub may still run holds pull requests of this repository; the bot starts no staging until each layer merges at its tested head or the top layer's head moves",
 		"repo", repo, "held", slices.Sorted(maps.Keys(held)))
 	return true, nil
+}
+
+func (b *Bot) mainMovedFrom(ctx context.Context, repo, mode string, seen evaluated, base string) bool {
+	reads, ok := b.StagingGitHub.(LandReads)
+	if mode != ModeLand || !ok || !b.judgedLandingAllowed(repo) {
+		return false
+	}
+	main, err := reads.BranchHead(ctx, repo, seen.snapshot.DefaultBranch)
+	if err == nil && main != base {
+		var now, then Commit
+		if now, err = reads.Commit(ctx, repo, main); err == nil {
+			if then, err = reads.Commit(ctx, repo, base); err == nil && now.Tree != then.Tree {
+				b.noticeStaleBase(repo, base, main)
+				return true
+			}
+		}
+	}
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read main before a start; the landing reads it again", "repo", repo, "base", base, "error", err)
+	}
+	return false
 }
 
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {

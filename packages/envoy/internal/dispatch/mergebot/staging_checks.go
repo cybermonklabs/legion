@@ -93,28 +93,26 @@ func parseStagingCheckLists(raw string, repos []string, listed bool) (StagingChe
 	return lists, nil
 }
 
-// dispatchPosts reports whether Dispatch posts the check name itself: such a check is on no list.
+// dispatchPosts reports whether Dispatch posts the check name itself (checknames.DispatchWritten):
+// such a check is on no list.
 func dispatchPosts(name string) bool {
-	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck ||
-		name == checknames.DispatchVerificationCheck || name == checknames.LegionVerificationCheck
+	return checknames.DispatchWritten(name)
 }
 
 // stagingApps is the Apps that the rules take the check name from at a staging commit, none for any
 // App, and whether the commit owes that check at all (spec R21): Dispatch posts its own checks on
-// pull request heads alone, so none of them is asked for there.
+// pull request heads alone, so none of them is asked for there. merge-bot is owed only where the
+// rules take it from another App than the bot's.
 func stagingApps(s mergewindow.Snapshot, name string) ([]int64, bool) {
 	pins := s.Rules.CheckApps[name]
-	var own int64
 	switch {
-	case name == checknames.DispatchVerificationCheck, name == checknames.LegionVerificationCheck:
-		return nil, false
 	case name == checknames.MergeBotCheck:
-		own = mergewindow.MergeBotApp
-	default:
-		return pins, true
+		pins = slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == mergewindow.MergeBotApp })
+		return pins, len(pins) > 0
+	case dispatchPosts(name):
+		return nil, false
 	}
-	pins = slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == own })
-	return pins, len(pins) > 0
+	return pins, true
 }
 
 // stagingCheckList is the default list of checks that must pass at a staging commit (spec R21): the
@@ -128,7 +126,7 @@ func stagingCheckList(s mergewindow.Snapshot) []string {
 		}
 	}
 	for _, name := range s.RequiredChecks {
-		if name != checknames.MergeWindowCheck && name != checknames.MergeOrderCheck && !slices.Contains(list, name) {
+		if !slices.Contains(list, name) {
 			list = append(list, name)
 		}
 	}
@@ -377,11 +375,16 @@ type stagingCheckReads interface {
 }
 
 // readPushChecks reads the check runs and statuses of list at the staging commit, of push alone
-// where an earlier push of the staging tested the same commit (pushChecks).
+// where an earlier push of the staging tested the same commit (pushChecks), and then keeps the
+// newest check run of each name from each App (newestChecks): a newer run of an earlier push, such
+// as a rerun of its Actions run, does not hide the push's own.
 func readPushChecks(ctx context.Context, reads stagingCheckReads, s Staging, push StagingPush, list []string) ([]StagingCheck, []mergewindow.CommitStatus, error) {
 	runs, statuses, err := reads.ChecksAt(ctx, s.Repo, s.SHA, list)
-	if err != nil || len(s.Pushes) < 2 {
-		return runs, statuses, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(s.Pushes) < 2 {
+		return newestChecks(runs), statuses, nil
 	}
 	var branches map[int64]string
 	if slices.ContainsFunc(runs, func(run StagingCheck) bool { return run.App == githubActionsApp }) {
@@ -390,7 +393,16 @@ func readPushChecks(ctx context.Context, reads stagingCheckReads, s Staging, pus
 		}
 	}
 	runs, statuses = pushChecks(push, runs, statuses, branches)
-	return runs, statuses, nil
+	return newestChecks(runs), statuses, nil
+}
+
+// newestChecks keeps, of runs, the newest check run of each name from each App: the largest id.
+func newestChecks(runs []StagingCheck) []StagingCheck {
+	return slices.DeleteFunc(slices.Clone(runs), func(run StagingCheck) bool {
+		return slices.ContainsFunc(runs, func(other StagingCheck) bool {
+			return other.Name == run.Name && other.App == run.App && other.ID > run.ID
+		})
+	})
 }
 
 // pushChecks keeps, of the check runs and statuses at a staging commit that an earlier push tested

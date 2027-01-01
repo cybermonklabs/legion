@@ -159,7 +159,7 @@ _MAIN_CACHE_PHASES = [
             ".github/scripts/main-cache-parts.py",
             ".github/scripts/main_cache_parts_test.py",
             ".github/workflows/main-cache.yaml",
-        ],
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
         env = {"MAIN_CACHE_SEPARATE": " ".join([case for _, case in _MAIN_CACHE_PHASES])} if name == "main_cache_parts_test" else {},
         tags = ["block-network"],
         tools = [
@@ -295,6 +295,22 @@ harness_test(
 
 # keep
 harness_test(
+    name = "ci_rerun_failures_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_rerun_failures_test",
+    ],
+    data = [
+        ".github/scripts/ci-rerun-failures.py",
+        ".github/scripts/ci_rerun_failures_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
@@ -308,12 +324,16 @@ harness_test(
     tags = ["block-network"],
 )
 
+_CI_REQUIRED_GUARDS_PARTS = 4
+
 # keep
-tool_harness_test(
-    name = "ci_required_guards_test",
+[tool_harness_test(
+    name = "ci_required_guards_test_shard_%d" % part,
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
+        "--part",
+        "%d/%d" % (part, _CI_REQUIRED_GUARDS_PARTS),
         ".github/scripts",
         "ci_selector_guards_test",
     ],
@@ -323,6 +343,21 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["git"],
+) for part in range(
+    1,
+    _CI_REQUIRED_GUARDS_PARTS + 1,
+)]
+
+# keep
+test_suite(
+    name = "ci_required_guards_test",
+    tests = [
+        ":ci_required_guards_test_shard_%d" % part
+        for part in range(
+            1,
+            _CI_REQUIRED_GUARDS_PARTS + 1,
+        )
+    ],
 )
 
 # keep
@@ -393,6 +428,48 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "train_medium_pr_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "train_medium_pr_test",
+    ],
+    data = [
+        ".github/scripts/train-medium-pr.py",
+        ".github/scripts/train_medium_pr_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_daemon_rollback_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -579,7 +656,10 @@ tool_harness_test(
     ],
     data = [".github/scripts/ci_concurrency_test.py"] + glob([".github/workflows/*.y*ml"]),
     tags = ["block-network"],
-    tools = ["pyyaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -777,7 +857,7 @@ harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
-        "release_paths_test",
+        "release_paths_test.ReleasePathsTest",
     ],
     data = [
         ".github/release-version-args.json",
@@ -793,12 +873,16 @@ harness_test(
         ":legion_envoy_release_packages",
         ":legion_release_packages",
         "//packages/cipher-client:package.json",
+        "//packages/claude-envoy:codex/package.json",
         "//packages/claude-envoy:package.json",
         "//packages/contracts:package.json",
+        "//packages/dispatch-client:package.json",
         "//packages/envoy-client:package.json",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
+        "//plugins/pi-dispatch:package.json",
+        "//skills:all_files",
     ],
 )
 
@@ -853,9 +937,18 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
     ".github/scripts/release-npm-package-exists.sh",
+    ".github/scripts/release-pack-decision.sh",
+    ".github/scripts/release-pack-prebuild-claude.sh",
+    ".github/scripts/release-pack-prebuild-claude-dispatch.sh",
+    ".github/scripts/release-pack-prebuild-codex.sh",
+    ".github/scripts/release-pack-prebuild-codex-dispatch.sh",
+    ".github/scripts/release-pack-prebuild-pi-dispatch.sh",
+    ".github/scripts/release-pack-prebuild-pi-envoy.sh",
+    ".github/scripts/release-pack-prebuild-pi-legion.sh",
     ".github/scripts/release-plan.sh",
     ".github/scripts/release-plan-envoy-infra.sh",
     ".github/scripts/release-push.sh",
+    ".github/scripts/release-resolve-version.sh",
     ".github/scripts/release-version-args.jq",
     ".github/scripts/release_workflows_test.py",
     ".github/workflows/aws-provider.yaml",
@@ -865,6 +958,12 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/workflows/release-envoy-infra.yaml",
     ".github/workflows/release-envoy-listener.yaml",
     ".github/workflows/worker-image.yaml",
+    "//packages/claude-envoy:.changie.yaml",
+    "//packages/claude-envoy:package.json",
+    "//packages/pi-envoy:changelog",
+    "//packages/pi-envoy:package.json",
+    "//plugins/pi-cipher:.changie.yaml",
+    "//plugins/pi-cipher:package.json",
 ]
 
 # keep
@@ -879,9 +978,16 @@ _RELEASE_WORKFLOW_DATA = [
         ],
         data = _RELEASE_WORKFLOW_DATA +
                ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
-               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
+               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []) +
+               ([
+                   ".github/scripts/release-check-packed-repository.sh",
+                   ".github/scripts/release-dispatch-host-manifest.sh",
+               ] if case == "DispatchHostManifestTest" else []),
         tags = ["block-network"],
-        tools = (["bun"] if case == "ReleaseWorkflowImagesTest" else []) + [
+        tools = (["bun"] if case in [
+            "ReleaseWorkflowImagesTest",
+            "ReleaseWorkflowReservationTest",
+        ] else []) + [
             "git",
             "jq",
             "pyyaml",
@@ -891,7 +997,9 @@ _RELEASE_WORKFLOW_DATA = [
     for name, module, case in [
         ("release_publish_test", "release_workflows_test", "ReleaseWorkflowsTest"),
         ("release_publish_reservation_test", "release_workflows_test", "ReleaseWorkflowReservationTest"),
-        ("release_publish_states_test", "release_workflows_states_test", "ReleaseWorkflowStatesTest"),
+        ("release_publish_deferred_states_test", "release_workflows_states_test", "ReleaseWorkflowDeferredStatesTest"),
+        ("release_publish_skipped_states_test", "release_workflows_states_test", "ReleaseWorkflowSkippedStatesTest"),
+        ("release_publish_superseded_states_test", "release_workflows_states_test", "ReleaseWorkflowSupersededStatesTest"),
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
         (
@@ -910,6 +1018,110 @@ _RELEASE_WORKFLOW_DATA = [
             "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_build_failure_skips_publication",
         ),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),
+        ("release_dispatch_host_manifest_test", "release_workflows_test", "DispatchHostManifestTest"),
+    ]
+]
+
+_PACK_CONTENT_DATA = [
+    ".github/release-version-args.json",
+    ".github/scripts/release-pack-decision.sh",
+    ".github/scripts/release-pack-prebuild-claude.sh",
+    ".github/scripts/release-pack-prebuild-codex.sh",
+    ".github/scripts/release-pack-prebuild-pi-dispatch.sh",
+    ".github/scripts/release-pack-prebuild-pi-envoy.sh",
+    ".github/scripts/release-pack-prebuild-pi-legion.sh",
+    ".github/scripts/repo-paths.sh",
+    ".github/scripts/release_pack_content_test.py",
+    "//packages/cipher-client:tree",
+    "//packages/claude-envoy:tree",
+    "//packages/contracts:all_files",
+    "//packages/envoy-client:tree",
+    "//packages/pi-envoy:tree",
+    "//packages/pi-legion:tree",
+    "//packages/pi-shared:tree",
+    ":bun_install_inputs",
+    "//plugins/claude-code-cipher:tree",
+    "//plugins/codex-cipher:tree",
+    "//plugins/pi-cipher:tree",
+    "//plugins/pi-dispatch:tree",
+    "//scripts:pack_scripts",
+    "//skills:tree",
+]
+
+_PACK_CONTENT_TOOLS = [
+    "bun",
+    "bun_checkout_lazy",
+    "git",
+    "jq",
+    "tar",
+]
+
+# keep
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = ".github/scripts/release-pack-content-test.sh",
+        args = ["release_pack_content_test." + case],
+        checkout = True,
+        data = _PACK_CONTENT_DATA,
+        tags = [
+            "no-sandbox",
+            "resources:memory:5120",
+        ],
+        tools = _PACK_CONTENT_TOOLS,
+    )
+    for name, case in [
+        ("release_pack_content_identity_a_test", "PackContentIdentityTestA"),
+        ("release_pack_content_identity_b_test", "PackContentIdentityTestB"),
+        ("release_pack_content_identity_c_test", "PackContentIdentityTestC"),
+        ("release_pack_content_identity_d_test", "PackContentIdentityTestD"),
+        ("release_pack_content_identity_e_test", "PackContentIdentityTestE"),
+        ("release_pack_content_identity_f_test", "PackContentIdentityTestF"),
+        ("release_pack_content_identity_g_test", "PackContentIdentityTestG"),
+        ("release_pack_content_identity_h_test", "PackContentIdentityTestH"),
+        ("release_pack_content_mutation_dispatch_a_test", "PackContentMutationDispatchTestA"),
+        ("release_pack_content_mutation_dispatch_b_test", "PackContentMutationDispatchTestB"),
+        ("release_pack_content_mutation_dispatch_c_test", "PackContentMutationDispatchTestC"),
+        ("release_pack_content_mutation_dispatch_d_test", "PackContentMutationDispatchTestD"),
+        ("release_pack_content_mutation_dispatch_e_test", "PackContentMutationDispatchTestE"),
+        ("release_pack_content_mutation_dispatch_f_test", "PackContentMutationDispatchTestF"),
+        ("release_pack_content_mutation_dispatch_g_test", "PackContentMutationDispatchTestG"),
+        ("release_pack_content_mutation_dispatch_h_test", "PackContentMutationDispatchTestH"),
+        ("release_pack_content_mutation_card_a_test", "PackContentMutationCardTestA"),
+        ("release_pack_content_mutation_card_b_test", "PackContentMutationCardTestB"),
+        ("release_pack_content_mutation_card_c_test", "PackContentMutationCardTestC"),
+        ("release_pack_content_mutation_card_d_test", "PackContentMutationCardTestD"),
+        ("release_pack_content_mutation_card_e_test", "PackContentMutationCardTestE"),
+        ("release_pack_content_mutation_card_f_test", "PackContentMutationCardTestF"),
+        ("release_pack_content_mutation_card_g_test", "PackContentMutationCardTestG"),
+        ("release_pack_content_mutation_card_h_test", "PackContentMutationCardTestH"),
+        ("release_pack_content_mutation_phase_a_test", "PackContentMutationPhaseTestA"),
+        ("release_pack_content_mutation_phase_b_test", "PackContentMutationPhaseTestB"),
+        ("release_pack_content_mutation_phase_c_test", "PackContentMutationPhaseTestC"),
+        ("release_pack_content_mutation_phase_d_test", "PackContentMutationPhaseTestD"),
+        ("release_pack_content_mutation_phase_e_test", "PackContentMutationPhaseTestE"),
+        ("release_pack_content_mutation_phase_f_test", "PackContentMutationPhaseTestF"),
+        ("release_pack_content_mutation_phase_g_test", "PackContentMutationPhaseTestG"),
+        ("release_pack_content_mutation_phase_h_test", "PackContentMutationPhaseTestH"),
+        ("release_pack_content_mutation_testfile_a_test", "PackContentMutationTestFileTestA"),
+        ("release_pack_content_mutation_testfile_b_test", "PackContentMutationTestFileTestB"),
+        ("release_pack_content_mutation_testfile_c_test", "PackContentMutationTestFileTestC"),
+        ("release_pack_content_mutation_testfile_d_test", "PackContentMutationTestFileTestD"),
+        ("release_pack_content_mutation_testfile_e_test", "PackContentMutationTestFileTestE"),
+        ("release_pack_content_mutation_testfile_f_test", "PackContentMutationTestFileTestF"),
+        ("release_pack_content_mutation_testfile_g_test", "PackContentMutationTestFileTestG"),
+        ("release_pack_content_mutation_testfile_h_test", "PackContentMutationTestFileTestH"),
+        ("release_pack_content_mutation_skill_a_test", "PackContentMutationSkillTestA"),
+        ("release_pack_content_mutation_skill_b_test", "PackContentMutationSkillTestB"),
+        ("release_pack_content_mutation_skill_c_test", "PackContentMutationSkillTestC"),
+        ("release_pack_content_mutation_skill_d_test", "PackContentMutationSkillTestD"),
+        ("release_pack_content_mutation_skill_e_test", "PackContentMutationSkillTestE"),
+        ("release_pack_content_mutation_skill_f_test", "PackContentMutationSkillTestF"),
+        ("release_pack_content_mutation_skill_g_test", "PackContentMutationSkillTestG"),
+        ("release_pack_content_mutation_skill_h_test", "PackContentMutationSkillTestH"),
+        ("release_pack_content_control_test", "PackContentControlTest"),
+        ("release_pack_content_hook_fixture_test", "PackContentHookFixtureTest"),
     ]
 ]
 
@@ -1044,7 +1256,6 @@ filegroup(
     srcs = [
         "AGENTS.md",
         "CONTRIBUTING.md",
-        "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
         "docs/kubernetes/*.md",

@@ -53,8 +53,8 @@ type LandReads interface {
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
 	CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
-	// ChecksAt reads, at the commit sha, the newest check run of each of names from each App, and
-	// the newest status of each context, for the GitHub tester's verdict and landing proof.
+	// ChecksAt reads, at the commit sha, every check run of each of names from each App, and the
+	// newest status of each context, for the GitHub tester's verdict and landing proof.
 	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
 	// ActionsSuiteBranches is the head branch of each GitHub Actions run at the commit sha, by its
 	// check suite, for the landing proof of a later push (pushChecks).
@@ -202,11 +202,17 @@ type LandStore interface {
 	Drained(ctx context.Context, repo, drainID string) (bool, error)
 	JournalDrained(ctx context.Context, repo, drainID string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
-	FailLanding(context.Context, string, uuid.UUID, string) error
+	// FailLanding stops a landing and records the departures that end it in one durable write.
+	FailLanding(context.Context, string, uuid.UUID, string, ...StagingLeft) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	PauseLanding(context.Context, string, uuid.UUID, string) error
-	RecordLandingDeparture(context.Context, StagingLeft) error
+	// RecordLandingDeparture records each departure from a landing in one transaction, so a
+	// member and the stack layers above it leave together or not at all.
+	RecordLandingDeparture(context.Context, ...StagingLeft) error
+	// LandingDepartures is, by number, the head of each member that left staging's landing alone
+	// (proveGroupTargets), also after the landing fails.
+	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

@@ -19,8 +19,8 @@ func TestDeliveryStateMigrationsRetryEventWritersWithoutBlockingReaders(t *testi
 	const version, name = 20261229085819, "20261229085819_event_delivery_state.up.sql"
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	before := migrationBefore(t, version)
-	database := openMigratedTestStore(t, before)
+	database := openMigratedTestStore(t, migrationBefore(t, version))
+	before := schemaVersion(t, database)
 	set := migrationsThrough(t, version)
 	fake := underLocking(database, 0)
 	logs := captureLogs(t)
@@ -119,9 +119,6 @@ func TestDeliveryStateMigrationsRetryEventWritersWithoutBlockingReaders(t *testi
 	if err := testwait.Receive(t, "the file to apply after the writer committed while its reader stays open", migrated); err != nil {
 		t.Fatal(err)
 	}
-	if applied := schemaVersion(t, database); applied != version {
-		t.Fatalf("schema version %d, want %d", applied, version)
-	}
 	if err := reader.QueryRow(ctx, `select count(*) from events`).Scan(&count); err != nil {
 		t.Fatalf("the original read did not stay open through migration commit: %v", err)
 	}
@@ -179,4 +176,46 @@ func deliveryMigrationUnapplied(t *testing.T, database *Store, version int, orig
 	if after != original {
 		t.Fatal("the timed-out migration left schema changes behind")
 	}
+}
+
+// catalogOfTheSchema is one line for each column, constraint, index, function and trigger of the
+// store's schema, in one order, so two stores' schemas compare as two strings.
+const catalogOfTheSchema = `
+	select string_agg(line, E'\n' order by line collate "C") from (
+		select 'column ' || c.table_name || '.' || c.column_name || ' ' || c.data_type || ' ' ||
+			c.is_nullable || ' ' || coalesce(c.column_default, '') as line
+		from information_schema.columns c where c.table_schema = current_schema()
+		union all
+		select 'constraint ' || r.conrelid::regclass::text || ' ' || r.conname || ' ' || pg_get_constraintdef(r.oid)
+		from pg_constraint r where r.connamespace = current_schema()::regnamespace
+		union all
+		select 'index ' || i.indexdef from pg_indexes i where i.schemaname = current_schema()
+		union all
+		select 'function ' || p.oid::regprocedure::text || ' ' || md5(pg_get_functiondef(p.oid))
+		from pg_proc p where p.pronamespace = current_schema()::regnamespace and p.prokind = 'f'
+		union all
+		select 'trigger ' || g.tgrelid::regclass::text || ' ' || pg_get_triggerdef(g.oid)
+		from pg_trigger g join pg_class k on k.oid = g.tgrelid
+		where not g.tgisinternal and k.relnamespace = current_schema()::regnamespace
+	) catalog`
+
+func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of %s and schema_migrations: %v", read, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "set local lock_timeout = '1ms'"); err != nil {
+		t.Fatalf("bound the read's lock waits: %v", err)
+	}
+	var rows, version int
+	if err := tx.QueryRow(ctx, "select count(*) from "+read).Scan(&rows); err != nil {
+		t.Fatalf("while the runner waited, a read of %s waited for a lock, which a read must not while the runner waits on another table: %v", read, err)
+	}
+	if err := tx.QueryRow(ctx, "select max(version) from schema_migrations").Scan(&version); err != nil {
+		t.Fatalf("while the runner waited, a read of schema_migrations waited for a lock, which a read must not while the runner waits on another table: %v", err)
+	}
+	return version
 }

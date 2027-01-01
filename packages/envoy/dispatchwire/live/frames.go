@@ -7,7 +7,8 @@ import (
 
 // DeliveryLiveView is one view a page shows of what Dispatch recorded of Legion. A legion view names
 // its Project and nothing else, since the board has no window; and a legion_issue view names its
-// Issue and nothing else, which is all GET /api/v1/issues/{key}/legion reads.
+// Issue and nothing else, which is all GET /api/v2/issues/{key}?include=legion reads
+// for it.
 type DeliveryLiveView struct {
 	Kind    string          `json:"kind"`
 	Project *string         `json:"project,omitempty"`
@@ -49,8 +50,8 @@ type LiveSubscribe struct {
 	Resume json.RawMessage `json:"resume,omitempty"`
 }
 
-// DeliveryLiveResume is a reconnecting page's last applied change and its revisions: a delivery
-// view's resume, from which Dispatch answers the delta.
+// DeliveryLiveResume is the revisions that a reconnecting page holds: a delivery view's resume, from
+// which Dispatch answers the delta. Dispatch does not read Seq.
 type DeliveryLiveResume struct {
 	Seq  string           `json:"seq"`
 	Revs DeliveryLiveRevs `json:"revs"`
@@ -67,10 +68,9 @@ type LiveUnsubscribe struct {
 	Sub  string `json:"sub"`
 }
 
-// DeliveryLiveSnapshot is a subscription's first answer: exactly the matching GET route's body, the
-// change position it reflects, when that change was recorded (nil while the log is empty), and the
-// revision of every field the body holds. The log holds the changes of every project, so to a reader
-// who does not see each of them, Seq is "0" and ChangedAt is nil, here and in a delta.
+// DeliveryLiveSnapshot is a subscription's first answer: exactly the matching GET route's body, and
+// the revision of every field the body holds. Seq is always "0" and ChangedAt always nil, here and in
+// a delta.
 type DeliveryLiveSnapshot struct {
 	Type      string           `json:"type"`
 	Sub       string           `json:"sub"`

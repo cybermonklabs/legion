@@ -66,7 +66,7 @@ type stagingReads struct {
 	attemptFailures map[int]map[int64]mergebot.RunFailures
 	// checks and statuses are what GitHub holds at a commit where the test sets them (ChecksAt);
 	// where it sets none, the checks at a commit are the jobs of the newest push run as GitHub
-	// Actions' check runs, with pr-title passed and legion-verdict's status success
+	// Actions' check runs, with pr-title passed and review-status's status success
 	// (jobsAsChecks). checksAsked lists the names each ChecksAt asked for, and checkRunsAsked the
 	// check runs each ActionsRunsOfChecks asked about.
 	checks         map[string][]mergebot.StagingCheck
@@ -88,10 +88,10 @@ func jobCheckRun(run int64, index int, job mergebot.RunJob) int64 {
 
 // jobsAsChecks is the checks at the commit sha that the newest push run's jobs make there, each job
 // at sha a check run of GitHub Actions by its name, beside the other checks the rig's rules require:
-// pr-title from GitHub Actions and legion-verdict's status, both passed. A job at another commit
+// pr-title from GitHub Actions and review-status's status, both passed. A job at another commit
 // makes no check at sha.
 func (g *stagingReads) jobsAsChecks(ctx context.Context, sha string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
-	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent)
+	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent, "")
 	var newest int64
 	for _, run := range runs {
 		newest = max(newest, run.ID)
@@ -113,11 +113,11 @@ func checksOfJobs(run int64, sha string, jobs []mergebot.RunJob) ([]mergebot.Sta
 			checks = append(checks, mergebot.StagingCheck{ID: jobCheckRun(run, i, job), Name: job.Name, App: actionsApp, Status: job.Status, Conclusion: job.Conclusion})
 		}
 	}
-	return checks, []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
+	return checks, []mergewindow.CommitStatus{{Context: "review-status", State: "success"}}
 }
 
-// ChecksAt answers, as GitHub's reader does (mergebotgithub.Reads.ChecksAt), the newest check run
-// of each name from each App at sha, the largest id, and the statuses there, of names alone.
+// ChecksAt answers, as GitHub's reader does (mergebotgithub.Reads.ChecksAt), every check run of
+// each name from each App at sha, and the statuses there, of names alone.
 func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	g.mu.Lock()
 	g.checksAsked = append(g.checksAsked, slices.Clone(names))
@@ -126,12 +126,7 @@ func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names
 	if !set {
 		checks, statuses = g.jobsAsChecks(ctx, sha)
 	}
-	all := slices.Clone(checks)
-	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool {
-		return !slices.Contains(names, check.Name) || slices.ContainsFunc(all, func(other mergebot.StagingCheck) bool {
-			return other.Name == check.Name && other.App == check.App && other.ID > check.ID
-		})
-	})
+	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool { return !slices.Contains(names, check.Name) })
 	statuses = slices.DeleteFunc(statuses, func(status mergewindow.CommitStatus) bool { return !slices.Contains(names, status.Context) })
 	for i := range checks {
 		if checks[i].App == actionsApp && checks[i].Suite == 0 {
@@ -148,7 +143,7 @@ func (g *stagingReads) suiteOf(ctx context.Context, sha string, id int64) int64 
 	if id >= 100000 {
 		return id / 1000
 	}
-	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent)
+	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent, "")
 	var newest int64
 	for _, run := range runs {
 		newest = max(newest, run.ID)
@@ -159,7 +154,7 @@ func (g *stagingReads) suiteOf(ctx context.Context, sha string, id int64) int64 
 // ActionsSuiteBranches answers the branch of each push run at sha by its check suite, the run's id
 // (suiteOf).
 func (g *stagingReads) ActionsSuiteBranches(ctx context.Context, _, sha string) (map[int64]string, error) {
-	runs, err := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent)
+	runs, err := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent, "")
 	branches := map[int64]string{}
 	for _, run := range runs {
 		branches[run.ID] = run.Branch
@@ -168,8 +163,12 @@ func (g *stagingReads) ActionsSuiteBranches(ctx context.Context, _, sha string) 
 }
 
 // ActionsRunsOfChecks answers the runs the test set (actionsRuns), else each push run whose job
-// made one of ids (jobCheckRun), at its first attempt.
-func (g *stagingReads) ActionsRunsOfChecks(ctx context.Context, _, _ string, ids []int64) ([]mergebot.GroupRun, error) {
+// made the check run of one of checks (jobCheckRun), at its first attempt.
+func (g *stagingReads) ActionsRunsOfChecks(ctx context.Context, _, _ string, checks []mergebot.StagingCheck) ([]mergebot.GroupRun, error) {
+	ids := make([]int64, len(checks))
+	for i, check := range checks {
+		ids[i] = check.ID
+	}
 	g.mu.Lock()
 	g.checkRunsAsked = append(g.checkRunsAsked, slices.Clone(ids))
 	set := g.actionsRuns
@@ -177,7 +176,7 @@ func (g *stagingReads) ActionsRunsOfChecks(ctx context.Context, _, _ string, ids
 	if set != nil {
 		return set(ids), nil
 	}
-	runs, err := g.EventRuns(ctx, stagingRepo, "sha", mergebot.StagingRunEvent)
+	runs, err := g.EventRuns(ctx, stagingRepo, "sha", mergebot.StagingRunEvent, "")
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +249,7 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 // worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
 // which exist and whether each ended; a run it marks completed without a conclusion ends as
 // GitHub ends it from its jobs.
-func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]mergebot.StagingRun, error) {
+func (g *stagingReads) EventRuns(_ context.Context, _, _, event, _ string) ([]mergebot.StagingRun, error) {
 	if event != mergebot.StagingRunEvent {
 		return nil, fmt.Errorf("listed %s runs", event)
 	}
@@ -292,7 +291,7 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]merge
 }
 
 func (g *stagingReads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
-	runs, err := g.EventRuns(ctx, repo, sha, event)
+	runs, err := g.EventRuns(ctx, repo, sha, event, "")
 	return slices.DeleteFunc(runs, func(listed mergebot.StagingRun) bool { return listed.ID != run }), err
 }
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
@@ -550,7 +549,7 @@ func (r *stagingRig) freezeReadinessClock() {
 func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
 	mergewindowtest.SetGitHubInputs(pr, base)
 	o := pr.GitHubReadiness
-	for i, name := range []string{"pr-title", "legion-verdict"} {
+	for i, name := range []string{"pr-title", "review-status"} {
 		o.Rules.Required = append(o.Rules.Required, name)
 		o.Rules.Checks.CheckApps[name] = []int64{actionsApp}
 		o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
@@ -618,6 +617,7 @@ func TestMergeBotStagingTakesOnlyTheRunOnItsOwnRef(t *testing.T) {
 		t.Fatalf("wrong run %+v", got)
 	}
 }
+
 // The run-level end of a later attempt does not decide a staging: the checks of its list at the
 // staging commit do, the newest of each name, of whichever attempt made it (spec R21). Each case
 // holds a check run of ci-ok from each attempt of the push run, whose attempt 2 GitHub ended

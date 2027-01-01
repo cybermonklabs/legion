@@ -27,8 +27,11 @@ const (
 	sqsAddress = "https://sqs.us-east-1.amazonaws.com/000000000000/"
 )
 
+const sqsRequestHeader = "X-Fixture-Request"
+
 // NewSQS serves just the SQS message operations. The clock controls receipt
-// expiry and may be advanced independently of the HTTP long poll.
+// expiry and may be advanced independently of the HTTP long poll: a receive
+// that its client gave up takes no message after the client's call returned.
 func NewSQS(t testing.TB, now func() time.Time, hook Hook) *Fixture {
 	t.Helper()
 	return newSQS(t, now, hook, true)
@@ -40,7 +43,7 @@ func newSQS(t testing.TB, now func() time.Time, hook Hook, longPoll bool) *Fixtu
 		now = time.Now
 	}
 	f := &Fixture{queues: make(map[string][2]string), hook: hook}
-	store := &sqsFixture{now: now, queues: make(map[string][]*sqsFixtureMessage), fixture: f, longPoll: longPoll}
+	store := &sqsFixture{now: now, queues: make(map[string][]*sqsFixtureMessage), fixture: f, longPoll: longPoll, givenUp: make(map[string]bool)}
 	server := httptest.NewUnstartedServer(store)
 	server.Config.SetKeepAlivesEnabled(false)
 	server.Start()
@@ -64,7 +67,7 @@ func newSQS(t testing.TB, now func() time.Time, hook Hook, longPoll bool) *Fixtu
 			Region:       sqsRegion,
 			Credentials:  credentials.NewStaticCredentialsProvider(sqsKey, sqsSecret, ""),
 			BaseEndpoint: &server.URL,
-			HTTPClient:   server.Client(),
+			HTTPClient:   &http.Client{Transport: sqsClient{RoundTripper: server.Client().Transport, store: store}},
 		})
 	}
 	return f
@@ -77,6 +80,28 @@ type sqsFixture struct {
 	now      func() time.Time
 	fixture  *Fixture
 	longPoll bool
+	givenUp  map[string]bool
+}
+
+type sqsClient struct {
+	http.RoundTripper
+	store *sqsFixture
+}
+
+func (c sqsClient) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.store.mu.Lock()
+	c.store.next++
+	id := strconv.FormatUint(c.store.next, 10)
+	c.store.mu.Unlock()
+	sent := r.Clone(r.Context())
+	sent.Header.Set(sqsRequestHeader, id)
+	answer, err := c.RoundTripper.RoundTrip(sent)
+	if err != nil {
+		c.store.mu.Lock()
+		c.store.givenUp[id] = true
+		c.store.mu.Unlock()
+	}
+	return answer, err
 }
 
 type sqsWireAttribute struct {
@@ -95,6 +120,7 @@ type sqsWireRequest struct {
 	WaitTimeSeconds             int32
 	VisibilityTimeout           *int32
 	ReceiptHandle               string
+	id                          string
 }
 
 type sqsReceived struct {
@@ -123,6 +149,7 @@ func (s *sqsFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sqsError(w, "InvalidParameterValue", "invalid SQS request body")
 		return
 	}
+	req.id = r.Header.Get(sqsRequestHeader)
 	call := callRecord{
 		operation:         operation,
 		resource:          req.QueueUrl,
@@ -233,6 +260,9 @@ func (s *sqsFixture) receive(w http.ResponseWriter, ctx context.Context, req sqs
 func (s *sqsFixture) take(req sqsWireRequest) []sqsReceived {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.givenUp[req.id] {
+		return nil
+	}
 	now := s.now()
 	visibility := int32(30)
 	if req.VisibilityTimeout != nil {

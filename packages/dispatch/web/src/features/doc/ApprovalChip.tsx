@@ -1,7 +1,23 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Chip, CLEARANCE_FOR_28, type StatedTone } from "@legion/design/ui";
+import {
+  Button,
+  Chip,
+  ChipText,
+  type ChipTextProps,
+  type StatedTone,
+  XL_CLEARANCE_FOR_28,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  type HTMLAttributes,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import {
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
@@ -13,7 +29,7 @@ import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
-import { armHeldClick, heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { PagePalette, usePageWords, useTooltips } from "../../components/tooltips";
@@ -35,15 +51,10 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
-import { AppDialog } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { focusIsLoose } from "../shell/roving";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import {
-  endedWithoutVerdict,
-  SendStoppedError,
-  stoppedWriteNote,
-  writeFailure,
-} from "../writes/keyed-write";
+import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { pressStillReaders, useWriteSelection } from "../writes/write-store";
@@ -97,7 +108,7 @@ const ON_PAGE = {
   review: pageInkText,
 } as const;
 
-const TONES: Readonly<Record<Exclude<ArtifactApproval["state"], "draft">, StatedTone>> = {
+const TONES: Readonly<Record<string, StatedTone>> = {
   approved: "success",
   awaiting: "waiting",
   changes_requested: "refused",
@@ -116,6 +127,12 @@ export function documentVersion(approval: ArtifactApproval, artifactId: string):
 }
 
 export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
+
+export function approvalRequested(
+  approval: ArtifactApproval | null | undefined
+): approval is ArtifactApproval {
+  return approval != null && approval.state !== "draft";
+}
 
 export function approvalLabel(
   approval: ArtifactApproval,
@@ -151,6 +168,41 @@ function approvalScope(approval: ArtifactApproval): string {
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
 }
 
+export function ApprovalText({
+  children,
+  label,
+  room = false,
+  size,
+  state = "draft",
+  wrap = false,
+  ...marks
+}: Pick<HTMLAttributes<HTMLSpanElement>, "children" | "title"> &
+  Pick<ChipTextProps, "size" | "wrap"> & {
+    readonly label?: string;
+    readonly room?: boolean;
+    readonly state?: ArtifactApproval["state"];
+  }): ReactNode {
+  const page = usePageWords();
+  return (
+    <span
+      {...page?.pageChrome}
+      {...marks}
+      aria-hidden={room || undefined}
+      className={`flex ${wrap ? "min-w-0" : "max-w-full shrink-0"} ${room ? "invisible" : ""}`}
+    >
+      <PagePalette>
+        <ChipText
+          label={label ?? page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
+          size={size}
+          tone={TONES[state] ?? "draft"}
+          wrap={wrap}
+        />
+      </PagePalette>
+      {children}
+    </span>
+  );
+}
+
 export function ReviewsDialog({
   artifactId,
   issueKey,
@@ -177,7 +229,7 @@ export function ReviewsDialog({
         width="md"
       >
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-xl font-semibold">Reviews</h2>
+          <AppDialogTitle>Reviews</AppDialogTitle>
           <Button onClick={onClose} variant="ghost">
             Close
           </Button>
@@ -272,7 +324,7 @@ function RequestChangesDialog({
         popupRef={popupRef}
         width="sm"
       >
-        <h2 className="text-xl font-semibold">Request changes</h2>
+        <AppDialogTitle>Request changes</AppDialogTitle>
         {}
         <MentionField
           body={reason}
@@ -312,12 +364,12 @@ function RequestChangesDialog({
               ? movedText(error, documentName, REVIEW_WORDS.read_then_request)
               : isCapExceeded(error)
                 ? error.message
-                : error instanceof SendStoppedError
-                  ? stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
-                      anew: REVIEW_WORDS.request_changes_anew,
-                      stopped: error,
-                    })
-                  : "Could not request changes. Try again."}
+                : (doubtedNote(
+                    error,
+                    REVIEW_WORDS.what,
+                    REVIEW_WORDS.made,
+                    REVIEW_WORDS.request_changes_anew
+                  ) ?? "Could not request changes. Try again.")}
           </p>
         )}
         {refusal === null ? null : (
@@ -328,7 +380,7 @@ function RequestChangesDialog({
             {refusal}
           </p>
         )}
-        <div className="flex items-center justify-end gap-2">
+        <AppDialogActions>
           <Button
             onClick={(event) => {
               armHeldClick(event);
@@ -349,10 +401,14 @@ function RequestChangesDialog({
           >
             {saving ? "Submitting…" : "Request changes"}
           </Button>
-        </div>
+        </AppDialogActions>
       </AppDialog>
     </PagePalette>
   );
+}
+
+function focusPressed(event: MouseEvent<HTMLButtonElement>): void {
+  if (event.detail > 0) event.currentTarget.focus();
 }
 
 function ActionsGroup({
@@ -410,8 +466,7 @@ export function ApprovalChip({
   const [changesFor, setChangesFor] = useState<number | undefined>(undefined);
   const requestChangesOpen = changesFor !== undefined;
   const oldVersionId = useId();
-  const drawsActions =
-    approval !== undefined && approval.state !== "draft" && variant === "header" && showActions;
+  const drawsActions = approvalRequested(approval) && variant === "header" && showActions;
   const refusalsHere = approvalRefusalRead(artifact);
   const { key: formRefusalKey, versions: formRefusalVersions } = refusalsHere;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
@@ -560,9 +615,7 @@ export function ApprovalChip({
       approveButton.current?.focus();
     }
   }, [focusOwed, formRefusal, formRefusalKey, refusalSurface]);
-  if (approval === undefined || approval.state === "draft") {
-    return null;
-  }
+  if (!approvalRequested(approval)) return null;
 
   const changedSince =
     tooltips && approval.state === "stale"
@@ -599,12 +652,6 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(pending, () => {
-    settledAction.current = null;
-    sentWatch.take();
-    if (page === null || isReviewVersionMoved(review.error)) clearChangeRequestRefusal();
-    setChangesFor(shownVersion);
-  });
 
   const findings = formRefusal ?? (refusedForOlderVersion(review.error) ? review.error : null);
   const refusalLine = (words: string): ReactNode => (
@@ -678,7 +725,7 @@ export function ApprovalChip({
       className={
         layout === "contents"
           ? "contents"
-          : `inline-flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`
+          : `inline-flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`
       }
       ref={chipRef}
     >
@@ -703,26 +750,26 @@ export function ApprovalChip({
             {!approve || approval.state === "approved" ? null : (
               <Button
                 aria-label={actionNames?.approve}
-                onClick={
-                  heldPress(pending, () =>
-                    submitGuard.guard(() => {
-                      settledAction.current = null;
-                      setFormRefusal(formRefusalKey, undefined);
-                      if (page !== null) sendWatched("approved");
-                      const chip = chipRef.current;
-                      review.mutate({
-                        artifact,
-                        at: pressOn(
-                          refusalSurface,
-                          formRefusalVersions,
-                          (node) => chip?.contains(node) === true
-                        ),
-                        input: { state: "approved", version: shownVersion },
-                        refusalKey: formRefusalKey,
-                      });
-                    })
-                  ).onClick
-                }
+                onClickCapture={focusPressed}
+                onClick={(event) => {
+                  armHeldClick(event);
+                  submitGuard.guard(() => {
+                    settledAction.current = null;
+                    setFormRefusal(formRefusalKey, undefined);
+                    if (page !== null) sendWatched("approved");
+                    const chip = chipRef.current;
+                    review.mutate({
+                      artifact,
+                      at: pressOn(
+                        refusalSurface,
+                        formRefusalVersions,
+                        (node) => chip?.contains(node) === true
+                      ),
+                      input: { state: "approved", version: shownVersion },
+                      refusalKey: formRefusalKey,
+                    });
+                  });
+                }}
                 pending={pending}
                 ref={approveButton}
                 refused={refused}
@@ -735,9 +782,15 @@ export function ApprovalChip({
             <Button
               aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
               onClick={(event) => {
-                if (event.detail > 0) event.currentTarget.focus();
-                requestChangesPress.onClick(event);
+                armHeldClick(event);
+                settledAction.current = null;
+                sentWatch.take();
+                if (page === null || isReviewVersionMoved(review.error)) {
+                  clearChangeRequestRefusal();
+                }
+                setChangesFor(shownVersion);
               }}
+              onClickCapture={focusPressed}
               pending={pending}
               ref={requestChangesButton}
               refused={refused}

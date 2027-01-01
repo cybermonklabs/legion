@@ -99,6 +99,7 @@ type unreadableStagingCause struct{ *stagingReads }
 func (unreadableStagingCause) FailedTargets(context.Context, string, mergebot.GroupRun) (mergebot.RunFailures, error) {
 	return mergebot.RunFailures{}, errors.New("failed-target evidence is unavailable")
 }
+
 // A completed run whose failure's cause cannot be read waits both waits for a check (CheckWait)
 // from its completion, counted on the database's clock while the bot's own clock stands still, and
 // then has no result: the bot tests the same commit again.

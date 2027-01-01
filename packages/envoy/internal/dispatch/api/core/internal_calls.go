@@ -8,7 +8,7 @@ import (
 
 // InternalPrefix is the root of the calls that only Dispatch's own programs make. The public
 // document and the index of /api/v2 name none of them.
-const InternalPrefix = "/api/internal"
+const InternalPrefix = routing.InternalRoot
 
 // Program is a program that an internal call is for. It gives the program no right: the row's caller
 // rule decides who may call.
@@ -51,6 +51,15 @@ func (route ApiRoute) RowAddress() RowAddress {
 		return route.OfRow
 	}
 	return RowAddress{Method: route.Method, Pattern: strings.TrimPrefix(route.Pattern, VersionPrefix(route.Version))}
+}
+
+// CalledAddress is the method and the pattern that a refusal names: the ones the caller used, also
+// where the route is the entry of a case, which answers at no address of its own.
+func (route ApiRoute) CalledAddress() (method, pattern string) {
+	if route.Called != (RowAddress{}) {
+		return route.Called.Method, route.Called.Pattern
+	}
+	return route.Method, route.Pattern
 }
 
 // KeyedAddress is the method and the pattern that the digest of a keyed write covers. A row with a

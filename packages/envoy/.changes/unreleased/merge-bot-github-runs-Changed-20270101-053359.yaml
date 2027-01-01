@@ -3,10 +3,13 @@ body: |-
   The merge bot reads GitHub Actions run state from GitHub again, and no longer from Dispatch's CI
   record: its read of a pull request's own CI runs, its read of a merge group's runs and attempts,
   and its staging step's read of a staging's bound push run each list the runs from GitHub,
-  whatever the record holds. Where the CI lane does not serve, as now, the bot sends the same
-  requests as before. The read of a staging's bound push run reads no other run's attempts, so an
+  whatever the record holds. Where the CI lane does not serve, as now, the bot sends no more
+  requests than before. The staging step reads the attempts of its own push's run alone: before the
+  run is bound it reads only runs on the push's ref, and after that only the bound run, so an
   unreadable first attempt of another of the bot's runs at the same commit no longer stops the
-  staging.
+  staging. A pass that binds the run lists the runs once. A staging tested on GitHub whose push
+  run stays unfound, because the run listing cannot be read, now ends as stalled 40 minutes after
+  the push was sent, after the bot tested the same commit again.
 time: 2027-01-01T05:33:59Z
 custom:
     Issue: INFRA-3663
