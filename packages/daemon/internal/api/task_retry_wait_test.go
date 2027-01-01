@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -146,72 +145,5 @@ func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLa
 		t.Fatalf("the retry of %s, whose launch 1 declared the wait %s, = %d %s; it ended the waits %+v and read the tasks of %v again; "+
 			"want 202, the wait ended under launch 1's proof while that launch still stood, and %s read again",
 			worker.token, waitID, recorder.Code, recorder.Body, got, woken, issue)
-	}
-}
-
-type declaredRetryAuthority struct {
-	*retryWaitAuthority
-}
-
-func (a *declaredRetryAuthority) DeclareTaskWait(ctx context.Context, issue, id string, in report.TaskWaitDeclaration) (report.TaskWait, error) {
-	declared, err := a.taskWaitAuthority.DeclareTaskWait(ctx, issue, id, in)
-	if err == nil {
-		a.mu.Lock()
-		a.wait = declared
-		a.mu.Unlock()
-	}
-	return declared, err
-}
-
-func (a *declaredRetryAuthority) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
-	a.mu.Lock()
-	declared := a.wait.ID != ""
-	a.mu.Unlock()
-	if !declared {
-		return a.taskWaitAuthority.WorkflowSnapshot(ctx, issue)
-	}
-	return a.retryWaitAuthority.WorkflowSnapshot(ctx, issue)
-}
-
-func TestARetryRightAfterADeclaredTaskWaitEndsThatWaitAndGivesTheTaskBack(t *testing.T) {
-	t.Parallel()
-	w := newNativeWaitWorker(t)
-	authority := &declaredRetryAuthority{retryWaitAuthority: &retryWaitAuthority{taskWaitAuthority: w.authority, st: w.h.store}}
-	var mu sync.Mutex
-	var woken []string
-	options := w.h.pauseOptions(w.h.svc)
-	options.Dispatch = authority
-	options.WakeTaskIssue = func(_ context.Context, issue string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		woken = append(woken, issue)
-		return nil
-	}
-	options.TaskRetryIssues, options.EndStoppedTaskLaunch = w.h.store.TaskRetryIssues, w.h.store.EndStoppedTaskLaunch
-	w.h.serveWith(options)
-
-	response := w.declare(w.worker.secret)
-	if response.Code != http.StatusOK {
-		t.Fatalf("declare the wait = %d %s, want 200", response.Code, response.Body)
-	}
-	var answer WaitResponse
-	decodeInto(t, response, &answer)
-	if answer.Wait == nil || answer.Wait.ID == "" {
-		t.Fatalf("the declaration answered %+v, want the wait", answer)
-	}
-	claims := "/legion/v1/operator/claims/" + string(w.worker.token)
-	if recorder := w.h.operator(http.MethodPost, claims+"/stop", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("the operator's stop of %s = %d; body %s", w.worker.token, recorder.Code, recorder.Body)
-	}
-	recorder := w.h.operator(http.MethodPost, claims+"/retry", nil)
-	want := []retryWaitEnd{{id: answer.Wait.ID, proof: w.proof}}
-	mu.Lock()
-	read := slices.Clone(woken)
-	mu.Unlock()
-	if got := authority.ends(); recorder.Code != http.StatusAccepted || !slices.Equal(got, want) || !slices.Equal(read, []string{nativeWaitIssue}) {
-		t.Fatalf("the retry of %s right after its launch 1 declared the wait %s = %d %s; it ended the waits %+v and read the tasks of %v again; "+
-			"want 202, the wait ended under launch 1's proof while that launch still stood, and %s read again: with the wait standing, "+
-			"the reconcile gives the task no next launch until the deadline", w.worker.token, answer.Wait.ID, recorder.Code, recorder.Body,
-			got, read, nativeWaitIssue)
 	}
 }

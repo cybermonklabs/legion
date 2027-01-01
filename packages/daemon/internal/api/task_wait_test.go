@@ -185,31 +185,6 @@ func TestANativeTaskWaitIsTakenWhileItsProviderRetryIsPending(t *testing.T) {
 	w.taken(t, "while the launch's provider retry is pending", 2)
 }
 
-func TestATaskWaitHasItsDeadlineRowWhenItsDeclarationAnswers(t *testing.T) {
-	t.Parallel()
-	w := newNativeWaitWorker(t)
-	response := w.declare(w.worker.secret)
-	if response.Code != http.StatusOK {
-		t.Fatalf("declare the wait = %d %s, want 200", response.Code, response.Body)
-	}
-	var answer WaitResponse
-	decodeInto(t, response, &answer)
-	if answer.Wait == nil || answer.Wait.ID == "" {
-		t.Fatalf("the declaration answered %+v, want the wait", answer)
-	}
-	var rows int
-	var due *time.Time
-	if err := w.h.store.Pool().QueryRow(t.Context(), `select count(*), max(o.next_at) from outbox o
-		join processed_events e on e.source = 'task-wait-deadline' and e.event_id = o.payload->>'id'
-		where o.issue = $1 and o.kind = 'wait_due' and o.payload->>'id' = $2`, nativeWaitIssue, answer.Wait.ID).Scan(&rows, &due); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 1 || due == nil || !due.Equal(answer.Wait.WakeAt) {
-		t.Fatalf("when its declaration answered, wait %s had %d deadline rows due at %v, want one at %s: "+
-			"the daemon reads that row as its record that the wait stands", answer.Wait.ID, rows, due, answer.Wait.WakeAt)
-	}
-}
-
 func TestANativeTaskWaitIsRefusedForAnEarlierLaunchOrGenerationOrAnotherAttempt(t *testing.T) {
 	t.Parallel()
 	t.Run("an earlier launch of the same attempt", func(t *testing.T) {

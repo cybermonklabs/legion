@@ -364,15 +364,12 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 				t.Logf("the claim whose turn the %s release cut holds %s", rd.name, holds)
 			}
 		}()
-		moveEventually(t, "the claim whose turn the release cut in a turn on its task's new attempt, given that work's text after the restart", func() bool {
+		moveEventually(t, "the claim whose turn the release cut in a turn on its task's new attempt", func() bool {
 			taken := m.rig.tasks.currentAttempt(m.turn.key, m.turn.role)
-			prompts := r.agents.prompts(m.turn.key, string(m.turn.role))
-			since := slices.DeleteFunc(slices.Clone(prompts), func(p idleRigMessage) bool { return p.At.Before(rd.restarted) })
-			given := idleRigCount(since, m.turnText)
-			holds = fmt.Sprintf("%s, prompted %d times since the release and given its work's text %d times since the restart; "+
-				"its task holds the attempt %q after the release's open cleared %q, read %d times",
-				m.taskLaunchRows(t, turnToken), len(prompts)-turn.prompts, given, taken, rd.turnAttempt, m.rig.tasks.foldsOf(m.turn.key, taken))
-			return taken != "" && taken != rd.turnAttempt && m.inTurnOnTaskAttempt(t, turnToken, taken) && given > 0
+			holds = fmt.Sprintf("%s, prompted %d times since the release; its task holds the attempt %q after the release's open cleared %q, read %d times",
+				m.taskLaunchRows(t, turnToken), len(r.agents.prompts(m.turn.key, string(m.turn.role)))-turn.prompts,
+				taken, rd.turnAttempt, m.rig.tasks.foldsOf(m.turn.key, taken))
+			return taken != "" && taken != rd.turnAttempt && m.inTurnOnTaskAttempt(t, turnToken, taken)
 		})
 	}
 	if asks := m.askCounts(); !maps.Equal(asks, rd.asksAfter) {

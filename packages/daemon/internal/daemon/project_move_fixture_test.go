@@ -46,7 +46,6 @@ type projectMove struct {
 	push, answer, silent, clean, turn, stopped, old, unstarted, restarting idleRigIssue
 	retries                                                                map[string]chan idleRigCommand
 	retryStarts                                                            map[claim.Token]idleRigStart
-	turnText                                                               string
 }
 
 type moveWakeClock struct {
@@ -118,8 +117,6 @@ func newProjectMove(t *testing.T) *projectMove {
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), retries: map[string]chan idleRigCommand{},
 		retryStarts: map[claim.Token]idleRigStart{}}
-	m.turnText = "Finish " + m.turn.key + "'s work in its turn: the work a release cuts and its restart gives back."
-	rig.tasks.retext(m.turn.key, m.turn.role, m.turnText)
 	rig.launchIssues(slices.DeleteFunc(m.issues(), func(issue idleRigIssue) bool {
 		return issue.heldBack != nil
 	})...)

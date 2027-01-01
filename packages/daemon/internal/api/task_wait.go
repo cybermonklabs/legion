@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -70,9 +69,6 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 		s.taskWaitWriteFailed(w, r, held, err)
 		return true
 	}
-	if err := s.scheduleTaskWaitDeadline(ctx, held.Issue, wait); err != nil {
-		s.logRequestFailure(r, err, "api: write the deadline of a declared task wait; the next read of its issue writes it", "claim", held.Token, "wait", wait.ID)
-	}
 	s.writeAnswer(w, r, AnswerWait, http.StatusOK, WaitResponse{Wait: &WaitView{
 		ID: wait.ID, Issue: held.Issue, Generation: held.ServingRun(), Claim: held.Token, Kind: "task",
 		Task: wait.Task, TaskAttempt: wait.Attempt, TaskLaunch: wait.Launch, WaitingOn: wait.WaitingOn,
@@ -91,20 +87,6 @@ func taskWaitLaunchCurrent(snapshot dispatch.WorkflowSnapshot, launch store.Save
 		return last.Number == launch.Launch && !last.Retired && last.Session == launch.Session
 	}
 	return false
-}
-
-func (s *server) scheduleTaskWaitDeadline(ctx context.Context, issue string, declared report.TaskWait) error {
-	row, err := record.NewOutboxRow(issue, record.WaitDue{ID: declared.ID}, declared.WakeAt)
-	if err != nil {
-		return err
-	}
-	return store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := s.records.MarkProcessed(ctx, tx, "task-wait-deadline", declared.ID)
-		if err != nil || !fresh {
-			return err
-		}
-		return s.records.Enqueue(ctx, tx, row)
-	})
 }
 
 func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held supervise.Claim, id string) bool {

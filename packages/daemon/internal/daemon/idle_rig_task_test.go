@@ -241,13 +241,11 @@ func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.Res
 func (w *idleRigTaskWork) release(key, task, operation string, asked idleRigTaskRelease) (dispatch.TaskRelease, int, string, func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	at := slices.IndexFunc(w.held[key], func(held idleRigTaskGiven) bool { return held.key == task })
-	slot, published := w.slots[key+"/"+task], func() {}
-	if at < 0 {
-		status, refused := taskFakeMissingTaskRefusal(operation, task, asked)
-		return dispatch.TaskRelease{}, status, refused, published
+	given := idleRigTaskGiven{key: task}
+	if at := slices.IndexFunc(w.held[key], func(held idleRigTaskGiven) bool { return held.key == task }); at >= 0 {
+		given = w.held[key][at]
 	}
-	given := w.held[key][at]
+	slot, published := w.slots[key+"/"+task], func() {}
 	if status, refused := taskFakeReleaseRefusal(operation, given, slot, asked.TeamRun, asked.Attempt, asked.ReleaseID); refused != "" {
 		return dispatch.TaskRelease{}, status, refused, published
 	}
@@ -633,7 +631,8 @@ func (w *idleRigTaskWork) execute(issue, attempt string, number uint64, observed
 }
 
 func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req *http.Request) {
-	snapshot, folded, answered, err := w.readWorkflow(key, req)
+	answered := httptest.NewRecorder()
+	w.rig.board.ServeHTTP(answered, req)
 	for name, values := range answered.Header() {
 		rw.Header()[name] = values
 	}
@@ -642,11 +641,13 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 		_, _ = rw.Write(answered.Body.Bytes())
 		return
 	}
-	if err != nil {
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal(answered.Body.Bytes(), &snapshot); err != nil {
 		w.t.Errorf("read the workflow of %s the board answered: %v", key, err)
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	folded := w.foldTasks(key, &snapshot)
 	if !w.answer(rw, req, snapshot) {
 		return
 	}
@@ -657,28 +658,9 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 	}
 }
 
-func (w *idleRigTaskWork) readWorkflow(key string, req *http.Request) (dispatch.WorkflowSnapshot, []string, *httptest.ResponseRecorder, error) {
-	answered := httptest.NewRecorder()
-	var snapshot dispatch.WorkflowSnapshot
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.rig.board.ServeHTTP(answered, req)
-	if answered.Code != http.StatusOK {
-		return snapshot, nil, answered, nil
-	}
-	if err := json.Unmarshal(answered.Body.Bytes(), &snapshot); err != nil {
-		return snapshot, nil, answered, err
-	}
-	return snapshot, w.foldTasksLocked(key, &snapshot), answered, nil
-}
-
 func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnapshot) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.foldTasksLocked(key, snapshot)
-}
-
-func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.WorkflowSnapshot) []string {
 	given := w.held[key]
 	if len(given) == 0 || !snapshot.Open || !slices.Contains(liveInFlight, snapshot.Status) {
 		return nil
@@ -779,18 +761,6 @@ func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue stri
 	}
 	t.Fatalf("renew the %s task of %s, which the rig never gave it", role, issue)
 	return ""
-}
-
-func (w *idleRigTaskWork) retext(issue string, role claim.Role, text string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for i, given := range w.held[issue] {
-		if given.key == string(role) {
-			w.held[issue][i].definition.Text = text
-			return
-		}
-	}
-	w.rig.t.Fatalf("give the %s task of %s its text, which the rig never gave it", role, issue)
 }
 
 func idleRigTaskChanged(project, issue string, seq int64, task string) map[string]any {
