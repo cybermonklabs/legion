@@ -381,7 +381,7 @@ function ApprovalBody({
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const nextChangeAt = useRef({ at: 0, of: "" });
-  const hold = useRef<SectionHold | undefined>(undefined);
+  const hold = useRef<{ request: string; section: SectionHold } | undefined>(undefined);
   const [asked, setAsked] = useState<
     { artifactId: string; askId: string; version?: number } | undefined
   >(undefined);
@@ -478,27 +478,31 @@ function ApprovalBody({
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
       return;
     }
-    const held = holdSection(column);
-    hold.current = held;
+    const section = holdSection(column);
+    hold.current = { request: ask.id, section };
     return () => {
-      held.release();
+      section.release();
       hold.current = undefined;
     };
   }, [ask.id]);
   useEffect(() => {
     const column = scroller.current;
     const held = hold.current;
-    if (opened === undefined || column === null || held?.writes() !== true) {
+    if (
+      opened === undefined ||
+      column === null ||
+      held?.request !== opened ||
+      !held.section.writes()
+    ) {
       return;
     }
     putTheBoxAt(column, 0);
-    held.release();
+    held.section.release();
   }, [opened]);
 
   const stepping = `${ask.id}:${shownId}:${shownVersion ?? ""}`;

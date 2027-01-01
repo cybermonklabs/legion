@@ -1323,6 +1323,57 @@ test("an approval's document keeps the floor of its tallest draw while it is rea
   }
 });
 
+test("an approval's column opens another request at its top once its document is read, and a move of the reader first keeps the column where it is", async () => {
+  const reads = { "artifact-1": Promise.withResolvers<Artifact>(), "artifact-2": Promise.withResolvers<Artifact>() };
+  getArtifact.mockImplementation((id) => reads[id as keyof typeof reads].promise);
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  const seed = (client: QueryClient) => {
+    for (const artifactId of Object.keys(reads)) {
+      client.setQueryData(["artifact", artifactId, "version", 3], versionText(3, "# Earlier"));
+      client.setQueryData(["artifact", artifactId, "version", 4], versionText(4, "# Spec"));
+    }
+  };
+  const ask = (id: string, artifactId: string) =>
+    approvalAsk(EARLIER_APPROVAL, {
+      approval: { ...approvalAsk().approval, approved: EARLIER_APPROVAL, artifact_id: artifactId },
+      id,
+    } as Partial<InboxRow>);
+  const scrolledColumn = (): HTMLElement => {
+    const column = screen
+      .getByTestId("inbox-pane")
+      .querySelector<HTMLElement>("[data-inbox-pane-scroller]");
+    if (column === null) throw new Error("the pane draws no scroller");
+    Object.defineProperty(column, "scrollTop", { configurable: true, value: 300, writable: true });
+    return column;
+  };
+  const scrollsOf = (column: HTMLElement) =>
+    scrolls.filter(({ element }) => element === column).map(({ how, with: args }) => [how, args]);
+  const { rerender, view } = renderPane({ ask: ask("ask-top-1", "artifact-1"), seed });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    const first = scrolledColumn();
+    fireEvent.wheel(first);
+    rerender(ask("ask-top-1", "artifact-1"));
+    await act(async () => reads["artifact-1"].resolve(phoneSpec("awaiting")));
+    await within(approvalItem()).findByLabelText("Document version 4");
+    expect(scrollsOf(first)).toEqual([]);
+
+    rerender(ask("ask-top-2", "artifact-2"));
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
+    const second = scrolledColumn();
+    await act(async () =>
+      reads["artifact-2"].resolve({ ...phoneSpec("awaiting"), id: "artifact-2" })
+    );
+    await within(approvalItem()).findByLabelText("Document version 4");
+    expect(scrollsOf(second)).toEqual([["scrollTo", [{ top: 0 }]]]);
+  } finally {
+    view.unmount();
+    stopWatching();
+    for (const read of Object.values(reads)) read.resolve(phoneSpec("awaiting"));
+  }
+});
+
 test("on a phone an approval of one document opens the document's reviews from More, then Reviews, in the card head", async () => {
   const user = userEvent.setup();
   const { mark, menu, view } = renderPhonePane({
