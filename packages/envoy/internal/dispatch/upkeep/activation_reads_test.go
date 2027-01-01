@@ -83,7 +83,10 @@ func TestTheAgeFillComesBackToTheWindowAnotherWriterHolds(t *testing.T) {
 			ctx := t.Context()
 			f := openFixture(t, false)
 			f.api(t)
-			busy, free := f.create(t, "An issue another writer holds", ""), f.create(t, "Another issue of the page", "")
+			busy, free := f.create(t, "One issue of the page", ""), f.create(t, "Another issue of the page", "")
+			if busy.PrimaryArtifactID < free.PrimaryArtifactID {
+				busy, free = free, busy
+			}
 			for _, issue := range []model.Issue{busy, free} {
 				saveVector(t, f, issue.Key, currentText(t, f, issue.Key))
 				exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
