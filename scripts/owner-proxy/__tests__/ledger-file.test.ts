@@ -458,9 +458,9 @@ test("a held file lock rejects a write within its bound and releases when its ho
       "--exclusive",
       "--no-fork",
       `${path}.lock`,
-      process.execPath,
-      "-e",
-      `console.log("held"); await new Response(Bun.stdin.stream()).text();`,
+      "sh",
+      "-c",
+      "printf 'held\\n' && read -r line",
     ],
     { stdin: "pipe", stdout: "pipe", stderr: "pipe" }
   );

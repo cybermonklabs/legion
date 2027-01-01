@@ -165,3 +165,6 @@ checks before the act and remove private body files afterward.
 ## R7
 
 Apply holds to the whole pull request diff and deployment preview, including files the owner does not own.
+
+The `changes-these-skills` hold applies to changes to the documents the owner's config names
+as principles and the project documents they link to.

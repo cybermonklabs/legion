@@ -1,10 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
+import { startJudge } from "../../../skills/owner-proxy/scripts/lib/judge-runtime.ts";
+import { LedgerConflictError, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const runner = new URL("../../../skills/owner-proxy/scripts/lib/judge-run.ts", import.meta.url);
 const fixture = new URL("./fixtures/shared-producer-ledger.md", import.meta.url);
@@ -256,5 +259,62 @@ console.log(JSON.stringify({
     ]);
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  {
+    name: "a newer request time",
+    newerBinding: { revision_arrived: "2026-04-01T01:00:00.000003Z" },
+  },
+  { name: "a newer request sequence", newerBinding: { request_seq: 43 } },
+])("queued approval with $name", async ({ newerBinding }) => {
+  const scratch = await mkdtemp(join(tmpdir(), "owner-proxy-queued-approval-"));
+  try {
+    const configPath = join(scratch, "config.json");
+    const ledgerPath = join(scratch, "ledger.md");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        owner: { email: "owner@example.org", github: "example-owner" },
+        model: "fixture/model",
+        ledger: ledgerPath,
+        report_to: "file:./notice.log",
+        kinds: {
+          approvals: "shadow",
+          questions: "off",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
+    const bound = {
+      kind: "approvals",
+      project: "EXAMPLE",
+      item: "dispatch://EXAMPLE-12/ask/843b4aec-2804-42a5-9459-c60603000001",
+      arrived: "2026-04-01T01:00:00.000001Z",
+      revision_arrived: "2026-04-01T01:00:00.000002Z",
+      request_seq: 42,
+      revision: {
+        documents: [{ artifact_id: "843b4aec-2804-42a5-9459-c60603000003", version: 2 }],
+      },
+      mode: "shadow",
+    };
+    const ledger = openLedger(ledgerPath);
+    const found = await ledger.append(
+      newEntry({ ...bound, type: "found", state: "open", session: "fixture", actor: "fixture" })
+    );
+    const work = { ...bound, ...newerBinding, entry_id: found.id, free_at: null };
+    const prepare = mock(() => Promise.reject(new Error("Unexpected judge packet preparation")));
+    const result = await startJudge(work, loadConfig(configPath), prepare).catch(
+      (error: unknown) => error
+    );
+
+    expect(result).toBeInstanceOf(LedgerConflictError);
+    expect(result).toHaveProperty("message", `The work item is no longer current: ${work.item}`);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await ledger.readDays()).toEqual([found]);
+  } finally {
+    await rm(scratch, { recursive: true });
   }
 });

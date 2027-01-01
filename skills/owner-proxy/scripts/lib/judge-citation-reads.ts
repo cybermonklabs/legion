@@ -1,9 +1,13 @@
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { captureCommand, dispatchApiAnswer } from "./commands.ts";
+import { lstatSync, readFileSync } from "node:fs";
+import { rename, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { type CommandResult, captureCommand, dispatchApiAnswer } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import { asObject, field, stringField } from "./json.ts";
+import { githubRepositoryFromOrigin } from "./judge-architecture.ts";
+import { gitObject } from "./judge-architecture-source.ts";
 import { resolveInstructionDecisions } from "./judge-instruction-decisions.ts";
+import type { InstructionScope } from "./judge-instructions.ts";
 import {
   requireDispatchReadAnswer,
   UnreadableJudgeFact,
@@ -14,13 +18,177 @@ import type { Evidence } from "./judge-stages.ts";
 import type { JudgeWork } from "./judge-work.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
-export async function setDecisionReadTime(directory: string, replayCut?: string): Promise<void> {
+function readGitMetadata(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function checkoutConfig(path: string): string | undefined {
+  const stat = (name: string) => lstatSync(name, { throwIfNoEntry: false });
+  if (!stat(path)) return;
+  for (let directory = resolve(path); ; directory = dirname(directory)) {
+    const marker = join(directory, ".git");
+    const metadata = stat(marker);
+    if (metadata) {
+      let gitDir = marker;
+      if (!metadata.isDirectory()) {
+        const pointer = readGitMetadata(marker)?.trim();
+        if (!pointer?.startsWith("gitdir: ")) return;
+        gitDir = resolve(directory, pointer.slice("gitdir: ".length));
+      }
+      const common = readGitMetadata(join(gitDir, "commondir"))?.trim();
+      return readGitMetadata(join(common ? resolve(gitDir, common) : gitDir, "config"));
+    }
+    if (stat(join(directory, "HEAD")) && stat(join(directory, "objects")))
+      return readGitMetadata(join(directory, "config"));
+    if (dirname(directory) === directory) return;
+  }
+}
+
+function checkoutOrigin(config: string): string | undefined {
+  let origin = false;
+  for (const line of config.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[")) {
+      origin = /^\[\s*remote\s+"origin"\s*\](?:\s*[#;].*)?$/i.test(trimmed);
+    } else if (origin) {
+      const url = /^url\s*=\s*(?:"([^"]+)"|([^#;]+))/i.exec(trimmed);
+      if (url) return githubRepositoryFromOrigin(url[1] ?? url[2] ?? "");
+    }
+  }
+}
+
+export interface DecisionMainRevision {
+  revision: string | null;
+  cutoff: string;
+  repository?: string;
+  missing?: string;
+}
+
+function gitReadFailure(command: string, result: CommandResult): Error {
+  const reason = result.timedOut
+    ? "timed out"
+    : result.stderr.trim() || `exited with status ${result.code}`;
+  return new Error(`Git architecture read (${command}): ${reason}`);
+}
+
+async function mainAt(
+  checkout: string,
+  cutoff: string,
+  repository: string
+): Promise<Pick<DecisionMainRevision, "revision" | "missing">> {
+  const config = checkoutConfig(checkout);
+  if (config === undefined) return { revision: null, missing: "No local checkout" };
+  if (checkoutOrigin(config) !== repository)
+    return { revision: null, missing: "The checkout does not name the item's repository" };
+  const git = (...args: string[]) =>
+    captureCommand(["git", "-C", checkout, ...args], {
+      timeoutMs: 10_000,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+    });
+  for (const ref of ["refs/remotes/origin/main", "refs/heads/main"]) {
+    const result = await git(
+      "log",
+      "-1",
+      "--first-parent",
+      "--no-show-signature",
+      "--format=%H",
+      `--before=${cutoff}`,
+      ref,
+      "--"
+    );
+    if (result.timedOut) throw gitReadFailure(`log ${ref}`, result);
+    if (result.code === 0) {
+      const revision = result.stdout.trim();
+      if (!revision)
+        return { revision: null, missing: `No commit on ${ref} at the evidence cutoff` };
+      if (gitObject.test(revision)) return { revision };
+      throw new Error(`Git architecture read (log ${ref}) returned an invalid revision`);
+    }
+    const exists = await git("show-ref", "--exists", ref);
+    if (!exists.timedOut && exists.code === 2) continue;
+    if (exists.timedOut || exists.code !== 0) throw gitReadFailure(`show-ref ${ref}`, exists);
+    throw gitReadFailure(`log ${ref}`, result);
+  }
+  return { revision: null, missing: "No local or remote main ref" };
+}
+
+export async function sealDecisionMainRevision(
+  directory: string,
+  checkout: string,
+  cutoff: string,
+  newJudgement: boolean,
+  config: ProxyConfig,
+  work: JudgeWork,
+  source: InstructionScope["repository"]
+): Promise<DecisionMainRevision> {
+  const path = join(directory, "decision-main-revision.json");
+  const packet = Bun.file(path);
+  if (await packet.exists()) {
+    const saved: unknown = await packet.json();
+    if (saved === null || (typeof saved === "string" && gitObject.test(saved)))
+      return { revision: saved, cutoff };
+    const savedRevision = field(saved, "revision");
+    const savedCutoff = stringField(saved, "cutoff");
+    if (
+      Number.isFinite(Date.parse(savedCutoff)) &&
+      (savedRevision === null ||
+        (typeof savedRevision === "string" && gitObject.test(savedRevision)))
+    )
+      return {
+        revision: savedRevision,
+        cutoff: savedCutoff,
+        repository: stringField(saved, "repository") || undefined,
+      };
+    throw new Error("The sealed decision architecture revision is unreadable");
+  }
+  const repository = (typeof source === "function" ? await source() : source)?.repo.toLowerCase();
+  if (repository && !/^[a-z\d][a-z\d-]*\/(?!\.{1,2}$)[a-z\d_.-]+$/.test(repository))
+    throw new UnreadableJudgeFact("The item has no readable architecture repository");
+  const result =
+    newJudgement && repository
+      ? await withJudgeRead(
+          config,
+          work,
+          "Git main revision for decision architecture",
+          () => mainAt(checkout, cutoff, repository),
+          undefined,
+          (error) => !(error instanceof WakeDeadlineExceeded)
+        )
+      : {
+          revision: null,
+          missing: newJudgement
+            ? "The item has no resolved repository"
+            : "No main revision was sealed by the first judgement",
+        };
+  const seal = { ...result, repository, cutoff };
+  const pending = `${path}.pending`;
+  await writeFile(pending, JSON.stringify(seal), { mode: 0o600 });
+  await rename(pending, path);
+  return seal;
+}
+
+export async function setDecisionReadTime(
+  directory: string,
+  replayCut?: string,
+  main?: DecisionMainRevision
+): Promise<void> {
   const path = join(directory, "decision-request.json");
   const request = asObject(await Bun.file(path).json());
   if (!request) throw new Error("The decision support request is unreadable");
   await writeFile(
     path,
-    JSON.stringify({ ...request, as_of: replayCut ?? new Date().toISOString() }),
+    JSON.stringify({
+      ...request,
+      as_of: replayCut ?? new Date().toISOString(),
+      main_revision: main?.revision,
+      architecture_repository: main?.repository,
+      architecture_cutoff: main?.cutoff,
+    }),
     {
       mode: 0o600,
     }

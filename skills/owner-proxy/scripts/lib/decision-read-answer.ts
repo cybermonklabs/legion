@@ -7,7 +7,7 @@ const issueKey = /^[A-Z][A-Z\d]*-\d+$/;
 const itemId = /^[a-f\d-]{36}$/;
 const askId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const resource =
-  /^\/(?:me\/(?:answers|reviews)|search|issues(?:\/[A-Z][A-Z\d]*-\d+(?:\/(?:asks|comments|artifacts(?:\/[a-zA-Z\d._-]+)?))?)?|asks\/[a-f\d-]{36}|comments\/[a-f\d-]{36}|artifacts\/[a-f\d-]{36}(?:\/comments|\/versions\/\d+)?)$/;
+  /^\/(?:me\/(?:answers|reviews)|search(?:\/results)?|issues(?:\/[A-Z][A-Z\d]*-\d+(?:\/(?:asks|comments|artifacts(?:\/[a-zA-Z\d._-]+)?))?)?|asks\/[a-f\d-]{36}|comments\/[a-f\d-]{36}|artifacts\/[a-f\d-]{36}(?:\/comments|\/versions\/\d+)?)$/;
 
 export function decisionReadPath(path: string, cut: string): string {
   const url = new URL(path, "http://localhost");

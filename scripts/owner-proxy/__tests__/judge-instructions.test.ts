@@ -97,7 +97,7 @@ test.each(["approved Spec", "cited decision"] as const)(
 import { createHash } from "node:crypto";
 import { loadConfig } from ${JSON.stringify(`${lib}config.ts`)};
 import { newEntry } from ${JSON.stringify(`${lib}entry.ts`)};
-import { finalJudgeMode, readJudgeInstructions } from ${JSON.stringify(`${lib}judge-instructions.ts`)};
+import { finalJudgeMode, JudgeInstructionsChanged, readJudgeInstructions } from ${JSON.stringify(`${lib}judge-instructions.ts`)};
 const config = loadConfig(${JSON.stringify(configPath)});
 const at = ${JSON.stringify(at)};
 const work = {
@@ -138,8 +138,13 @@ const check = () => finalJudgeMode(config, work, records, seal.instructions_revi
 const before = await check();
 if (source === "cited decision") decisionRevision = "2";
 else await Bun.write(version, "2\\n");
-const after = await check();
-console.log(JSON.stringify({ before, after }));
+try {
+  const after = await check();
+  throw new Error("Changing sealed instructions returned mode " + after);
+} catch (error) {
+  if (!(error instanceof JudgeInstructionsChanged)) throw error;
+  console.log(JSON.stringify({ before, release: error.message }));
+}
 `,
         ],
         {
@@ -154,7 +159,10 @@ console.log(JSON.stringify({ before, after }));
         new Response(child.stderr).text(),
       ]);
       expect(code, stderr).toBe(0);
-      expect(JSON.parse(stdout)).toEqual({ before: "decide", after: "shadow" });
+      expect(JSON.parse(stdout)).toEqual({
+        before: "decide",
+        release: "The instructions changed after the first judgement",
+      });
       const paths = await Bun.file(reads).text();
       expect(paths).toContain(`/artifacts/${artifact}/versions/1?`);
       if (source === "approved Spec") expect(paths).toContain(`/artifacts/${artifact}/versions/2?`);

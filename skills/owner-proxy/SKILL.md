@@ -25,8 +25,10 @@ For a parent wake or an owner start, stop or status message, use `skill://owner-
 2. **Read the facts and the hold list.** Read the facts packet and `skill://owner-proxy/references/never-decide.md`. Check which pieces the packet withholds. Read every requested document at its listed version and inspect the named code. For a pull request, read the whole diff for holds, then assess the owner's files and the linked Dispatch decision. For a deployment, examine the run, its preview and the reviewed change it deploys. Use tool reads that exclude the pieces listed in `skill://owner-proxy/references/acts.md`.
 
 3. **Read the guidance, instructions, decisions and thread.** Read the project's approved Spec documents, then the owner's instructions.
-   If there is no approved Spec, use the configured principles and the item's root and component `ARCHITECTURE.md` files as guidance.
-   Where the project has an approved Spec, cite any architecture precedent from decision support that you rely on.
+   Use and cite a decision in force when it conflicts with an approved Spec line or fallback guidance.
+   Where an approved Spec line and an `ARCHITECTURE.md` precedent differ, use and cite the approved Spec line.
+   Use the configured principles and the repository's root and component `ARCHITECTURE.md` files as guidance only if the project has no approved Spec.
+   Where the project has an approved Spec, use `ARCHITECTURE.md` excerpts from decision support as precedent and cite the ones you rely on.
 
    Read decision support for the neutral question and issue at the start of each verdict.
    For a sealed Dispatch ask, use the issue or document title before the ask arrived to frame the question.
@@ -34,7 +36,6 @@ For a parent wake or an owner start, stop or status message, use `skill://owner-
    Apply rule 5 to a failed read.
 
    A comment counts as a decision when it states or changes one.
-   When a decision in force conflicts with an approved Spec line, use and cite the decision.
    Read the owner's own replies on the item since it opened.
    For a code-owner review, read applicable GitHub reviews and review comments directly.
    Use the owner's GitHub wording as decision evidence only from acts after the applicable manual-cover cutoff and outside the proxy's write receipts.

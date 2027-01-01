@@ -63,7 +63,7 @@ test("the owner-authenticated hand-back packet retains the last eligible microse
           ],
         };
       case `/api/v1/issues/${issue}`:
-        return { title: "Queue migration", resolved_repo: null };
+        return { key: issue, title: "Queue migration", resolved_repo: null };
       case `/api/v1/issues/${issue}/comments`:
         if (cut !== undefined) actualCut = cut;
         return [

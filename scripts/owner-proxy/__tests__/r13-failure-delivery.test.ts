@@ -37,7 +37,7 @@ import { parentPort } from "node:worker_threads";
 import { installWakeProbeDispatchTransport } from ${JSON.stringify(transport)};
 import { loadConfig } from ${JSON.stringify(`${scripts}lib/config.ts`)};
 import { newEntry } from ${JSON.stringify(`${scripts}lib/entry.ts`)};
-import { sendFailure } from ${JSON.stringify(`${scripts}lib/failure-delivery.ts`)};
+import { sendFailureWithDestination } from ${JSON.stringify(`${scripts}lib/failure-delivery.ts`)};
 import { deliverFailure, reportUsingLedger } from ${JSON.stringify(`${scripts}lib/failure-report.ts`)};
 import { reportUnknownDispatchCreate } from ${JSON.stringify(`${scripts}lib/report-unknown-create.ts`)};
 import { withReportDocumentByteLimit, withReportNoticeItemLimit } from ${JSON.stringify(`${scripts}lib/report-notice.ts`)};
@@ -109,7 +109,7 @@ const run = () => runWake({
       deadline = deadlineMs;
       checkWakeDeadline();
     }
-    const attempt = await deliverFailure(config, failure, undefined, sendFailure, previous);
+    const attempt = await deliverFailure(config, failure, undefined, sendFailureWithDestination, previous);
     if (process.env.FIXTURE_CUT === "after-first-attempt" && attempt.errors.length) {
       process.kill(process.pid, "SIGKILL");
       throw new Error("The lost report response did not stop the wake process");
@@ -143,6 +143,7 @@ interface FixtureOptions {
   fault?:
     | "known commit"
     | "lost notice response"
+    | "lost replacement response"
     | "document author"
     | "document content"
     | "persistent document content"
@@ -298,12 +299,26 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         if (options.fault === "lost notice response" && original === calls.at(-1)) {
           return Response.json({ error: "Lost response" }, { status: 502 });
         }
+        if (
+          options.fault === "lost replacement response" &&
+          (original === calls.at(-1) ||
+            (path === nextPath &&
+              calls.filter((call) => call.path === path && call.method === "POST").length === 1))
+        ) {
+          return Response.json({ error: "Lost response" }, { status: 502 });
+        }
         return Response.json({
           status: "created",
           receipt: { id: `receipt-${calls.length}`, body: body.body },
         });
       }
       if (request.method === "GET" && path === commentPath) return Response.json([]);
+      if (
+        request.method === "GET" &&
+        path === nextPath &&
+        options.fault === "lost replacement response"
+      )
+        return Response.json([]);
       return Response.json({ error: "Unexpected fixture route" }, { status: 404 });
     },
   });
@@ -1263,7 +1278,7 @@ test.each(["planned", "migrated"] as const)(
   }
 );
 
-test("R13 counts a fresh replacement after process death against the new wake ceiling", async () => {
+test("R13 replaces an expired notice at the current issue and charges it once", async () => {
   await withFixture(
     "dispatch://REPORTS-8",
     async (rig) => {
@@ -1284,20 +1299,31 @@ test("R13 counts a fresh replacement after process death against the new wake ce
       expect(recovery.filter(({ method }) => method === "POST")).toEqual([
         {
           method: "POST",
-          path: commentPath,
+          path: nextPath,
           key: expect.stringMatching(/^owner-proxy:/),
           body: saved?.body,
         },
       ]);
-      expect(recovery.find(({ method }) => method === "POST")?.key).not.toBe(saved?.key);
+      const replacement = recovery.find(({ method }) => method === "POST");
+      expect(replacement?.key).not.toBe(saved?.key);
 
+      await rig.configureReportTo("dispatch://REPORTS-8");
       const after = rig.calls.length;
-      await rig.wake([], expiredMinute + 5);
+      await rig.coldWake([], expiredMinute + 5);
+      expect(rig.calls[after]).toMatchObject({ method: "GET", path: nextPath });
       expect(rig.calls.slice(after).filter(({ method }) => method === "POST")).toMatchObject([
-        { path: nextPath, body: { body: expect.stringContaining(next.message) } },
+        replacement,
+        { path: commentPath, body: { body: expect.stringContaining(next.message) } },
+      ]);
+      const delivered = (await rig.ledger.readDays()).filter(
+        ({ owner_delivered }) => owner_delivered
+      );
+      expect(delivered).toMatchObject([
+        { delivery_destination: "dispatch://REPORTS-9" },
+        { delivery_destination: "dispatch://REPORTS-8" },
       ]);
     },
-    { ceiling: 1, fault: "lost notice response" }
+    { ceiling: 1, fault: "lost replacement response" }
   );
 });
 

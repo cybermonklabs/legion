@@ -16,6 +16,7 @@ import {
   type NoticeSection,
   planReportDocument,
 } from "./report-document-markdown.ts";
+import { sourceReadEpisodePrefix } from "./wake-state-types.ts";
 
 const maxDocumentBytes = 1_048_576;
 const itemLimits = new AsyncLocalStorage<number>();
@@ -252,6 +253,8 @@ export function reportCauseKey({
 }: Pick<ProxyFailure, "type" | "kind" | "item" | "key" | "sourceFailure">): string {
   if (type === "source_unreadable" && sourceFailure && kind)
     return JSON.stringify([type, "source", kind]);
+  if (type === "source_unreadable" && key?.startsWith(sourceReadEpisodePrefix))
+    return JSON.stringify([type, key]);
   const source = type === "source_unreadable" ? sourceFailure : undefined;
   const grant =
     type === "grant_expiring" && key?.startsWith("grant_expiring:")

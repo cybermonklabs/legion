@@ -5,7 +5,7 @@ import {
   recoverDispatchCreate,
   savedDispatchCreateAttempts,
 } from "./dispatch-create-attempt.ts";
-import { savedDispatchCreateKeys } from "./dispatch-create-journal.ts";
+import { commentIssuePath, savedDispatchCreateKeys } from "./dispatch-create-journal.ts";
 import { matchesDispatchCreateActor } from "./dispatch-create-outcome.ts";
 import type { ReportDelivery } from "./failure-report.ts";
 import { field, stringField } from "./json.ts";
@@ -79,16 +79,26 @@ export function postReportCreate(path: string, attempt: DispatchCreateAttempt) {
   );
 }
 
-export async function sendFailure(
+export interface FailureReceipt {
+  receipt: string;
+  destination: string;
+}
+
+export async function sendFailureWithDestination(
   delivery: ReportDelivery,
   reserveReplacement: () => boolean = () => true
-): Promise<string> {
-  assertReportDestination({ report_to: delivery.issue });
-  const issue = REPORT_ISSUE.exec(delivery.issue)?.[1];
-  if (!issue) throw new Error("A failure report requires a Dispatch issue");
-  const path = `/api/v1/issues/${issue}/comments`;
+): Promise<FailureReceipt> {
+  function commentPath(destination: string) {
+    assertReportDestination({ report_to: destination });
+    const issue = REPORT_ISSUE.exec(destination)?.[1];
+    if (!issue) throw new Error("A failure report requires a Dispatch issue");
+    return `/api/v1/issues/${issue}/comments`;
+  }
+  const path = commentPath(delivery.issue);
+  const replacementEndpoint = delivery.replacementIssue && commentPath(delivery.replacementIssue);
   const logicalKey = delivery.key;
   function matchedReceipt(
+    endpoint: string,
     row: unknown,
     saved: Record<string, unknown>,
     session: string,
@@ -103,14 +113,14 @@ export async function sendFailure(
     )
       return "";
     if (!readBack && author === undefined) return id;
-    return field(row, "issue_key") === issue &&
+    return field(row, "issue_key") === commentIssuePath.exec(endpoint)?.[1] &&
       field(row, "artifact_id") === null &&
       matchesDispatchCreateActor(author, session)
       ? id
       : "";
   }
-  async function readReceipt(saved: Record<string, unknown>, session: string) {
-    const read = await captureCommand(["dispatch", "api", "--path", path], {
+  async function readReceipt({ endpoint, body: saved, actor }: DispatchCreateAttempt) {
+    const read = await captureCommand(["dispatch", "api", "--path", endpoint], {
       timeoutMs: 30_000,
     });
     const history = dispatchApiAnswer(read.code, read.stdout, read.stderr);
@@ -134,7 +144,7 @@ export async function sendFailure(
     )
       return null;
     const matches = history.body
-      .map((row) => matchedReceipt(row, saved, session, true))
+      .map((row) => matchedReceipt(endpoint, row, saved, actor.id, true))
       .filter(Boolean);
     return matches.length > 1 ? null : (matches[0] ?? "");
   }
@@ -143,14 +153,20 @@ export async function sendFailure(
     logicalKey,
     { body: failureCommentBody(delivery) },
     {
-      readReceipt: ({ body, actor }) => readReceipt(body, actor.id),
-      post: (attempt) => postReportCreate(path, attempt),
-      directReceipt: (row, { body, actor }) => matchedReceipt(row, body, actor.id, false),
+      readReceipt,
+      post: (attempt) => postReportCreate(attempt.endpoint, attempt),
+      directReceipt: (row, { endpoint, body, actor }) =>
+        matchedReceipt(endpoint, row, body, actor.id, false),
       readConfirmed: true,
       reserveReplacement,
+      replacementEndpoint,
     }
   );
-  if (result.status === "sent") return result.receipt;
+  if (result.status === "sent") {
+    const issue = commentIssuePath.exec(result.endpoint)?.[1];
+    if (!issue) throw new Error("Invalid Dispatch comment receipt endpoint");
+    return { receipt: result.receipt, destination: `dispatch://${issue}` };
+  }
   const detail = "detail" in result ? `: ${result.detail}` : "";
   const error = `Dispatch failure report has no confirmed receipt${detail}`;
   if (result.status === "unknown") {
@@ -158,4 +174,12 @@ export async function sendFailure(
     throw new DispatchCreateUnknown(error);
   }
   throw new Error(error);
+}
+
+export async function sendFailure(
+  delivery: ReportDelivery,
+  reserveReplacement?: () => boolean
+): Promise<string> {
+  const { receipt } = await sendFailureWithDestination(delivery, reserveReplacement);
+  return receipt;
 }

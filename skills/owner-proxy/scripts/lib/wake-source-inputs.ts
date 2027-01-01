@@ -19,7 +19,7 @@ export function sourceTime(value: unknown): value is string {
   }
 }
 
-function isJsonValue(value: unknown): value is JsonValue {
+export function isJsonValue(value: unknown): value is JsonValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value)) return value.every(isJsonValue);
@@ -121,18 +121,20 @@ export function scopedRead(
 ): { read: SourceRead; invalid: boolean } {
   if (!read.result.ok) return { read, invalid: false };
   const { items, invalid } = scopedSourceItems(scope, read.result.items);
+  const { emptyConfirmed, ...result } = read.result;
   return {
     invalid,
     read: {
       ...read,
       invalidItems: invalid ? true : read.invalidItems,
       result: {
-        ...read.result,
+        ...result,
         items,
         count: items.length,
-        ...(!invalid &&
-          items.length === 0 &&
-          read.result.count > 0 && { emptyConfirmed: true as const }),
+        ...(!result.partial &&
+          (emptyConfirmed || (!invalid && items.length === 0 && result.count > 0)) && {
+            emptyConfirmed: true as const,
+          }),
       },
     },
   };
