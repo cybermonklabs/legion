@@ -182,30 +182,34 @@ function oracleGaps(groups: Session[], spans: TranscriptSpan[], from: number, to
     .all(from, to);
 }
 
-// Clip every raw interval, classified or gap, to the window and the session frontier.
+// Clip every raw interval, classified or gap, to the window and the session frontier. The sessions,
+// their raw intervals and each row's merged periods do not depend on the window, so they are built
+// once and each window only clips.
 function bruteForce(
   groups: Session[],
   gaps: Gap[],
   members: Member[],
   refresh: { from: number; to: number },
-  through: number,
-  from: number,
-  to: number
-): Totals {
-  const measuredTo = Math.min(to, through);
-  const totals: Totals = {};
-  if (measuredTo <= from) return totals;
+  through: number
+): (from: number, to: number) => Totals {
   const certified = new Set(
     groups
       .filter((g) => inWindow(g, refresh.from, refresh.to).length > 0)
       .map((g) => `${g.host}\u0000${g.sessionId}`)
   );
-  const raw = [
+  // Each session's raw intervals, in the order of the whole list.
+  const raw = new Map<string, { from: number; to: number; state: string; tag: string }[]>();
+  for (const i of [
     ...groups.flatMap((g) =>
       g.intervals.map((i) => ({ host: g.host, sessionId: g.sessionId, ...i, tag: i.classifier }))
     ),
     ...gaps.map((g) => ({ ...g, tag: "" })),
-  ];
+  ]) {
+    const key = `${i.host}\u0000${i.sessionId}`;
+    const list = raw.get(key);
+    if (list === undefined) raw.set(key, [i]);
+    else list.push(i);
+  }
   // One session's periods in one row merge, so overlapping periods count once.
   const periods = new Map<
     string,
@@ -218,7 +222,7 @@ function bruteForce(
     entry.spans.push([start ?? Number.NEGATIVE_INFINITY, end ?? Number.POSITIVE_INFINITY]);
     periods.set(member, entry);
   }
-  for (const { rowKey, host, sessionId, spans } of periods.values()) {
+  const rows = [...periods.values()].map(({ rowKey, host, sessionId, spans }) => {
     spans.sort((a, b) => (a[0] as number) - (b[0] as number));
     const merged: number[][] = [];
     for (const [a, b] of spans as [number, number][]) {
@@ -226,17 +230,22 @@ function bruteForce(
       if (last && a <= (last[1] as number)) last[1] = Math.max(last[1] as number, b);
       else merged.push([a, b]);
     }
-    for (const i of raw) {
-      if (i.host !== host || i.sessionId !== sessionId) continue;
-      for (const [a, b] of merged as [number, number][]) {
-        const ms = Math.min(i.to, measuredTo, b) - Math.max(i.from, refresh.from, from, a);
-        if (ms <= 0) continue;
-        const key = `${rowKey}|${i.state}|${i.tag}`;
-        totals[key] = (totals[key] ?? 0) + ms;
-      }
-    }
-  }
-  return totals;
+    return { rowKey, raw: raw.get(`${host}\u0000${sessionId}`) ?? [], merged };
+  });
+  return (from, to) => {
+    const measuredTo = Math.min(to, through);
+    const totals: Totals = {};
+    if (measuredTo <= from) return totals;
+    for (const { rowKey, raw, merged } of rows)
+      for (const i of raw)
+        for (const [a, b] of merged as [number, number][]) {
+          const ms = Math.min(i.to, measuredTo, b) - Math.max(i.from, refresh.from, from, a);
+          if (ms <= 0) continue;
+          const key = `${rowKey}|${i.state}|${i.tag}`;
+          totals[key] = (totals[key] ?? 0) + ms;
+        }
+    return totals;
+  };
 }
 
 function read(db: Database, members: Member[], from: number, to: number): Totals {
@@ -324,10 +333,16 @@ test.each([1, 2, 3, 4, 5, 6])(
         range,
         signal()
       );
-      const gaps = oracleGaps(groups, spans, range.from, range.to);
+      const expectedIn = bruteForce(
+        groups,
+        oracleGaps(groups, spans, range.from, range.to),
+        members,
+        range,
+        through
+      );
       let compared = 0;
       for (const [from, to] of windows(draw, range.from, range.to)) {
-        const expected = bruteForce(groups, gaps, members, range, through, from, to);
+        const expected = expectedIn(from, to);
         expect(read(model.db, members, from, to)).toEqual(expected);
         compared += Object.keys(expected).length;
       }
