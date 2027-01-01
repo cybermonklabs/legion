@@ -164,6 +164,12 @@ func NewRouteTour(t *testing.T) *RouteTour {
 	return newRouteTourOn(t, nil, nil)
 }
 
+// NewRouteTourOnStore serves the normal routes on a populated test store.
+func NewRouteTourOnStore(t *testing.T, database *store.Store) *RouteTour {
+	t.Helper()
+	return newRouteTourOnStore(t, nil, nil, database)
+}
+
 func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
 	t.Helper()
 	return newRouteTourOn(t, register, nil)
@@ -437,8 +443,8 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 	forward := httputil.NewSingleHostReverseProxy(target)
 	recipients := `[{"session_id":"` + apitest.TourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
 		`"roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + apitest.SightHiddenSession + `","title":"` + SightHiddenSessionTitle +
-		`","dir":"/w/hidden","machine_id":"m2","roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + SightHiddenAgentSession +
-		`","title":"` + SightHiddenAgentTitle + `","dir":"/w/hidden","machine_id":"m3","roles":[],"capabilities":["aside","btw","steer"]}]`
+		`","dir":"` + SightHiddenSessionFolder + `","machine_id":"` + SightHiddenSessionMachine + `","roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + SightHiddenAgentSession +
+		`","title":"` + SightHiddenAgentTitle + `","dir":"` + SightHiddenAgentFolder + `","machine_id":"` + SightHiddenAgentMachine + `","roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
