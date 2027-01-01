@@ -104,7 +104,13 @@ func zzFaulted(s *Server, fault string, row RouteRow) RouteRow {
 // ZZOwnName reports whether the case of the write has a name of its own, which no address serves.
 func ZZOwnName() bool {
 	who, _, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":")
-	return strings.Contains(" w q W ", " "+who+" ")
+	return strings.Contains(" w q W p P ", " "+who+" ")
+}
+
+// ZZPersons reports whether the case of the write admits each signed-in caller, so that its sight is asked of a person ("p" and "P").
+func ZZPersons() bool {
+	who, _, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":")
+	return strings.ToLower(who) == "p"
 }
 
 // ZZGone reports whether the old address of the write is deleted ("x" and "X").
@@ -119,6 +125,7 @@ func ZZServed(s *Server, route ApiRoute) ApiRoute {
 	names := map[string]string{
 		"C": "GET /api/v2/issues/{key}/handoff-list", "O": "GET /api/v2/issues/{key}/handoffs",
 		"W": "POST /api/v2/issues/{key}/handoff-record", "Q": "POST /api/v2/issues/{key}/handoffs", "X": "POST /api/v2/issues/{key}/handoffs",
+		"P": "POST /api/v2/issues/{key}/handoff-record", "V": "POST /api/v2/issues/{key}/comments",
 	}
 	if name := names[who]; name == "" || name != route.Method+" "+route.Pattern || who == "Q" && route.Ref.Entry {
 		return route
