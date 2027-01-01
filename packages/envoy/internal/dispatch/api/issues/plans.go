@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,11 +54,12 @@ func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 // with the issue's project: a writer the issue's current plan selection admits
 // (core.RequireTaskPlanVersion). It answers the refusal it meets, and ok is false after one.
 func (s *Server) taskPlanWriter(w http.ResponseWriter, r *http.Request, key string, input core.PlanRecordInput) (writer core.IssueWriter, project string, ok bool) {
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+	project, err := issues.ProjectOf(r.Context(), s.Deps.Store.Pool, key)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return core.IssueWriter{}, "", false
 	}
-	writer, err := s.RequestWriter(r, input.Actor)
+	writer, err = s.RequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return core.IssueWriter{}, "", false
@@ -268,8 +270,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				owners = append(owners, store.IssueOwner(issue))
 			}
 		}
-		err = store.LockOwnersAndRead(ctx, tx, owners,
-			`select project_key from issues where key = $1`, []any{key}, &project)
+		project, err = issues.LockedProjectOf(ctx, tx, key, owners...)
 		if err == nil {
 			var locked core.TaskPlanHolder
 			locked, err = core.ReadTaskPlanHolder(ctx, tx, key)

@@ -70,10 +70,11 @@ const (
 // reportBoard is Dispatch and the login service of a pod.
 type reportBoard struct {
 	*httptest.Server
-	mu     sync.Mutex
-	login  func(http.ResponseWriter)
-	answer func(http.ResponseWriter, *http.Request)
-	got    []string
+	mu       sync.Mutex
+	login    func(http.ResponseWriter)
+	answer   func(http.ResponseWriter, *http.Request)
+	got      []string
+	sessions []string
 }
 
 func newReportBoard(t *testing.T) *reportBoard {
@@ -84,6 +85,9 @@ func newReportBoard(t *testing.T) *reportBoard {
 		login, answer := b.login, b.answer
 		b.mu.Unlock()
 		if r.URL.Path == cipherclient.TokenPath {
+			b.mu.Lock()
+			b.sessions = append(b.sessions, r.FormValue("session"))
+			b.mu.Unlock()
 			login(w)
 			return
 		}
@@ -207,6 +211,31 @@ func TestALauncherWithoutAnAgentSendsTheReportThatTheAgentLeft(t *testing.T) {
 	}
 }
 
+func TestTheStateSaysWhetherDispatchHasAnsweredAReport(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	cfg := board.podWithLogin(t)
+	leaveReport(t, cfg.StateHome, "tester")
+	// A report that is already late would change the state by that alone.
+	recent := strings.Replace(leftReport, "2026-12-29T07:00:00Z", time.Now().UTC().Format(time.RFC3339), 1)
+	if err := os.WriteFile(filepath.Join(cfg.StateHome, "tester", agentSavedDir, "r1"+launcherwire.SavedRequestSuffix), []byte(recent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	told := make(chan struct{})
+	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
+		<-told
+		answers(http.StatusServiceUnavailable, `{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"no event"}`)(w, r)
+	})
+	g := newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
+	if g.latest.UnsentReports != 1 || g.latest.UnansweredReports != 1 {
+		t.Fatalf("a launcher that started again told %+v, want one report that has no answer", g.latest)
+	}
+	close(told)
+	if state, ok := g.next().(shimwire.LauncherState); !ok || state.UnsentReports != 1 || state.UnansweredReports != 0 {
+		t.Fatalf("after an answer that can still change the launcher told %+v, want a report that waits and has an answer", state)
+	}
+}
+
 func TestAReportWhoseAnswerWasLostEndsWithItsReceiptAfterTheLauncherStartedAgain(t *testing.T) {
 	t.Parallel()
 	board := newReportBoard(t)
@@ -241,12 +270,14 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 		login             func(http.ResponseWriter)
 		answer            func(http.ResponseWriter, *http.Request)
 		final, holds, out bool
+		says              string // In the reason that the architect hears.
 	}{
-		"a receipt":                         {answer: answers(http.StatusOK, receiptOfLeft), final: true},
-		"a late receipt":                    {answer: answers(http.StatusOK, `{"id":"receipt-1","status":"historical"}`), final: true},
-		"a refusal":                         {answer: answers(http.StatusConflict, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_CONFLICT")), final: true},
-		"no right to the launch":            {answer: answers(http.StatusForbidden, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_FORBIDDEN"))},
-		"no identity of the pull request":   {answer: answers(http.StatusServiceUnavailable, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"))},
+		"a receipt":              {answer: answers(http.StatusOK, receiptOfLeft), final: true},
+		"a late receipt":         {answer: answers(http.StatusOK, `{"id":"receipt-1","status":"historical"}`), final: true},
+		"a refusal":              {answer: answers(http.StatusConflict, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_CONFLICT")), final: true},
+		"no right to the launch": {answer: answers(http.StatusForbidden, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_FORBIDDEN"))},
+		"no identity of the pull request": {answer: answers(http.StatusServiceUnavailable, `{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"Dispatch cannot confirm the identity of o/r#999999 yet: no event."}`),
+			says: "503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: Dispatch cannot confirm the identity of o/r#999999 yet"},
 		"a receipt that names no key":       {answer: unnamed(http.StatusOK, receiptOfLeft), holds: true},
 		"the first send is still in flight": {answer: answers(http.StatusConflict, fmt.Sprintf(refusedByDispatch, "KEY_IN_FLIGHT")), holds: true},
 		"no login at Dispatch":              {answer: answers(http.StatusUnauthorized, fmt.Sprintf(refusedByDispatch, "UNAUTHORIZED")), holds: true},
@@ -281,10 +312,38 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 			if tc.final || tc.out {
 				waiting = 0
 			}
-			if count, late := m.countReports(); count.unsent != waiting || count.unknown != "" || len(late) != waiting || waiting > 0 && late[0].Why == "" {
-				t.Errorf("the launcher counts %+v reports that wait and names %+v as late, want %d", count, late, waiting)
+			unanswered := 0
+			if tc.holds {
+				unanswered = 1
+			}
+			if count, late := m.countReports(); count.unsent != waiting || count.unanswered != unanswered || count.unknown != "" || len(late) != waiting || waiting > 0 && (late[0].Why == "" || !strings.Contains(late[0].Why, tc.says)) {
+				t.Errorf("the launcher counts %+v reports that wait and names %+v as late, want %d with the reason %q, and %d without an answer", count, late, waiting, tc.says, unanswered)
 			}
 		})
+	}
+}
+
+func TestALauncherThatReachesNoDaemonSendsTheReportThatTheAgentLeft(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	cfg := launcherFor(t, board.podWithLogin(t))
+	leaveReport(t, cfg.StateHome, "tester")
+	private := shortTempDir(t)
+	cfg.Connect, cfg.Token, cfg.Sandbox = "unix://"+filepath.Join(private, "nobody"), ownToken("launcher-token"), "legion-legion-legion-208"
+	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", private, &lockedBuffer{}
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- Run(ctx, cfg) }()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the end of the launcher", ended)
+	})
+	testwait.Eventually(t, "the answer to the report, while no daemon answers the launcher", func() bool {
+		answer, err := answerOnDisk(cfg, "tester")
+		return err == nil && answer.Body == receiptOfLeft
+	})
+	if got := board.reports(); !slices.Equal(got, []string{reportOnBoard}) {
+		t.Errorf("Dispatch got %q, want the report as its file has it, once", got)
 	}
 }
 
@@ -346,7 +405,8 @@ func TestTheStateNamesAReportThatWaitsForThirtyMinutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(reportLateAfter)
-		if _, late := m.countReports(); len(late) != 0 {
+		untried, late := m.countReports()
+		if len(late) != 0 {
 			t.Errorf("the state names %+v before the first try, want nothing: it has no reason to give", late)
 		}
 		m.reportTries = map[string]error{"r1": errors.New("Dispatch answered 502")}
@@ -354,6 +414,9 @@ func TestTheStateNamesAReportThatWaitsForThirtyMinutes(t *testing.T) {
 		want := shimwire.LauncherLateReport{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: savedAt, Why: "Dispatch answered 502"}
 		if len(late) != 1 || late[0] != want {
 			t.Errorf("the state names %+v, want %+v", late, want)
+		}
+		if told == untried {
+			t.Errorf("the count is %+v before and after the report is late, so the launcher does not send the state again", told)
 		}
 		m.reportTries["r1"] = errors.New("Dispatch answered 503")
 		if again, _ := m.countReports(); again != told {
@@ -418,6 +481,74 @@ func TestANewPodSendsNoReportOfTheOldOne(t *testing.T) {
 	}
 }
 
+// leaveWait leaves a wait of the launch that the agent has, and returns the body of its request.
+func leaveWait(t *testing.T, m *manager, key string) (body string) {
+	t.Helper()
+	launch := journal.Launch{Issue: "LEG-7", Task: "build", Attempt: "a1", Number: 1, BindingID: "b1"}
+	body = fmt.Sprintf(`{"task_wait":{"waiting_on":"<b> & CI","wake_at":%q}}`, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339))
+	wait, err := json.Marshal(launcherwire.SavedWait{Key: key, Method: http.MethodPut, Path: "/api/v2/issues/LEG-7/workflow/waits/" + key, Body: body,
+		Issue: launch.Issue, Attempt: launch.Attempt, Launch: launch.Number, BindingID: launch.BindingID, Session: "ses-1", SavedAt: time.Now(), Number: 1})
+	kept, unopened := journal.Open(filepath.Join(m.stateHome(), agentJournalDir), time.Now)
+	if err := errors.Join(err, unopened); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(kept.SetLaunch(launch), kept.Close(),
+		os.WriteFile(filepath.Join(m.stateHome(), agentSavedDir, key+launcherwire.SavedRequestSuffix), wait, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	m := managerWithReport(t, board.podWithLogin(t))
+	want := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
+	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/waits/") {
+			losesAnswers(w, r)
+		}
+		answers(http.StatusOK, receiptOfLeft)(w, r)
+	})
+	if why := m.waitForReports(t.Context(), startMark{}); why != "" {
+		t.Errorf("Dispatch has the report, and the start waits: %s. Want no start to wait for a wait, which the next launch ends", why)
+	}
+	testwait.Eventually(t, "the wait at Dispatch, byte for byte as its file has it", func() bool { return slices.Contains(board.reports(), want) })
+	board.mu.Lock()
+	sessions := slices.Clone(board.sessions)
+	board.mu.Unlock()
+	if len(sessions) < 2 || sessions[0] != "s" || sessions[1] != "ses-1" {
+		t.Errorf("the launcher logged in as the sessions %q, want first the one of the report and then the one of the wait", sessions)
+	}
+	if count, late := m.countReports(); count != (reportCount{}) || len(late) != 0 {
+		t.Errorf("the launcher counts %+v and names %+v as late, want none: a wait holds no pod", count, late)
+	}
+}
+
+func TestTheLauncherOfAPaneSendsAgainAWaitThatDispatchCannotTakeYet(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func() (*dispatch.HTTPClient, error) {
+		return dispatch.New(board.URL, 1, dispatch.BearerTransport("pane", nil)), nil
+	}})
+	sent := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
+	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/waits/") {
+			answers(http.StatusForbidden, `{"code":"WORKER_WAIT_NOT_YET","error":"a worker cannot declare a wait yet"}`)(w, r)
+			return
+		}
+		answers(http.StatusOK, receiptOfLeft)(w, r)
+	})
+	m.sendReports(t.Context())
+	testwait.Eventually(t, "the wait at Dispatch a second time", func() bool {
+		got := slices.DeleteFunc(board.reports(), func(request string) bool { return request != sent })
+		return len(got) >= 2
+	})
+	if _, err := os.Stat(filepath.Join(m.stateHome(), agentSavedDir, "w1"+launcherwire.SavedAnswerSuffix)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the wait has an answer on the disk (%v), want none: Dispatch cannot take it yet", err)
+	}
+}
+
 func TestAStartWaitsTwentySecondsForAReportThatNobodyAnswers(t *testing.T) {
 	t.Parallel()
 	gone := newReportBoard(t)
@@ -445,6 +576,7 @@ func TestAStopEndsTheWaitOfAStartForAReport(t *testing.T) {
 	order := g.childStart(5, marker, nil)
 	g.send(order)
 	testwait.Eventually(t, "the launcher tries to send the report", func() bool { return len(board.reports()) > 0 })
+	stopped := time.Now()
 	g.send(shimwire.LauncherStop{ID: "stop-5", Generation: 5, GraceMs: 1000})
 	for {
 		result, ok := g.next().(shimwire.LauncherStartResult)
@@ -453,6 +585,9 @@ func TestAStopEndsTheWaitOfAStartForAReport(t *testing.T) {
 		}
 		if result.OK || !strings.Contains(result.WaitsFor, "r1") {
 			t.Fatalf("the start was answered with %+v, want the report that it waits for", result)
+		}
+		if waited := time.Since(stopped); waited > startWaitsForReports/2 {
+			t.Errorf("the start waited %s after the stop, want its answer at once", waited)
 		}
 		break
 	}
