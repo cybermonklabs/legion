@@ -122,6 +122,7 @@ func TestSourceRulePrivateRecordsComeFromDispatchAlone(t *testing.T) {
 	}
 	rig.makePrivate(t, "PRIV")
 	bustest.CarryPrivateRecords(t, client.JS())
+	enableRoleFixtureAtomicPublishing(t, client)
 	public := contracts.DispatchRecordSubject("PRIV", "PRIV-1", "plan.recorded")
 	private := contracts.PrivateSubject("PRIV", public)
 	record := func(source, topic string) contracts.Envelope {
