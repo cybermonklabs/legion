@@ -93,7 +93,7 @@ done
 others=$(jq -c --arg run "$run" --arg other "$other_id" '[.[] | .metadata.name |= sub("^own7-"; "own7-b-") | .metadata.name |= sub("-own7-nats"; "-own7-b-nats") | .metadata.labels |= with_entries(if .value == $run then .value = $other else . end)]
   + [{kind: "PersistentVolumeClaim", metadata: {name: "own7-rc1-evidence", labels: {"dispatch-loadtest/run": $run, "dispatch-loadtest/role": "recall-evidence"}}},
      {kind: "PersistentVolumeClaim", metadata: {name: "campaign-records", labels: {"dispatch-loadtest/campaign": "c1"}}},
-     {kind: "ConfigMap", metadata: {name: "own7-files", labels: {"dispatch-loadtest/run": "own7"}}}]' <<<"$objects")
+     {kind: "Secret", metadata: {name: "own7-files", labels: {"dispatch-loadtest/run": "own7"}}}]' <<<"$objects")
 names() { jq -r '.items[] | .kind + "/" + .metadata.name' "$store" | sort; }
 others_names=$(jq -r '.[] | .kind + "/" + .metadata.name' <<<"$others" | sort)
 end_run() {

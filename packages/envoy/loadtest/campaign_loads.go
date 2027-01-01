@@ -165,8 +165,8 @@ func readHeadroomMixes(path string, a *mixAgents, factors, args []string) (map[s
 	return sums, nil
 }
 
-// carriedSize is what a file adds to its Job's ConfigMap: run-job compresses the loads of a campaign
-// by agents, two of which are larger than one ConfigMap.
+// carriedSize is what a file adds to its Job's Secret: run-job compresses the loads of a campaign
+// by agents, two of which are larger than one Secret.
 func (cfg campaignConfig) carriedSize(flag, path string) (int64, error) {
 	info, err := os.Stat(path)
 	if err != nil {

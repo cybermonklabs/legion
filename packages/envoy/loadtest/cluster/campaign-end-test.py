@@ -83,8 +83,8 @@ def campaign(lead, labelled):
         *objects("Deployment", f"{RUN}-dispatch"),
         *objects("Pod", f"{OURS}-records", f"word-{OURS}-a", node="n1", claims=[f"{OURS}-records"]),
         *objects("Service", f"{RUN}-nats"),
-        *objects("ConfigMap", f"{RUN}-files"),
-        *objects("Secret", f"dispatch-copy-{RUN}-o43zdo", f"dispatch-copy-prepared-{OURS}-d1-c1-aaaaaa", f"{RUN}-nats-box-contexts"),
+        *objects("ConfigMap", f"{RUN}-dispatch-loadtest-lock"),
+        *objects("Secret", f"{RUN}-files", f"dispatch-copy-{RUN}-o43zdo", f"dispatch-copy-prepared-{OURS}-d1-c1-aaaaaa", f"{RUN}-nats-box-contexts"),
         *objects("PersistentVolumeClaim", f"{OURS}-records", claim, f"data-{OURS}-a-postgres-0"),
         *objects("VolumeSnapshot", f"{OURS}-d1-c1-copy"),
     ]

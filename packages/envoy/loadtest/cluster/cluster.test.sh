@@ -9475,11 +9475,11 @@ run_cluster run-job "${production_args[@]}" --name db-readings --namespace dispa
 job=$(jq -c '.items[] | select(.kind == "Job") | .spec.template.spec' "$tmp/out")
 jq -e --arg a "near-copy:end:10s=/etc/loadtest-run-job/db-reading-near-copy/${one##*/}" --arg b "key-fills:start,end:5s=/etc/loadtest-run-job/db-reading-key-fills/${two##*/}" '
   (.containers[0].args | index($a) != null and index($b) != null)
-  and (.volumes[0].configMap.items | any(.key == "db-reading-near-copy" and .path == ("db-reading-near-copy/" + ($a | split("/") | last))))
-  and (.volumes[0].configMap.items | any(.key == "db-reading-key-fills" and .path == ("db-reading-key-fills/" + ($b | split("/") | last))))' <<<"$job" >/dev/null ||
+  and (.volumes[0].secret.items | any(.key == "db-reading-near-copy" and .path == ("db-reading-near-copy/" + ($a | split("/") | last))))
+  and (.volumes[0].secret.items | any(.key == "db-reading-key-fills" and .path == ("db-reading-key-fills/" + ($b | split("/") | last))))' <<<"$job" >/dev/null ||
   fail "run-job did not rewrite each --db-reading's FILE to its mounted path under db-reading-NAME: $job"
-jq -e --rawfile one "$one" --rawfile two "$two" '.items[] | select(.kind == "ConfigMap") | .data["db-reading-near-copy"] == $one and .data["db-reading-key-fills"] == $two' "$tmp/out" >/dev/null ||
-  fail "run-job's ConfigMap does not carry each --db-reading's statement under db-reading-NAME: $(jq -c '.items[] | select(.kind == "ConfigMap") | .data' "$tmp/out")"
+jq -e --rawfile one "$one" --rawfile two "$two" '.items[] | select(.kind == "Secret") | .stringData["db-reading-near-copy"] == $one and .stringData["db-reading-key-fills"] == $two' "$tmp/out" >/dev/null ||
+  fail "run-job's Secret does not carry each --db-reading's statement under db-reading-NAME: $(jq -c '.items[] | select(.kind == "Secret") | .stringData' "$tmp/out")"
 ! grep -qF -- "$one" "$tmp/out" || fail "run-job left a --db-reading's local path in the manifest"
 run_cluster run-job "${production_args[@]}" --name db-readings --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --db-reading "near-copy:end:10s=$one" --db-reading "near-copy:start:5s=$two"
@@ -9898,8 +9898,8 @@ jq -e '.spec.template.spec.containers[0].resources == {requests: {cpu: "500m", m
   fail "run-job's manifest names a ServiceAccount more than once"
 ! grep -qiE 'secretKeyRef|BEGIN [A-Z ]*PRIVATE KEY|password:' "$tmp/out" || fail "run-job's YAML holds a secret value: $(cat "$tmp/out")"
 run_job_kinds() {
-  jq -e '[.items[] | "\(.apiVersion) \(.kind)"] | all(. == "batch/v1 Job" or . == "v1 ConfigMap")' <<<"$1" >/dev/null ||
-    fail "run-job's List holds an item that is no batch/v1 Job or v1 ConfigMap: $(jq -c '[.items[] | [.apiVersion, .kind]]' <<<"$1")"
+  jq -e '[.items[] | "\(.apiVersion) \(.kind)"] | all(. == "batch/v1 Job" or . == "v1 Secret")' <<<"$1" >/dev/null ||
+    fail "run-job's List holds an item that is no batch/v1 Job or v1 Secret: $(jq -c '[.items[] | [.apiVersion, .kind]]' <<<"$1")"
 }
 
 run_job_kinds "$doc"
@@ -9917,24 +9917,24 @@ run_cluster run-job "${production_args[@]}" --name lt-20261203t010101-cd34 --nam
   --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --warmup 5m --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
-local cm; cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
-[ -n "$cm" ] || fail "run-job -- tenfold --mix printed no ConfigMap: $(jq -c '[.items[].kind]' <<<"$doc")"
-[ "$(jq -r '.data.mix' <<<"$cm")" = "$(cat "$mixfile")" ] ||
-  fail "the ConfigMap does not carry the mix file's bytes: its mix holds $(jq -r '.data.mix // "" | length' <<<"$cm") characters, the file $(wc -c <"$mixfile") bytes"
+local carried; carried=$(jq -c '.items[] | select(.kind == "Secret")' <<<"$doc")
+[ -n "$carried" ] || fail "run-job -- tenfold --mix printed no Secret: $(jq -c '[.items[].kind]' <<<"$doc")"
+[ "$(jq -r '.stringData.mix' <<<"$carried")" = "$(cat "$mixfile")" ] ||
+  fail "the Secret does not carry the mix file's bytes: its mix holds $(jq -r '.stringData.mix // "" | length' <<<"$carried") characters, the file $(wc -c <"$mixfile") bytes"
 job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
-jq -e --arg cm "$(jq -r .metadata.name <<<"$cm")" '.spec.template.spec.volumes[0].configMap.name == $cm
+jq -e --arg carried "$(jq -r .metadata.name <<<"$carried")" '.spec.template.spec.volumes[0].secret.secretName == $carried
   and .spec.template.spec.containers[0].volumeMounts[0].readOnly == true' <<<"$job" >/dev/null ||
-  fail "the Job does not mount the ConfigMap read-only: $(jq -c '.spec.template.spec | {volumes, volumeMounts: .containers[0].volumeMounts}' <<<"$job")"
+  fail "the Job does not mount the Secret read-only: $(jq -c '.spec.template.spec | {volumes, volumeMounts: .containers[0].volumeMounts}' <<<"$job")"
 local mountdir; mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts[0].mountPath' <<<"$job")
 [ "$mountdir" = /etc/loadtest-run-job ] || fail "run-job mounted files outside /etc/loadtest-run-job: $mountdir"
 jq -e --arg p "$mountdir/mix/${mixfile##*/}" '.spec.template.spec.containers[0].args | index("--mix") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's --mix arg does not keep the base name in its mounted path: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
-[ "$(jq -r '.data["mix-top-up"]' <<<"$cm")" = "$(cat "$top_up")" ] ||
-  fail "the ConfigMap does not carry the top-up file's bytes"
+[ "$(jq -r '.stringData["mix-top-up"]' <<<"$carried")" = "$(cat "$top_up")" ] ||
+  fail "the Secret does not carry the top-up file's bytes"
 jq -e --arg p "$mountdir/mix-top-up/${top_up##*/}" '.spec.template.spec.containers[0].args | index("--mix-top-up") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's top-up path loses its base name"
-[ "$(jq -r '.data["search-profile"]' <<<"$cm")" = "$(cat "$search_profile")" ] ||
-  fail "the ConfigMap does not carry the search profile's bytes"
+[ "$(jq -r '.stringData["search-profile"]' <<<"$carried")" = "$(cat "$search_profile")" ] ||
+  fail "the Secret does not carry the search profile's bytes"
 jq -e --arg p "$mountdir/search-profile/${search_profile##*/}" '.spec.template.spec.containers[0].args | index("--search-profile") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's search-profile path loses its base name"
 local problems="" file_flags=(reuse-copy)
@@ -9945,13 +9945,13 @@ mapfile -t -O 1 file_flags < <(
     grep -xF -f <(tr ' ' '\n' <<<"$UP_VALUE_FLAGS $REPLAY_MIX_VALUE_FLAGS") | grep -vx ci-backfill-check
 )
 [ "$(printf '%s\n' "${file_flags[@]}" | grep -cxE 'mix|phase-mix|plan|schedule')" = 4 ] || fail "cluster.sh --help names not each file flag that tenfold takes as --FLAG FILE: ${file_flags[*]}"
-[ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
-  problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
+[ "$(jq -r '.stringData.schedule' <<<"$carried")" = "$(cat "$replay_schedule_file")" ] ||
+  problems+="the Secret does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   problems+="the Job's schedule path loses its base name"$'\n'
 jq -e '.spec.template.spec.containers[0].args | index("--warmup") as $i | .[$i + 1] == "5m"' <<<"$job" >/dev/null ||
   problems+="the Job's args lose --warmup 5m"$'\n'
-jq -e --arg p "schedule/${replay_schedule_file##*/}" '.spec.template.spec.volumes[0].configMap.items | any(.key == "schedule" and .path == $p)' <<<"$job" >/dev/null ||
+jq -e --arg p "schedule/${replay_schedule_file##*/}" '.spec.template.spec.volumes[0].secret.items | any(.key == "schedule" and .path == $p)' <<<"$job" >/dev/null ||
   problems+="the schedule volume item does not map its unchanged key to its base name"$'\n'
 [ -z "$problems" ] || fail "${problems%$'\n'}"
 ! grep -qF -- "$mixfile" "$tmp/out" || fail "run-job left the local mix path in the manifest: $(grep -F -- "$mixfile" "$tmp/out")"
@@ -9964,7 +9964,7 @@ run_cluster run-job "${production_args[@]}" --name lt-20261203t010101-ef56 --nam
   -- tenfold --public-projects "$public_projects" --mix "$mixfile" --chat-sample "$chatfile" --gateway-sample "$gwfile" --merge-window-sample "$mwfile" --github-fake sample --dump-bucket example-dump-bucket
 ((RC == 0)) || fail "run-job -- tenfold --chat-sample --gateway-sample --merge-window-sample exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job with the samples did not print valid YAML: $(cat "$tmp/out")"
-cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
+carried=$(jq -c '.items[] | select(.kind == "Secret")' <<<"$doc")
 job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
 for flag in chat-sample gateway-sample merge-window-sample; do
   case $flag in
@@ -9972,11 +9972,11 @@ for flag in chat-sample gateway-sample merge-window-sample; do
     gateway-sample) file=$gwfile ;;
     *) file=$mwfile ;;
   esac
-  [ "$(jq -r --arg k "$flag" '.data[$k] | fromjson' <<<"$cm" | jq -Sc .)" = "$(jq -Sc '.lines |= map(if type == "object" then {time,message,duration} else . end)' "$file")" ] ||
-    fail "the Job's ConfigMap does not carry the filtered --$flag timing fields"
+  [ "$(jq -r --arg k "$flag" '.stringData[$k] | fromjson' <<<"$carried" | jq -Sc .)" = "$(jq -Sc '.lines |= map(if type == "object" then {time,message,duration} else . end)' "$file")" ] ||
+    fail "the Job's Secret does not carry the filtered --$flag timing fields"
   jq -e --arg f "--$flag" --arg p "$mountdir/$flag/${file##*/}" '.spec.template.spec.containers[0].args | index($f) as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
     fail "the Job's --$flag arg loses the original sample's base name: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
-  jq -e --arg f "$flag" --arg p "$flag/${file##*/}" '.spec.template.spec.volumes[0].configMap.items | any(.key == $f and .path == $p)' <<<"$job" >/dev/null ||
+  jq -e --arg f "$flag" --arg p "$flag/${file##*/}" '.spec.template.spec.volumes[0].secret.items | any(.key == $f and .path == $p)' <<<"$job" >/dev/null ||
     fail "the Job's --$flag volume item loses the original sample's base name"
 done
 local costs=$tmp/run-job-graphql-costs.json
@@ -9984,15 +9984,15 @@ printf '[\r\n  {"kind":"synthetic","query_sha256":"%064d","cost":7,"source":"syn
 run_cluster run-job "${production_args[@]}" --name graphql-costs --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --public-projects "$public_projects" --github-fake sample --github-fake-graphql-costs "$costs"
 ((RC == 0)) || fail "run-job could not carry GraphQL costs: $(cat "$tmp/out")"
-jq -j '.items[] | select(.kind == "ConfigMap")
-  | if .binaryData["github-fake-graphql-costs"] != null then .binaryData["github-fake-graphql-costs"] else .data["github-fake-graphql-costs"] | @base64 end' \
+jq -j '.items[] | select(.kind == "Secret")
+  | if .data["github-fake-graphql-costs"] != null then .data["github-fake-graphql-costs"] else .stringData["github-fake-graphql-costs"] | @base64 end' \
   "$tmp/out" | base64 -d >"$tmp/run-job-graphql-costs-mounted.json"
 cmp -s "$costs" "$tmp/run-job-graphql-costs-mounted.json" || fail "run-job changed the GraphQL costs file's bytes"
 jq -e --arg p "$mountdir/github-fake-graphql-costs/${costs##*/}" '
   .items[] | select(.kind == "Job") | .spec.template.spec as $pod
   | ($pod.containers[0].args | index("--github-fake-graphql-costs") as $i | .[$i + 1] == $p)
     and ($pod.containers[0].volumeMounts | any(.name == "run-job-files" and .readOnly == true))
-    and ($pod.volumes[0].configMap.items | any(.key == "github-fake-graphql-costs" and .path == ("github-fake-graphql-costs/" + ($p | split("/") | last))))' \
+    and ($pod.volumes[0].secret.items | any(.key == "github-fake-graphql-costs" and .path == ("github-fake-graphql-costs/" + ($p | split("/") | last))))' \
   "$tmp/out" >/dev/null || fail "run-job did not mount and forward GraphQL costs under their flag and original base name"
 local -a all_files=(tenfold)
 local all_input=$tmp/all-file-input.json
@@ -10005,7 +10005,7 @@ run_cluster run-job "${production_args[@]}" --name all-files --namespace dispatc
 for flag in "${file_flags[@]}"; do
   jq -e --arg f "--$flag" --arg p "$mountdir/$flag/${all_input##*/}" '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args | index($f) as $i | .[$i + 1] == $p' "$tmp/out" >/dev/null ||
     fail "run-job's --$flag path loses its declared base name"
-  jq -e --arg f "$flag" --arg p "$flag/${all_input##*/}" '.items[] | select(.kind == "Job") | .spec.template.spec.volumes[0].configMap.items | any(.key == $f and .path == $p)' "$tmp/out" >/dev/null ||
+  jq -e --arg f "$flag" --arg p "$flag/${all_input##*/}" '.items[] | select(.kind == "Job") | .spec.template.spec.volumes[0].secret.items | any(.key == $f and .path == $p)' "$tmp/out" >/dev/null ||
     fail "run-job's --$flag volume item does not map its key to its declared base name"
 done
 local raw=$tmp/raw-chat.json source_before
@@ -10013,8 +10013,8 @@ printf '%s\n' '{"day":"2026-11-30","from":"2026-11-30T04:00:00Z","to":"2026-12-0
 source_before=$(sha256sum "$raw")
 run_cluster run-job "${production_args[@]}" --name privacy --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up --chat-sample "$raw"
 ((RC == 0)) || fail "run-job could not filter the raw sample: $(cat "$tmp/out")"
-! grep -q private "$tmp/out" || fail "raw sample fields reached the ConfigMap"
-jq -e '.items[] | select(.kind == "ConfigMap") | .data["chat-sample"] | fromjson | .from == "2026-11-30T04:00:00Z" and (.lines[0] | contains("steps="))' "$tmp/out" >/dev/null ||
+! grep -q private "$tmp/out" || fail "raw sample fields reached the Secret"
+jq -e '.items[] | select(.kind == "Secret") | .stringData["chat-sample"] | fromjson | .from == "2026-11-30T04:00:00Z" and (.lines[0] | contains("steps="))' "$tmp/out" >/dev/null ||
   fail "filtered sample lost its window or timing fields"
 [ "$(sha256sum "$raw")" = "$source_before" ] || fail "sample filtering rewrote the operator input"
 FAKE_SAMPLE_FILTER_REFUSE=1 run_cluster run-job "${production_args[@]}" --name privacy --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up --chat-sample "$raw"
@@ -10024,7 +10024,7 @@ local bigmix=$tmp/run-job-bigmix.json
 head -c 1048577 /dev/zero | tr '\0' x >"$bigmix"
 run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --mix "$bigmix" --dump-bucket example-dump-bucket
-((RC != 0)) || fail "run-job accepted a --mix file over the ConfigMap's 1 MiB limit"
+((RC != 0)) || fail "run-job accepted a --mix file over the Secret's 1 MiB limit"
 grep -qF '1 MiB' "$tmp/out" || fail "run-job's refusal of an over-limit file does not name the limit: $(cat "$tmp/out")"
 run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --schedule "$bigmix"
@@ -10085,7 +10085,7 @@ run_job_sizes -- status --namespace "$ns"
 pass "run-job reads production's two listeners before it prints a Job that starts a copy's, refuses each size that differs, naming both sizes and the option to give, takes the same size written another way, and refuses a production it cannot read unless --production-unread states why, which the printed Job carries"
 run_cluster status --namespace "$ns"
 ((RC == 0)) || fail "status in the run-job part exited $RC: $(cat "$tmp/out")"
-pass "run-job prints a v1 List in --namespace carrying a batch/v1 Job that runs cluster.sh <args...> in in-cluster mode, with serviceAccountName dispatch-scratch-runner (the one ServiceAccount) and its token mounted, backoffLimit 0, restartPolicy Never, the operator's activeDeadlineSeconds, POD_UID from the downward API, LEGION_ISSUE from the printing shell, the --image and resources for cluster.sh alone, and no secret value; it carries each local file flag's file, --schedule among them, in a ConfigMap mounted read-only under its flag's key, with the command line rewritten to /etc/loadtest-run-job/<flag>/<basename> and the volume item's path <flag>/<basename>, refuses a file over 1 MiB, holds no kind but a batch/v1 Job and a v1 ConfigMap, makes no kubectl call and refuses a missing --, a bad image and a missing deadline"
+pass "run-job prints a v1 List in --namespace carrying a batch/v1 Job that runs cluster.sh <args...> in in-cluster mode, with serviceAccountName dispatch-scratch-runner (the one ServiceAccount) and its token mounted, backoffLimit 0, restartPolicy Never, the operator's activeDeadlineSeconds, POD_UID from the downward API, LEGION_ISSUE from the printing shell, the --image and resources for cluster.sh alone, and no credential; it carries each local file flag's file, --schedule among them, in a Secret mounted read-only under its flag's key, with the command line rewritten to /etc/loadtest-run-job/<flag>/<basename> and the volume item's path <flag>/<basename>, refuses a file over 1 MiB, holds no kind but a batch/v1 Job and a v1 Secret, makes no kubectl call and refuses a missing --, a bad image and a missing deadline"
 }
 
 part_incluster_up() {
@@ -10670,10 +10670,10 @@ run_cluster run-job "${production_args[@]}" --name accepts --namespace "$ns" --i
 sed '/^---$/d' "$fake/created.yaml" | jq -e --rawfile list "$accepted_projects" --arg reason "${accept_args[3]}" '
   ([.items[] | select(.kind == "Job")][0].spec.template.spec.containers[0].args
     | .[index("--accept-private-projects") + 1] == "/etc/loadtest-run-job/accept-private-projects/accepted-projects" and .[index("--accept-private-reason") + 1] == $reason)
-  and [.items[] | select(.kind == "ConfigMap")][0].data["accept-private-projects"] == $list' >/dev/null ||
+  and [.items[] | select(.kind == "Secret")][0].stringData["accept-private-projects"] == $list' >/dev/null ||
   fail "run-job's Job does not carry the list of accepted projects and the reason: $(cat "$fake/created.yaml")"
 ! grep -qE 'ACME|ZULU' "$tmp/out" "$fake/kubectl.log" "$fake/kubectl-calls.log" || fail "run-job --create names an accepted project in its output or a call"
-pass "run-job --create makes a Job whose ConfigMap holds the list of accepted projects and whose args hold the reason whole, and names none of the projects in its output or a kubectl call"
+pass "run-job --create makes a Job whose Secret holds the list of accepted projects and whose args hold the reason whole, and names none of the projects in its output or a kubectl call"
 }
 
 part_scrub_identity_run_job() {
@@ -10718,7 +10718,7 @@ run_cluster "${job[@]:0:${#job[@]}-3}" shape --namespace dispatch-scratch --reus
 run_cluster "${job[@]}" --private-projects none --public-projects "$public_projects" --multiple 1
 ((RC == 0)) || fail "run-job with --private-projects none exited $RC: $(cat "$tmp/out")"
 jq -e --slurpfile file "$public_projects" '([.items[] | select(.kind == "Job")][0].spec.template.spec.containers[0].args | index("--public-projects") as $i | .[$i + 1] == "/etc/loadtest-run-job/public-projects/public-projects.json")
-  and ([.items[] | select(.kind == "ConfigMap")][0].data["public-projects"] | fromjson) == $file[0]' "$tmp/out" >/dev/null ||
+  and ([.items[] | select(.kind == "Secret")][0].stringData["public-projects"] | fromjson) == $file[0]' "$tmp/out" >/dev/null ||
   fail "run-job's Job does not carry the list of the public projects: $(cat "$tmp/out")"
 jq -e '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args | index("--private-projects") as $i | .[$i + 1] == "none"' "$tmp/out" >/dev/null ||
   fail "run-job's Job does not carry --private-projects none: $(cat "$tmp/out")"
@@ -13312,8 +13312,8 @@ record_of $((524288 - public_bytes)) >"$chat"
 run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
 ((RC == 0)) || fail "run-job refused files of exactly 1048576 bytes together: $(cat "$tmp/out")"
-total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")
-[ "$total" = 1048576 ] || fail "run-job's ConfigMap does not carry the files' 1048576 bytes: $total"
+total=$(jq '[.items[] | select(.kind == "Secret") | .stringData[] | length] | add' "$tmp/out")
+[ "$total" = 1048576 ] || fail "run-job's Secret does not carry the files' 1048576 bytes: $total"
 printf x >"$schedule"
 run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
@@ -13323,11 +13323,11 @@ record_of $((524287 - public_bytes)) >"$chat"
 run_cluster run-job "${production_args[@]}" --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
 ((RC == 0)) || fail "run-job refused an exact 1 MiB total including the schedule: $(cat "$tmp/out")"
-total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")
+total=$(jq '[.items[] | select(.kind == "Secret") | .stringData[] | length] | add' "$tmp/out")
 [ "$total" = 1048576 ] || fail "run-job lost bytes from the exact-limit files including the schedule: $total"
 run_cluster status --namespace "$ns"
 ((RC == 0)) || fail "status in the run-job-files-sum part exited $RC: $(cat "$tmp/out")"
-pass "run-job refuses files that pass the ConfigMap's 1 MiB together, naming each file and the sum, the schedule among them, and carries files of exactly 1 MiB together"
+pass "run-job refuses files that pass the Secret's 1 MiB together, naming each file and the sum, the schedule among them, and carries files of exactly 1 MiB together"
 }
 
 part_replay_mix_window_pods() {
@@ -14694,7 +14694,7 @@ seed_prepare() {
 
 part_prepare_seed_refusals() {
 
-local flags bad i image doc job cm mountdir
+local flags bad i image doc job carried mountdir
 prepare_seed_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed
@@ -14724,10 +14724,10 @@ run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch 
   prepare --seed-manifest "$manifest" --seed-issue EXAMPLE-639
 ((RC == 0)) || fail "run-job -- prepare --seed-manifest exited $RC: $(cat "$tmp/out")"
 doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
-cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
+carried=$(jq -c '.items[] | select(.kind == "Secret")' <<<"$doc")
 job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
 mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts[0].mountPath' <<<"$job")
-[ "$(jq -r '.data["seed-manifest"]' <<<"$cm")" = "$(cat "$manifest")" ] &&
+[ "$(jq -r '.stringData["seed-manifest"]' <<<"$carried")" = "$(cat "$manifest")" ] &&
   jq -e --arg p "$mountdir/seed-manifest/replay-2026-10-26.json" '.spec.template.spec.containers[0].args | index("--seed-manifest") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "run-job did not carry --seed-manifest under its own name: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 pass "prepare --seed-manifest refuses a dump's flags beside it, no --seed-issue, a multiple other than 1, a --seed-wait that is no duration or not inside the restore's deadline and a manifest with no seed or a failed check before the tool's create; and run-job carries the manifest under its own name"
@@ -15630,7 +15630,7 @@ pass "shape refuses before its clone a neighbour start minute other than the sch
 
 part_shape_headroom_mix() {
 
-local bad flags image doc cm job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json run_mixes prev args a
+local bad flags image doc carried job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json run_mixes prev args a
 jq '.agents |= (.target = 27468 | .multiple = 15)' "$agents_mix_file" >"$step_mix"
 jq '.agents.hour = "2026-11-30T21:00:00Z"' "$step_mix" >"$other_hour"
 shape_setup
@@ -15680,11 +15680,11 @@ for bad in "$agents_mix_file|.gz" "$replay_mix_file|"; do
     --private-projects none --public-projects "$public_projects" "${run_mixes[@]}"
   ((RC == 0)) || fail "run-job with ${run_mixes[*]} exited $RC: $(cat "$tmp/out")"
   doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
-  cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc") job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
+  carried=$(jq -c '.items[] | select(.kind == "Secret")' <<<"$doc") job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
   mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts[0].mountPath' <<<"$job")
   if [ -z "${bad#*|}" ]; then
     jq -e --arg d "$mountdir" --arg f "${got##*/}" '.spec.template.spec.containers[0].args | .[index("--mix") + 1] == "\($d)/mix/\($f)" and .[index("--phase-mix") + 1] == "\($d)/phase-mix/\($f)"' <<<"$job" >/dev/null &&
-      [ "$(jq -r '.data.mix' <<<"$cm")" = "$(cat "$got")" ] || fail "run-job changed how it carries a day's capture: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
+      [ "$(jq -r '.stringData.mix' <<<"$carried")" = "$(cat "$got")" ] || fail "run-job changed how it carries a day's capture: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
     continue
   fi
   jq -e --arg d "$mountdir" --arg m "${got##*/}" --arg h "${step_mix##*/}" --arg p "${replay_mix_file##*/}" '.spec.template.spec.containers[0].args
@@ -15692,7 +15692,7 @@ for bad in "$agents_mix_file|.gz" "$replay_mix_file|"; do
     fail "the Job's loads are not the mounted, compressed files: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
   for flags in "mix $got" "headroom-mix $step_mix" "phase-mix $replay_mix_file"; do
     mkdir -p "$tmp/mounted/${flags%% *}"
-    jq -er --arg k "${flags%% *}" '.binaryData[$k]' <<<"$cm" | base64 -d >"$tmp/mounted/${flags%% *}/${flags##*/}.gz" || fail "the Job's ConfigMap does not carry --${flags%% *} compressed"
+    jq -er --arg k "${flags%% *}" '.data[$k]' <<<"$carried" | base64 -d >"$tmp/mounted/${flags%% *}/${flags##*/}.gz" || fail "the Job's Secret does not carry --${flags%% *} compressed"
     got=$(
       # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
       source "$cluster"
@@ -17184,12 +17184,12 @@ pass "replay-mix --embed-query-delays stages the file in the runner, starts the 
 
 part_run_job_shape() {
 
-local image doc cm job mountdir flag args=() before1=$tmp/rj-before-1.sql before2=$tmp/rj-before-2.sql
+local image doc carried job mountdir flag args=() before1=$tmp/rj-before-1.sql before2=$tmp/rj-before-2.sql
 local -A files=([hot-set-relations]=$tmp/rj-hot.txt [graph-kinds]=$tmp/rj-kinds.json [reuse-copy]=$tmp/rj-copy.json [mix]=$tmp/rj-mix.json
   [embed-query-delays]=$tmp/rj-delays.json [production-answers]=$tmp/rj-answers.json [production-tables]=$tmp/rj-tables.json [neighbour-profile]=$tmp/rj-neighbour.json [production-flags]=$tmp/rj-production.json)
 run_job_doc() {
   doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
-  cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
+  carried=$(jq -c '.items[] | select(.kind == "Secret")' <<<"$doc")
   job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
   mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts[0].mountPath' <<<"$job")
 }
@@ -17205,7 +17205,7 @@ run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch 
 ((RC == 0)) || fail "run-job -- shape exited $RC: $(cat "$tmp/out")"
 run_job_doc
 for flag in "${!files[@]}"; do
-  [ "$(jq -r --arg k "$flag" '.data[$k]' <<<"$cm")" = "$(cat "${files[$flag]}")" ] || fail "the Job's ConfigMap does not carry --$flag's bytes: $(jq -c .data <<<"$cm")"
+  [ "$(jq -r --arg k "$flag" '.stringData[$k]' <<<"$carried")" = "$(cat "${files[$flag]}")" ] || fail "the Job's Secret does not carry --$flag's bytes: $(jq -c .stringData <<<"$carried")"
   jq -e --arg f "--$flag" --arg p "$mountdir/$flag/${files[$flag]##*/}" '.spec.template.spec.containers[0].args | index($f) as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
     fail "the Job's --$flag arg of shape is not the mounted path: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 done
@@ -17221,20 +17221,20 @@ run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch 
   --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql" --public-projects "$public_projects"
 ((RC == 0)) || fail "run-job -- prepare exited $RC: $(cat "$tmp/out")"
 run_job_doc
-jq -e '(.data["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.data["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
-  and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n"' <<<"$cm" >/dev/null ||
-  fail "the Job's ConfigMap does not carry each --before-multiply-sql under a key of its own, the neighbour files and the mark and guard: $(jq -c .data <<<"$cm")"
-if jq -e '.binaryData | has("neighbour-schema")' <<<"$cm" >/dev/null; then
-  jq -er '.binaryData["neighbour-schema"]' <<<"$cm" | base64 -d >"$tmp/rj-schema-mounted.json.gz" ||
-    fail "the Job's ConfigMap could not mount --neighbour-schema"
+jq -e '(.stringData["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.stringData["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
+  and .stringData["mark-sql"] == "the mark\n" and .stringData["guard-sql"] == "the guard\n"' <<<"$carried" >/dev/null ||
+  fail "the Job's Secret does not carry each --before-multiply-sql under a key of its own, the neighbour files and the mark and guard: $(jq -c .stringData <<<"$carried")"
+if jq -e '.data | has("neighbour-schema")' <<<"$carried" >/dev/null; then
+  jq -er '.data["neighbour-schema"]' <<<"$carried" | base64 -d >"$tmp/rj-schema-mounted.json.gz" ||
+    fail "the Job's Secret could not mount --neighbour-schema"
 else
-  jq -ej '.data["neighbour-schema"]' <<<"$cm" >"$tmp/rj-schema-mounted.json.gz" ||
-    fail "the Job's ConfigMap carries no --neighbour-schema"
+  jq -ej '.stringData["neighbour-schema"]' <<<"$carried" >"$tmp/rj-schema-mounted.json.gz" ||
+    fail "the Job's Secret carries no --neighbour-schema"
 fi
 cmp -s "$tmp/rj-schema.json.gz" "$tmp/rj-schema-mounted.json.gz" ||
-  fail "the Job's ConfigMap changed the gzip bytes of --neighbour-schema"
-[ "$(jq -r '.binaryData["neighbour-profile"] // ""' <<<"$cm" | base64 -d | cksum)" = "$(cksum <"${files[neighbour-profile]}")" ] ||
-  fail "the Job's ConfigMap does not carry the gzip bytes of --neighbour-profile: $(jq -c '{data, binaryData}' <<<"$cm")"
+  fail "the Job's Secret changed the gzip bytes of --neighbour-schema"
+[ "$(jq -r '.data["neighbour-profile"] // ""' <<<"$carried" | base64 -d | cksum)" = "$(cksum <"${files[neighbour-profile]}")" ] ||
+  fail "the Job's Secret does not carry the gzip bytes of --neighbour-profile: $(jq -c '{stringData, data}' <<<"$carried")"
 jq -e --arg d "$mountdir" '[.spec.template.spec.containers[0].args[] | select(startswith($d))] == [($d + "/before-multiply-sql/rj-before-1.sql"), ($d + "/before-multiply-sql-2/rj-before-2.sql"),
   ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
   fail "the Job's --before-multiply-sql, neighbour, mark, guard and public projects args are not each its own mounted path, in order: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
@@ -17248,13 +17248,13 @@ run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch 
   --check-input "$tmp/rj-inputs/meaning-recall-check.sql" --check-input "$tmp/rj-inputs/meaning-recall-worker.sql" --check-arg -v --check-arg sessions=4
 ((RC == 0)) || fail "run-job -- recall exited $RC: $(cat "$tmp/out")"
 run_job_doc
-jq -e '.data == {"instance-file": "{\"name\": \"example-scratch-r1\"}\n", "command-file": "echo recall\n", "check-input": "select 1;\n", "check-input-2": "select 2;\n"}' <<<"$cm" >/dev/null ||
-  fail "the Job's ConfigMap does not carry recall's --instance-file, --command-file and each --check-input: $(jq -c .data <<<"$cm")"
+jq -e '.stringData == {"instance-file": "{\"name\": \"example-scratch-r1\"}\n", "command-file": "echo recall\n", "check-input": "select 1;\n", "check-input-2": "select 2;\n"}' <<<"$carried" >/dev/null ||
+  fail "the Job's Secret does not carry recall's --instance-file, --command-file and each --check-input: $(jq -c .stringData <<<"$carried")"
 jq -e --arg d "$mountdir" --arg i "$image" '.spec.template.spec as $p | $p.containers[0] as $c
   | [$c.args[] | select(startswith($d))] == [($d + "/instance-file/rj-instance.json"), ($d + "/command-file/meaning-recall-check.sh"),
     ($d + "/check-input/meaning-recall-check.sql"), ($d + "/check-input-2/meaning-recall-worker.sql")]
   and ([$c.args[] | select(. == "-v" or . == "sessions=4")] == ["-v", "sessions=4"])
-  and $p.volumes[0].configMap.items == [{key: "instance-file", path: "instance-file/rj-instance.json"}, {key: "command-file", path: "command-file/meaning-recall-check.sh"},
+  and $p.volumes[0].secret.items == [{key: "instance-file", path: "instance-file/rj-instance.json"}, {key: "command-file", path: "command-file/meaning-recall-check.sh"},
     {key: "check-input", path: "check-input/meaning-recall-check.sql"}, {key: "check-input-2", path: "check-input-2/meaning-recall-worker.sql"}]
   and ([$c.env[] | select(.name == "LOADTEST_IMAGE")] == [{name: "LOADTEST_IMAGE", value: $i}])
   and ([$c.env[] | select(.name == "LOADTEST_IMAGE_REF")] == [{name: "LOADTEST_IMAGE_REF", value: $i}])' <<<"$job" >/dev/null ||
@@ -17265,7 +17265,7 @@ run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch 
 { ((RC != 0)) && grep -qF -- "--check-binary is a test binary" "$tmp/out" && ! grep -q 'kind: Job' "$tmp/out"; } ||
   fail "run-job took recall's --check-binary: $(cat "$tmp/out")"
 run_cluster status --namespace "$ns"
-pass "run-job carries shape's --hot-set-relations, --reuse-copy, --mix, --embed-query-delays, --production-flags and --neighbour-profile, each of prepare's --before-multiply-sql under a key of its own, its --neighbour-schema, --mark-sql and --guard-sql, and recall's --instance-file, --command-file and each --check-input in the Job's ConfigMap, each arg rewritten to its mounted path (the script and its files under their own names), gives the Job its image as LOADTEST_IMAGE and refuses recall's --check-binary"
+pass "run-job carries shape's --hot-set-relations, --reuse-copy, --mix, --embed-query-delays, --production-flags and --neighbour-profile, each of prepare's --before-multiply-sql under a key of its own, its --neighbour-schema, --mark-sql and --guard-sql, and recall's --instance-file, --command-file and each --check-input in the Job's Secret, each arg rewritten to its mounted path (the script and its files under their own names), gives the Job its image as LOADTEST_IMAGE and refuses recall's --check-binary"
 }
 
 part_catalog() {
