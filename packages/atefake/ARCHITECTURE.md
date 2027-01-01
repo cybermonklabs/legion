@@ -89,7 +89,7 @@ Inside them, six differences remain:
 - A tagged `CreateActor` for a new name, from a template with no external volume, answers `Unimplemented`, where the fork creates the actor from the tag if it can resolve and use the tag.
 
 - A tagged `CreateActor` for a name that holds an actor, from a template with no external volume, answers `AlreadyExists` without reading the tag.
-  The fork resolves the tag first, and answers `FailedPrecondition` when the tag is missing, has no valid scope, is not published to the actor's atespace, is being deleted, has no complete snapshot, or comes from another template (`resolveTagSource`, `cmd/ateapi/internal/controlapi/actor.go`).
+  The fork resolves the tag first, and answers `FailedPrecondition` when the tag is missing, has no valid scope, is private to another atespace, is being deleted, has no complete snapshot, or comes from another template (`resolveTagSource`, `cmd/ateapi/internal/controlapi/actor.go`).
 
 - A template has at most one external volume, named `volume`, and the fake keeps no ExternalVolume resource for it: the actor's `ExternalVolume` reference names its own UID.
 
