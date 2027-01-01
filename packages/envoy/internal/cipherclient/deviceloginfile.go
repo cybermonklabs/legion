@@ -31,6 +31,7 @@ const (
 	deviceLoginCommand     = "dispatch login --device"
 	deviceLoginMostBytes   = 64 * 1024
 	deviceLoginLinksAtMost = 40
+	deviceLoginSystemBytes = 1 << 20
 )
 
 var errDeviceLoginAbsent = fmt.Errorf("this machine has no device login: %s is not there; log this machine in with: %s", deviceLoginFileNamed, deviceLoginCommand)
@@ -76,7 +77,7 @@ func deviceLoginParent(path string) string {
 }
 
 func deviceLoginSystemFile(path string) ([]byte, error) {
-	return os.ReadFile(path)
+	return readBoundedFile(path, deviceLoginSystemBytes)
 }
 
 func deviceLoginSystemRecords(path string, fields int, numeric ...int) [][]string {

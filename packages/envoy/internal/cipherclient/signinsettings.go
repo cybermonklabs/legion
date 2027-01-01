@@ -2,12 +2,14 @@ package cipherclient
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/envoy/internal/fileowner"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -63,7 +65,7 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 	if !named.Mode().IsRegular() {
 		return nil, fmt.Errorf("the settings file %s is not a regular file (%s); nothing was read from it", shown, settingsFileKind(named.Mode()))
 	}
-	file, err := os.Open(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
 	}
@@ -88,8 +90,15 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 		return nil, fmt.Errorf("the settings file %s can be written by its group or by others (mode %04o), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w %s",
 			shown, mode, shown)
 	}
+	data, _, err := readOpenedFile(file, dispatchCredentialFileLimit)
+	if errors.Is(err, errDispatchFileTooLarge) {
+		return nil, fmt.Errorf("the settings file %s is over %d bytes; nothing was read from it", shown, dispatchCredentialFileLimit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+	}
 	settings = map[string]string{}
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for n := 1; scanner.Scan(); n++ {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {

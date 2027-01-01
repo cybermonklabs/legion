@@ -155,9 +155,18 @@ func (t *dispatchFileTransport) sign(r *http.Request) (*http.Request, error) {
 const dispatchCredentialFileLimit = 64 << 10
 
 var (
-	errDispatchFileNotRegular = errors.New("not a regular file")
-	errDispatchFileTooLarge   = fmt.Errorf("over %d bytes", dispatchCredentialFileLimit)
+	errDispatchFileNotRegular       = errors.New("not a regular file")
+	errDispatchFileTooLarge   error = fileTooLarge(dispatchCredentialFileLimit)
 )
+
+type fileTooLarge int64
+
+func (limit fileTooLarge) Error() string { return fmt.Sprintf("over %d bytes", int64(limit)) }
+
+func (fileTooLarge) Is(target error) bool {
+	_, ok := target.(fileTooLarge)
+	return ok
+}
 
 type dispatchFileErrno struct {
 	errno syscall.Errno
@@ -190,25 +199,37 @@ func readDispatchCredentialFile(setting, path string) (string, error) {
 }
 
 func readDispatchFile(path string) ([]byte, error) {
+	return readBoundedFile(path, dispatchCredentialFileLimit)
+}
+
+func readBoundedFile(path string, limit int64) ([]byte, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	data, _, err := readOpenedFile(file, limit)
+	return data, err
+}
+
+func readOpenedFile(file *os.File, limit int64) ([]byte, os.FileInfo, error) {
 	info, err := file.Stat()
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, nil, err
 	case info.IsDir():
-		return nil, syscall.EISDIR
+		return nil, nil, syscall.EISDIR
 	case !info.Mode().IsRegular():
-		return nil, errDispatchFileNotRegular
+		return nil, nil, errDispatchFileNotRegular
 	}
-	data, err := io.ReadAll(io.LimitReader(file, dispatchCredentialFileLimit+1))
-	if err == nil && len(data) > dispatchCredentialFileLimit {
-		return nil, errDispatchFileTooLarge
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		return nil, nil, fileTooLarge(limit)
 	}
-	return data, err
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, info, nil
 }
 
 func credentialFileError(err error) error {
