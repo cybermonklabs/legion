@@ -944,6 +944,9 @@ jobs:
         if: always()
         run: |
           grep -E '^ *(tailscale0|eth0):' /proc/net/dev || true
+          # Each peer that carried traffic (the subnet router): its bytes, and whether the path is direct or through a DERP relay.
+          sudo tailscale status --json 2> /dev/null | jq -c '[.Peer[] | select((.RxBytes // 0) > 0 or (.TxBytes // 0) > 0)
+            | {routes: ((.PrimaryRoutes // []) | length), direct: ((.CurAddr // "") != ""), relay: .Relay, rx: .RxBytes, tx: .TxBytes}]' || true
           shopt -s nullglob
           logs=("$RUNNER_TEMP"/remote-grpc/*.log)
           if (( ${#logs[@]} )); then python3 -I "$GITHUB_WORKSPACE/.github/scripts/remote-grpc-summary.py" "${logs[@]}"; else echo 'No remote gRPC log.'; fi
