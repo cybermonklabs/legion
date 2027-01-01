@@ -22,7 +22,7 @@ var actionWords = []string{
 	"get", "history", "import", "keep", "latest", "lock", "lookup", "move", "notify", "open", "pause", "post",
 	"process", "publish", "read", "rebuild", "refresh", "reject", "release", "rename",
 	"reopen", "replay", "reply", "reset", "resolve", "restore", "resume", "retract", "retry", "revoke",
-	"rewrite", "search", "settle", "snooze", "start", "stop", "submit", "sync", "take", "transfer",
+	"search", "settle", "snooze", "start", "stop", "submit", "sync", "take", "transfer",
 	"unarchive", "undo", "unlock", "update", "validate", "verify", "withdraw",
 }
 

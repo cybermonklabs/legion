@@ -29,6 +29,7 @@ export interface ProxiedRequest {
   readonly id: string;
   readonly path: string;
   readonly method: string;
+  readonly accept: string | null;
   readonly upstream: DispatchProcess;
 }
 
@@ -162,6 +163,7 @@ async function forward(
   const forwarded = {
     id: crypto.randomUUID(),
     method: request.method,
+    accept: request.headers.get("accept"),
     path: `${url.pathname}${url.search}`,
     upstream,
   };

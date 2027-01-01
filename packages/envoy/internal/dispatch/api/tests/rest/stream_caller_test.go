@@ -140,7 +140,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 				t.Errorf("the stream asks for its caller while it holds %q (its header too: %t), written and not flushed", held, sink.HeaderHeld)
 			}
 		}
-		request := httptest.NewRequest(http.MethodGet, s.path, nil)
+		request := apitest.Accepting(apitest.EventStream, httptest.NewRequest(http.MethodGet, s.path, nil))
 		request.Header.Set(identity.UserHeader, "alice")
 		for _, header := range headers {
 			for name, values := range header {
@@ -156,14 +156,26 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		testwait.Receive(t, "the start of the stream", sink.Started)
 		return sink, served
 	}
-	rewriting := func(t *testing.T, tracer pgx.QueryTracer) (stream, string) {
+	rewriting := func(t *testing.T, tracer pgx.QueryTracer, address string) (stream, string) {
 		t.Helper()
 		hold, _ := apitest.HeldReply(t)
 		rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Tracer: tracer, Rules: []modeltest.Rule{{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), Hold: hold}}}})
 		id := rig.Ask(apitest.RewriteQuestion)
 		rig.Rewrite(id)
 		apitest.WaitUntil(t, "the model's call, before which the run clears its draft", func() bool { return len(rig.RewriteRequests()) == 1 })
-		return stream{rig.Served, rig.Handler, "/api/v2/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}, id
+		return stream{rig.Served, rig.Handler, "/api/v2/asks/" + id + address, running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}, id
+	}
+	defining := func(t *testing.T, address string) stream {
+		t.Helper()
+		hold, _ := apitest.HeldReply(t)
+		rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Rules: []modeltest.Rule{{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[]}`, Hold: hold}}}})
+		created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
+			map[string]any{"ask_id": rig.Ask("The store keeps the deploy record."), "words": []string{"store"}}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
+		}
+		id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created).ID
+		return stream{rig.Served, rig.Handler, "/api/v2/definitions/" + id + address, running(rig.Served, `select finished_at is null from definitions where id = $1`, id)}
 	}
 	const runFrames = "select sequence, name, data from going_run_events"
 
@@ -173,19 +185,14 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		name  string
 		start func(t *testing.T, reads *atomic.Int64) stream
 	}{
-		{"a definition's", func(t *testing.T, _ *atomic.Int64) stream {
-			hold, _ := apitest.HeldReply(t)
-			rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Rules: []modeltest.Rule{{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[]}`, Hold: hold}}}})
-			created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
-				map[string]any{"ask_id": rig.Ask("The store keeps the deploy record."), "words": []string{"store"}}, "alice")
-			if created.Code != http.StatusCreated {
-				t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
-			}
-			id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created).ID
-			return stream{rig.Served, rig.Handler, "/api/v2/definitions/" + id + "/stream", running(rig.Served, `select finished_at is null from definitions where id = $1`, id)}
-		}},
+		{"a definition's", func(t *testing.T, _ *atomic.Int64) stream { return defining(t, "") }},
+		{"a definition's, at its replaced address", func(t *testing.T, _ *atomic.Int64) stream { return defining(t, "/stream") }},
 		{"a rewrite's", func(t *testing.T, _ *atomic.Int64) stream {
-			s, _ := rewriting(t, nil)
+			s, _ := rewriting(t, nil, "/rewrite")
+			return s
+		}},
+		{"a rewrite's, at its replaced address", func(t *testing.T, _ *atomic.Int64) stream {
+			s, _ := rewriting(t, nil, "/rewrites/stream")
 			return s
 		}},
 		{"an answer's", func(t *testing.T, _ *atomic.Int64) stream {
@@ -279,16 +286,18 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 	})
 
-	for _, version := range []string{"v1", "v2"} {
-		t.Run("a rewrite's, whose read of its draft outlasts it "+version, func(t *testing.T) {
+	for _, row := range []struct{ name, version, address string }{
+		{"", "v2", "/rewrite"}, {" v1", "v1", "/rewrites/stream"}, {" v2", "v2", "/rewrites/stream"},
+	} {
+		t.Run("a rewrite's, whose read of its draft outlasts it"+row.name, func(t *testing.T) {
 			t.Parallel()
 			held := apitest.NewHeldStatement(t, "then r.draft end, running")
-			s, id := rewriting(t, held)
+			s, id := rewriting(t, held, row.address)
 			var started time.Time
 			if err := api.ServerDepsForTest(s.served).Store.Pool.QueryRow(t.Context(), `update ask_rewrites set draft = 'The ferry left.' where ask_id = $1::uuid returning started_at`, id).Scan(&started); err != nil {
 				t.Fatalf("store the draft: %v", err)
 			}
-			s.path = "/api/" + version + "/asks/" + id + "/rewrites/stream?at=" + url.QueryEscape(started.Format(time.RFC3339Nano))
+			s.path = "/api/" + row.version + "/asks/" + id + row.address + "?at=" + url.QueryEscape(started.Format(time.RFC3339Nano))
 			signIn := endable(s)
 			held.Armed.Store(true)
 			sink, served := open(t, s, signIn, func() {})
@@ -306,7 +315,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		t.Helper()
 		rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Tracer: tracer, Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
 		id := rig.StoppedDefinition()
-		return stream{served: rig.Served, handler: rig.Handler, path: "/api/v2/definitions/" + id + "/stream"}, rig, id
+		return stream{served: rig.Served, handler: rig.Handler, path: "/api/v2/definitions/" + id}, rig, id
 	}
 
 	t.Run("a definition's, whose claim of its stopped run waits for a lock", func(t *testing.T) {
