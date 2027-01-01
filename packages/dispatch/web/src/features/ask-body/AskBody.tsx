@@ -56,7 +56,12 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { AskAnswerArea, AskAnswerNotes, type AskAnswerParts } from "../inbox/AskAnswerArea";
 import { AskReaches } from "../inbox/AskRecipients";
-import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
+import {
+  AFTER_RULED_THREAD,
+  askDocumentProject,
+  askUploadOwner,
+  UnsentBox,
+} from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
 import { clarificationFailure } from "../inbox/answer-failure";
 import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
@@ -904,7 +909,7 @@ export function AskBody({
         {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
         {thread}
         {documents === undefined ? null : (
-          <div className="mt-4 min-w-0" data-ask-documents="">
+          <div className={`mt-4 min-w-0 ${AFTER_RULED_THREAD}`} data-ask-documents="">
             {documents}
           </div>
         )}
@@ -1239,7 +1244,11 @@ export function AskBody({
       {documents !== undefined
         ? [
             threadBlock,
-            <div className="mt-4 min-w-0" data-ask-documents="" key="documents">
+            <div
+              className={`mt-4 min-w-0 ${AFTER_RULED_THREAD}`}
+              data-ask-documents=""
+              key="documents"
+            >
               {documents}
             </div>,
             inFoot ? turnRegion : null,
