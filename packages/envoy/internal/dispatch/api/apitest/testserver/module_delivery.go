@@ -4,14 +4,19 @@ package testserver
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v2/merge-bot/groups": {Target: "/api/v2/merge-bot/groups?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+	"GET /api/internal/merge-bot/first-readiness": {Target: "/api/internal/merge-bot/first-readiness?repo=" + apitest.DriveWindowRepo + "&numbers=1",
+		Statement: apitest.StatementOf(`\bjoin\s+merge_bot_first_readiness\b`)},
+	"GET /api/internal/merge-bot/state": {Target: "/api/internal/merge-bot/state?repo=" + apitest.DriveWindowRepo + "&at=" + time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_marks\b`)},
+	"GET /api/v2/merge-bot/groups": {Target: "/api/v2/merge-bot/groups?repo=" + apitest.DriveWindowRepo + "&day=" + time.Now().UTC().Format(time.DateOnly),
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`)},
-	"GET /api/v2/merge-bot/shadow": {Target: "/api/v2/merge-bot/shadow?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+	"GET /api/v2/merge-bot/shadow": {Target: "/api/v2/merge-bot/shadow?repo=" + apitest.DriveWindowRepo + "&day=" + time.Now().UTC().Format(time.DateOnly),
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`), Status: http.StatusBadGateway},
 	"GET /api/v2/merge-bot/staging": {Target: "/api/v2/merge-bot/staging?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_stagings\b`)},

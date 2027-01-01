@@ -56,7 +56,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo})
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
-		return lockParkableLinkReadsOf(ctx, tx, "example/wait", []int64{7, 8})
+		return store.LockPullRequestHeads(ctx, tx, "example/wait", []int64{7, 8})
 	}
 	facts := func(ctx context.Context, tx pgx.Tx) error {
 		return lockWindowFacts(ctx, tx, "example/wait", 7)
@@ -84,7 +84,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
 		{Name: "a pull request's head upsert (upsertPullRequestHeadInTx)", Hold: exclusiveRepositoryLock, Wait: headUpsert},
 		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
-		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headUpsert, Wait: parks},
+		{Name: "the park's link reads behind a head write (store.LockPullRequestHeads)", Hold: headUpsert, Wait: parks},
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},

@@ -49,14 +49,12 @@ type Querier interface {
 // that needs the text, such as a tracked batch or a test's wait in pg_stat_activity, reads the
 // statement the take sends from the take (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
-	takeSpelling
 	row           *Row
 	statement     Statement
 	args          []any
 	key           string
 	keys          []string
-	modes         []Mode
-	owners        bool
+	owners        ownerKeys
 	firstRefused  bool
 	answersGrants bool
 	embedded      bool
@@ -171,20 +169,6 @@ func (t Take) timedSQL() string {
 
 func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
-}
-
-func ownerOf(key string) *Row {
-	kind, _, _ := strings.Cut(key, ":")
-	switch kind {
-	case "issue":
-		return &OwnerIssue
-	case "artifact":
-		return &OwnerArtifact
-	case "project":
-		return &OwnerProject
-	default:
-		panic("advisorystore: unknown owner kind: " + kind)
-	}
 }
 
 func LockSessionOwners(logins []string) Take {
@@ -315,24 +299,11 @@ func distinctKeys(keys []string) []string {
 	return slices.Compact(keys)
 }
 
-// LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
-// once and in the order of the keys, as the park of owed link reads does before it locks any of
-// their rows.
-func LockPullRequestLinkReads(repo string, numbers []int64) Take {
-	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repo, numbers}}
-	t.keys = make([]string, 0, len(numbers))
-	for _, number := range numbers {
-		t.keys = append(t.keys, linkReadIdentity(repo, number))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
-}
-
 // LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
 // repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
 // tasks to pull requests does before it reads them.
 func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
-	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
+	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
 	for i, number := range numbers {
 		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
@@ -609,7 +580,7 @@ func (r *takeRows) Next() bool {
 		column = 1
 	}
 	tried := a.traced && a.take.statement.Mode == Tried
-	scalar := tried && !a.take.owners && !a.take.firstRefused && !a.take.answersGrants
+	scalar := tried && a.take.keys == nil
 	ranks := tried && a.take.firstRefused
 	if timed || scalar || ranks {
 		if cap(r.dest) < len(values) {
@@ -632,15 +603,8 @@ func (r *takeRows) Next() bool {
 			return false
 		}
 	}
-	if tried && a.take.owners {
-		if a.ownerGrant == "" {
-			a.ownerGrant = string(values[column])
-		} else {
-			if a.ownerGrants == nil {
-				a.ownerGrants = map[string]struct{}{a.ownerGrant: {}}
-			}
-			a.ownerGrants[string(values[column])] = struct{}{}
-		}
+	if tried {
+		a.take.owners.note(values[column])
 	}
 	if ranks {
 		a.refused = true

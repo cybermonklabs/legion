@@ -227,10 +227,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
-		switch statement.sql {
-		case pullRequestLinkReadsSQL:
-			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
-		case pullRequestLinkReadPairsSQL:
+		if statement.sql == pullRequestLinkReadPairsSQL {
 			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
@@ -581,8 +578,8 @@ func LockRepositoryDefaultBranch(repo string) Take {
 
 // LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
 // statement that takes each repository's key once, its name in lower case, in the order of the
-// keys, as a pull request's head write does for its repository and the walk of stored merged pull
-// requests does for the repositories it writes, before their link-read locks.
+// keys, as a pull request's head write does for its repository and a task's pull request binding
+// does for the repositories of its pull requests, before their link-read locks.
 func LockRepositoryHeadWrites(repos []string) Take {
 	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
 	t.keys = make([]string, 0, len(repos))

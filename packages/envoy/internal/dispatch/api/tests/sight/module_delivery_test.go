@@ -6,6 +6,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/covered-repositories":                      "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/internal/merge-bot/first-readiness":           "the merge bot's first readiness of pull requests, which the walk's server does not record; TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory holds that bob, who does not see PRIV, reads no rank of PRIV's issue",
+	"GET /api/internal/merge-bot/state":                     "the merge bot's proposal and stagings at a report start, which the walk's server does not record; TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory holds that bob, who does not see PRIV, reads no rank of PRIV's issue in the proposal",
 	"GET /api/v2/merge-bot/groups":                          "the merge bot's queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/journal":                         "the merge bot's journal of the units it landed, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/shadow":                          "the merge bot's shadow queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
@@ -16,6 +18,8 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 })
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
+	"GET /api/internal/merge-bot/first-readiness",
+	"GET /api/internal/merge-bot/state",
 	"GET /api/v2/covered-repositories",
 	"GET /api/v2/merge-bot/groups",
 	"GET /api/v2/merge-bot/journal",

@@ -9,6 +9,14 @@ import (
 )
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
+	"GET /api/internal/merge-bot/first-readiness": {
+		{Name: "a pull request number that is no integer", Change: refusalQueryReplaced("numbers", "7,invalid"), Code: apicode.InvalidQuery},
+		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
+	},
+	"GET /api/internal/merge-bot/state": {
+		{Name: "an at that is no RFC 3339 time", Change: refusalQueryReplaced("at", "yesterday"), Code: apicode.InvalidQuery},
+		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
+	},
 	"GET /api/v2/merge-bot/groups": {
 		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
 		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},

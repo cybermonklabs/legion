@@ -310,7 +310,7 @@ func TestADeployIsHeldToItsRecordersGrantBeforeItsInputs(t *testing.T) {
 			}
 			contract.HoldStatusOrDefault(t, *route, response)
 			if each.status != http.StatusCreated {
-				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if refusal.Code != each.code || refusal.Error != each.message {
 					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
 				}

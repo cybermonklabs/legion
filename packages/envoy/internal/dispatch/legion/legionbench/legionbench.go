@@ -106,14 +106,14 @@ func analyzeLoaded(ctx context.Context, pool *store.Pool) error {
 }
 
 func checkEmpty(ctx context.Context, pool *store.Pool) error {
-	var projects, issues int64
+	var projects, issues, deploys int64
 	if err := pool.QueryRow(ctx, `
-		select (select count(*) from projects), (select count(*) from issues)
-	`).Scan(&projects, &issues); err != nil {
+		select (select count(*) from projects), (select count(*) from issues), (select count(*) from deploys)
+	`).Scan(&projects, &issues, &deploys); err != nil {
 		return fmt.Errorf("read whether the database is empty: %w", err)
 	}
-	if projects+issues > 0 {
-		return fmt.Errorf("the database holds %d projects and %d issues: load into a database the server migrated and nothing wrote", projects, issues)
+	if projects+issues+deploys > 0 {
+		return fmt.Errorf("the database holds %d projects, %d issues and %d deploys: load into a database the server migrated and nothing wrote", projects, issues, deploys)
 	}
 	return nil
 }
