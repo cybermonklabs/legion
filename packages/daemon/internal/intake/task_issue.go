@@ -188,8 +188,6 @@ func (e *DispatchEventUnconfirmedError) Error() string { return e.Err.Error() }
 
 func (e *DispatchEventUnconfirmedError) Unwrap() error { return e.Err }
 
-// unconfirmedNotificationAge is how long a notification whose revision the workflow read does not
-// reach is given back before the intake asks Dispatch whether it stores the event at all.
 const unconfirmedNotificationAge = 10 * time.Second
 
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
@@ -947,9 +945,6 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				case change.Resumed && fact.HandedOver:
 					recovered.Hint, recovered.Issue, recovered.Change = hint, fact, change
 				case change.OwnTodo:
-					// The daemon's own todo is no person's admission (only the custody write settles who
-					// asked for it), so it neither admits the root here nor ends the authorized reopen: a
-					// person's later todo still admits it.
 				case !change.Parked && !change.RemovedLabel:
 					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
 				}
@@ -1374,11 +1369,6 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	return true
 }
 
-// unstoredNotification reports whether the worker's answer err shows that Dispatch does not store the
-// event hint names. A not-stored answer about this notification is taken as it is. For a notification
-// whose revision the workflow read does not reach, Dispatch is asked by the event's id once the
-// notification is older than unconfirmedNotificationAge. A failed read leaves the notification to be
-// read again and comes back as readErr.
 func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
 	names := func(issue string, event, revision int64) bool {
 		return issue == hint.Issue && event == hint.Event && revision == hint.Revision

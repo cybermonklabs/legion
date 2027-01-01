@@ -989,6 +989,17 @@ The reader's oldest unacknowledged message then ages.
 A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
 The daemon records only the newest wake of each reader that it chose to acknowledge, and the acknowledgement of a wake at or below it may already be sent or on its way.
 JetStream applies an acknowledgement to the message's stream sequence, whichever delivery sends it, so if that acknowledgement arrives it settles the wake, and JetStream then ignores the hold's reports in progress.
+While a line `term-wake <reader>` names one of the daemon's own wake readers and no other fault line names that reader, the daemon sends a termination for one wake of that reader that it would acknowledge, through the intake's give-up path.
+If the termination arrives, JetStream sends one `MSG_TERMINATED` advisory for that wake.
+The termination updates the reader's last-handled time, as an acknowledgement does.
+While a line `max-deliver-one <reader>` names one of the daemon's own wake readers and no other fault line names that reader, the daemon sets that reader's delivery limit (`MaxDeliver`) to 1 and sends a negative acknowledgement for one wake of that reader that it would acknowledge.
+If the negative acknowledgement arrives, JetStream sends one `MAX_DELIVERIES` advisory for that wake and does not deliver it again.
+That wake also updates the reader's last-handled time.
+A line of either kind added while the daemon runs takes effect without a restart.
+When the daemon sees the `max-deliver-one` line gone after it set the limit, it tries to set the reader back to no limit.
+A release build opens its wake readers with no delivery limit, even where a test build left one, and never sets one.
+Each of these two lines does this to one wake, and to another only after the daemon has seen the line gone and then back.
+Like a hold, each takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
