@@ -217,6 +217,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 		}},
 		{"the fields of an issue", turnsOnFields},
 		{"the blockers of a project's issues", turnsOnBlockers},
+		{"the state of an issue", turnsOnState},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
