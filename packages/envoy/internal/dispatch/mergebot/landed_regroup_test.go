@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"testing"
@@ -167,6 +168,67 @@ func (r *stagingRig) readMain(main string, closed ...int) {
 			if o.MergeChecks != nil {
 				o.MergeChecks.Commit = "test-merge-" + main + "-" + pr.Head
 			}
+		}
+	}
+}
+
+type landedReads struct{ landed map[int][]string }
+
+func (landedReads) StagingHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, nil
+}
+func (landedReads) StagingUnitHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, nil
+}
+func (landedReads) StagingMemberCooldowns(context.Context, string, []mergebot.Member) (map[int]mergebot.StagingCooldown, error) {
+	return nil, nil
+}
+func (landedReads) ExcludedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
+	return nil, nil
+}
+func (r landedReads) LandedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
+	return r.landed, nil
+}
+
+// TestReadStagingSelectionLeavesOutALandedHeadWithNoDrop: a half of a split can hold #1 after
+// another staging landed it, while the current group, on the new main, holds only #2. The selection
+// takes #2 and names no drop for #1, which is merged: no departure of the split and no tell. A half
+// of landed heads alone matches with no members, so the bot consumes it. #1 at another head is no
+// landed head, and the group's omission drops it as before.
+//
+// It fails where a selection stages a head the bot landed, or drops it as omitted from the group.
+func TestReadStagingSelectionLeavesOutALandedHeadWithNoDrop(t *testing.T) {
+	t.Parallel()
+	group := mergebot.Group{Repo: stagingRepo, BaseSHA: "main-2", Members: []mergebot.Member{{Number: 2, Head: "head-2"}}}
+	reads := landedReads{landed: map[int][]string{1: {"head-1"}}}
+	numbers := func(members []mergebot.Member) []int {
+		var out []int
+		for _, m := range members {
+			out = append(out, m.Number)
+		}
+		return out
+	}
+	dropped := func(drops []mergebot.StagingDrop) []int {
+		var out []int
+		for _, d := range drops {
+			out = append(out, d.Member.Number)
+		}
+		return out
+	}
+	for _, row := range []struct {
+		name       string
+		candidates []mergebot.Member
+		matched    bool
+		members    []int
+		drops      []int
+	}{
+		{"landed beside open", []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, true, []int{2}, nil},
+		{"landed alone", []mergebot.Member{{Number: 1, Head: "head-1"}}, true, nil, nil},
+		{"another head", []mergebot.Member{{Number: 1, Head: "head-1b"}, {Number: 2, Head: "head-2"}}, true, []int{2}, []int{1}},
+	} {
+		got, err := mergebot.ReadStagingSelection(t.Context(), reads, stagingRepo, row.candidates, group)
+		if err != nil || got.Matched != row.matched || got.CoolingDown || !slices.Equal(numbers(got.Members), row.members) || !slices.Equal(dropped(got.Drops), row.drops) {
+			t.Fatalf("%s: selection = %+v, %v; want matched=%t members %v drops %v", row.name, got, err, row.matched, row.members, row.drops)
 		}
 	}
 }
