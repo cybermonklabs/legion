@@ -573,6 +573,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
+  Dispatch hears how many of a person's messages wait for the session's records, in calls to the records alone and in the queue behind such a wait, never in reads of the conversation (`heldMessages` in `packages/envoy-client/src/host/held-messages.ts`, `counts` and `waitsForRecords` in `src/claude-record-delivery.ts`).
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
   It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 12 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
