@@ -202,6 +202,25 @@ func (d closedDocument) requireWholeReading(t *testing.T, name string) {
 	}
 }
 
+func TestAnUploadKeepsTheIDThatAPageGaveAHeading(t *testing.T) {
+	t.Parallel()
+	document := newClosedDocument(t, "# Plan\n\nText.\n\n## Steps\n\nMore.\n")
+	document.browserChanges(t, func(tree *pmdoc.Node) { setHeadingID("a-heading")(tree) })
+
+	document.uploadOver(t, "# Plan\n\nText, changed.\n\n## The steps\n\nMore.\n")
+
+	var ids []string
+	for _, block := range persistedProofTree(t, document.service.store, document.id).Children {
+		if heading, ok := block.Attrs.Core.(pmdoc.HeadingAttrs); ok {
+			ids = append(ids, heading.ID.Value())
+		}
+	}
+	if want := []string{"a-heading", ""}; !slices.Equal(ids, want) {
+		t.Errorf("after the upload the headings hold the ids %q, want %q: a heading with other words is another heading", ids, want)
+	}
+	document.requireWholeReading(t, "after the upload")
+}
+
 func unlinkAddress(t *testing.T, address string) func(tree *pmdoc.Node) {
 	return func(tree *pmdoc.Node) {
 		run := tree.Children[2].Children[0]

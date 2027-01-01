@@ -646,6 +646,28 @@ func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	}
 }
 
+func TestAnUploadKeepsAHeadingsOwnID(t *testing.T) {
+	t.Parallel()
+	named := func(tree *Node, ids ...string) *Node {
+		for _, block := range tree.Children {
+			if block.Type == "heading" {
+				attrs := attrsOf[HeadingAttrs](block.Attrs.Core)
+				attrs.ID, ids = Some(ids[0]), ids[1:]
+				block.Attrs.Core = attrs
+			}
+		}
+		return tree
+	}
+	doc, frag, live := writeLiveDocument(t, named(parsedDoc(t, "# Plan\n\nText.\n\n# Plan\n\nMore.\n\n## Steps\n"), "plan", "plan-2", "steps"))
+
+	after, _ := uploadOver(t, doc, frag, live, "# Plan\n\nText, changed.\n\n# Plan\n\nMore.\n\n## The steps\n")
+
+	want := named(cloneNode(after), "plan", "plan-2", "")
+	if !after.EqualWithBlockIDs(want) {
+		t.Errorf("the upload leaves the headings %v, %v and %v, want the ids of the first two", after.Children[0].Attrs.Core, after.Children[2].Attrs.Core, after.Children[4].Attrs.Core)
+	}
+}
+
 func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
 	t.Helper()
 	doc := crdt.New()

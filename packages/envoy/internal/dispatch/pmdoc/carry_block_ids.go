@@ -88,7 +88,9 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 		if pair.carry == nil {
 			continue
 		}
-		carryID(nextOf(pair.carry), heldBlock, named)
+		continuing := nextOf(pair.carry)
+		carryID(continuing, heldBlock, named)
+		carryHeadingID(continuing, heldBlock)
 	}
 	for block := range alignment.unread {
 		stands.unread[liveOf(block)] = true
@@ -122,6 +124,21 @@ func carryID(next, live *Node, named map[string]int) {
 		return
 	}
 	next.Attrs = next.Attrs.withID(id)
+}
+
+// carryHeadingID keeps the id that an open page gave a heading. Markdown writes no such id, so an
+// upload without it would clear the id, and the next open page would write it again.
+func carryHeadingID(next, live *Node) {
+	if next.Type != "heading" || live.Type != "heading" {
+		return
+	}
+	held := attrsOf[HeadingAttrs](live.Attrs.Core).ID
+	attrs := attrsOf[HeadingAttrs](next.Attrs.Core)
+	if held.Value() == "" || attrs.ID.Value() != "" {
+		return
+	}
+	attrs.ID = held
+	next.Attrs.Core = attrs
 }
 
 func UnchangedUploadedBlock(next, live *Node) bool {
