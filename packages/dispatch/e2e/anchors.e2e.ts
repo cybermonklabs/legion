@@ -22,6 +22,7 @@ import {
   deleteEditorText,
   documentEditor,
   dragAcrossCells,
+  marginCard,
   markSpan,
   markTexts,
   openSpec,
@@ -170,6 +171,40 @@ test("the number of comments on code, a diagram, a table and a typed block's tex
       expect(paragraph).toBeGreaterThanOrEqual(-8);
       expect(paragraph).toBeLessThanOrEqual(8);
     }).toPass({ timeout: 5_000 });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a cold load of a spec that draws a diagram.
+test("a press on a comment opens the source of the diagram that holds its words @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Introduction.\n\n```mermaid\ngraph TD\n  Reader --> Writer\n```\n",
+    title: "A comment in a closed source",
+  });
+  const { anchor, id } = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "Reader" },
+    body: "Who reads it?",
+  });
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    const editor = documentEditor(page);
+    await expect(
+      editor.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toBeVisible();
+    const words = markSpan(page, anchor?.mark_id ?? "").first();
+    await expect(words).toBeVisible();
+    await editor.locator("summary", { hasText: "Mermaid source" }).click();
+    await expect(words).toBeHidden();
+    await marginCard(page, id).getByText("Who reads it?", { exact: true }).click();
+    await expect(words).toBeVisible();
+    await expect(words).toBeInViewport();
   } finally {
     await alice.close();
   }

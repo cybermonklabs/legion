@@ -81,7 +81,7 @@ func TestEveryReaderTakesDispatchsHandOverWithTheSourceCheckOn(t *testing.T) {
 				t.Fatalf("keep the message beside its forward: %v", err)
 			}
 			cfg := *rig.deps.delivery
-			cfg.dedupeCache, cfg.attemptCache = dedupe.New[bus.MsgKey](time.Minute), dedupe.New[bus.MsgKey](time.Minute)
+			cfg.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 			rig.requireDrained(t, cfg)
 			rig.requireOneFromDispatch(t, agent)
 		}},

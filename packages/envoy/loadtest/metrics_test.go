@@ -131,8 +131,8 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	}
 	first := map[string]float64{
 		bucket("requests", "0.001"): 100, bucket("requests", "0.005"): 100, bucket("requests", "30"): 100, bucket("requests", "+Inf"): 100,
-		pool("envoy_dispatch_db_pool_acquire_seconds_count", "requests"): 100,
-		pool("dispatch_db_pool_waiting", "requests"):                     1, pool("dispatch_db_pool_in_use_conns", "requests"): 10,
+		pool("envoy_dispatch_db_pool_acquire_seconds_count", "requests"): 100, pool("envoy_dispatch_db_pool_acquire_seconds_count", "request-role"): 50,
+		pool("dispatch_db_pool_waiting", "requests"): 1, pool("dispatch_db_pool_in_use_conns", "requests"): 10,
 		class("dispatch_http_queued", "read"): 0, class("dispatch_http_queued", "write"): 2,
 		class("dispatch_http_in_flight", "read"): 5, class("dispatch_http_in_flight", "write"): 1,
 		refused("read", "queue_full"): 3, refused("write", "queue_full"): 1, refused("read", "wait_exceeded"): 0,
@@ -145,8 +145,8 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	}
 	last := map[string]float64{
 		bucket("requests", "0.001"): 1080, bucket("requests", "0.005"): 1095, bucket("requests", "30"): 1100, bucket("requests", "+Inf"): 1100,
-		pool("envoy_dispatch_db_pool_acquire_seconds_count", "requests"): 1100,
-		bucket("background", "0.001"):                                    0, bucket("background", "30"): 0, bucket("background", "+Inf"): 10,
+		pool("envoy_dispatch_db_pool_acquire_seconds_count", "requests"): 1100, pool("envoy_dispatch_db_pool_acquire_seconds_count", "request-role"): 550,
+		bucket("background", "0.001"): 0, bucket("background", "30"): 0, bucket("background", "+Inf"): 10,
 		pool("envoy_dispatch_db_pool_acquire_seconds_count", "background"): 10,
 		pool("dispatch_db_pool_waiting", "requests"):                       0, pool("dispatch_db_pool_in_use_conns", "requests"): 12,
 		class("dispatch_http_queued", "read"): 1, class("dispatch_http_queued", "write"): 0,
@@ -177,8 +177,8 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	if bg.AcquireP99Ms != nil || bg.AcquireP99AboveMs == nil || *bg.AcquireP99AboveMs != 30000 || bg.WaitingMax != nil {
 		t.Errorf("background pool: p99 %v above %v waiting %v; want past 30,000 ms and no waiting series", bg.AcquireP99Ms, bg.AcquireP99AboveMs, bg.WaitingMax)
 	}
-	if m.CheckoutsPerRequest == nil || *m.CheckoutsPerRequest != 2 {
-		t.Errorf("checkouts per request %v, want 1000 / 500 = 2", m.CheckoutsPerRequest)
+	if m.CheckoutsPerRequest == nil || *m.CheckoutsPerRequest != 3 {
+		t.Errorf("checkouts per request %v, want (1000 + 500) / 500 = 3", m.CheckoutsPerRequest)
 	}
 	if m.HTTPQueuedMax["read"] != 1 || m.HTTPQueuedMax["write"] != 9 || m.HTTPInFlightMax["read"] != 7 || m.HTTPInFlightMax["write"] != 1 {
 		t.Errorf("HTTP queued %v in flight %v", m.HTTPQueuedMax, m.HTTPInFlightMax)
