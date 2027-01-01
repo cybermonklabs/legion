@@ -3602,3 +3602,67 @@ test("the agents strip says not known when the children's runs were not read, an
   expect(strip({ child_issues: [{ ...child, runs: cut }] })).toMatchObject(atLeast);
   expect(TIMELINE_WORDS.agents_now(2, 2, true)).toBe("at least 2 now, at least 2 at once");
 });
+
+test("a fold of earlier runs, more tasks it waits for or more child tasks keeps the focus on its button as it opens and shuts", async () => {
+  const user = userEvent.setup();
+  const seven = Array.from({ length: 7 }, (_, index) => index + 1);
+  const view = renderTimeline(
+    timelineRead(
+      [
+        timelineTask("a", {
+          runs: seven.map((index) => timelineRun("implement", -20 + 2 * index, -19 + 2 * index)),
+        }),
+        ...seven.map((index) => timelineTask(`n${index}`, { estimate_minutes: 30 })),
+        timelineTask("w", { needs: seven.map((index) => `n${index}`) }),
+        ...seven.map((index) => childTask("A-1", `c${index}`, { label: `Child task ${index}.` })),
+      ],
+      {
+        child_issues: [
+          childIssue("A-1", "in_progress", {
+            runs: [],
+            spans: [statusSpan("in_progress", -5, null)],
+            tasks: 7,
+          }),
+        ],
+      }
+    )
+  );
+  try {
+    const folds: [string, string, number][] = [
+      ["a", TIMELINE_WORDS.more_runs(4), 7],
+      ["w", TIMELINE_WORDS.more_needs(4), 7],
+      ["#A-1", TIMELINE_WORDS.more_tasks(4), 7],
+    ];
+    const seen = [];
+    for (const [key, words, all] of folds) {
+      const row = rowOf(view, key);
+      act(() => row.focus());
+      await user.keyboard("{Enter}");
+      await user.tab();
+      const button = document.activeElement;
+      const listed = () =>
+        [...(button?.closest("ul")?.children ?? [])].filter(
+          (line) => line.querySelector("button") === null
+        ).length;
+      const before = [button?.textContent, listed()];
+      await user.keyboard("{Enter}");
+      const opened = [
+        document.activeElement === button,
+        button?.getAttribute("aria-expanded"),
+        listed(),
+      ];
+      await user.keyboard("{Enter}");
+      const shut = [
+        document.activeElement === button,
+        button?.getAttribute("aria-expanded"),
+        listed(),
+      ];
+      seen.push({ before, opened, shut });
+      expect(before).toEqual([words, 3]);
+      expect(opened).toEqual([true, "true", all]);
+    }
+    expect(seen.map(({ shut }) => shut)).toEqual(folds.map(() => [true, "false", 3]));
+  } finally {
+    view.unmount();
+  }
+});

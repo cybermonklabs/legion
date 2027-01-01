@@ -532,17 +532,17 @@ function Folded<T>({
   more: (count: number) => string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const hidden = open ? 0 : Math.max(0, items.length - SHOWN);
+  const hidden = Math.max(0, items.length - SHOWN);
   return (
     <>
       {hidden === 0 ? null : (
         <li>
-          <DisclosureButton dense onClick={() => setOpen(true)} open={false}>
+          <DisclosureButton dense onClick={() => setOpen((held) => !held)} open={open}>
             {more(hidden)}
           </DisclosureButton>
         </li>
       )}
-      {items.slice(hidden).map(line)}
+      {items.slice(open ? 0 : hidden).map(line)}
     </>
   );
 }
