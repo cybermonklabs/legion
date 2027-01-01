@@ -279,12 +279,13 @@ func (p sessionPersonRig) brokerSays(token string, caller *testserver.BrokerCall
 	p.rig.Broker.Says(token, answer)
 }
 
-// TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson: a token names the person of the moment
-// it was made and lives on after the broker gives its session's name to another person. A request
-// with such a token leaves the session with the person who holds the name: where the answer Dispatch
-// kept for it is older than the handover, where the token was made after it, from a grant of before,
-// and where the session went back and forth. Alice and bob each get it with the first request after
-// the broker gave them the name, also where the answer kept for her token is older than that.
+// TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson: a token keeps the person that it, or
+// the grant it was made from, was given, also after the broker gives its session's name to another
+// person. A request with such a token leaves the session with the person who holds the name: where
+// the answer Dispatch kept for it is older than the handover, where the token was made after it,
+// from a grant of before, and where the session went back and forth. Alice and bob each get it with
+// the first request after the broker gave them the name, also where the answer kept for her token is
+// older than that.
 func TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)
