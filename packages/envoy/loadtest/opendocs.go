@@ -437,7 +437,7 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 	if doc.target > 0 {
 		body["spec"] = openDocsSpecText(rand.New(rand.NewPCG(dr.rngSeed, uint64(d))), title, int(doc.target))
 	}
-	res := dr.api.callRetry(ctx, "POST", "/api/v1/issues", who{}, body)
+	res := dr.api.callRetry(ctx, "POST", "/api/v2/issues", who{}, body)
 	if !res.ok() {
 		return fmt.Errorf("create document %d (row %d): %d %s %v", d, doc.row, res.status, trunc(res.body), res.err)
 	}
@@ -452,7 +452,7 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 }
 
 func (dr *openDocsDrive) storedSize(ctx context.Context, id string) (int64, error) {
-	return openDocsFetchArtifactSizeAt(ctx, dr.api.client, dr.api.base, dr.api.token, id, openDocsNewestVersion)
+	return openDocsFetchArtifactSizeAt(ctx, dr.api, id, openDocsNewestVersion)
 }
 
 func openDocsSpecText(r *rand.Rand, title string, target int) string {

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -106,14 +107,56 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestAStopStoresTheEditsQueuedBehindAHeldOne(t *testing.T) {
+	stop := newStopWithQueuedEdits(t)
+	stop.start()
+	looks := stop.passDocuments(t).Add(stop.plan.probes.pause)
+	stop.clock.AwaitArmedAt(t, "the pause after the stop's first look at what is still open", looks)
+	stop.storeTheHeldEdit(t)
+	stop.clock.Set(looks)
+	if awaitArmedUnlessReturned(t, stop.clock, stop.done, "the stop to look again", looks.Add(stop.plan.probes.pause)) {
+		t.Fatalf("the stop ended between two appends, with an edit still in the room's queue:\n%s", stop.logged.String())
+	}
+	stop.storeTheQueuedEdit(t)
+	stop.clock.Advance(stop.plan.probes.pause)
+	testwait.Receive(t, "the stop to end once the room has stored its queue", stop.done)
+	text, err := docs.New(docs.Deps{Store: stop.reader}).Text(context.Background(), stop.artifactID)
+	if err != nil || strings.Count(text, "held") != 1 || strings.Count(text, "queued") != 1 {
+		t.Fatalf("after the stop the stored document reads %q, %v; want the edit that waited at the lock and the one behind it, once each", text, err)
+	}
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestAStopPastItsExitDeadlineNamesTheEditsItLeaves(t *testing.T) {
+	stop := newStopWithQueuedEdits(t)
+	stop.plan.probes.pause = time.Hour
+	stop.storeTheHeldEdit(t)
+	stop.start()
+	stop.heldSince = stop.passDocuments(t)
+	stop.clock.AwaitArmedAt(t, "the pause after the stop's first look at what is still open", stop.heldSince.Add(stop.plan.probes.pause))
+	stop.requireReport(t, editsNotStored, "")
+	stop.clock.Advance(stop.plan.probes.pause)
+	stop.requireGivenUp(t, editsNotStored)
+	testwait.Receive(t, "the stop to end at its exit deadline", stop.done)
+	stop.storeTheQueuedEdit(t)
+}
+
+type stopWithQueuedEdits struct {
+	*heldStop
+	reader     *store.Store
+	artifactID string
+	gate       pgx.Tx
+}
+
+func newStopWithQueuedEdits(t *testing.T) *stopWithQueuedEdits {
+	t.Helper()
 	database := storetest.Open(t)
 	stopping := storetest.SecondProcess(t, database)
-	stop := newHeldStopOf(t, stopping, docs.New(docs.Deps{
+	stop := &stopWithQueuedEdits{reader: database, heldStop: newHeldStopOf(t, stopping, docs.New(docs.Deps{
 		Store: stopping, Events: events.NewBroker(), Identity: apitest.HeaderIdentity(stopping), Settle: apitest.PastTheRun, TestHooks: true,
-	}))
-	stop.probes.clock = stop.clock
-	artifactID := seedStopDocument(t, stopping, stop.documents)
-	browser := apitest.ConnectBrowserPeer(t, stop.documents, artifactID)
+	}))}
+	stop.plan.background, stop.plan.probes.clock = nil, stop.clock
+	stop.artifactID = seedStopDocument(t, stopping, stop.plan.documents)
+	browser := apitest.ConnectBrowserPeer(t, stop.plan.documents, stop.artifactID)
 
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -123,47 +166,47 @@ func TestAStopStoresTheEditsQueuedBehindAHeldOne(t *testing.T) {
 	if _, err := gate.Exec(context.Background(), `lock table doc_updates in share mode`); err != nil {
 		t.Fatalf("lock doc_updates: %v", err)
 	}
+	stop.gate = gate
 	browser.AppendParagraph(t, "held")
 	storetest.WaitForLockWaiters(t, gate, 1)
-	if err := stop.documents.HoldRoomPersistence(artifactID, testwait.UntilGiveUp(t)); err != nil {
+	if err := stop.plan.documents.HoldRoomPersistence(stop.artifactID, testwait.UntilGiveUp(t)); err != nil {
 		t.Fatal(err)
 	}
 	browser.AppendParagraph(t, "queued")
-	testwait.Until(t, "the second edit to stand in the room's queue behind the held one", func() (int64, bool) {
-		unstored := stop.documents.RoomFigures().DurableAppends
-		return unstored, unstored == 2
-	})
+	stop.awaitUnstored(t, 2, 1)
+	return stop
+}
 
-	stop.start()
-	documentsEnd := stopBegan.Add(documentShutdownTimeout)
-	stop.clock.AwaitArmedAt(t, "the end of the time the stop gives open documents", documentsEnd)
-	stop.clock.Set(documentsEnd)
-	looks := stop.heldSince.Add(stop.probes.pause)
-	stop.clock.AwaitArmedAt(t, "the pause after the stop's first look at what is still open", looks)
-	if err := gate.Rollback(context.Background()); err != nil {
+func (s *stopWithQueuedEdits) awaitUnstored(t *testing.T, edits int64, connections int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the room to have %d edits not stored yet and the pool %d connections in use", edits, connections), func() (string, bool) {
+		unstored, inUse := s.plan.documents.RoomFigures().DurableAppends, int(s.plan.pool.Use().InUse)
+		return fmt.Sprintf("%d edits, %d connections", unstored, inUse), unstored == edits && inUse == connections
+	})
+}
+
+func (s *stopWithQueuedEdits) passDocuments(t *testing.T) time.Time {
+	t.Helper()
+	end := stopBegan.Add(documentShutdownTimeout)
+	s.clock.AwaitArmedAt(t, "the end of the time the stop gives open documents", end)
+	s.clock.Set(end)
+	return end
+}
+
+func (s *stopWithQueuedEdits) storeTheHeldEdit(t *testing.T) {
+	t.Helper()
+	if err := s.gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("let the lock on doc_updates go: %v", err)
 	}
-	testwait.Until(t, "the held edit to be stored and its connection to be back in the pool", func() (store.ConnectionUse, bool) {
-		use := stopping.Pool.Use()
-		return use, use.InUse == 0
-	})
-	stop.clock.Set(looks)
-	if awaitArmedUnlessReturned(t, stop.clock, stop.done, "the stop to look again", looks.Add(stop.probes.pause)) {
-		t.Fatalf("the stop ended between two appends, with an edit still in the room's queue:\n%s", stop.logged.String())
-	}
-	stop.requireReport(t, "document edits not stored yet", "")
+	s.awaitUnstored(t, 1, 0)
+}
 
-	if err := stop.documents.ReleaseRoomPersistenceHold(artifactID); err != nil {
+func (s *stopWithQueuedEdits) storeTheQueuedEdit(t *testing.T) {
+	t.Helper()
+	if err := s.plan.documents.ReleaseRoomPersistenceHold(s.artifactID); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the stop to end once the room has stored its queue", func() bool {
-		stop.clock.Advance(stop.probes.pause)
-		return stop.ended()
-	})
-	text, err := docs.New(docs.Deps{Store: database}).Text(context.Background(), artifactID)
-	if err != nil || strings.Count(text, "held") != 1 || strings.Count(text, "queued") != 1 {
-		t.Fatalf("after the stop the stored document reads %q, %v; want the edit that waited at the lock and the one behind it, once each", text, err)
-	}
+	s.awaitUnstored(t, 0, 0)
 }
 
 func seedStopDocument(t *testing.T, database *store.Store, documents *docs.Service) string {
