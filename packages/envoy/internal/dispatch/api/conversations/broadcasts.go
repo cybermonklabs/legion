@@ -411,14 +411,15 @@ func (s *Server) WriteBroadcast(
 	if err := recovery.Bind(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return BroadcastRead{}, nil, err
 	}
-	if err := s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
+	err = s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
 		PostKind:  model.IntentPostBroadcast,
 		PostID:    sent.ID,
 		IntentIDs: intentIDs,
-	}); err != nil {
-		return BroadcastRead{}, nil, err
+	})
+	if err == nil {
+		err = tx.Commit(ctx)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil {
 		return BroadcastRead{}, nil, err
 	}
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)
