@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -391,9 +391,9 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 
 func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *testing.T) {
 	t.Parallel()
-	outage := unreadablekeysettest.Read(t).JSONRoute.Asking("90")
+	outage := cipherfake.KeySetOutage("90")
 	var brokerBody map[string]any
-	if err := json.Unmarshal(outage.Body, &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
+	if err := json.Unmarshal([]byte(outage.Body), &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
 		t.Fatalf("the broker's captured outage %s is no JSON object naming %s: %v", outage.Body, apicode.IssuerUnavailable.Name(), err)
 	}
 	broker := apitest.NewRefusingBroker(t)
@@ -407,6 +407,7 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 		{"the grant list", "GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, access.BrokerGrantsCallForTest},
 		{"a grant's revoke", "DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/grant1", nil, access.BrokerRevokeGrantCallForTest},
 		{"the request list", "GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerPendingCallForTest},
+		{"the count of the requests", "GET /api/v2/credential-requests/waiting-count", "/api/v2/credential-requests/waiting-count", nil, access.BrokerPendingCountCallForTest},
 		{
 			"an approval", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
 			map[string]any{"state": "approved"}, access.BrokerDecisionCallForTest,
@@ -427,7 +428,7 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			method, _, _ := strings.Cut(test.v2Route, " ")
-			broker.Refuse(outage.Status, string(outage.Body), outage.RetryAfter)
+			broker.Refuse(outage.Status, outage.Body, outage.RetryAfter)
 			v2 := apitest.DispatchRequest(t, handler, method, test.path, bodyOrEmpty(test.body), "alice")
 			if calls := broker.Calls(); len(calls) == 0 || !brokerRouteOf(test.call.Routes, calls[0]) {
 				t.Fatalf("%s %s called the broker at %q, want first a call of %q", method, test.path, calls, test.call.Routes)

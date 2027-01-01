@@ -2,6 +2,7 @@ package cipherfake_test
 
 import (
 	"go/build"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The fake and its program reach none of the broker's implementation, so a program tested against
+// The fake, its account session and its program reach none of the broker's implementation, so a program tested against
 // them is not built with the broker. depguard sees a package's own imports alone, and this follows
 // them.
 func TestTheFakeReachesNoneOfTheBroker(t *testing.T) {
@@ -19,8 +20,8 @@ func TestTheFakeReachesNoneOfTheBroker(t *testing.T) {
 	root := filepath.Dir(testcheckout.Dir(t))
 	// What a client of the broker is built with: its wire, and how it names the accounts it trusts.
 	allowed := []string{"internal/cipher/wire", "internal/cipher/oauthwire", "internal/cipher/exchange"}
-	reachedFrom := map[string]string{"cipherfake": "", "cmd/cipher-fake": ""}
-	for waiting := []string{"cipherfake", "cmd/cipher-fake"}; len(waiting) > 0; waiting = waiting[1:] {
+	reachedFrom := map[string]string{"cipherfake": "", "cipherfake/accountsession": "", "cmd/cipher-fake": ""}
+	for waiting := slices.Sorted(maps.Keys(reachedFrom)); len(waiting) > 0; waiting = waiting[1:] {
 		at := waiting[0]
 		read, err := build.ImportDir(filepath.Join(root, at), 0)
 		if err != nil {

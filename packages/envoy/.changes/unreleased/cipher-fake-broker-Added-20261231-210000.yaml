@@ -5,8 +5,12 @@ body: |-
   approver routes that `ciphercontrol` calls, token introspection, and the token exchange and refresh
   with their DPoP proofs checked. A test puts in requests, grants, machine logins and sign-ins, mints
   and revokes tokens, changes a person's projects, holds a person, stops the broker answering, and
-  reads back the decisions it was sent. One table of exchanges is run against the stand-in and the
-  broker, and holds both to the same answers.
+  reads back the decisions it was sent. It also mints the token that a Legion daemon's trade gives for
+  a registered session, and holds the broker's answer while it cannot read the keys of a token issuer.
+  One table of exchanges is run against the stand-in and the broker, and holds both to the same answers.
+  `packages/envoy/cipherfake/accountsession` stands in for the broker, its proxy and the Google identity
+  services as a service's account session meets them. Dispatch's own tests use both packages in place of
+  the broker's implementation.
   `cipher-fake` is a program that serves it with the `/__fixture` routes and the session and
   enrollment routes of Dispatch's `e2e/fake-broker.ts`, which stays in use for now.
 time: 2026-12-31T21:00:00Z

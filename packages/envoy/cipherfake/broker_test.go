@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -62,6 +63,39 @@ func TestAMintedTokenIsAnsweredAsItWasMinted(t *testing.T) {
 	ended := read(t, at, url.Values{"token": {broker.MintToken(cipherfake.Token{Person: "ada@example.com", ExpiresAt: time.Now().Unix()})}})
 	if ended.Active {
 		t.Errorf("a token whose expiry passed is answered %+v, want it not active", ended)
+	}
+}
+
+// The conformance table holds the token that a daemon's trade answers to the broker's.
+func TestADelegatedTokenIsAnsweredAsATradedOneIs(t *testing.T) {
+	t.Parallel()
+	b := openFake(t)(t).(*fakeHalf)
+	at, daemon, key, session := b.delegation(t)
+	traded := at.trade(t, internalciphertest.DelegationForm(session, daemon), at.proof(t, key)).member("access_token")
+	want := read(t, at, url.Values{"token": {traded}})
+	got := read(t, at, url.Values{"token": {b.MintDelegatedToken(daemon, cipherfake.Token{Session: session, Person: "agent@example.com"})}})
+	want.ExpiresAt, got.ExpiresAt = 0, 0
+	if !got.Active || !reflect.DeepEqual(got, want) {
+		t.Errorf("a minted delegated token is answered %+v, want the traded one's %+v", got, want)
+	}
+	b.RevokeToken(daemon)
+	defer func() {
+		if recover() == nil {
+			t.Error("a revoked daemon's token gave a delegated token")
+		}
+	}()
+	b.MintDelegatedToken(daemon, cipherfake.Token{Session: session, Person: "agent@example.com"})
+}
+
+// The fixture is the broker's own answer, captured from its server.
+func TestTheKeySetOutageIsTheBrokersAnswer(t *testing.T) {
+	t.Parallel()
+	captured := ciphertest.ReadUnreadableKeySet(t).JSONRoute
+	want := cipherfake.Answer{
+		Status: captured.Status, ContentType: captured.ContentType, RetryAfter: captured.RetryAfter, Body: string(captured.Body),
+	}
+	if got := cipherfake.KeySetOutage(captured.RetryAfter); got != want {
+		t.Errorf("the outage is\n\t%+v\nwant\n\t%+v", got, want)
 	}
 }
 

@@ -15,8 +15,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -373,7 +373,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
 		o.Now = func() time.Time {
 			beats := fake.Now().Sub(opened) / heartbeat
-			return from.Add(beats * (oauthwire.MaxValidFor + time.Second))
+			return from.Add(beats * (cipheroauth.MaxValidFor + time.Second))
 		}
 	}))
 	rig.CreateSpec(t)

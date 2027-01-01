@@ -162,7 +162,7 @@ func TestAMalformedBrokerCodeKeepsItsRichMembersAndLogsItsConversion(t *testing.
 	canary := apitest.PlantedCanary()
 	upstreamBody := []byte(`{"code":"` + canary + `","error":"refused","answer_id":"answer-malformed","approve_url":"https://secrets.example.com/approve/answer-malformed"}`)
 	refusal := brokerClientRefusal(t, http.StatusConflict, upstreamBody)
-	if refusal.Code != canary {
+	if refusal.Refusal.Code != canary {
 		t.Fatal("the broker client did not retain the canary in code")
 	}
 	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {

@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -234,7 +234,7 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/launcher-credentials/token":
 			body := readComparisonBrokerBody(t, r)
-			claims, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+			claims, err := accountsession.ReadRequest(body["request"], "http://"+r.Host)
 			if err != nil || body["token"] != podToken || claims.Service() != comparisonTestService {
 				t.Errorf("the launch did not authenticate the configured broker service: %v", err)
 				http.Error(w, "invalid launch", http.StatusForbidden)
@@ -251,7 +251,7 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 			writeComparisonBrokerAnswer(t, w, map[string]any{"enrollment_id": "window-pod", "lease_expires_at": time.Now().Add(time.Hour)})
 		case "POST /v1/requests":
 			body := readComparisonBrokerBody(t, r)
-			claims, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+			claims, err := accountsession.ReadRequest(body["request"], "http://"+r.Host)
 			if err != nil || len(claims.Details) != 1 || r.Header.Get("Proof") == "" ||
 				!slices.Equal(claims.Details[0].Locations, []string{target}) {
 				t.Error("the window did not sign a grant for the exact repository")

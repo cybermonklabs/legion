@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -313,7 +313,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	session := func(id string) core.ResolvedCallerForTest {
 		return *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: id, Credential: &model.Credential{Session: id}, Proven: true}})
 	}
-	results := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}})
+	results := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{ResultsOnly: true, CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}}})
 	serviceAccountOf := func(subject string, owner *string) core.ResolvedCallerForTest {
 		return *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(subject), Owner: owner, Credential: &model.Credential{ServiceAccount: true}}})
 	}

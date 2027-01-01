@@ -1,0 +1,86 @@
+[
+  {
+    "caller": "judge",
+    "request": "GET /api/v1/issues/BRK-1",
+    "status": 200,
+    "body": {
+      "key": "BRK-1",
+      "title": "Public judge fixture",
+      "status": "triage",
+      "assignee": "alice"
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v1/issues/BRK-1/artifacts/spec/text",
+    "status": 200,
+    "body": {
+      "markdown": "# Public fixture\n\nThe model may read this.\n"
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v1/asks/00000000-0000-4000-8000-000000000001",
+    "status": 200,
+    "body": {
+      "ask": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "issue_key": "BRK-1",
+        "state": "answered",
+        "question": "Public question?",
+        "options": [
+          {
+            "label": "Yes"
+          },
+          {
+            "label": "No"
+          }
+        ],
+        "answer": {
+          "user": "alice",
+          "selected": ["Yes"],
+          "text": null
+        }
+      }
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v1/issues/PRIV-1",
+    "status": 404,
+    "body": {}
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v1/asks/00000000-0000-4000-8000-000000000002",
+    "status": 404,
+    "body": {}
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v1/access/person?person=alice",
+    "status": 200,
+    "body": {
+      "member_kind": "full",
+      "held": false
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v1/projects/PRIV/membership",
+    "status": 200,
+    "body": {
+      "visibility": "private",
+      "visible": false
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/v1/projects/BRK/membership",
+    "status": 200,
+    "body": {
+      "visibility": "public",
+      "visible": true
+    }
+  }
+]

@@ -1,7 +1,13 @@
-package accountsessiontest
+// Package accountsession stands in for the secrets broker as a service's account session meets it: the
+// trade of a Google identity token for a machine login, the session enrolled under it, the secrets that
+// the session asks for, and the proxy that puts a secret's value in the place of its placeholder. It
+// also stands in for the metadata server and the IAM service that give the session its identity token.
+//
+// The conformance table of cipherfake does not hold this package to the broker. Its routes answer as
+// far as the client of an account session reads them.
+package accountsession
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -26,12 +32,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
-
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/cipherfake"
+	"github.com/sjawhar/envoy/cipheroauth"
 )
 
 const (
@@ -138,13 +140,13 @@ func NewProcessRig(t testing.TB, account string) *Rig {
 	}
 	r.makeAuthority()
 	metadata := httptest.NewServer(http.HandlerFunc(r.serveMetadata))
-	testcleanup.Add(t, metadata.Close)
+	t.Cleanup(metadata.Close)
 	iam := httptest.NewServer(http.HandlerFunc(r.serveIAM))
-	testcleanup.Add(t, iam.Close)
+	t.Cleanup(iam.Close)
 	broker := httptest.NewServer(http.HandlerFunc(r.serveBroker))
-	testcleanup.Add(t, broker.Close)
+	t.Cleanup(broker.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(r.serveProxy))
-	testcleanup.Add(t, proxy.Close)
+	t.Cleanup(proxy.Close)
 	r.IAMURL, r.BrokerURL, r.ProxyURL = iam.URL, broker.URL, proxy.URL
 	r.MetadataHost = strings.TrimPrefix(metadata.URL, "http://")
 	return r
@@ -215,7 +217,7 @@ func (r *Rig) StallTrades() (taken <-chan struct{}, resume func()) {
 			close(stall)
 		})
 	}
-	testcleanup.Add(r.t, resume)
+	r.t.Cleanup(resume)
 	return stalled, resume
 }
 
@@ -421,13 +423,13 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	service, listed := r.services[account]
 	r.mu.Unlock()
 	switch {
-	case req.PostForm.Get("subject_token_type") != oauthwire.SubjectTokenTypeGoogle || !forAudience:
+	case req.PostForm.Get("subject_token_type") != cipheroauth.SubjectTokenTypeGoogle || !forAudience:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "not a Google identity token for the exchange audience"})
 		return
 	case !listed:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "no entry lists the Google account " + account})
 		return
-	case req.PostForm.Get(oauthwire.FormSession) == "":
+	case req.PostForm.Get("session") == "":
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": account + " is listed with no session of its own, so the request names one"})
 		return
 	}
@@ -447,18 +449,16 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+func (r *Rig) holdsLogin(proof Proof) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	login, held := r.credentials[proof.LoginID]
+	return held && login.thumbprint == proof.Thumbprint && time.Now().Before(login.expires)
+}
+
 func (r *Rig) serveEnroll(w http.ResponseWriter, req *http.Request) {
-	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		c, ok := r.credentials[id]
-		if !ok {
-			return "", false, nil
-		}
-		return c.thumbprint, time.Now().Before(c.expires), nil
-	}}
-	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
-	if err != nil || subject.LauncherID == "" {
+	proof, err := ReadProof(req, r.BrokerURL)
+	if err != nil || !r.holdsLogin(proof) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
 		return
 	}
@@ -474,7 +474,7 @@ func (r *Rig) serveEnroll(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id, e := range r.enrollments {
-		if !e.live || e.credential != subject.LauncherID || e.runtime != body.RuntimeID {
+		if !e.live || e.credential != proof.LoginID || e.runtime != body.RuntimeID {
 			continue
 		}
 		if e.thumbprint != body.Thumbprint {
@@ -486,7 +486,7 @@ func (r *Rig) serveEnroll(w http.ResponseWriter, req *http.Request) {
 	}
 	id := fmt.Sprintf("enrollment-%d", len(r.enrollments)+1)
 	e := &enrollment{
-		thumbprint: body.Thumbprint, service: r.credentials[subject.LauncherID].service, credential: subject.LauncherID,
+		thumbprint: body.Thumbprint, service: r.credentials[proof.LoginID].service, credential: proof.LoginID,
 		runtime: body.RuntimeID, lease: time.Now().Add(leaseLength), live: true,
 	}
 	r.enrollments[id] = e
@@ -514,25 +514,22 @@ func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool)
 }
 
 func (r *Rig) verifySession(w http.ResponseWriter, req *http.Request, notLiveCode, notLiveSaid string) (string, bool) {
-	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		e, ok := r.enrollments[id]
-		if !ok {
-			return proof.Enrollment{}, false, nil
-		}
-		return proof.Enrollment{Thumbprint: e.thumbprint}, e.live, nil
-	}}
-	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
+	proof, err := ReadProof(req, r.BrokerURL)
+	var enrolled enrollment
+	r.mu.Lock()
+	if e := r.enrollments[proof.EnrollmentID]; e != nil {
+		enrolled = *e
+	}
+	r.mu.Unlock()
 	switch {
-	case err != nil && strings.Contains(err.Error(), "not live"):
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": notLiveCode, "error": notLiveSaid})
-		return "", false
-	case err != nil || subject.EnrollmentID == "":
+	case err != nil || proof.EnrollmentID == "" || enrolled.live && enrolled.thumbprint != proof.Thumbprint:
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
 		return "", false
+	case !enrolled.live:
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": notLiveCode, "error": notLiveSaid})
+		return "", false
 	}
-	return subject.EnrollmentID, true
+	return proof.EnrollmentID, true
 }
 
 func (r *Rig) serveRequest(w http.ResponseWriter, req *http.Request) {
@@ -547,7 +544,7 @@ func (r *Rig) serveRequest(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST", "error": "no body"})
 		return
 	}
-	object, err := record.VerifyRequestObject(body.Request, r.BrokerURL, time.Minute, time.Now())
+	object, err := ReadRequest(body.Request, r.BrokerURL)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	session := r.enrollments[id]
@@ -837,30 +834,19 @@ func (r *Rig) leaf(host string) tls.Certificate {
 }
 
 func dpopThumbprint(compact, target string) (string, error) {
-	signed, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(signed.Signatures) != 1 || signed.Signatures[0].Protected.JSONWebKey == nil {
-		return "", fmt.Errorf("no DPoP proof with an embedded key")
-	}
-	jwk := signed.Signatures[0].Protected.JSONWebKey
-	payload, err := signed.Verify(jwk)
-	if err != nil {
-		return "", fmt.Errorf("the DPoP proof does not verify under its own key")
-	}
 	var claims struct {
-		HTM string `json:"htm"`
-		HTU string `json:"htu"`
+		Method string `json:"htm"`
+		URL    string `json:"htu"`
 	}
-	if json.Unmarshal(payload, &claims) != nil || claims.HTM != http.MethodPost || claims.HTU != target {
+	thumbprint, err := cipherfake.ReadSigned(compact, "dpop+jwt", &claims)
+	if err != nil {
+		return "", fmt.Errorf("the DPoP proof does not verify: %w", err)
+	}
+	if claims.Method != http.MethodPost || claims.URL != target {
 		return "", fmt.Errorf("the DPoP proof is not for POST %s", target)
 	}
-	key, ok := jwk.Key.(*ecdsa.PublicKey)
-	if !ok {
-		return "", fmt.Errorf("the DPoP proof's key is no EC key")
-	}
-	return proof.Thumbprint(key)
+	return thumbprint, nil
 }
-
-func fresh(context.Context, string, time.Time) (bool, error) { return true, nil }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")

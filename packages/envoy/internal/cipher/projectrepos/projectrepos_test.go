@@ -2,6 +2,7 @@ package projectrepos_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/dispatchread/dispatchreadtest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -46,6 +48,26 @@ func TestProjectRepositoriesClientReadsDispatchsList(t *testing.T) {
 	}
 	if got == nil || len(got) != 0 {
 		t.Fatalf("Repositories(EMPTY) = %#v, want an empty list that is not nil", got)
+	}
+}
+
+func TestTheBrokersProjectRepositoriesClientReadsThisRoute(t *testing.T) {
+	url := dispatchreadtest.Recorded(t, "dispatch-answers.json")
+	reader := projectrepos.New(url, projectaccesstest.StaticAccount("project-repository-reader"), nil)
+
+	got, err := reader.Repositories(t.Context(), "PRIV")
+	if want := []string{"acme/gadgets", "acme/widgets", "other/thing"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the client read PRIV's repositories as %q, %v; want %q", got, err, want)
+	}
+	if got, err := reader.Repositories(t.Context(), "EMPTY"); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("the client read EMPTY's repositories as %#v, %v; want an empty list that is not nil", got, err)
+	}
+	if got, err := reader.Repositories(t.Context(), "GONE"); err == nil || got != nil || !strings.Contains(err.Error(), fmt.Sprint(http.StatusNotFound)) {
+		t.Errorf("the client read a project Dispatch does not hold as %q, %v; want an error naming the 404", got, err)
+	}
+	unlisted := projectrepos.New(url, projectaccesstest.StaticAccount("unlisted-service"), nil)
+	if got, err := unlisted.Repositories(t.Context(), "PRIV"); !errors.Is(err, dispatchread.ErrBrokerRefused) || got != nil {
+		t.Errorf("an unlisted subject's client read PRIV's repositories as %q, %v; want dispatchread.ErrBrokerRefused", got, err)
 	}
 }
 

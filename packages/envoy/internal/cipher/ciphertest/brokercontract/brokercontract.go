@@ -1,12 +1,12 @@
-// Package brokercontract assembles the real broker, on a test database of its own, for the tests of
-// a product that calls it (Dispatch's contract and judge tests). They reach the broker through its
-// URL, plain values and its judge's reader and data, never through its store or services.
+// Package brokercontract assembles the real broker, on a test database of its own, for the test that
+// holds the broker's fake to it and for the judge's test on Dispatch's own answers. They reach the
+// broker through its URL, plain values and its judge's reader and data, never through its store or
+// services.
 package brokercontract
 
 import (
 	"context"
 	"crypto/ecdsa"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -59,14 +58,12 @@ type Config struct {
 type Broker struct {
 	URL           string
 	DispatchToken string
-	IssuerURL     string
 
 	cfg       Config
 	store     *store.Store
 	issuer    *oidctest.Issuer
 	issuerKey *oidctest.Key
 	requests  *requests.Machine
-	logins    *machine.Service
 	clock     *clocktest.Fake
 }
 
@@ -167,17 +164,11 @@ func New(t *testing.T, cfg Config) *Broker {
 		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	})
 	return &Broker{
-		URL: brokerServer.URL, DispatchToken: dispatchToken, IssuerURL: issuer.URL(),
+		URL: brokerServer.URL, DispatchToken: dispatchToken,
 		cfg: cfg, store: brokerStore, issuer: issuer, issuerKey: key,
-		requests: reqMachine, logins: mach, clock: stamps,
+		requests: reqMachine, clock: stamps,
 	}
 }
-
-func (b *Broker) Now() time.Time { return b.clock.Now() }
-
-func (b *Broker) RequestPendingTTL() time.Duration { return b.requests.PendingTTL }
-
-func (b *Broker) MachineLoginPendingTTL() time.Duration { return b.logins.PendingTTL }
 
 // NewSessionEnrollment writes a session enrollment of operator under a launcher credential of its
 // own, live past the run, and gives its id and its key.
@@ -231,42 +222,6 @@ func newKey(t *testing.T) (*ecdsa.PrivateKey, string) {
 	return key, thumbprint
 }
 
-func (b *Broker) Approve(t *testing.T, login, recordID string) {
-	t.Helper()
-	ciphertest.Decide(t, b.URL, b.issuer, login, recordID, true)
-}
-
-// ApproveRefused approves recordID on the broker's own page as login, and requires the page to
-// refuse it with code.
-func (b *Broker) ApproveRefused(t *testing.T, login, recordID, code string) {
-	t.Helper()
-	ciphertest.DecideRefused(t, b.URL, b.issuer, login, recordID, true, code)
-}
-
-func (b *Broker) DecisionEvents(t *testing.T, recordID string) int {
-	t.Helper()
-	var n int
-	if err := b.store.Pool.QueryRow(context.Background(),
-		`select count(*) from credential_request_events where record_id=$1 and event in ('approved', 'denied')`, recordID).Scan(&n); err != nil {
-		t.Fatalf("count %s's decisions: %v", recordID, err)
-	}
-	return n
-}
-
-func (b *Broker) ApprovedBy(recordID string) (string, error) {
-	var login string
-	err := b.store.Pool.QueryRow(context.Background(),
-		`select login from credential_request_events where record_id=$1 and event='approved'`, recordID).Scan(&login)
-	return login, err
-}
-
-func (b *Broker) ExpiredEvents(recordID string) (int, error) {
-	var n int
-	err := b.store.Pool.QueryRow(context.Background(),
-		`select count(*) from credential_request_events where record_id=$1 and event='expired'`, recordID).Scan(&n)
-	return n, err
-}
-
 // Overdue moves the pending request requestID an hour past its deadline, with no sweep run, and
 // gives the deadline it now holds.
 func (b *Broker) Overdue(t *testing.T, requestID string) time.Time {
@@ -277,14 +232,6 @@ func (b *Broker) Overdue(t *testing.T, requestID string) time.Time {
 		t.Fatalf("move request %s past its deadline: %v", requestID, err)
 	}
 	return deadline
-}
-
-func (b *Broker) ExpirePendingRequests(ctx context.Context, now time.Time) (int, error) {
-	return b.requests.ExpirePending(ctx, now)
-}
-
-func (b *Broker) ExpirePendingMachineLogins(ctx context.Context, now time.Time) error {
-	return b.logins.ExpirePending(ctx, now)
 }
 
 // ExpiredMachineLogin writes a machine login of host for the configured approver, holding code,
@@ -338,15 +285,6 @@ func (b *Broker) OpenBoxApprove(t *testing.T, person, machineAccount string) (re
 		t.Fatalf("recording a new flagged sign-in gave %+v, want a pending approve request", state)
 	}
 	return state.Request.ID, state.Request.Code, thumbprint
-}
-
-// StoredApprove reads whether the broker holds person's sign-in from the box of thumbprint as
-// approving.
-func (b *Broker) StoredApprove(ctx context.Context, person, thumbprint string) (bool, error) {
-	var approve bool
-	err := b.store.Pool.QueryRow(ctx, `select approve from person_signins where person=$1 and thumbprint=$2`,
-		person, thumbprint).Scan(&approve)
-	return approve, err
 }
 
 // MintAccountToken mints the identity token of a cluster ServiceAccount, for the broker's
@@ -461,65 +399,4 @@ func (p handoffProbe) RecordScope(context.Context, string) (*policy.Set, string,
 func (p handoffProbe) LogJudged(_ context.Context, _, _ string, row map[string]any) (requests.JudgedLog, error) {
 	p.handoffs <- row
 	return requests.JudgedLog{Write: requests.JudgedWritten}, nil
-}
-
-type ExchangeRead struct {
-	Account, Service, Session string
-}
-
-// ExchangeConfig names the issuer whose ServiceAccount tokens the broker trades, the audience they
-// carry, the accounts it lets read, and the account each introspection answers for.
-type ExchangeConfig struct {
-	IssuerURL    string
-	Audience     string
-	Reads        []ExchangeRead
-	IntrospectAs string
-}
-
-// NewExchangeBroker serves the broker's token exchange and introspection on a test database of its
-// own, and gives its URL.
-func NewExchangeBroker(t *testing.T, cfg ExchangeConfig) string {
-	t.Helper()
-	issuers := []oidc.NamedIssuer{{URL: cfg.IssuerURL}}
-	reads := make([]kubernetes.ReadEntry, len(cfg.Reads))
-	for i, read := range cfg.Reads {
-		reads[i] = kubernetes.ReadEntry{Account: read.Account, Service: read.Service, Session: read.Session}
-	}
-	pods, err := kubernetes.New(kubernetes.Config{
-		Issuers: issuers, ExchangeIssuers: issuers, ExchangeAudience: cfg.Audience, Reads: reads,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokens := oauthstore.New(storetest.Open(t).Pool)
-	if _, err := tokens.Secret(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	provider, err := oauth.New(oauth.Config{
-		DeviceLifetime: time.Minute, RefreshLifetime: time.Hour, AccessLifetime: time.Minute, ProofSkew: time.Minute,
-		Exchange: oauth.ExchangeConfig{Registry: registry},
-	}, tokens)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, r *http.Request) {
-		provider.Token(w, r, oauth.TokenHooks{})
-	})
-	mux.HandleFunc("POST "+ciphertoken.IntrospectPath, func(w http.ResponseWriter, r *http.Request) {
-		answer, err := provider.IntrospectAs(r.Context(), r.FormValue("token"), identity.Account{Kind: kubernetes.Kind, Address: cfg.IntrospectAs})
-		if err != nil {
-			http.Error(w, "introspection failed", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(answer)
-	})
-	server := httptest.NewServer(mux)
-	testcleanup.Add(t, server.Close)
-	return server.URL
 }

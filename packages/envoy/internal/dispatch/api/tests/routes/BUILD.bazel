@@ -28,6 +28,10 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/ciphercontrol",
+        "//packages/envoy/cipherfake",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire",
@@ -38,10 +42,6 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",

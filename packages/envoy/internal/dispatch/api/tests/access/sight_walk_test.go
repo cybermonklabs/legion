@@ -45,6 +45,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v2/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
+	"GET /api/v2/credential-requests/waiting-count":            "a number of credential requests and a time, never a project's row",
 	"GET /api/v1/credentials/capabilities":                     "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v2/dashboard-builds":                             "the builds of the page that the server hands out, no project's row",
 	"GET /api/v1/dashboard/builds":                             "the builds of the page that the server hands out, no project's row",
