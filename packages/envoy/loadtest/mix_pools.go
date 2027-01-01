@@ -133,6 +133,9 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, `set work_mem = '2GB'; set max_parallel_workers_per_gather = 8`); err != nil {
+		return p, fmt.Errorf("mix pools: the list session's memory: %w", err)
+	}
 	if credential := s.credentials[accesslog.KindToken]; credential != nil {
 		hash := sha256.Sum256([]byte(credential.token))
 		if err := conn.QueryRow(ctx, `select coalesce((select owner from public.agent_tokens

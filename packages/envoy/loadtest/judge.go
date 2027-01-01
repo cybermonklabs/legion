@@ -2218,6 +2218,9 @@ func renderReportMarkdown(r report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Load test report\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
 	fmt.Fprintf(&b, "Harness image %s, commit %s.%s\n\n", cmp.Or(r.Run.HarnessImageRef, "absent"), cmp.Or(r.Run.HarnessCommit, "absent"), r.Run.harnessIdentityNote())
+	if s := r.Run.ListsS; s != nil {
+		fmt.Fprintf(&b, "The load began %.0f s after loadgen run started, once it had made its lists from the copy (meta.json lists_s).\n\n", *s)
+	}
 	for _, verdict := range slices.Concat(r.LoadPlan.verdicts(), r.Run.loadVerdicts()) {
 		fmt.Fprintf(&b, "**The run sent %s.**\n\n", verdict)
 	}
