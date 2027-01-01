@@ -206,7 +206,7 @@ func readOmitted(t *testing.T, pool *store.Pool, epoch int64, seq uint64) (omitt
 	return r, true
 }
 
-func claimed(t *testing.T, pool *store.Pool, delivery, effect string) bool {
+func effectClaimed(t *testing.T, pool *store.Pool, delivery, effect string) bool {
 	t.Helper()
 	var held bool
 	if err := pool.QueryRow(t.Context(), `select exists (select from applied_deliveries where delivery_id = $1 and effect = $2)`,
@@ -239,7 +239,7 @@ func TestALeftOutBodyIsClaimedAndRecorded(t *testing.T) {
 		{2, "left-out-job", workflowJobEffect, contracts.GithubWorkflowJob, true},
 		{3, "whole-run", workflowRunEffect, contracts.GithubWorkflowRun, false},
 	} {
-		if !claimed(t, pool, c.delivery, c.effect) {
+		if !effectClaimed(t, pool, c.delivery, c.effect) {
 			t.Errorf("%s: no %s claim", c.delivery, c.effect)
 		}
 		record, ok := readOmitted(t, pool, hostedEpoch, c.seq)
