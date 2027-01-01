@@ -230,7 +230,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	if build, ok := requests[callerAgentMark]; ok {
 		requests[callerAgentMark] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			made := build(t, w, m)
-			takeBackFilledPairs(t, w)
 			return func(t *testing.T) callerBuilt {
 				w.tour.Project(t)
 				built := made(t)

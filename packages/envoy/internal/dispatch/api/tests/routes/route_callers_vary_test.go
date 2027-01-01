@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerValueCheck struct {
@@ -54,13 +53,6 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
 
 const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
-
-func takeBackFilledPairs(t *testing.T, w *callerWorld) {
-	t.Helper()
-	testcleanup.Add(t, func() {
-		apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
-	})
-}
 
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
