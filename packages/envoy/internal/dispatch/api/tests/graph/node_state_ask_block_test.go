@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -154,7 +155,7 @@ func uploadAskBlockCopy(t *testing.T, title string) askBlockCopy {
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the record copy: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
-	copied := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
+	copied := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, uploaded).Artifact
 	return askBlockCopy{
 		handler: handler, database: database,
 		issue: issue.Key, askID: askID, ask: "dispatch://" + issue.Key + "/ask/" + askID,

@@ -357,10 +357,10 @@ export function MentionField({
 
   const list = (
     <RefPickerList
+      field={pickerFloats ? undefined : element}
       id={listboxId}
       layoutAbove={`${size} ${parties.join(" ")}`}
       onTake={takePick}
-      pageStill={pickerFloats}
       picker={picker}
       words={words}
     />

@@ -392,12 +392,12 @@ func TestAStopKeepsWhatARelaySawTheSessionAnswer(t *testing.T) {
 		})
 		evidence := r.relays.watchStop(r.sessionID)
 		defer evidence.release()
-		r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+		r.saveAtStop(t, evidence)
 		if !refused.Load() {
 			t.Fatal("UNKNOWN: the first attempt wrote no record")
 		}
 		r.requireRecord(t, "after the first attempt", false, read)
-		r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+		r.saveAtStop(t, evidence)
 		r.requireAnswerTaken(t, read)
 		r.requireToldOf(t, lost, read)
 	})
@@ -434,7 +434,7 @@ func TestAStopCountsWhatAStandingRelayWithheld(t *testing.T) {
 				r.finishBeside(earlier)
 			}
 			row.withhold(t, h, lost)
-			r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+			r.saveAtStop(t, evidence)
 			r.finishBeside(h.relay)
 			r.requireRecord(t, "after the stop", true, lost)
 			r.requireToldOf(t, lost, withheld)
@@ -734,7 +734,7 @@ func TestAWithheldMessageThatOnlyTheServerStillHoldsStaysOwed(t *testing.T) {
 			if row.starts {
 				defer r.finishBeside(r.relayStarts(t))
 			}
-			r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+			r.saveAtStop(t, evidence)
 			if !reached() {
 				t.Fatal("UNKNOWN: the stop asked nothing about the consumer")
 			}
@@ -906,7 +906,7 @@ func TestAStopKeepsWhatWaitsBehindALateAnswer(t *testing.T) {
 			return nil
 		}
 	})
-	r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+	r.saveAtStop(t, evidence)
 	if !late.Load() {
 		t.Fatal("UNKNOWN: the stop wrote no record")
 	}
@@ -1148,7 +1148,7 @@ func TestAStopCountsNoRemovedMessageAsAnswered(t *testing.T) {
 				r.finishBeside(beside)
 			}
 			reached := r.atTheQuestion(t, r.unregister)
-			r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+			r.saveAtStop(t, evidence)
 			if !reached() {
 				t.Fatal("UNKNOWN: the stop asked nothing about the consumer")
 			}
@@ -1182,7 +1182,7 @@ func TestAStopKeepsWhatOnlyAReplacedRelayWaitedFor(t *testing.T) {
 	}
 	awaitAckState(t, r.consumers, r.sessionID, 1, lost)
 	reached := r.atTheQuestion(t, func(testing.TB) { r.finishBeside(later) })
-	r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+	r.saveAtStop(t, evidence)
 	if !reached() {
 		t.Fatal("UNKNOWN: the stop asked nothing about the consumer")
 	}
@@ -1219,8 +1219,8 @@ func TestAStopLeavesNoLossUntoldAfterAnEarlierNotice(t *testing.T) {
 		}
 		again.Store(true)
 	}
-	if gone := r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, r.sessionID, nil); !gone || !again.Load() {
-		t.Fatalf("UNKNOWN: the stop deleted the consumer: %t, and the session registered again after the delete's read: %t", gone, again.Load())
+	if end := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, r.sessionID, nil); end != consumerHeld || !again.Load() {
+		t.Fatalf("UNKNOWN: the stop ended as %d, want %d, and the session registered again after the delete's read: %t", end, consumerHeld, again.Load())
 	}
 	r.requireLoss(t, "at the return", back, second)
 }

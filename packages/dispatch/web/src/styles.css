@@ -94,6 +94,13 @@ a {
   --app-text-disabled: var(--color-text-disabled);
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
+  --app-warning-line: var(--color-warning-line);
+  --app-attention-text: var(--color-attention-text);
+  --app-attention-tint: var(--color-attention-tint);
+  --app-ink-muted-strong: var(--color-ink-muted-strong);
+  --app-surface-muted-strong: var(--color-surface-muted-strong);
+  --app-badge-danger-ink: var(--color-badge-danger-ink);
+  --app-badge-danger-raised: var(--color-badge-danger-raised);
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
@@ -114,6 +121,13 @@ a {
   --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
+  --color-warning-line: var(--color-page-waiting);
+  --color-attention-text: var(--color-page-waiting-text);
+  --color-attention-tint: var(--color-page-waiting-tint);
+  --color-ink-muted-strong: var(--color-page-muted);
+  --color-surface-muted-strong: var(--color-page-mark);
+  --color-badge-danger-ink: var(--color-page-paper);
+  --color-badge-danger-raised: var(--color-page-failed);
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
@@ -134,11 +148,56 @@ a {
   --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
+  --color-warning-line: var(--app-warning-line);
+  --color-attention-text: var(--app-attention-text);
+  --color-attention-tint: var(--app-attention-tint);
+  --color-ink-muted-strong: var(--app-ink-muted-strong);
+  --color-surface-muted-strong: var(--app-surface-muted-strong);
+  --color-badge-danger-ink: var(--app-badge-danger-ink);
+  --color-badge-danger-raised: var(--app-badge-danger-raised);
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
   --color-link: var(--app-link);
   --color-success: var(--app-success);
+}
+
+[data-palette="rail"] {
+  --color-bg: var(--color-rail);
+  --color-surface: var(--color-rail);
+  --color-surface-hover: var(--color-rail-raised);
+  --color-surface-recessed: var(--color-rail);
+  --color-border: var(--color-rail-raised);
+  --color-border-strong: var(--color-rail-raised);
+  --color-border-choice: var(--color-rail-ink-muted);
+  --color-text: var(--color-rail-ink);
+  --color-text-muted: var(--color-rail-ink-secondary);
+  --color-text-disabled: var(--color-rail-ink-muted);
+  --color-accent: var(--color-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-empty-state: var(--color-rail-ink-muted);
+  --color-primary: var(--color-rail-badge);
+  --color-on-primary: var(--color-rail);
+  --color-link: var(--color-rail-accent);
+}
+
+[data-palette="icon-rail"] {
+  --color-bg: var(--color-icon-rail);
+  --color-surface: var(--color-icon-rail);
+  --color-surface-hover: var(--color-icon-rail-active);
+  --color-surface-recessed: var(--color-icon-rail);
+  --color-border: var(--color-icon-rail-active);
+  --color-border-strong: var(--color-icon-rail-active);
+  --color-border-choice: var(--color-icon-rail-text);
+  --color-text: var(--color-icon-rail-text);
+  --color-text-muted: var(--color-icon-rail-text);
+  --color-text-disabled: var(--color-icon-rail-text);
+  --color-accent: var(--color-icon-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-empty-state: var(--color-icon-rail-text);
+  --color-primary: var(--color-icon-rail-accent);
+  --color-on-primary: var(--color-icon-rail);
+  --color-link: var(--color-icon-rail-accent);
 }
 
 html[data-issue-page-drawn] {
@@ -188,6 +247,11 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
+  button[data-design-focus]:is([data-palette="rail"], [data-palette="icon-rail"]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
   button,
   a:not(.prose a):not(.dispatch-inline-link),
   input:not([type="checkbox"]):not([type="radio"]),
@@ -391,7 +455,8 @@ html[data-issue-page-drawn] {
     min-width: var(--bar-control-target);
   }
 
-  [data-control="control-row"] :is(button, a[href])::after {
+  [data-control="control-row"]
+    :is(button, a[href]):not(:where([data-control="chip"][data-design-focus]))::after {
     content: "";
     position: absolute;
     left: 50%;
@@ -914,8 +979,50 @@ html[data-issue-page-drawn]
   display: block;
 }
 
-.proof-typed-block-ask[data-ask-original] > [data-proof-block-content] {
+.dispatch-doc
+  .milkdown
+  .editor
+  .proof-typed-block-ask:not(.editor:focus [data-dispatch-ask-editing="true"])
+  > [data-dispatch-ask-question]
+  ~ [data-proof-block-content]
+  > p
+  > :is(
+    img.ProseMirror-separator,
+    :is(img, [data-dispatch-doc-picture]:has(img)) + br.ProseMirror-trailingBreak
+  ) {
   display: none;
+}
+
+.proof-typed-block-ask[data-ask-measure] > [data-proof-block-content] {
+  display: block;
+  position: absolute;
+  visibility: hidden;
+  width: var(--ask-measure-width);
+}
+
+.proof-typed-block-ask[data-ask-original]:not([data-ask-measure]):has(
+    > [data-dispatch-ask-question] > [data-ask-question]
+  )
+  > [data-proof-block-content] {
+  display: none;
+}
+
+.proof-typed-block-ask > [data-dispatch-ask-question] > [data-ask-question] {
+  height: var(--ask-question-height, auto);
+  overflow: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proof-typed-block-ask > [data-dispatch-ask-question] > [data-ask-question] {
+    height: var(--ask-question-target, var(--ask-question-height, auto));
+  }
+}
+
+.proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > [data-ask-question][data-ask-wording="saved"] {
+  height: auto;
+  overflow: visible;
 }
 
 :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])
@@ -1318,6 +1425,44 @@ html[data-issue-page-drawn]
   content: close-quote;
 }
 
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown {
+  font-size: var(--block-text-size, inherit);
+  font-weight: var(--block-text-weight, inherit);
+  letter-spacing: var(--block-text-tracking, normal);
+  line-height: var(--block-text-leading, inherit);
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  font-size: inherit;
+  line-height: inherit;
+  margin-top: var(--block-text-gap-before, 0);
+  margin-bottom: var(--block-text-gap, 16px);
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  :is(.dispatch-markdown, [data-ask-saved-body])
+  > :first-child {
+  margin-top: 0;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > [data-ask-question][data-ask-wording="shown"]:has(.dispatch-markdown, [data-ask-saved-body]) {
+  margin-bottom: var(--block-text-gap, 16px);
+}
+
 .dispatch-markdown code::before,
 .dispatch-markdown code::after,
 .dispatch-doc code::before,
@@ -1325,18 +1470,29 @@ html[data-issue-page-drawn]
   content: none;
 }
 
-[data-ask-documents] .dispatch-doc :is([data-block-id], [data-proof-block-type]) {
+[data-ask-documents]
+  .dispatch-doc
+  :is([data-block-id], [data-proof-block-type], [data-ask-saved-body] > *) {
   margin-top: 24px;
   margin-bottom: 8px;
 }
 
-[data-ask-documents] .dispatch-doc :is([data-block-id], [data-proof-block-type]):first-child {
+[data-ask-documents]
+  .dispatch-doc
+  :is([data-block-id], [data-proof-block-type], [data-ask-saved-body] > *):first-child {
   margin-top: 0;
 }
 
 [data-ask-documents]
   .dispatch-doc
-  :is([data-block-id], [data-proof-block-type]):not(h1, h2, h3, h4, h5, h6) {
+  :is([data-block-id], [data-proof-block-type], [data-ask-saved-body] > *):not(
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6
+  ) {
   font-size: 0.875rem;
   line-height: 20px;
 }
