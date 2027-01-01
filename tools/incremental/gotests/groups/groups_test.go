@@ -344,7 +344,9 @@ func TestForgetsItsVariables(t *testing.T) {
 	t.Log(low.Small(2))
 }
 `)
-	write(t, dir, "low/low.go", strings.Replace(files["low/low.go"], `register("low")`, `errors.New("low")`, 1))
+	// None of the package's functions may run before the test does: its file would be open by then.
+	quiet := strings.NewReplacer(`register("low")`, `errors.New("low")`, "var Started = start()", "var Started = 1", "texts(holder{}).text()", `"not yet"`)
+	write(t, dir, "low/low.go", quiet.Replace(files["low/low.go"]))
 	b, _ := load(t, dir, analysis.Options{})
 	program, tables := build(t, dir, b, false)
 	for test, whole := range map[string]bool{"TestUsesAllFiles": false, "TestStartsItself": true, "TestForgetsItsVariables": true} {
