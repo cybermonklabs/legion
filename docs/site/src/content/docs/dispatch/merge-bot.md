@@ -879,6 +879,10 @@ The merges carry that grant's placeholder, and the check posts carry the grant o
 After the last unit merged, the bot checks that the commit of that merge is a squash with one parent,
 and the staging ends as landed.
 A default branch that moved past that merge stops nothing.
+The merge window judges the repository while a landing is in flight,
+so its last group can hold a member that the landing merged after that judgment, on the `main` under that merge.
+The bot starts no staging from a group whose base is a commit that a confirmed merge of its journal landed on,
+and waits for the window's judgment of the `main` it finds.
 
 After each merge the bot compares the tree of that squash with the tree of the staging's commit for
 the same pull request.

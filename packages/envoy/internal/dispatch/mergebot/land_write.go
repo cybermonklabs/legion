@@ -194,6 +194,7 @@ type LandStore interface {
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
 	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
+	MergedOnto(ctx context.Context, repo, commit string) (bool, error)
 	TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main, reason string) error

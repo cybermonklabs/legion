@@ -170,6 +170,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil || !ok || group.Mode != mode {
 		return false, err
 	}
+	if records, ok := b.Stagings.(LandStore); ok && group.BaseSHA != "" {
+		if passed, err := records.MergedOnto(ctx, repo, group.BaseSHA); err != nil || passed {
+			return false, err
+		}
+	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
 	openDrops := func(drops []StagingDrop) []StagingDrop {
 		facts := make([]StagingPullFact, 0, len(drops))

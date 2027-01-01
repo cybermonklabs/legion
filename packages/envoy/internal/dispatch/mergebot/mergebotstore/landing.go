@@ -492,6 +492,16 @@ func (s *Store) Merges(ctx context.Context, repo string, staging uuid.UUID) ([]m
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and staging=$2 order by id`, repo, staging))
 }
 
+// MergedOnto is whether a confirmed merge of repo's journal landed on commit: the bot read it as the
+// main before the merge, or a layer's squash has it as its parent. The bot's own merge then moved
+// main past commit.
+func (s *Store) MergedOnto(ctx context.Context, repo, commit string) (bool, error) {
+	var merged bool
+	err := s.pool.QueryRow(ctx, `select exists(select 1 from merge_bot_merges where repo=$1 and confirmed_at is not null
+		and (main_before=$2 or exists(select 1 from jsonb_array_elements(layers) l where l->>'parent'=$2)))`, repo, commit).Scan(&merged)
+	return merged, err
+}
+
 func (s *Store) UnsettledMerges(ctx context.Context, repo string) ([]mergebot.MergeAction, error) {
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges
 		where repo=$1 and staging is not null and action in ('merge','success_posted') and confirmed_at is null order by id`, repo))
