@@ -1,10 +1,13 @@
 import { expect } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 
 import type { WriteRequest } from "../api/client";
+import { PendingWritesIndicator } from "../features/writes/PendingWritesIndicator";
+import { writesOf } from "../features/writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../features/writes/write-storage";
-import { plainWrite, type Writes, writesOf } from "../features/writes/write-store";
+import { plainWrite, type Writes } from "../features/writes/write-store";
 
 export function signedInClient(): QueryClient {
   const client = new QueryClient({
@@ -66,4 +69,21 @@ export function reloadWith(
   const writes = writesOf(client);
   writes.resume("alice");
   return { client, writes };
+}
+
+let page: { readonly unmount: () => void; readonly writes: Writes } | undefined;
+
+export function closePage(): void {
+  page?.unmount();
+  page?.writes.clear();
+  page = undefined;
+}
+
+export function reload(key: string, kept: Record<string, unknown>, pressedAgo?: number): void {
+  closePage();
+  const { client, writes } = reloadWith(key, kept, pressedAgo);
+  const { unmount } = render(
+    createElement(QueryClientProvider, { client }, createElement(PendingWritesIndicator))
+  );
+  page = { unmount, writes };
 }

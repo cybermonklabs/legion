@@ -9,7 +9,7 @@ import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
 import { ApiError, api } from "../../../api/client";
-import { accessSensitiveReads } from "../../../api/event-refresh";
+import { lostConnectionReads } from "../../../api/event-refresh";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -2673,7 +2673,7 @@ test.each(["chart", "tasks"] as const)(
       act(() => rowOf(view, "t2").focus());
       expect(focusedRow()).toBe(D("t2"));
 
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
       await settled();
       expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
@@ -2717,7 +2717,7 @@ test("after the connection is lost, a steps read that is refused says so with it
     expect(runsDrawn(view)).toBeGreaterThan(0);
     act(() => rowOf(view, "t2").focus());
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     const line = await waitFor(() => {
       const found = view.container.querySelector('[data-plan-unreadable="steps"]');
       if (found === null) throw new Error("the view says nothing of the refused steps read");
