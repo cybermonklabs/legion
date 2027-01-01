@@ -40,6 +40,7 @@ var checks = []check{
 	{ruleCheck, func(c change, _ fenceText) []any { return []any{c.table, c.delete} }},
 	{rowSecurityCheck, ofTable},
 	{generatedCheck, ofTable},
+	{checkConstraintCheck, ofTable},
 }
 
 // ofTable gives a check the table a change changes, its one parameter.
@@ -155,6 +156,17 @@ var generatedCheck = `select coalesce(
 		where a.attrelid = to_regclass($1::text) and a.attnum > 0 and not a.attisdropped and a.attgenerated <> ''
 			and ` + userCode("d.adbin") + `
 		order by a.attnum limit 1),
+	'')`
+
+// checkConstraintCheck says why a DELETE or an UPDATE of table $1 can run code the runner cannot
+// read: a check constraint of the table holds an expression that can (userCode), which PostgreSQL
+// runs on each row an UPDATE writes, and which the planner can run to exclude the table from a
+// plan (constraint_exclusion).
+var checkConstraintCheck = `select coalesce(
+	(select format('the check constraint %s of %s holds an expression, and the runner cannot tell what it writes', con.conname, $1::text)
+		from pg_constraint con
+		where con.conrelid = to_regclass($1::text) and con.contype = 'c' and ` + userCode("con.conbin") + `
+		order by con.conname limit 1),
 	'')`
 
 // onThePath holds for a schema n (pg_namespace) of the search path other than pg_catalog: one whose
