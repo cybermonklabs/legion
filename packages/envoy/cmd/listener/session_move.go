@@ -99,7 +99,7 @@ func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer)
 	if m.configuredNoGrant() {
 		return
 	}
-	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) {
+	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) || answer.Word && m.untold(sessionID) != "" {
 		m.handedOver.begin(sessionID, m.settleHandedOver)
 	}
 }
@@ -124,6 +124,42 @@ func (m *sessionDelivery) pathMoved(sessionID string) {
 		m.relay.pathChanged(sessionID)
 	}
 	m.heardSide(sessionID, answer)
+}
+
+func (m *sessionDelivery) untold(sessionID string) (admission string) {
+	if m.sessions == nil {
+		return ""
+	}
+	if entry, _ := m.sessions.Lookup(sessionID); !entry.ServedElsewhere() {
+		return entry.AdmissionToken
+	}
+	return ""
+}
+
+func (m *sessionDelivery) followMarks() {
+	m.sessions.OnChange(func(change session.Change) {
+		if change.Entry != nil {
+			m.heardByAnother(change.SessionID, change.Previous)
+		}
+	})
+	held, _ := m.sessions.List(session.IncludeUnresponsive())
+	for _, each := range held {
+		m.heardByAnother(each.SessionID, nil)
+	}
+}
+
+func (m *sessionDelivery) heardByAnother(sessionID string, previous *session.SessionEntry) {
+	if m.paths == nil {
+		return
+	}
+	entry, _ := m.sessions.Lookup(sessionID)
+	elsewhere := entry.ServedElsewhere()
+	if !elsewhere && previous != nil && previous.AdmissionToken == entry.AdmissionToken {
+		return
+	}
+	if m.paths.Hear(sessionID, elsewhere) {
+		m.pathMoved(sessionID)
+	}
 }
 
 func readTransfers(client *bus.Client, edge bool) bus.JetStreamAPI {
@@ -267,11 +303,15 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 		return nil
 	}
 	if !answer.Delete {
+		var told error
+		if admission := m.untold(sessionID); answer.Word && admission != "" {
+			told = m.sessions.MarkServedElsewhere(locked, sessionID, admission, sentSeries(m.checkCounters.EdgeSessionWrites, "kind", "elsewhere_mark"))
+		}
 		noted, err := m.consumers.NoteStart(locked, sessionID, m.keptStart(sessionID).start)
 		if noted {
 			m.forgetKept(sessionID)
 		}
-		return err
+		return errors.Join(told, err)
 	}
 	deleted, err := m.consumers.DeleteHandedOver(locked, sessionID)
 	if err != nil {

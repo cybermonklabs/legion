@@ -104,6 +104,8 @@ func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *move
 	delivery.paths = sessionpath.New(sessionpath.Options{API: api, Clock: clk, Logger: delivery.logger.Slog()})
 	ctx, cancel := context.WithCancel(context.Background())
 	delivery.handedOver.ctx = ctx
+	delivery.sessions = rig.deps.sessions
+	delivery.followMarks()
 	t.Cleanup(func() {
 		cancel()
 		if records.looks != nil {

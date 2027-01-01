@@ -200,3 +200,28 @@ func TestAnAnswerThatIsNotKnownNamesWhatIsMissing(t *testing.T) {
 	h.fails(down)
 	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead}, h.Ask(h.ctx, "ses_none", tryAgain(path("none"))))
 }
+
+func TestTheWordThatAnotherListenerHeardCountsHere(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	old, elsewhere := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld, Word: true}
+	says := func(want sessionpath.Answer, news, heard bool) {
+		t.Helper()
+		require.Equal(t, news, heard, "whether it is news")
+		require.Equal(t, want, h.Ask(h.ctx, session, nil))
+		require.Equal(t, want.Side == sessionpath.NotOld, h.Last(session, nil).Side == sessionpath.NotOld, "from memory")
+	}
+	says(old, false, h.Hear(session, false))
+	says(elsewhere, true, h.Hear(session, true))
+	says(elsewhere, false, h.Hear(session, true))
+	says(old, true, h.Hear(session, false))
+
+	require.Equal(t, elsewhere, h.Ask(h.ctx, session, moved("native", 1)), "its own program says so")
+	says(elsewhere, false, h.Hear(session, true))
+	says(old, true, h.Hear(session, false))
+
+	h.putRecord(session)
+	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld}, h.Ask(h.ctx, session, nil), "the record alone")
+	says(elsewhere, true, h.Hear(session, true))
+	says(sessionpath.Answer{Side: sessionpath.NotOld}, true, h.Hear(session, false))
+}
