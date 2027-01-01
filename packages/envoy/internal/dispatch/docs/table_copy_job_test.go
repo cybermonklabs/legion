@@ -234,6 +234,33 @@ func TestATableCopyThatCannotRunWaits(t *testing.T) {
 		}
 		probe.tick("once it is done", BlockIndexReconcileInterval, "fill ", "compare ")
 	})
+	t.Run("two processes take steps in turn", func(t *testing.T) {
+		t.Parallel()
+		probe := newTableCopyProbe(t)
+		probe.fill = func(ctx context.Context, tx pgx.Tx, place string) (string, int, bool, error) {
+			batch := len(place)
+			_, err := tx.Exec(ctx, `insert into probe values ($1)`, batch)
+			return strings.Repeat("1", batch+1), 10, batch == 2, err
+		}
+		probe.compare = func(place string) (store.TableCopyCompared, error) {
+			return store.TableCopyCompared{Next: json.RawMessage(`1`), Counts: map[string]int64{"texts": 15}, Done: place != ""}, nil
+		}
+		other := probe.job.service.newTableCopyJob("probe", probe.probeCopy, probe.now, 0)
+		for range 2 {
+			for _, job := range []*tableCopyJob{probe.job, other} {
+				if more, err := job.step(t.Context()); !more || err != nil {
+					t.Fatalf("a step: %t, %v\n%q", more, err, probe.calls)
+				}
+			}
+		}
+		if more, err := probe.job.step(t.Context()); !more || err != nil {
+			t.Fatalf("the last step: %t, %v", more, err)
+		}
+		if want := []string{"fill ", "fill 1", "fill 11", "compare ", "compare 1"}; !reflect.DeepEqual(probe.calls, want) {
+			t.Errorf("the two jobs called %q, want %q", probe.calls, want)
+		}
+		probe.row(`(select string_agg(id::text, ',' order by id) from probe), place ->> 'texts', counts, `+isCompared, `0,1,2 30 {"texts": 30} t`)
+	})
 	t.Run("the copy has no row", func(t *testing.T) {
 		t.Parallel()
 		probe := newTableCopyProbe(t)

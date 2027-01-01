@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -71,8 +71,9 @@ type tableCopyRound struct {
 	last  string
 }
 
-// RunTableCopy runs the copy name, which is also the name of its new table, on the lease lease until ctx
-// ends. It fills the new table with the texts that stood in the old ones, tries each text again that a
+// RunTableCopy runs the copy name, which is also the name of its new table, until ctx ends. Each step
+// holds the row of the copy, so two processes never work on one batch, and the job takes no lease, which
+// would cost each process a connection of its own. It fills the new table with the texts that stood in the old ones, tries each text again that a
 // save could not copy, and compares both sides once the fill has ended and then once a day. Only a
 // comparison that found no difference, left no text out and ends while no text is open sets
 // compared_at, and every other one empties it. It waits while table_copies has no row of the copy.
@@ -82,9 +83,11 @@ type tableCopyRound struct {
 // rows and again at its end, because the plans from before were made for an empty one.
 //
 // A nonzero interval, which only a test sets, takes the place of each wait.
-func (s *Service) RunTableCopy(ctx context.Context, leases duty.Leases, lease, name string, copied TableCopy, interval time.Duration) {
+func (s *Service) RunTableCopy(ctx context.Context, name string, copied TableCopy, interval time.Duration) {
+	ctx = poolguard.WithTransactionTracking(ctx)
 	job := s.newTableCopyJob(name, copied, clock.Real(), interval)
-	runReconcileAfterEachPass(ctx, s.logger, leases, lease, BlockIndexReconcileInterval, interval, job.tick)
+	for job.clock.Sleep(ctx, cmp.Or(interval, job.tick(ctx))) == nil {
+	}
 }
 
 func (s *Service) newTableCopyJob(name string, copied TableCopy, now clock.Clock, interval time.Duration) *tableCopyJob {
