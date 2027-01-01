@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -104,9 +105,14 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	ctx = store.WithTurnClock(ctx)
 	for {
 		var busy time.Duration
-		answer, refusal := a.tryApprovedRow(ctx, request, admitted, final, &busy)
+		answer, err := WithClaimHolders(ctx, a.S, func(ctx context.Context, holders map[string]PlanHolder) (agentwire.CallAnswer, error) {
+			return a.tryApprovedRow(ctx, request, admitted, final, holders, &busy)
+		}, ErrPlanClaimContended)
+		if err != nil {
+			return agentwire.CallAnswer{}, a.planCallRefusal(request.Run, err)
+		}
 		if busy == 0 {
-			return answer, refusal
+			return answer, nil
 		}
 		if err := a.S.Clock().Sleep(ctx, busy); err != nil {
 			return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
@@ -153,7 +159,7 @@ func (o *rowsInOrder) enter(ctx context.Context, run string) (leave func(), err 
 	}, nil
 }
 
-func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted core.ResolvedCaller, final bool, busy *time.Duration) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted core.ResolvedCaller, final bool, holders map[string]PlanHolder, busy *time.Duration) (agentwire.CallAnswer, error) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved, "%s", reason)
@@ -275,8 +281,12 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if !goingplan.SameSinceShown(row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
+	backend.Holders = holders
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return unless(err, "the run's person can no longer make this change")
+	}
+	if len(backend.Unjudged) != 0 {
+		return none, PlanClaimsUnjudged{Claims: backend.Unjudged}
 	}
 	calls, err := goingplan.Translate(ctx, backend.Lookups, resolved)
 	if err != nil {
@@ -340,7 +350,8 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		return goingplan.KeepLanding(ctx, tx, request.Run, landed, "done")
 	}
-	answer, code, wait := Of(a.S).ServeGoingWrite(core.WithoutAuthTime(ctx), caller, calls[0], mutation)
+	routed := issuekit.WithHeldJudgement(core.WithoutAuthTime(ctx), holders[row.Item].judged)
+	answer, code, wait := Of(a.S).ServeGoingWrite(routed, caller, calls[0], mutation)
 	if wait > 0 {
 		if !a.triesRowOnce {
 			*busy = wait

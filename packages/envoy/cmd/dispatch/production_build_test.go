@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func runProductionBuild(t *testing.T, env map[string]string, args ...string) (int, string, string) {
@@ -90,10 +92,16 @@ func TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy(t *testing.T) {
 			}
 		}
 	}
-	if env["DATABASE_URL"] == "" {
-		t.Fatalf("%s gives the envoy-dispatch container no DATABASE_URL: %v", manifest, env)
+	for _, name := range []string{"DATABASE_URL", natscred.ServiceTokenFileEnvVar} {
+		if env[name] == "" {
+			t.Fatalf("%s gives the envoy-dispatch container no %s: %v", manifest, name, env)
+		}
 	}
 	env["DATABASE_URL"] = "postgres://dispatch@127.0.0.1:5432/dispatch"
+	env[natscred.ServiceTokenFileEnvVar] = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(env[natscred.ServiceTokenFileEnvVar], []byte("the-copys-mounted-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if code, out, errOut := runProductionBuild(t, env, "config", "check"); code != 0 {
 		t.Errorf("the production build's config check of %s ended with %d, want 0:\n%s%s", manifest, code, out, errOut)
 	}
