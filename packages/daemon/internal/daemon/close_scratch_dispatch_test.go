@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
@@ -341,6 +342,79 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 	if closed := recordOf(t, pool, records, issue); closed.Status != record.DoneStatus || closed.Generation != 2 {
 		t.Fatalf("after Dispatch's close event %s stands at status %s in generation %d, want done in generation 2", issue, closed.Status, closed.Generation)
 	}
+}
+
+func TestAnAutomaticRootCloseCannotFollowAReopenBeforeReadmission(t *testing.T) {
+	t.Parallel()
+	t.Run("queued with the revision", func(t *testing.T) { exerciseStaleAutomaticRootClose(t, true) })
+	t.Run("queued before the revision was stored", func(t *testing.T) { exerciseStaleAutomaticRootClose(t, false) })
+}
+
+func exerciseStaleAutomaticRootClose(t *testing.T, pinned bool) {
+	t.Helper()
+	ctx := t.Context()
+	const project = "LEGION"
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, board.base, "legion")
+	setDispatchStatus(t, board.base, issue, "in_progress")
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	before, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: issue, Tree: issue, Project: project, Title: issue, HandedOver: true, Status: before.Status, DispatchStatus: before.Status,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Phase: phase.Verifying, Generation: 1, LastDispatchSeq: before.Revision, Rank: "U",
+	})
+	var revision int64
+	if pinned {
+		revision = before.Revision
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CloseDelivered(ctx, tx, issue, before.Status, revision)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := statusRowsOf(t, pool, issue); rows != 1 {
+		t.Fatalf("the review of revision %d queued %d status rows, want one automatic close", before.Revision, rows)
+	}
+	closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
+	if err != nil || closed.Outcome != closedOutcome {
+		t.Fatalf("Dispatch did not verify the competing close: %+v, %v", closed, err)
+	}
+	setDispatchStatus(t, board.base, issue, "todo")
+	reopened, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil || reopened.Status != "todo" || reopened.Revision <= closed.Revision {
+		t.Fatalf("Dispatch did not reopen the issue: %+v, %v", reopened, err)
+	}
+	work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: project, log: quietLogger()}
+	work.taskIssues = &taskIssueQueue{client: client}
+	if waiting, err := work.reopenedRootCloseWaits(ctx, reopened); err != nil || !waiting {
+		t.Fatalf("with the close and reopen both still in Dispatch history, the close guard = %t, %v; want a hold", waiting, err)
+	}
+	closes := scratchCloses(t, board.base)
+	runner := &outbox{dispatchProject: project, pool: pool, records: records, dispatch: client,
+		requestClose: closes.request, closeState: client.ReadCloseState, readUnpinnedCloseWait: work.readUnpinnedCloseWait, now: time.Now, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	reread := false
+	runner.wakeFoldTasks = func(key string) {
+		reread = key == issue
+		if rows := statusRowsOf(t, pool, key); rows != 0 {
+			t.Errorf("the issue worker was woken before the stale close finished: %d status rows", rows)
+		}
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the automatic close queued before the reopen: %v", err)
+	}
+	if !reread || len(closes.answers) != 0 || statusRowsOf(t, pool, issue) != 0 ||
+		dispatchStatusOf(t, board.base, board.token, issue) != "todo" {
+		t.Fatalf("the automatic close over the obsolete revision did not finish quietly: reread %t, Dispatch answers %q", reread, closes.answers)
+	}
+	t.Logf("the automatic close of revision %d asked nothing over the person's todo at revision %d", before.Revision, reopened.Revision)
 }
 
 // A close whose first attempt failed is retried later; once a person has reopened the issue in

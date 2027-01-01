@@ -3952,6 +3952,9 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 }
 
 func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if held, err := w.reopenedRootCloseWaits(ctx, snapshot); err != nil || held {
+		return err
+	}
 	request := dispatch.CloseRequest{
 		RequestID:        uuid.NewSHA1(closeRequestNamespace, fmt.Appendf(nil, "task/%s/%d", snapshot.Issue, snapshot.Revision)).String(),
 		ExpectedRevision: snapshot.Revision,
@@ -4317,9 +4320,79 @@ func taskCloseReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullR
 	return nil
 }
 
+func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+	if !snapshot.Open || !snapshot.Labeled || snapshot.Parent != nil {
+		return false, nil
+	}
+	root, err := w.recordOf(ctx, snapshot.Issue)
+	if err != nil || root == nil || root.Parent != nil || !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false, err
+	}
+	if snapshot.People != nil && snapshot.People.Status.Value == snapshot.Status &&
+		(snapshot.Status == "todo" || intake.TaskIssueParked(snapshot.Status)) {
+		move := snapshot.People.Status.Changed
+		if move != nil && move.Actor.Person() && move.Actor.ID != "" {
+			if root.VerifiedClosedRoot() {
+				return true, nil
+			}
+			if root.TaskRootNeedsHistory(move.Sequence) {
+				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, root.Key, root.LastDispatchSeq, move.Sequence)
+				if !errors.Is(err, intake.ErrTaskRootMembershipChanged) && (err != nil || closed.Event != 0) {
+					return closed.Event != 0, err
+				}
+			}
+		}
+	}
+	readmitted := root.Readmitted()
+	if root.ClosedOnChecksAt == nil || !record.OnNextChange(*root) || readmitted == nil || readmitted.Seq <= 0 {
+		return false, nil
+	}
+	if plan := snapshot.Plan; plan != nil && plan.Source == record.PlanSourceOwner && plan.Generation == int64(root.Generation) {
+		return false, nil
+	}
+	if root.Status != "todo" {
+		project, err := claim.ProjectToken(root.Project)
+		if err != nil {
+			return false, err
+		}
+		served, err := store.ReadOnly(ctx, w.pool, "read whether the reopened root architect has finished its turn", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			generation, entry, err := w.records.ArchitectServed(ctx, tx, project, root.Tree)
+			if err != nil || generation != root.ArchitectGeneration() || entry == 0 {
+				return false, err
+			}
+			rows, err := w.records.Phases(ctx, tx, root.Key)
+			return entry == record.ArchitectRow(rows).Entry, err
+		})
+		if err != nil || served {
+			return false, err
+		}
+	}
+	move, err := intake.ReadNewestStatusChangeThrough(ctx, w.dispatch.EventsPage, root.Key, readmitted.Seq-1, readmitted.Seq)
+	if err != nil || move == nil || move.Status != "todo" || move.Person() == "" {
+		return false, err
+	}
+	w.log.Info("issue worker: reopened root waits for its architect before automatic close",
+		"issue", snapshot.Issue, "revision", snapshot.Revision, "generation", root.Generation)
+	return true, nil
+}
+
+func (w *workflowRuntime) readUnpinnedCloseWait(ctx context.Context, issue dispatch.Issue) (bool, error) {
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue.Key)
+	if err != nil {
+		return false, fmt.Errorf("read the workflow of %s before its queued close: %w", issue.Key, err)
+	}
+	if snapshot.Revision != issue.LastSeq {
+		return true, nil
+	}
+	return w.reopenedRootCloseWaits(ctx, snapshot)
+}
+
 func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	if w.engine == nil || !closesDelivered(snapshot) {
 		return nil
+	}
+	if held, err := w.reopenedRootCloseWaits(ctx, snapshot); err != nil || held {
+		return err
 	}
 	pulls := make([]record.PullRequest, 0, len(snapshot.PullRequests))
 	for _, pull := range snapshot.PullRequests {
@@ -4327,12 +4400,16 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 			pulls = append(pulls, record.PullRequest{Repo: pull.Repository, Number: pull.Number})
 		}
 	}
+	var revision int64
+	if snapshot.Parent == nil {
+		revision = snapshot.Revision
+	}
 	return store.TransactScoped(ctx, w.pool, "ask the close of a delivered issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if len(pulls) != 0 {
 			if err := w.engine.DeliverRunAtMerge(ctx, tx, snapshot.Issue, pulls); err != nil {
 				return err
 			}
 		}
-		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
+		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status, revision)
 	})
 }

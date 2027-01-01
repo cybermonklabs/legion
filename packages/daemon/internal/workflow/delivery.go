@@ -5,8 +5,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -163,7 +163,10 @@ func (e *Engine) renamePartner(repo string) string {
 }
 
 // CloseDelivered queues the close of an issue that Dispatch shows delivered with its checks passed, unless a status write of it still waits.
-func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status string) error {
+func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status string, revision int64) error {
+	if status == record.DoneStatus {
+		return nil
+	}
 	if _, waiting, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindDispatchStatus); err != nil || waiting {
 		return err
 	}
@@ -175,8 +178,9 @@ func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status stri
 	if stored != nil {
 		issue = *stored
 	}
-	// status is Dispatch's own status in the snapshot. The close request names it as the status it
-	// closes over, where e.status reads Dispatch's status, not the workflow's.
-	issue.DispatchStatus = status
-	return e.status(ctx, tx, issue, phase.Done, "")
+	request := record.CloseRequest(status, "", issue.Generation)
+	if issue.Parent == nil && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		request.CloseRevision = revision
+	}
+	return e.queueVerifiedClose(ctx, tx, issue, request)
 }
