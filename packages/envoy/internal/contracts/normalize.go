@@ -250,6 +250,17 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope, e
 	return item, true
 }
 
+// GithubPullRequestWorkflowSubject names a workflow run that GitHub associates with pull request
+// number: notifications.github.<owner>.<repo>.pr_workflow.<number>.<file>.<action>, the workflow
+// file and the action each one segment, sanitized. Its kind is named-only
+// (GithubPullRequestWorkflowKind).
+func GithubPullRequestWorkflowSubject(owner, repo, number, workflowFilename, action string) string {
+	return GithubRepositoryPrefix(owner, repo) + "." + GithubPullRequestWorkflowKind + "." + number + "." +
+		SanitizeSubjectSegment(workflowFilename) + "." + SanitizeSubjectSegment(action)
+}
+
+const maxWorkflowRunPullRequests = 2
+
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
 // built from (cistore.Key).
 type CIHead struct {

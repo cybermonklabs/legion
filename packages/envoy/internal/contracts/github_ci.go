@@ -311,6 +311,14 @@ const GithubReadinessKind = "readiness"
 // named-only kind, no wildcard topic takes it.
 const GithubBodyKind = "body"
 
+// GithubPullRequestWorkflowKind is the kind of the subjects
+// notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>
+// (GithubPullRequestWorkflowSubject), on which the listener publishes each workflow run that
+// GitHub associates with pull request <n>, for at most the first two pull requests the run lists
+// (GithubEnvelopes). Like every named-only kind, no wildcard topic takes it, so a topic on a pull
+// request or on a whole repository does not receive these runs.
+const GithubPullRequestWorkflowKind = "pr_workflow"
+
 var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
 
 // GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
