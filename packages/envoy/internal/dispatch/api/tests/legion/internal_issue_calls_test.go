@@ -33,7 +33,7 @@ type issueCallers struct {
 func newIssueCallers(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, daemon testserver.TourCaller) issueCallers {
 	t.Helper()
 	hidden := tour.Issue(t).Key
-	makeSightProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
+	testserver.MakeProjectPrivateFor(t, tour.Database, *api.ServerDepsForTest(tour.Served), core.LegionProjectOfForTest(hidden), "alice")
 	return issueCallers{
 		tour: tour, daemon: daemon, hidden: hidden,
 		otherDaemon: testserver.OutageByItsDaemon(t, tour, tour.Project(t), nil).As,
@@ -546,7 +546,7 @@ func TestAMissingReportIsToldOnlyToWhoSeesTheTeam(t *testing.T) {
 	const member, unlisted, restricted = "alice", "bob", "restricted@example.com"
 	teamProject := core.LegionProjectOfForTest(taker.Issue.Key)
 	testserver.SeedMember(t, source.Database, *api.ServerDepsForTest(source.Served), restricted, "restricted", teamProject)
-	makeSightProjectPrivate(t, source.RouteTour, teamProject)
+	testserver.MakeProjectPrivateFor(t, source.RouteTour.Database, *api.ServerDepsForTest(source.RouteTour.Served), teamProject, "alice")
 	for _, reader := range []struct {
 		name, person, session string
 		status                int
