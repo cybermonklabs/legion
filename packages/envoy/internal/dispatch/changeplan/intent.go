@@ -29,13 +29,13 @@ var operations = []operation{
 }
 
 type intent struct {
-	create                         bool
-	fields                         map[string]bool
-	this, children, described, all bool
-	relies, beyond, selected       bool
-	perhapsDescribed, mixed        bool
-	titled                         bool
-	strongly                       map[string]bool
+	create                    bool
+	fields                    map[string]bool
+	this, children, described bool
+	relies, beyond, selected  bool
+	perhapsDescribed, mixed   bool
+	titled                    bool
+	strongly                  map[string]bool
 }
 
 func (i intent) changes() bool { return i.create || len(i.fields) != 0 }

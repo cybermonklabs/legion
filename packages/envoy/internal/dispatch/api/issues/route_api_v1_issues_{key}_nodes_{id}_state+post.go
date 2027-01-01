@@ -15,6 +15,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).writeNodeStateRoute(arg0, arg1)
 	},
+	Successor:  core.SuccessorIs(http.MethodPut, "/issues/{key}/nodes/{id}/state"),
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
 	Shape: core.RouteShape{

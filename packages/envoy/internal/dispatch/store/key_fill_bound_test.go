@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +47,7 @@ func TestAKeyFillBoundsTheWholeBatchAndRetriesFromItsCommittedPlace(t *testing.T
 				return 0, err
 			}
 			starts, spans = append(starts, low), append(spans, high-low)
-			pids = append(pids, tx.Conn().PgConn().PID())
+			pids = append(pids, BackendPID(tx))
 			if len(starts) == 2 {
 				firstAttemptPlace = readKeyFill(t, database, "bounded_fill")
 			}
@@ -113,7 +114,9 @@ func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
 
 func TestAKeyFillGivesWayToARouteAlreadyWaitingForItsRow(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["deadlock_timeout"] = "4s"
+	})
 	deadlock := keyFillDeadlockTimeout(t, database)
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
@@ -157,7 +160,7 @@ func TestAKeyFillGivesWayToARouteAlreadyWaitingForItsRow(t *testing.T) {
 					return 0, err
 				}
 				if attempts == 1 {
-					childLocked <- tx.Conn().PgConn().PID()
+					childLocked <- BackendPID(tx)
 					select {
 					case <-proceed:
 					case <-ctx.Done():
@@ -293,7 +296,11 @@ func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	clock := clocktest.New(time.Unix(0, 0))
 	database.locking.Clock = clock
-	changeRow(t, database, `create table turn_fill(id int primary key, turns int not null); insert into turn_fill values (1, 0)`)
+	changeRow(t, database, `create table turn_fill(id int primary key, turns int not null); insert into turn_fill values (1, 0);
+		create function turn_fill_times_out() returns void language plpgsql as $$
+		begin
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$`)
 	holds, filled, stopped := make(chan struct{}), make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -303,7 +310,7 @@ func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 			load: func(context.Context, pgx.Tx) (blockPlace, error) { return blockPlace{}, nil },
 			run: func(ctx context.Context, tx pgx.Tx, _, _ string) (int64, error) {
 				if tries++; tries <= keyFillShrinks {
-					_, err := tx.Exec(ctx, `do $$ begin raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled'; end $$`)
+					_, err := tx.Exec(ctx, `select turn_fill_times_out()`)
 					return 0, err
 				}
 				if _, err := tx.Exec(ctx, `update turn_fill set turns = turns where id = 1`); err != nil {

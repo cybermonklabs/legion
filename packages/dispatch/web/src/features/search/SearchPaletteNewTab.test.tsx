@@ -14,8 +14,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, MOD_KEY_LABEL } from "../shell/keymap";
 import { OPEN_NEW_TAB_ACTION } from "../shell/new-tab";
+import { ShellSearch } from "../shell/ShellDialogs";
 import { recordRecent } from "./recents";
-import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 
@@ -111,7 +111,7 @@ function renderPalette(): Palette {
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <CurrentRoute />
-          <SearchPalette onClose={() => closes.push("close")} open />
+          <ShellSearch onClose={() => closes.push("close")} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

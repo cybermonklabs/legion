@@ -500,11 +500,23 @@ select pg_try_advisory_lock(0x494e424f58494458) \g /dev/null
 select 'deferred-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
+-- 5318b926 internal/dispatch/store/migration_run_key.go, the shared key of a migration run
+select pg_advisory_lock_shared(0x4d49475241544553) \g /dev/null
+\echo '# captured at 5318b926 (internal/dispatch/store/migration_run_key.go)'
+select 'migration-run', 'shared', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
 -- c610ad92 internal/dispatch/store/retired_indexes.go:98,160 and search_indexes.go:258, the try of
 -- the index retirement's key
 select pg_try_advisory_lock(0x5245544952454958) \g /dev/null
 \echo '# captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)'
 select 'index-retirement', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- bcd5cc64 internal/dispatch/store/owed_indexes.go:31,228, the try of the owed index build's key
+select pg_try_advisory_lock(0x4F57454449445842) \g /dev/null
+\echo '# captured at bcd5cc64 (internal/dispatch/store/owed_indexes.go:228)'
+select 'owed-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
 -- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:197, the kept backlink counts' try of the

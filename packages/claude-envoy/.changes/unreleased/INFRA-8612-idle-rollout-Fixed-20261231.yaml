@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A Codex session goes on taking Envoy messages after its rollout is deleted or moved out of the
+  Codex home while the session runs. The next message still showed, but each one after it waited.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-8612

@@ -41,6 +41,7 @@ func testReceiveTiming() receiveConfig {
 		inProgressEvery: inProgressEvery,
 		inflightGrace:   300 * time.Millisecond,
 		handBackDelay:   handBackDelay,
+		handBackRead:    handBackReadWait,
 	}
 }
 

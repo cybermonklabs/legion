@@ -17,18 +17,13 @@ func Request(t testing.TB, database *store.Store) *store.Store {
 // RequestClosedBy closes the request pool through atEnd before a server destroys its database.
 func RequestClosedBy(t testing.TB, database *store.Store, atEnd func(func())) *store.Store {
 	t.Helper()
-	return beside(t, database, store.OpenRequestPoolForTest, atEnd)
+	return beside(t, database, store.OpenRequestPool, atEnd)
 }
 
-// RequestAsOwner carries request viewer settings on owner-authorized connections for differential tests.
-func RequestAsOwner(t testing.TB, database *store.Store) *store.Store {
+func beside(t testing.TB, database *store.Store, open func(context.Context, *store.Pool, int) (*store.Pool, error), atEnd func(func())) *store.Store {
 	t.Helper()
-	return beside(t, database, store.OpenRequestPoolAsOwnerForTest, func(step func()) { testcleanup.Add(t, step) })
-}
-
-func beside(t testing.TB, database *store.Store, open func(context.Context, *store.Pool) (*store.Pool, error), atEnd func(func())) *store.Store {
-	t.Helper()
-	pool, err := open(context.Background(), database.Pool)
+	request, _ := database.Pool.SharedParts()
+	pool, err := open(context.Background(), database.Pool, min(request, int(database.Pool.Config().MaxConns)))
 	if err != nil {
 		t.Fatalf("storetest: open request pool: %v", err)
 	}

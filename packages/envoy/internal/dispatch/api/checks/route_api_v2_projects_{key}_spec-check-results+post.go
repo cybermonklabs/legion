@@ -19,8 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"declare is ignored. A results token writes the results of the project it names alone: any other project's path " +
 			"is 403 PROJECT_SCOPE, whether or not that project exists, and a person who may not see the project is answered " +
 			"404 PROJECT_NOT_FOUND. " +
-			specResultProofText + " 502 GITHUB_UNREADABLE when GitHub does not answer the read of the check run, the spec " +
-			"files or the workflow file: the result was not judged, and the job writes it again. " +
+			specResultProofText + " 502 GITHUB_UNREADABLE when GitHub does not answer the read of the spec files or the " +
+			"workflow file: the result was not judged, and the job writes it again. " +
 			specResultKeptText,
 		Handler:  (&Server{Server: s}).recordSpecCheckResultV2,
 		Resource: "spec-check-results", Kind: core.KindCollectionForAPI, Key: "{id}",
@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ResultCommitNotTheRuns, Code: apicode.CommitNotTheRuns},
 			{Condition: apicode.RunRepositoryNotTheProjects, Code: apicode.RepositoryNotTheProjects},
 			{Condition: apicode.CheckRunOfAnotherCommit, Code: apicode.CheckRunNotTheRuns},
-			{Condition: apicode.CheckRunUnshown, Code: apicode.CheckRunNotShown},
+			{Condition: apicode.CheckRunUnrecorded, Code: apicode.CheckRunUnreadable},
 			{Condition: apicode.SpecFilesProblematic, Code: apicode.SpecFilesRefused},
 			{Condition: apicode.CheckNotInSpecFiles, Code: apicode.CheckNotInFiles},
 			{Condition: apicode.CheckRunNotTheChecksJob, Code: apicode.CheckNotThisJobs},

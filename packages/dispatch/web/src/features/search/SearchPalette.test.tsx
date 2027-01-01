@@ -43,6 +43,7 @@ import type {
   SearchResultsV2,
 } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
+import { usePageAddress } from "../../lib/page-address";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { flush, openBar, planSeen, writes } from "../going/plan-card/plan-bar-fixture";
 import { resetKeptRun } from "../going/plan-card/run-store";
@@ -51,10 +52,11 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { ShellSearch } from "../shell/ShellDialogs";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
 import { setSelectedIssues } from "./bar-scope";
-import { SearchPalette } from "./SearchPalette";
+import { readOpening } from "./opening";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { useBarScope } from "./useBarScope";
@@ -180,7 +182,7 @@ function renderPalette({
         <KeymapProvider>
           <CurrentRoute />
           {control}
-          <SearchPalette onClose={onClose} open />
+          <ShellSearch onClose={onClose} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -969,7 +971,7 @@ test("a background refresh that fails keeps the hits the query has, and the high
 
 function PaletteHost(): ReactNode {
   const [open, setOpen] = useState(true);
-  return <SearchPalette onClose={() => setOpen(false)} open={open} />;
+  return <ShellSearch onClose={() => setOpen(false)} open={open} />;
 }
 
 function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
@@ -1577,7 +1579,7 @@ function ReopenablePalette(): ReactNode {
       <button onClick={() => setOpen(true)} type="button">
         Open search
       </button>
-      <SearchPalette onClose={() => setOpen(false)} open={open} />
+      <ShellSearch onClose={() => setOpen(false)} open={open} />
     </>
   );
 }
@@ -3105,7 +3107,9 @@ test("on a phone an issue shows its first hit alone, so its title and at most on
 });
 
 function ScopeProbe(): ReactNode {
-  const scope = useBarScope();
+  const address = usePageAddress();
+  const [openedAt] = useState(() => readOpening(address));
+  const scope = useBarScope(openedAt);
   return <output data-testid="scope-context">{JSON.stringify(scope.context)}</output>;
 }
 

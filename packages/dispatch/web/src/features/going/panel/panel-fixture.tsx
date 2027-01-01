@@ -9,9 +9,9 @@ import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
-import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { ShellSearch } from "../../shell/ShellDialogs";
 import { GoingOnPage } from "../page/GoingOnPage";
 import { changeRun } from "../plan-card/plan-fixture";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
@@ -82,7 +82,7 @@ function Shell({
       <button onClick={() => setBarOpen(true)} type="button">
         Open the bar
       </button>
-      <SearchPalette
+      <ShellSearch
         onClose={() => {
           setBarOpen(false);
           onBarClose();

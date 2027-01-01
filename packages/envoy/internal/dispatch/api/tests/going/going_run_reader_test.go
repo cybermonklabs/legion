@@ -101,7 +101,7 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 		}
 
 		var own []string
-		for _, agent := range apitest.DecodeBody[[]core.AgentResponseForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents", nil, reader.login)) {
+		for _, agent := range apitest.DecodeBody[core.PageForTest[core.AgentResponseForTest]](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents", nil, reader.login)).Items {
 			own = append(own, agent.SessionID)
 		}
 		if !slices.Equal(own, reader.sessions) {

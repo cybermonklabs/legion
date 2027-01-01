@@ -151,9 +151,9 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	case goingUndoRefusalPasses(answer.Status, code):
 		return line, false, core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 	case passes:
-		return s.refusedGoingCall(ctx, id, person, signIn, reader, l, line, answer)
+		return s.refusedGoingCall(ctx, id, person, signIn, reader, l, line, code, answer)
 	default:
-		lasting := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+		lasting := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: lasting})
 		}
@@ -171,7 +171,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
 }
 
-func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
+func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, code apicode.Code, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
 	read, err := goingplan.ReadUndo(ctx, reader.Lookups, l.Effect)
 	var hidden goingplan.Refusal
 	switch {
@@ -184,7 +184,7 @@ func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.A
 		line.Fields = append(line.Fields, keptGoingCallFields(l.Effect, read.Record)...)
 		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
-	refused := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+	refused := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 	for _, field := range l.Effect.Fields {
 		line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: refused})
 	}

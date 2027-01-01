@@ -337,8 +337,16 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	read := func(reads *credentialReads) keptPage {
 		t.Helper()
 		page := keptPage{references: map[string][]string{}, counts: map[string]int{}}
-		for _, row := range apitest.DecodeBody[issues.IssueConstraintsForTest](t, reads.ok("/api/v1/issues/"+rig.Issue+"/constraints")).Constraints {
-			page.constraints = append(page.constraints, row.Address)
+		constraintsOn := func(version string) (addresses []string) {
+			routes := apitest.NodeRoutes{Version: version}
+			for _, row := range testserver.ConstraintsOf(t, routes, rig.Issue, reads.get(routes.Constraints(rig.Issue))) {
+				addresses = append(addresses, row.Address)
+			}
+			return addresses
+		}
+		page.constraints = constraintsOn("v1")
+		if listed := constraintsOn("v2"); !slices.Equal(listed, page.constraints) {
+			t.Errorf("%s: the constraint list is %v on /api/v2, against %v on /api/v1", reads.name, listed, page.constraints)
 		}
 		page.specLines = lensReadLines(reads.Lenses(rig.Spec))
 		page.projectLensLines = lensReadLines(reads.Lenses(project.Address))

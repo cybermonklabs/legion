@@ -18,8 +18,7 @@ const DIALOG_FRAME = "top-0 max-h-dvh p-4 xl:max-w-lg";
 const BAR_FRAME = "top-12 max-h-[calc(100dvh-3rem)] rounded-b-lg p-3 xl:max-w-2xl";
 
 export function EarlyDialog({
-  bar = false,
-  children,
+  bar,
   field,
   maxLength,
   name,
@@ -30,8 +29,7 @@ export function EarlyDialog({
   type,
   words,
 }: {
-  bar?: boolean;
-  children?: ReactNode;
+  bar?: true;
   field: string;
   maxLength?: number;
   name: string;
@@ -84,7 +82,6 @@ export function EarlyDialog({
         role="dialog"
       >
         {bar ? null : <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>}
-        {children == null ? null : <div className="invisible -mx-3 -mt-3">{children}</div>}
         <Field label={field} labelHidden>
           <Input
             aria-disabled={held || undefined}

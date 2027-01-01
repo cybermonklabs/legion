@@ -59,7 +59,7 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
 		}, slowWriteLayerCodes())...),
 		CheckLayer: true,
-		Report:     violationReport(),
+		Hooks:      routePolicyHooks(),
 	}
 }
 

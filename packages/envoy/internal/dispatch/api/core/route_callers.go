@@ -166,8 +166,8 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 		return CallerKindFacts{PersonsOwnSignIn: true, Name: "callerUnscoped", Auth: "any", code: apicode.ProjectScope,
 			Message: "a project-scoped credential cannot list Legion admission blocks",
 			Refuses: func(s *Server, r *http.Request, _ model.Actor, _ bool) bool {
-				_, scoped, err := s.CallerProject(r)
-				return err != nil || scoped
+				caller, err := s.CallerProject(r)
+				return err != nil || caller.Tied()
 			}}
 	case CallerProjectControllerForAPI:
 		return CallerKindFacts{Name: "callerProjectController", Auth: "any", code: apicode.RoleHolderForbidden, Path: "key",
@@ -300,7 +300,7 @@ func (s *Server) gateTaskCustodyWriter(route ApiRoute, next http.HandlerFunc) ht
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		project := writer.CallerProject
+		project := writer.CallerProject.Key()
 		if rule.Kind == CallerTaskReleaseForAPI {
 			project = LegionProjectOf(r.PathValue(CallerKindFactsOf(rule.Kind).Path))
 		}

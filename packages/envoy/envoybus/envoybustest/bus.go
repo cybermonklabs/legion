@@ -45,7 +45,6 @@ type (
 	MessageTooLargeError    = bus.MessageTooLargeError
 	RefusedOutcome          = bus.RefusedOutcome
 	ReplyPath               = bus.ReplyPath
-	ReplyPathHooks          = bus.ReplyPathHooks
 	ReplyPathStatus         = bus.ReplyPathStatus
 	KeptCopyKind            = bus.KeptCopyKind
 )
@@ -57,6 +56,7 @@ const (
 	DispatchLegionStateDurable    = bus.DispatchLegionStateDurable
 	DispatchMergeBotRunnerDurable = bus.DispatchMergeBotRunnerDurable
 	DispatchTopicPrefix           = bus.DispatchTopicPrefix
+	InterestBucket                = bus.InterestBucket
 	MergeStateBucket              = bus.MergeStateBucket
 	PrivateProjectsSyncedKey      = bus.PrivateProjectsSyncedKey
 	RoleClaimBucket               = bus.RoleClaimBucket
@@ -216,6 +216,10 @@ func DispatchCIDurableConfig() nats.ConsumerConfig {
 	return bus.DispatchCIDurableConfig()
 }
 
+func ListenerDurable(machineID string) string {
+	return bus.ListenerDurable(machineID)
+}
+
 func RetentionDurableConfig() nats.ConsumerConfig {
 	return bus.RetentionDurableConfig()
 }
@@ -310,10 +314,6 @@ func WithCredential(option nats.Option, keeper natscred.Keeper) bus.DialOption {
 
 func WithMaxPayloadCap(n int64) ConnectOption {
 	return bus.WithMaxPayloadCap(n)
-}
-
-func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
-	return bus.WithReplyPathHooks(hooks)
 }
 
 func BatchItemAnswer(index int, outcome BatchOutcome) error {

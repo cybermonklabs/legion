@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,7 +96,7 @@ type firstRequest struct {
 
 func (s restoredStart) start(t *testing.T, natsURL string) (process *dispatchProcess, first firstRequest) {
 	t.Helper()
-	env := map[string]string{"DISPATCH_ADMINS": privateStartAdmin, "DISPATCH_ROLES": s.roles}
+	env := map[string]string{"DISPATCH_ADMINS": privateStartAdmin, "DISPATCH_PPROF_PORT": "0", "DISPATCH_ROLES": s.roles}
 	maps.Copy(env, s.env)
 	process = startDispatchProcessWith(t, databaseURLOf(t, s.database), dispatchOptions{NATSURL: natsURL, SkipProvision: true, Env: env})
 	first = firstRequest{answered: make(chan httpAnswer, 1), failed: make(chan error, 1)}
@@ -108,6 +109,21 @@ func (s restoredStart) start(t *testing.T, natsURL string) (process *dispatchPro
 		first.answered <- answer
 	}()
 	return process, first
+}
+
+func (p *dispatchProcess) awaitTheWaitForTheComparison(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the start to wait for the comparison of the private projects", func() (*cmdtest.LockedBuffer, bool) {
+		return p.Output, len(p.goroutinesIn(t, functionName((*startupState).awaitPrivateProjects))) != 0
+	})
+}
+
+func (p *dispatchProcess) requireComparedBeforeItListens(t *testing.T) {
+	t.Helper()
+	p.awaitLoggedLine(t, p.listeningWant())
+	if compared, listening := p.logIndex(comparedLine), p.logIndex(p.listeningWant()); listening < compared {
+		t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, p.Output.String())
+	}
 }
 
 func (first firstRequest) require(t *testing.T, process *dispatchProcess, status int) {
@@ -151,17 +167,6 @@ func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 		t.Fatalf("read %q: %v", lines[0].Raw, err)
 	}
 	return time.Duration(waited) * time.Millisecond
-}
-
-func (s restoredStart) awaitRegistered(t *testing.T) {
-	t.Helper()
-	testwait.Eventually(t, "Dispatch to register", func() bool {
-		var registered int
-		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from server_processes`).Scan(&registered); err != nil {
-			t.Fatalf("read the registry: %v", err)
-		}
-		return registered == 1
-	})
 }
 
 func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
@@ -247,10 +252,7 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.requireReadsAsMissing(t, "ONE")
 		process.waited(t, comparedLine)
-		process.awaitLoggedLine(t, process.listeningWant())
-		if compared, listening := process.logIndex(comparedLine), process.logIndex(process.listeningWant()); listening < compared {
-			t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, process.Output.String())
-		}
+		process.requireComparedBeforeItListens(t)
 	})
 	t.Run("a process of the api role alone", func(t *testing.T) {
 		t.Parallel()
@@ -265,15 +267,14 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		restored := newRestoredStart(t, "ONE")
 		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
 		process, first := restored.start(t, relay.url)
-		restored.awaitRegistered(t)
-		select {
-		case <-time.After(500 * time.Millisecond):
-		case early := <-first.answered:
-			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
+		process.awaitTheWaitForTheComparison(t)
+		if lines := process.linesMatching(process.listeningWant()); len(lines) != 0 {
+			t.Fatalf("Dispatch listens before the list's connection came up:\n%s", rawLines(lines))
 		}
 		relay.release()
 		first.require(t, process, http.StatusNotFound)
 		process.waited(t, comparedLine)
+		process.requireComparedBeforeItListens(t)
 	})
 	t.Run("the change planner starts once the comparison ended", func(t *testing.T) {
 		t.Parallel()
@@ -337,7 +338,6 @@ func TestARoomsProcessFollowsPrivateProjectsWithoutNotifications(t *testing.T) {
 		t.Fatal(err)
 	}
 	for n := range 6 {
-		time.Sleep(1200 * time.Millisecond)
 		visibility := model.ProjectPrivate
 		if n%2 == 1 {
 			visibility = model.ProjectPublic
@@ -354,23 +354,15 @@ func TestARoomsProcessFollowsPrivateProjectsWithoutNotifications(t *testing.T) {
 			t.Fatal(err)
 		}
 		at := time.Now()
-		for {
+		testwait.Until(t, fmt.Sprintf("switch %d to %s to reach the private-projects list", n+1, visibility), func() (string, bool) {
 			_, err := list.Get("ONE")
 			if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
 				t.Fatal(err)
 			}
-			listed, want := err == nil, visibility == model.ProjectPrivate
-			took := time.Since(at)
-			if listed == want {
-				if took > 3*time.Second {
-					t.Fatalf("switch %d to %s reached the private-projects list after %v, want at most 3s", n+1, visibility, took)
-				}
-				break
-			}
-			if took >= 3*time.Second {
-				t.Fatalf("switch %d to %s: private-projects list contains ONE = %t after %v, want %t within 3s", n+1, visibility, listed, took, want)
-			}
-			time.Sleep(5 * time.Millisecond)
+			return fmt.Sprintf("the list holds ONE = %t", err == nil), (err == nil) == (visibility == model.ProjectPrivate)
+		})
+		if took := time.Since(at); took > 3*time.Second {
+			t.Fatalf("switch %d to %s reached the private-projects list after %v, want at most 3s", n+1, visibility, took)
 		}
 	}
 }
@@ -457,8 +449,7 @@ func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
 			relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
 			process, first := restored.start(t, relay.url)
 			testwait.Receive(t, "the list's connection to come up", relay.reached)
-			restored.awaitRegistered(t)
-			time.Sleep(500 * time.Millisecond)
+			process.awaitTheWaitForTheComparison(t)
 			if err := process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatalf("stop Dispatch: %v", err)
 			}

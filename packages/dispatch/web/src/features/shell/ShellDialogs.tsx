@@ -3,12 +3,13 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
 
+import { usePageAddress } from "../../lib/page-address";
 import { useProjectHere } from "../conversation-tree/tree-here";
-import { scopeAtCursor } from "../search/bar-scope";
+import { type Opening, readOpening } from "../search/opening";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
 import { type EarlyWords, NOTHING_SAID, type SayEarly, useEarlyWords } from "./early-words";
-import { appKeymap, DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
+import { DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
 
 export function ShellDialogs({
   creating,
@@ -31,14 +32,12 @@ export function ShellDialogs({
 
 export function ShellSearch({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
   const parts = useDialogParts();
+  const address = usePageAddress();
   const [words, say] = useEarlyWords();
-  const [wasOpen, setWasOpen] = useState(false);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    say({
-      ...NOTHING_SAID,
-      openedAt: open ? { actions: appKeymap.actions(), block: scopeAtCursor() } : undefined,
-    });
+  const [openedAt, setOpenedAt] = useState<Opening>();
+  if (open !== (openedAt !== undefined)) {
+    setOpenedAt(open ? readOpening(address) : undefined);
+    say(NOTHING_SAID);
   }
   useKeymap(
     DIALOG_SCOPE,
@@ -56,9 +55,11 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
       : []
   );
   if (parts !== undefined) {
-    return <parts.SearchPalette early={words} onClose={onClose} open={open} />;
+    return <parts.SearchPalette early={words} onClose={onClose} openedAt={openedAt} />;
   }
-  return open ? <WaitingSearch onClose={onClose} say={say} words={words} /> : null;
+  return openedAt === undefined ? null : (
+    <WaitingSearch onClose={onClose} say={say} words={words} />
+  );
 }
 
 function WaitingSearch({

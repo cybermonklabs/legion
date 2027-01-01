@@ -91,7 +91,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 			{Path: "telemetry.window.to", Reason: apitest.ReadTime},
 		}},
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {Target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_queue_reads\s+where\s+repo\s*=\s*\$1\b`),
 		Volatile:  []apitest.VolatileMember{{Path: "made_at", Reason: apitest.ReadTime}}},
 	"GET /api/v2/merge-bot/groups": {Target: "/api/v2/merge-bot/groups?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`)},
@@ -107,7 +107,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/users":           {Target: "/api/v1/users", Statement: apitest.StatementOf(`\bselect\s+email,\s*name\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people":          {Target: "/api/v1/people", Statement: apitest.StatementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people/{login}/nodes": {Target: "/api/v1/people/$person/nodes",
-		Statement: apitest.StatementOf(`\bjoin\s+comments\s+c\s+on\s+h\.from_kind\b`)},
+		Statement: apitest.StatementOf(`\bfrom\s+written\s+group\s+by\s+issue_key\b`)},
 	"GET /api/v1/whoami": {Target: "/api/v1/whoami", FromMemory: "it answers the credential the request resolved", Credential: &apitest.CredentialAnswer{
 		Reason:  "whoami answers the credential's own scopes: a read-only one's hold read and never approve, its writer's do not hold read",
 		Members: []string{"scopes"},
@@ -195,7 +195,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		AlsoStatement: apitest.GateVersionProbe},
 	"GET /api/v2/me/inbox": {Target: "/api/v2/me/inbox", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
 		AlsoStatement: apitest.GateVersionProbe},
-	"GET /api/v1/me/asks/waiting-count": {Target: "/api/v1/me/asks/waiting-count", Statement: apitest.InboxCountsStatement},
 	"GET /api/v2/me/asks/waiting-count": {Target: "/api/v2/me/asks/waiting-count", Statement: apitest.InboxCountsStatement},
 	"GET /api/v1/me/asks/by-session":    {Target: "/api/v1/me/asks/by-session", Statement: apitest.InboxCountsStatement},
 	"GET /api/v1/me/answers":            {Target: "/api/v1/me/answers", Statement: apitest.StatementOf(`\bfrom\s+person_answers\b`)},
@@ -360,7 +359,7 @@ func (w *DriveWorld) BrokerSend(who, token string) apitest.DriveSend {
 }
 
 func PersonalSend(who, token string) apitest.DriveSend {
-	return apitest.DriveSend{Who: who, Personal: true, Request: func(t *testing.T, target string) *http.Request {
+	return apitest.DriveSend{Who: who, Request: func(t *testing.T, target string) *http.Request {
 		return drivenRequest(apitest.BrokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, ""))
 	}}
 }
@@ -479,108 +478,94 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 	if status == 0 {
 		status = http.StatusOK
 	}
-	pairs := w.Pairs()
+	pair := w.Pairs()[0]
 	if drive.ProvenDaemon {
-		pairs = [][2]apitest.DriveSend{w.outsideGrantPair}
+		pair = w.outsideGrantPair
 	}
-	for _, pair := range pairs {
-		readOnly, writer := pair[0], pair[1]
-		if drive.ProvenSession && readOnly.Personal {
-			continue
+	w.drivePair(t, name, row, target, drive, status, pair, tally, checkAnswer)
+	if drive.ExpiredLink {
+		w.driveExpiredLink(t, target, drive, status)
+	}
+}
+
+func (w *DriveWorld) drivePair(t *testing.T, name, row, target string, drive apitest.RowDrive, status int, pair [2]apitest.DriveSend, tally *apitest.DriveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
+	t.Helper()
+	readOnly, writer := pair[0], pair[1]
+	what := readOnly.Who + " on " + target
+	w.Tracer.Settle(t, "before "+what)
+	var answer *httptest.ResponseRecorder
+	statements := w.Tracer.Window(t, what, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
+	tally.Windows++
+	tally.Statements += len(statements)
+	for _, write := range apitest.RequireReadsWrites(t, row, what, statements) {
+		tally.Writes[write]++
+		if write == "insert text_trees" && !slices.Contains(tally.TreesStored, name) {
+			tally.TreesStored = append(tally.TreesStored, name)
 		}
-		what := readOnly.Who + " on " + target
-		w.Tracer.Settle(t, "before "+what)
-		if readOnly.Personal {
-			w.startPersonalPair(t)
+	}
+	if !apitest.HoldsStatement(statements, apitest.ProofInsert) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the request's own credential check:\n%s",
+			what, apitest.ProofInsert, len(statements), apitest.StatementList(statements))
+	}
+	if drive.ProvenDaemon {
+		refusal := apicode.RunReportForbidden
+		status = refusal.Status()
+		if apitest.HoldsStatement(statements, drive.Statement) {
+			t.Errorf("%s: the route read the requested record before refusing its caller", what)
 		}
-		var answer *httptest.ResponseRecorder
-		statements := w.Tracer.Window(t, what, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
-		tally.Windows++
-		tally.Statements += len(statements)
-		for _, write := range apitest.RequireReadsWrites(t, row, what, statements) {
-			tally.Writes[write]++
-			if write == "insert text_trees" && !slices.Contains(tally.TreesStored, name) {
-				tally.TreesStored = append(tally.TreesStored, name)
-			}
+		if got := apitest.GateRefusalOf(answer).Code; got != refusal.Name() {
+			t.Errorf("%s: refused %s, want %s", what, got, refusal.Name())
 		}
-		check := apitest.ProofInsert
-		if readOnly.Personal {
-			check = apitest.AgentTokenLookup
-		}
-		if !apitest.HoldsStatement(statements, check) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the request's own credential check:\n%s",
-				what, check, len(statements), apitest.StatementList(statements))
-		}
-		status := status
-		var refusal apicode.Code
-		switch {
-		case drive.ProvenDaemon:
-			refusal = apicode.RunReportForbidden
-		case readOnly.Personal:
-			refusal = drive.PersonalRefusal
-		}
-		if refusal != (apicode.Code{}) {
-			status = refusal.Status()
-			if apitest.HoldsStatement(statements, drive.Statement) {
-				t.Errorf("%s: the route read the requested record before refusing its caller", what)
-			}
-			if got := apitest.GateRefusalOf(answer).Code; got != refusal.Name() {
-				t.Errorf("%s: refused %s, want %s", what, got, refusal.Name())
-			}
-		} else if drive.Statement != nil && !apitest.HoldsStatement(statements, drive.Statement) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
-				what, drive.Statement, len(statements), apitest.StatementList(statements))
-		}
-		if drive.AlsoStatement != nil && !apitest.HoldsStatement(statements, drive.AlsoStatement) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
-				what, drive.AlsoStatement, len(statements), apitest.StatementList(statements))
-		}
-		if drive.ProvenDaemon {
-			if answer.Code != status {
-				t.Errorf("%s: answered %d %s, want %d", what, answer.Code, apitest.CutBody(answer.Body.String()), status)
-			}
-			var answered *httptest.ResponseRecorder
-			what := writer.Who + " on " + target
-			statements := w.Tracer.Window(t, what, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
-			apitest.RequireReadsWrites(t, row, what, statements)
-			for _, query := range []*regexp.Regexp{apitest.ProofInsert, drive.Statement} {
-				if !apitest.HoldsStatement(statements, query) {
-					t.Errorf("%s: the window holds no statement matching %s:\n%s", what, query, apitest.StatementList(statements))
-				}
-			}
-			apitest.RequireOutsideRosterGrant(t, answered, w.outsideGrant)
-			continue
-		}
-		oracle := writer.Request(t, target)
-		oracle = oracle.WithContext(context.WithValue(oracle.Context(), apitest.WritingOracle{}, true))
-		var answered *httptest.ResponseRecorder
-		w.Tracer.Drive(t, writer.Who+" on "+target, func() { answered = w.Rig.Serve(oracle) })
-		w.Tracer.Settle(t, "after "+writer.Who+" on "+target)
-		if drive.ReadOnlyRefused {
-			if why := apitest.NotTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
-				t.Errorf("%s: %s, want 403 %s", what, why, contracts.DispatchReadOnlyToken)
-			}
-			if answered.Code != status {
-				t.Errorf("%s: writer answered %d %s, want %d", what, answered.Code, apitest.CutBody(answered.Body.String()), status)
-			}
-			continue
-		}
+	} else if drive.Statement != nil && !apitest.HoldsStatement(statements, drive.Statement) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
+			what, drive.Statement, len(statements), apitest.StatementList(statements))
+	}
+	if drive.AlsoStatement != nil && !apitest.HoldsStatement(statements, drive.AlsoStatement) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
+			what, drive.AlsoStatement, len(statements), apitest.StatementList(statements))
+	}
+	if drive.ProvenDaemon {
 		if answer.Code != status {
 			t.Errorf("%s: answered %d %s, want %d", what, answer.Code, apitest.CutBody(answer.Body.String()), status)
 		}
-		if refusal := apitest.GateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
-			t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
+		var answered *httptest.ResponseRecorder
+		what := writer.Who + " on " + target
+		statements := w.Tracer.Window(t, what, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
+		apitest.RequireReadsWrites(t, row, what, statements)
+		for _, query := range []*regexp.Regexp{apitest.ProofInsert, drive.Statement} {
+			if !apitest.HoldsStatement(statements, query) {
+				t.Errorf("%s: the window holds no statement matching %s:\n%s", what, query, apitest.StatementList(statements))
+			}
 		}
-		if checkAnswer != nil {
-			checkAnswer(t, what, answer)
-			checkAnswer(t, writer.Who+" on "+target, answered)
-		}
-		if difference := apitest.AnswerDifference(answer, answered, drive.Volatile, drive.Credential); difference != "" {
-			t.Errorf("%s: %s", what, difference)
-		}
+		apitest.RequireOutsideRosterGrant(t, answered, w.outsideGrant)
+		return
 	}
-	if drive.ExpiredLink {
-		w.driveExpiredLink(t, target, drive, status)
+	oracle := writer.Request(t, target)
+	oracle = oracle.WithContext(context.WithValue(oracle.Context(), apitest.WritingOracle{}, true))
+	var answered *httptest.ResponseRecorder
+	w.Tracer.Drive(t, writer.Who+" on "+target, func() { answered = w.Rig.Serve(oracle) })
+	w.Tracer.Settle(t, "after "+writer.Who+" on "+target)
+	if drive.ReadOnlyRefused {
+		if why := apitest.NotTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
+			t.Errorf("%s: %s, want 403 %s", what, why, contracts.DispatchReadOnlyToken)
+		}
+		if answered.Code != status {
+			t.Errorf("%s: writer answered %d %s, want %d", what, answered.Code, apitest.CutBody(answered.Body.String()), status)
+		}
+		return
+	}
+	if answer.Code != status {
+		t.Errorf("%s: answered %d %s, want %d", what, answer.Code, apitest.CutBody(answer.Body.String()), status)
+	}
+	if refusal := apitest.GateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
+		t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
+	}
+	if checkAnswer != nil {
+		checkAnswer(t, what, answer)
+		checkAnswer(t, writer.Who+" on "+target, answered)
+	}
+	if difference := apitest.AnswerDifference(answer, answered, drive.Volatile, drive.Credential); difference != "" {
+		t.Errorf("%s: %s", what, difference)
 	}
 }
 

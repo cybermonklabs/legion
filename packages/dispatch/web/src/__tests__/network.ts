@@ -7,6 +7,7 @@ import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
+import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
 const reached: string[] = [];
@@ -60,7 +61,6 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
-  http.get("/api/v2/me/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v2/going-conversations", () =>
     Response.json({ items: [], limit: 200, offset: 0, total: 0 })
   ),
@@ -92,14 +92,13 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
     Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
   ),
-  http.get("/api/v1/priorities", () =>
-    Response.json({
-      empty:
-        "No priority is live now, so the list is empty. Write one, then say which work advances it.",
-      priorities: [],
-      priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-      work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-    })
+  http.get("/api/v2/priorities", () =>
+    Response.json(
+      prioritiesAnswer([], {
+        empty:
+          "No priority is live now, so the list is empty. Write one, then say which work advances it.",
+      })
+    )
   ),
   http.get("/api/v1/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
@@ -224,23 +223,23 @@ function sendReads(reads: readonly string[]) {
 
 api.getReferenceReads = sendReads;
 
-async function answerMyInbox(
-  query: Parameters<typeof api.getMyInbox>[0] = {}
+export async function answerMyInbox(
+  query: Parameters<typeof api.getMyInbox>[0] = {},
+  asksWaiting = 0
 ): Promise<MyInboxRead> {
-  const [list, waiting, unread] = await Promise.all([
+  const [list, unread] = await Promise.all([
     query.shape === "counts"
       ? undefined
       : Promise.all([
           api.getInbox(),
           api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
         ]),
-    api.getAsksWaitingCount(),
     api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 }),
   ]);
   const counts = {
-    asks_waiting: waiting.count,
+    asks_waiting: asksWaiting,
     by_type: {},
-    needs_you: waiting.count + unread.total,
+    needs_you: asksWaiting + unread.total,
     plans_waiting: 0,
     threads_unread: unread.total,
   };
@@ -267,7 +266,7 @@ async function answerMyInbox(
   return { answer: { counts, items, total: items.length }, asOf: threads.as_of };
 }
 
-api.getMyInbox = answerMyInbox;
+api.getMyInbox = (query) => answerMyInbox(query);
 
 const network = defineNetwork({
   sources: [

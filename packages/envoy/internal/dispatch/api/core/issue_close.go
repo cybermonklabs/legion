@@ -160,6 +160,21 @@ type issueCloseRequest struct {
 	sees       func(project string) bool
 	byToken    bool
 	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
+	// RepeatsCheckRefusal is true for a repeat of a request that was refused for the issue's checks
+	// (refusedForChecks): such a repeat is judged again instead of returned at once.
+	RepeatsCheckRefusal bool `json:"-" dispatch:"private"`
+}
+
+// StoredAnswer reads the answer stored for a repeat that is judged again (RepeatsCheckRefusal). A
+// repeat that cannot be judged again returns it, as a repeat of any other answer does, so a failed
+// read changes no answer the request already had. It reads the store, not the early lookup's copy: a
+// close whose commit did not report back may have replaced the refusal.
+func (c *issueCloseRequest) StoredAnswer(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool) {
+	if !c.RepeatsCheckRefusal {
+		return IssueCloseRecord{}, false
+	}
+	held, found, err := c.readHeld(ctx, q, issue)
+	return held, found && err == nil
 }
 
 func (c *issueCloseRequest) needsManagingParent() bool {
@@ -196,6 +211,9 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	if found {
 		if err := c.refuseChangedRequest(held); err != nil {
 			return false, err
+		}
+		if held.refusedForChecks() {
+			return s.judgeCheckRefusalAgain(ctx, tx, before, c, read, held)
 		}
 		c.Record = &held
 		return true, nil
@@ -243,6 +261,37 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		return false, fmt.Errorf("record close request %s of %s: %w", c.requestID, before.Key, err)
 	}
 	c.Record = &record
+	return true, nil
+}
+
+// refusedForChecks reports a refusal for the issue's checks. A write of the project's gated steps
+// can change which checks verified close counts without a new revision of the issue, so a repeat of
+// its request is judged again (judgeCheckRefusalAgain).
+func (record *IssueCloseRecord) refusedForChecks() bool {
+	return record.Outcome == closeOutcomeRefused && record.Code != nil &&
+		(*record.Code == apicode.CloseCheckPending.Name() || *record.Code == apicode.CloseCheckFailed.Name())
+}
+
+// judgeCheckRefusalAgain answers a repeat of a request that was refused for the issue's checks. When
+// the issue is still open at the revision the request expected and nothing blocks the close now, it
+// deletes the refusal and lets the close go ahead, and the close's own record replaces the refusal in
+// the same transaction. Otherwise the first answer stands.
+func (s *Server) judgeCheckRefusalAgain(ctx context.Context, tx pgx.Tx, before model.Issue, c *issueCloseRequest,
+	read *verifiedCloseCheckRead, held IssueCloseRecord,
+) (bool, error) {
+	if before.Status != "done" && c.Expected == int64(before.LastSeq) {
+		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.sees, c.Inclusions)
+		if err != nil {
+			return false, err
+		}
+		if len(blockers) == 0 {
+			if _, err := tx.Exec(ctx, `delete from issue_close_requests where issue_key = $1 and request_id = $2`, before.Key, c.requestID); err != nil {
+				return false, fmt.Errorf("judge close request %s of %s again: %w", c.requestID, before.Key, err)
+			}
+			return false, nil
+		}
+	}
+	c.Record = &held
 	return true, nil
 }
 
@@ -376,7 +425,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		blocks = append(blocks, *deliveryBlock)
 	}
 	failed, pending := closeCheckVerdicts(checks)
-	closeProductionChecks(workflow, &failed, &pending)
+	closeProductionChecks(workflow, checks, &failed, &pending)
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -389,6 +438,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	if err != nil {
 		return nil, err
 	}
+	openResults, err := OpenCheckDefectIDs(ctx, q, before.Key, checks, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	lateResults = append(lateResults, openResults...)
 	if defects := closeDefectRule(workflow, lateResults); len(defects) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects),
 			reason: fmt.Sprintf("%s stays open: its defects %s still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason.", before.Key, strings.Join(defects, ", "))})
@@ -461,8 +515,19 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 	return missing, reasons
 }
 
-func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending *closeCheckList) {
-	if !workflow.Plan.TaskForm() {
+// ConfiguresPostMergeWork reports whether a Verification's checks configure work after the merge:
+// an after_merge or default_branch check that names no ci_check. Only then is a generated
+// production task ready, and only then does it hold the verified close. The answer does not depend
+// on the checks' results: a Verification result is not bound to one merge, and the production
+// task's own report is.
+func ConfiguresPostMergeWork(checks []displaymodel.CheckBlock) bool {
+	return slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+		return (check.When == CheckWhenAfterMerge || check.When == CheckWhenDefaultBranch) && check.CICheck == ""
+	})
+}
+
+func closeProductionChecks(workflow *workflowstore.TaskWorkflow, checks []displaymodel.CheckBlock, failed, pending *closeCheckList) {
+	if !workflow.Plan.TaskForm() || !ConfiguresPostMergeWork(checks) {
 		return
 	}
 	for _, task := range workflow.Plan.Tasks {
@@ -599,6 +664,69 @@ func RetainedCheckDefectIDs(ctx context.Context, q Queryer, issue string, named 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// CheckDefectNoticeKeyPrefix begins the dedupe id of the notice that tells an issue's architect of a
+// check defect; the result's id completes it, so each defect is told once.
+const CheckDefectNoticeKeyPrefix = "check-defect:"
+
+// OpenCheckDefectIDs returns the failing results of the issue's after_merge checks that Dispatch keeps
+// as defects of the open issue: each recorded while the issue was open, on an issue whose workflow
+// has task slots, at a commit that the results comparison of checks places at the issue's
+// after-merge subject merge (model.CommitAtBasis), or that a task slot of the issue names in
+// fixes_defect. The second holds a defect whose fix is planned: the plan can change the subject
+// merge, as a child's planned fix does for the merge of its parent that delivered it. checks are
+// the issue's checks as its verified close reads them (CheckDefectChecks). A failure recorded after
+// a verified close is RetainedCheckDefectIDs' instead. named limits the answer to those results;
+// includeRetracted keeps retracted results.
+func OpenCheckDefectIDs(
+	ctx context.Context, q Queryer, issue string, checks []displaymodel.CheckBlock, named []string, includeRetracted bool,
+) ([]string, error) {
+	var atBasis []string
+	for _, check := range checks {
+		if check.When != CheckWhenAfterMerge {
+			continue
+		}
+		for _, result := range check.Results {
+			if result.Verdict == "fail" && result.CommitStands != nil && result.CommitStands.Answer == model.CommitAtBasis {
+				atBasis = append(atBasis, result.ID)
+			}
+		}
+	}
+	rows, err := q.Query(ctx, `
+		select result.id::text
+		from check_results result
+		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
+			and recorded.type = 'result.recorded' and recorded.payload->>'result_id' = result.id::text
+		left join lateral (
+			select event.type from events event
+			where event.issue_key = result.check_issue_key and event.seq < result.event_seq
+				and (event.type = 'issue.closed' or
+					(event.type = 'issue.updated' and event.payload->'changed' ? 'closed_at'))
+			order by event.seq desc limit 1
+		) boundary on true
+		where result.check_issue_key = $1 and result.verdict = 'fail' and recorded.payload->>'when' = $3
+			and (result.id = any($5::uuid[]) or exists (select 1 from workflow_task_slots fix
+				where fix.issue_key = result.check_issue_key and fix.fixes_defect = result.id))
+			and ($2::uuid[] is null or result.id = any($2::uuid[]))
+			and ($4 or not exists (select 1 from check_result_retractions where result_id = result.id))
+			and (boundary.type is null or boundary.type = 'issue.updated')
+			and exists (select 1 from workflow_task_slots slot where slot.issue_key = result.check_issue_key)
+		order by result.event_seq, result.id`, issue, named, CheckWhenAfterMerge, includeRetracted, atBasis)
+	if err != nil {
+		return nil, fmt.Errorf("read the check failures kept as defects of open %s: %w", issue, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// CheckDefectChecks reads the issue's checks as its verified close compares them, the checks that
+// OpenCheckDefectIDs judges from. A closed issue answers none.
+func (s *Server) CheckDefectChecks(ctx context.Context, issue string) ([]displaymodel.CheckBlock, error) {
+	read, err := s.ReadVerifiedCloseChecks(ctx, issue)
+	if err != nil || read == nil {
+		return nil, err
+	}
+	return read.checks, nil
+}
+
 func closeDefectRule(workflow *workflowstore.TaskWorkflow, resultReceipts []string) []string {
 	answered := func(receipt string) bool {
 		named := false
@@ -733,16 +861,17 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	if s.Deps.ResultsGitHubForAPI() != nil {
-		if err := s.TakeResultsRead(ctx); err != nil {
+		release, err := s.checkReads.take(ctx)
+		if err != nil {
 			return nil, err
 		}
-		defer func() { <-s.ResultsReads }()
+		defer release()
 	}
 	var repo *string
 	if inputs.basis.repo != "" {
 		repo = &inputs.basis.repo
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
 	reader.shareGitHubFacts(ctx)
 	if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
@@ -754,7 +883,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		return nil, err
 	}
 	for i := range checks {
-		if err := reader.answer(ctx, &checks[i]); err != nil {
+		if _, err := reader.answer(ctx, &checks[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -904,18 +1033,27 @@ func (reads closeDeployReads) confirm(ctx context.Context, q Queryer) error {
 	return nil
 }
 
+// confirmVerifiedCloseInputs compares the check inputs of a verified close with the inputs it read
+// before it took its locks.
+func (s *Server) confirmVerifiedCloseInputs(ctx context.Context, q Queryer, key string, read *verifiedCloseCheckRead) error {
+	if read == nil {
+		return ErrStaleCloseChecks
+	}
+	inputs, _, err := s.closeCheckInputsFor(ctx, q, key, true)
+	if err != nil {
+		return err
+	}
+	if !read.inputs.equal(inputs) {
+		return ErrStaleCloseChecks
+	}
+	return nil
+}
+
 func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
 	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool,
 ) ([]closeBlock, error) {
-	if read == nil {
-		return nil, ErrStaleCloseChecks
-	}
-	inputs, _, err := s.closeCheckInputsFor(ctx, q, issue.Key, true)
-	if err != nil {
+	if err := s.confirmVerifiedCloseInputs(ctx, q, issue.Key, read); err != nil {
 		return nil, err
-	}
-	if !read.inputs.equal(inputs) {
-		return nil, ErrStaleCloseChecks
 	}
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err

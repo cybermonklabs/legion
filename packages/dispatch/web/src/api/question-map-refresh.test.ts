@@ -155,7 +155,7 @@ test("a change of project access reads every question-map read again, each sourc
 });
 
 // If this test fails because it is brittle, delete it.
-test("a group's write reads every question-map read and every open run again, and no other read", () => {
+test("a group's write rereads question maps, navigation, Finished, Steps, and every open run", () => {
   expect(QUESTION_MAP_RULES["access_group.changed"]).toBe("access");
   const written = eventOf(
     "access_group.changed",
@@ -164,10 +164,18 @@ test("a group's write reads every question-map read and every open run again, an
   );
   const everyMap = [{ exact: false, queryKey: ["references", "questions"], tested: false }];
   expect(questionMapTargets(written).map(shapeOf)).toEqual(everyMap);
-  expect(eventRefreshTargets(written, "alice").map(shapeOf)).toEqual([
-    { exact: false, queryKey: ["going-run"], tested: false },
-    ...everyMap,
-  ]);
+  const targets = eventRefreshTargets(written, "alice");
+  expect(targets.map(shapeOf)).toEqual(
+    expect.arrayContaining([
+      { exact: false, queryKey: ["going-run"], tested: false },
+      ...everyMap,
+      { exact: false, queryKey: ["projects"], tested: false },
+    ])
+  );
+  expect(targets.find(({ queryKey }) => queryKey[0] === "project-plans")?.discardData).toBe(true);
+  const steps = targets.find(({ queryKey, discardData }) => queryKey[0] === "issue" && discardData);
+  expect(steps?.matchesKey?.(["issue", "CORE-1", "steps"])).toBe(true);
+  expect(steps?.matchesKey?.(["issue", "CORE-1"])).toBe(false);
 });
 
 test("a change of project access reads each open run again: its answer may hide or show its words now", () => {

@@ -36,6 +36,12 @@ func ParkedIn(state string, frames ...string) []string {
 	})
 }
 
+func ParkedAt(trace, state, frame string) bool {
+	header, calls, _ := strings.Cut(trace, "\n")
+	innermost, _, _ := strings.Cut(calls, "\n")
+	return strings.Contains(header, "["+state) && strings.Contains(innermost, frame)
+}
+
 func ID() uint64 {
 	buf := make([]byte, 64)
 	header := string(buf[:runtime.Stack(buf, false)])
@@ -65,9 +71,23 @@ func Trace(id uint64) (string, bool) {
 }
 
 func WaitsIn(id uint64, reason, function string) (trace string, waits bool) {
+	return waitsAt(id, reason, function+"(")
+}
+
+func waitsAt(id uint64, reason, call string) (trace string, waits bool) {
 	trace, _ = Trace(id)
 	header, frames, _ := strings.Cut(trace, "\n")
-	return trace, strings.Contains(header, " ["+reason) && strings.Contains(frames, function+"(")
+	return trace, strings.Contains(header, " ["+reason) && strings.Contains(frames, call)
+}
+
+func AnyWaitsAt(frame, reason, call string) (trace string, waits bool) {
+	trace = "no goroutine runs " + frame
+	for _, id := range Running(frame) {
+		if trace, waits = waitsAt(id, reason, call); waits {
+			return trace, true
+		}
+	}
+	return trace, false
 }
 
 func Running(frame string) []uint64 {

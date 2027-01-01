@@ -6,7 +6,9 @@ body: |-
   already stored under a longer name is still renewed by its session's registrations, and its session
   can release it, but no session can claim that name again. A message for a role of such a name still
   reaches its holder. While nobody holds the role, Envoy keeps no message for it: a publish is
-  answered `404`, and a send that Dispatch marks with the role `400`.
+  answered `404`, and a send that Dispatch marks with the role `400`. This limit is the listener's
+  alone: `envoy-role-service` holds the names of the roles that it serves to a limit of its own, at
+  most 3,997 bytes.
 time: 2026-12-31T08:44:12Z
 custom:
     Issue: INFRA-9586

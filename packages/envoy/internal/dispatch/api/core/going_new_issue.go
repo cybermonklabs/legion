@@ -216,7 +216,7 @@ func (a *AgentListener) routeFiled(ctx context.Context, request agentwire.CallRe
 	case answer.Status >= 200 && answer.Status < 300:
 		return a.filingNote(ctx, request, goingFiledRoute, "Routed "+key+" to the session that takes new issues")
 	case passes && !try.final:
-		return apirefusal.AgentError(apicode.AgentCallFailed, GoingAnswerMessage(answer), code.Name())
+		return apirefusal.AgentError(apicode.AgentCallFailed, GoingAnswerMessage(code, answer), code.Name())
 	case passes:
 		a.S.Log().Warn("dispatch: a filed issue was not routed", "run", request.Run, "issue", key, "status", answer.Status)
 		return a.filingNote(ctx, request, goingFiledRoute, "Left out: the route of "+key+" to the session that takes new issues, which Dispatch could not store")

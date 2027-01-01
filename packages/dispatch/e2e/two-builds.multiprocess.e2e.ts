@@ -26,8 +26,6 @@ import {
   dashboardOrigin,
   e2eAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
-  publishAgentStreamImagePiece,
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
@@ -57,6 +55,7 @@ import { commentField, refPicker } from "./ref-picker";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
+import { answerAgentStream } from "./stack-bus";
 import {
   type Browser,
   type BrowserContext,
@@ -114,6 +113,13 @@ test.beforeAll(() => {
 
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
+});
+
+let stopAgentStream: (() => Promise<void>) | undefined;
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
 });
 
 const machine = "two-builds-host";
@@ -301,10 +307,17 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
-  await publishAgentStreamImagePiece(session.session_id, "picture-1", PNG_RED);
-  await publishAgentStreamFrame(
-    session.session_id,
-    {
+  stopAgentStream = await answerAgentStream(session.session_id, {
+    history: {
+      "picture-1": {
+        frames: [],
+        image: { data: PNG_RED },
+        kind: "history",
+        session_id: session.session_id,
+        v: 1,
+      },
+    },
+    replay: {
       frames: [
         {
           kind: "message",
@@ -356,8 +369,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
       session_id: session.session_id,
       v: 1,
     },
-    "replay"
-  );
+  });
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
   if (hasChunk(dist, "DeliveryPage")) {
@@ -843,6 +855,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .or(heading(page, "Page not found")),
       ],
       url: "/projects/CORE/access",
+    },
+    {
+      addsNoAsset: true,
+      route: "/projects/:key/finished",
+      shows: (page) => {
+        const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
+        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+      },
+      url: "/projects/CORE/finished",
     },
     {
       addsNoAsset: true,
@@ -1427,6 +1448,53 @@ for (const [pageProcess, assetProcess] of [
     });
   }
 }
+
+test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
+  await createProject({ key: "CLOSED", name: "Closed work" });
+  const issue = await createIssue({
+    project: "CLOSED",
+    title: "An issue from the shared database",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    const plans = (url: URL) => url.pathname === "/api/v2/projects/CLOSED/plans";
+    const attribution = responseAttributionHeader.toLowerCase();
+    for (const process of ["a", "b"] as const) {
+      await page.route(plans, (route) =>
+        route.continue({ headers: { ...route.request().headers(), ...pinnedTo(process) } })
+      );
+      const answered = page.waitForResponse((response) => plans(new URL(response.url())));
+      const document = await page.goto("/projects/CLOSED/finished");
+      expect(JSON.parse(document?.headers()[attribution] ?? "{}")).toMatchObject({ process: "a" });
+      const response = await answered;
+      expect(response.status()).toBe(200);
+      expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
+      const payload = (await response.json()) as { items: Record<string, unknown>[] };
+      expect(payload.items).toHaveLength(1);
+      const record = payload.items[0];
+      expect(record).toMatchObject({ issue: issue.key, title: issue.title, failed_steps: 0 });
+      if (process === "a" || record?.attempts !== undefined) {
+        expect(record).toMatchObject({ attempts: 0, failures: 0, plans: [] });
+        console.log(`Finished plans from ${process}: current fields`);
+      } else {
+        expect(record).not.toHaveProperty("attempts");
+        expect(record).not.toHaveProperty("failures");
+        expect(record).not.toHaveProperty("plans");
+        console.log(`Finished plans from ${process}: legacy fields`);
+      }
+      const table = page.getByRole("table", { exact: true, name: "Finished issues" });
+      const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
+      await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
+      await page.unroute(plans);
+    }
+  } finally {
+    await context.close();
+  }
+});
 
 function buildsAnswer(path: string, serving: string, live: readonly string[]): unknown {
   if (path === "/api/v1/dashboard/builds") return { live, serving };

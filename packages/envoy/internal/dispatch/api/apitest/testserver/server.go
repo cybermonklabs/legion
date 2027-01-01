@@ -97,50 +97,33 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 		return 1
 	}
 	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
-	code := listenerservertest.Run(func() int {
+	ran := listenerservertest.Run(func() int {
 		for _, templates := range first {
 			filled = append(filled, templates()...)
 		}
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
+	guards := 0
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
 		fmt.Fprint(os.Stderr, apitest.FormatRoutePolicyViolations(violations))
-		code = max(code, 1)
+		guards = 1
 	}
 	report, failed := takeHeldV2Refusals()
 	fmt.Fprint(os.Stderr, report)
 	if failed {
-		code = max(code, 1)
+		guards = 1
 	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
-		code = max(code, 1)
+		guards = 1
 	}
 	if refused := refusedUndeclaredRules(); len(refused) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
 			strings.Join(refused, "\n\t"))
-		code = max(code, 1)
+		guards = 1
 	}
-	census := takeContentWriteCensus()
-	switch {
-	case census.Requested == 0:
-		fmt.Fprintln(os.Stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
-	case census.Answered == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
-			census.Requested)
-	case census.Seen == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
-			census.Answered, census.Requested)
-		code = max(code, 1)
-	case census.Routed == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
-			census.Seen)
-		code = max(code, 1)
-	default:
-		fmt.Fprintf(os.Stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
-			census.Recorded, census.Writing, census.Declared, census.Requested, census.Answered, census.Seen, census.Routed)
-	}
+	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus()))
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
 		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
@@ -151,7 +134,7 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	return code
+	return apitest.GuardedCode(ran, guards, apitest.InSideBySideRun())
 }
 
 func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
@@ -178,6 +161,7 @@ type TestServerOptions struct {
 	// list, so a test of the composed routes gives the mount of the composition.
 	Register               RegisterServer
 	TestHooks              bool
+	TestHookProcessID      func() string
 	ServedOrigins          []string
 	FormerOrigins          []string
 	PushPublicKey          string
@@ -221,6 +205,7 @@ type TestServerOptions struct {
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	PrepareOpenAPI         bool
 	apitest.IssuesTestOptions
 	DeploysTestOptions
 	apitest.DocumentsTestOptions
@@ -279,9 +264,8 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.Lifetime)
 	options.Lifetime = lifetime
 	var steps []func()
-	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	var once sync.Once
-	return handler, deps, served, func() {
+	stop = func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -289,6 +273,15 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 			}
 		})
 	}
+	built := false
+	defer func() {
+		if !built {
+			stop()
+		}
+	}()
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	built = true
+	return handler, deps, served, stop
 }
 
 func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
@@ -374,7 +367,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ListenerRosterUncached: options.ListenerRosterUncached},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyTimeout:           options.EnvoyTimeout,
@@ -448,6 +441,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	issuesTestIssueLoad(options.IssuesTestOptions, served)
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)
+	// PrepareOpenAPI renders the /api/v2 OpenAPI document through the server's own PrepareOpenAPI
+	// hook before the server answers a request, as the dispatch command does before it serves
+	// (cmd/dispatch/startup_http.go). Without it the first GET /api/v2/openapi renders it.
+	if options.PrepareOpenAPI {
+		if err := api.ServerBackgroundForTest(served).PrepareOpenAPI(); err != nil {
+			t.Fatalf("prepare the /api/v2 OpenAPI document, as the dispatch command does before it serves: %v", err)
+		}
+	}
 	documentClock, _ := options.DocumentClock.(*clocktest.Fake)
 	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { WaitBackgroundOf(t, served) })
@@ -457,7 +458,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		if publisher == nil {
 			publisher = &apitest.RecordingOutboxPublisher{}
 		}
-		runRelayBesideUntil(served, publisher, atEnd)
+		RunRelayBesideUntil(served, publisher, atEnd)
 	}
 	if options.Serve != nil {
 		return options.Serve(served), database, deps, served
@@ -613,7 +614,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 	t.Helper()
 	servers := QuietServersOn(name)
 	for index, quiet := range servers {
-		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
+		served, at := quiet.Served, fmt.Sprintf("server %d", index+1)
 		if mark := api.ServerBootMarkForTest(served); mark != nil {
 			select {
 			case <-mark:
@@ -631,11 +632,11 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 	joined := map[*docs.Service]bool{}
 	for index, quiet := range servers {
 		at := fmt.Sprintf("server %d", index+1)
-		if quiet.documents == nil || joined[quiet.documents] {
+		if quiet.Documents == nil || joined[quiet.Documents] {
 			continue
 		}
-		joined[quiet.documents] = true
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		joined[quiet.Documents] = true
+		if err := quiet.Documents.IdleForTest(ctx); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}
@@ -662,8 +663,8 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 }
 
 type QuietServer struct {
-	served        *api.ServerForTest
-	documents     *docs.Service
+	Served        *api.ServerForTest
+	Documents     *docs.Service
 	documentClock *clocktest.Fake
 	handler       http.Handler
 	Relaying      atomic.Bool
@@ -675,9 +676,13 @@ var quietServers = struct {
 }{byDatabase: map[string][]*QuietServer{}}
 
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
-	name := database.Pool.Config().ConnConfig.Database
-	entry := &QuietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
+	entry := &QuietServer{Served: served, Documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)
+	AddQuietServer(atEnd, database, entry)
+}
+
+func AddQuietServer(atEnd func(func()), database *store.Store, entry *QuietServer) {
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
 	quietServers.Unlock()
@@ -732,7 +737,7 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.Relaying.Store(true)
 	quietServers.Unlock()
-	runRelayBesideUntil(beside.served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
+	RunRelayBesideUntil(beside.Served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.Relaying.Store(false)
@@ -753,7 +758,7 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 	for _, servers := range quietServers.byDatabase {
 		for _, quiet := range servers {
 			if quiet.handler == handler {
-				return api.ServerDepsForTest(quiet.served).Store, true
+				return api.ServerDepsForTest(quiet.Served).Store, true
 			}
 		}
 	}

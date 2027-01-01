@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -228,6 +229,10 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
+	case errors.Is(err, goingrun.ErrProjectUnseen):
+		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
+	case errors.Is(err, goingrun.ErrIssueUnseen):
+		s.WriteHandlerError(w, r, core.IssueNotFoundV2(chip.Issue))
 	case errors.Is(err, goingrun.ErrQueueFull):
 		core.WriteError(w, r, apicode.GoingRunQueueFull, "too many runs are queued; wait for one to start or stop one")
 	case errors.Is(err, goingrun.ErrNotLatest):
@@ -246,8 +251,10 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const goingRunMissingWords = "run not found"
+
 func writeGoingRunNotFound(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.GoingRunNotFound, "run not found")
+	core.WriteError(w, r, apicode.GoingRunNotFound, goingRunMissingWords)
 }
 
 func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, model.Actor, bool) {
@@ -280,6 +287,9 @@ func (s *Server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
 	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
+		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+		reader.Text(&answer.WordsTree, answer.Words)
+		reader.Resolve()
 		core.WriteJSON(w, http.StatusOK, answer)
 	}
 }
@@ -315,6 +325,9 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 	if !ok {
 		return false
 	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader.Text(&answer.WordsTree, answer.Words)
+	reader.Resolve()
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -343,6 +356,32 @@ func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id s
 		s.WriteHandlerError(w, r, err)
 	}
 	return run, err == nil
+}
+
+// RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
+// read resolves what the caller sees itself, and leaves out nothing while every project is public.
+func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
+	missing := core.Errorf(apicode.GoingRunNotFound, "%s", goingRunMissingWords)
+	var started goingrun.Run
+	if json.Unmarshal(stored, &started) != nil || uuid.Validate(started.ID) != nil {
+		return missing
+	}
+	ctx := r.Context()
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted {
+		return core.ErrNoAdmittedCaller
+	}
+	person, err := core.ActingPersonOf(ctx, s.Database(), caller, "")
+	if err != nil {
+		return err
+	}
+	person.Credential = caller.Credential
+	defer core.AuthTimeOf(ctx).Span()()
+	if _, err := goingrun.Read(ctx, s.Deps.Store.Pool, started.ID, person); errors.Is(err, pgx.ErrNoRows) {
+		return missing
+	} else {
+		return err
+	}
 }
 
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {

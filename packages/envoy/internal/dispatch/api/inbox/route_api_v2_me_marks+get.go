@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names " +
 			"none), by kind in that order and then by id. " + markText + ". An agent mark is listed for the sessions " +
 			"the caller has cleared, read, pinned or holds an unread reply from; a thread mark for the threads the " +
-			"caller wrote in; a mark of any other kind once the caller has written it. It leaves out " +
+			"caller wrote in or was mentioned in; a mark of any other kind once the caller has written it. It leaves out " +
 			"a mark on a thread, issue, document, message or ask that the caller can no longer read. Needs the person scope. limit 1 " +
 			"to 200 (default 50) and offset; {items, total, " +
 			"limit, offset}.",

@@ -10,7 +10,9 @@ import { api } from "../../api/client";
 import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Issue, IssueDetails, Message, Project } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { resetKeptRun } from "../going/plan-card/run-store";
 import { issue as issueFixture } from "../margin/margin-fixture";
+import { setSelectedIssues } from "../search/bar-scope";
 import { recordRecent } from "../search/recents";
 import { searchAnswer } from "../search/search-fixture";
 import * as loader from "./dialog-parts-loader";
@@ -115,6 +117,9 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
       <Link to="/another">Another page</Link>
       <button onClick={() => navigate(-1)} type="button">
         Back
+      </button>
+      <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
+        Correct the address
       </button>
       <p data-testid="address">{useLocation().pathname}</p>
       <ShellSearch onClose={() => setSearching(false)} open={searching} />
@@ -712,5 +717,43 @@ test("Search: opened from a block before its code has come, it can still act on 
   } finally {
     editable.remove();
     window.getSelection()?.removeAllRanges();
+  }
+});
+
+test("Search: opened before its code has come, it acts on the page and the selected issues of the press, though the page then corrects its address", async () => {
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    can_answer: false,
+    can_change: true,
+    model_configured: false,
+  });
+  const sent = spyOn(api, "send").mockImplementation(
+    (() => new Promise(() => undefined)) as typeof api.send
+  );
+  setSelectedIssues(["CORE-1", "CORE-2"]);
+  try {
+    const { address, user } = openPage("Search", "/projects/CORE/issues");
+    await user.keyboard("/");
+    setSelectedIssues([]);
+    await user.click(screen.getByRole("button", { hidden: true, name: "Correct the address" }));
+    expect(address()).toBe("/projects/OPS/issues");
+    await arrives();
+    const line = screen.getByTestId("search-scope");
+    expect(line).toHaveTextContent("Acting on the project CORE");
+    expect(line).not.toHaveTextContent("CORE-1");
+    await user.type(boxOf("Search"), "raise these to P1{Enter}");
+    const started = () =>
+      sent.mock.calls
+        .map(([request]) => request)
+        .filter((request) => request.method === "POST" && request.path === "/api/v2/going-runs");
+    await waitFor(() => expect(started()).toHaveLength(1));
+    expect(Reflect.get(started()[0]?.body as object, "context")).toEqual(
+      expect.objectContaining({ issues: ["CORE-1", "CORE-2"], project: "CORE" })
+    );
+  } finally {
+    setSelectedIssues([]);
+    capability.mockRestore();
+    sent.mockRestore();
+    resetKeptRun();
   }
 });

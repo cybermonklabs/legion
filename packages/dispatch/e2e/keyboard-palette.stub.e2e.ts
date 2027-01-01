@@ -39,114 +39,8 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/eaed9d76-4ebd-4e9c-b368-26f55d67766d/blocks",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/eaed9d76-4ebd-4e9c-b368-26f55d67766d/text",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=eaed9d76-4ebd-4e9c-b368-26f55d67766d&include_issue_open=1&state=all",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=eaed9d76-4ebd-4e9c-b368-26f55d67766d&limit=100&order=activity",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/coverage",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/decisions?view=spec-marks",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/subscribers",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/me/documents/eaed9d76-4ebd-4e9c-b368-26f55d67766d/read",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/cc82ff05-be51-4d53-9259-e4fdfcdc23ec/blocks",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/cc82ff05-be51-4d53-9259-e4fdfcdc23ec/text",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=cc82ff05-be51-4d53-9259-e4fdfcdc23ec&include_issue_open=1&state=all",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=cc82ff05-be51-4d53-9259-e4fdfcdc23ec&limit=100&order=activity",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/coverage",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/decisions?view=spec-marks",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/subscribers",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1?artifacts=documents&referenced_by_count=none&versions=latest",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
     request: "GET //stub/api/v1/issues?open=true&project=CORE",
     row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/me/documents/cc82ff05-be51-4d53-9259-e4fdfcdc23ec/read",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/asks/{uuid}",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1?artifacts=documents&referenced_by_count=none&versions=latest",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/me/state",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
     project: "stub",
@@ -160,18 +54,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v2/search-results?number_project=CORE&q=astrolabe",
-    row: "a fresh open starts on an empty query, so it lists the new page's actions",
-  },
-  {
-    project: "stub",
     request: "GET //stub/api/v1/issues?open=true&project=OPS",
-    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/documents/133ba29b-85f3-4cf0-a5fc-154c2ff7f500/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },
   {

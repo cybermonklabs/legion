@@ -10,7 +10,6 @@ go_library(
         "bridge_shared_testhooks.go",
         "dashboard_builds.go",
         "going_catalogue.go",
-        "index_retirement.go",
         "limits.go",
         "maintenance.go",
         "metrics_horizon.go",

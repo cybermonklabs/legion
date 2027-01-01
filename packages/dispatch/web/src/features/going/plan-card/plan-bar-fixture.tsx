@@ -10,9 +10,9 @@ import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type { SearchResult } from "../../../api/types";
-import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { ShellSearch } from "../../shell/ShellDialogs";
 import type { RunLevel } from "../RunControls";
 import { changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
@@ -220,7 +220,7 @@ export function openBar({
       <MemoryRouter initialEntries={[path]}>
         <QueryClientProvider client={queryClient}>
           <KeymapProvider>
-            <SearchPalette onClose={onClose} open />
+            <ShellSearch onClose={onClose} open />
           </KeymapProvider>
         </QueryClientProvider>
       </MemoryRouter>

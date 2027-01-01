@@ -19,13 +19,9 @@ const AskReadersForTest = askReaders
 
 const AuthHeaderForTest = authHeader
 
-func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
-
 type AuthTimeFieldsForTest struct {
 	Seconds *metrics.Histogram
 }
-
-type AuthTimeKeyForTest = AuthTimeKey
 
 var AuthTimeNameForTest = (*AuthTime).Name
 
@@ -160,6 +156,8 @@ var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
 func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.Sandbox }
 
 type SessionRecordsForTest = sessionRecords
+
+var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
 
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 

@@ -133,10 +133,13 @@ each issue's pod (every role of it alike) and the image probe's.
   Each of these brings the worker back in the session the claim kept.
 
 - **The daemon's alert topic.**
-  `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
-  The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
+  Set `LEGION_ALERT_TOPIC` to the full Google Pub/Sub topic name, `projects/<project>/topics/<topic>`, or `LEGION_ALERT_SNS_TOPIC_ARN` to the Amazon Resource Name (ARN) of a standard Amazon Simple Notification Service topic.
+  On Google Kubernetes Engine, the daemon publishes through Application Default Credentials as the Workload Identity principal of the daemon pod's Kubernetes ServiceAccount.
+  Grant that principal `roles/pubsub.publisher` on the Google topic.
+  For Amazon Simple Notification Service, grant the daemon's AWS identity `sns:Publish` on the named topic.
+  [Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) describes the message and how the daemon handles publish errors.
   The daemon never tells the controller an alert.
-  With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
+  With both variables unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`).
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
   A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses.
@@ -347,10 +350,9 @@ each issue's pod (every role of it alike) and the image probe's.
   It uses the recorded entries in order, followed by the unit's arm files the pod holds, subject to the mount checks below.
   The current configuration may name files under mounts that the pod was created too early to have.
   Passing those paths would prevent Oh My Pi from starting because it refuses a missing overlay.
-  The daemon then sends the worker settings file with each Oh My Pi issue role's launch, including a relaunch in a kept pod whose image predates the setting.
+  The daemon also sends its own settings file with each launch on Oh My Pi, including a relaunch in a kept pod, and lists it first.
   The launcher stages the file in the role's private generation directory.
-  When no configured entry survives filtering, the worker settings file is the only entry.
-  The controller can still receive an empty list.
+  When no configured entry survives filtering, that file is the only entry.
   Three things follow until the pod is replaced, as an issue pod is at its idle release, when the issue's next pod is made from the configuration as it then reads.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
@@ -438,7 +440,6 @@ each issue's pod (every role of it alike) and the image probe's.
 - **What a memory-group role is given.**
   Memory overlays follow the operator and role files.
   In a kept pod, the launcher includes only the configured overlays the pod has.
-  The runtime's worker settings file follows the memory overlays.
   The system prompt, the file `--append-system-prompt` names, ends with the memory instructions, after the deployment's own.
   The controller is in no memory group whatever the mode says, since a memory group is a tree's and the controller runs in none;
   a role of a tree drawn `none` is told exactly what it was told before the block existed; and a block with no `instructions` appends nothing.
@@ -527,8 +528,8 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, `default`'s issues normally run the project's `default_steps`, and an `owner-alone` issue is done by its owner alone, as both its implementer and its acceptance.
-  The owner of a `default` or `owner-alone` issue can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
-  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason.
+  Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
+  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan without implementation work.
   If that would drop unmerged work, it keeps the plan instead.
   The `plan-not-taken` notice explains the choice.
@@ -569,7 +570,6 @@ each issue's pod (every role of it alike) and the image probe's.
 - **What a role of a drawn unit is given.**
   An arm's `config_files` follow the operator and role files in the order the project declares its experiments.
   A kept pod receives the configured overlays it has.
-  The runtime lists the worker settings file last.
   Its system prompt, the file its one `--append-system-prompt` names, ends with each such arm's `instructions`, in that same order, after the deployment's own.
   The daemon reads every declared arm's `instructions` at boot, refuses a file it cannot read or that holds nothing, and keeps its own copy under the state directory, so no pod reads the operator's file;
   it reads each file into that copy again before every launch, so an edit reaches the next launch with no restart and replaces no pod, where the file is in a directory mount rather than a `subPath` one.
@@ -909,12 +909,14 @@ If the volume fills, a new key write can fail for any slot without deleting the 
 - **Settings order.**
   Oh My Pi reads `PI_CONFIG_FILES` in order.
   Later files take precedence over earlier files and all overlay files take precedence over a repository's `.omp/config.yml`.
-  The list starts with the operator's files, then the role's own files, then the unit's experiment or memory overlays.
-  For Oh My Pi issue roles, the runtime stages a worker settings file and lists it last, even on a launch in a kept pod.
-  The file sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding any earlier values.
+  The list starts with the daemon's own settings file, then the operator's files, then the role's own files, then the unit's experiment or memory overlays.
+  The daemon stages its file for every launch on Oh My Pi, the controller's and one in a kept pod included, so the list is never empty: Oh My Pi fills an empty one from an `.env` file, the checkout's first.
+  The file sets `tools.intentTracing` to `true`, so that Dispatch's live view titles a tool call with the agent's own words, `task.crossInstance` to `false`, so that no agent reads another's output or starts a turn in it past the daemon, and `tools.textToolCalls` to `false`.
+  An operator's file that names one of these keys wins.
+  For a kept pod that still runs Oh My Pi 18, it also sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`; Oh My Pi 19.9 has no such settings.
   The shim passes the list through.
-  The controller and Claude Code launches receive no worker settings file.
-  Oh My Pi's defaults still govern other unset keys, including `async.enabled`.
+  A launch on another program receives no such file.
+  Oh My Pi's defaults govern the keys that no file sets.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
   `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`:
   an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).

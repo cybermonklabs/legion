@@ -30,6 +30,7 @@ const (
 	pageLimit    = 200
 	issuesMax    = 5000
 	pageReads    = 4
+	peopleReads  = 3
 	closestMax   = 100
 	searchLimit  = 50
 	queryUnits   = 500
@@ -360,9 +361,22 @@ func (w *Work) comments(ctx context.Context, key string, offset int) (readCommen
 	return found, err
 }
 
-// People reads the people the person may list.
+// People reads the people the person may list. A row can move or leave between two pages, so each
+// page after the first starts at the last row of the page before it, and a reading counts only where
+// nothing moved; it is made again otherwise, peopleReads times at most.
 func (w *Work) People(ctx context.Context) ([]changeplan.Person, error) {
+	for range peopleReads {
+		people, whole, err := w.readPeople(ctx)
+		if err != nil || whole {
+			return people, err
+		}
+	}
+	return nil, fmt.Errorf("the list of people changed in each of the %d times that it was read", peopleReads)
+}
+
+func (w *Work) readPeople(ctx context.Context) ([]changeplan.Person, bool, error) {
 	var people []changeplan.Person
+	seen, total := make(map[string]bool), 0
 	for {
 		var answer struct {
 			Items []struct {
@@ -372,19 +386,34 @@ func (w *Work) People(ctx context.Context) ([]changeplan.Person, error) {
 			Total int `json:"total"`
 		}
 		listed, err := w.read(ctx, "/api/v2/users",
-			url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(len(people))}}, &answer)
+			url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(max(len(people)-1, 0))}}, &answer)
 		if err != nil || !listed {
-			return people, err
+			return people, true, err
 		}
-		for _, user := range answer.Items {
+		added := answer.Items
+		if len(people) == 0 {
+			total = answer.Total
+		} else {
+			if len(added) == 0 || added[0].Login != people[len(people)-1].Email {
+				return nil, false, nil
+			}
+			added = added[1:]
+		}
+		for _, user := range added {
+			seen[user.Login] = true
 			person := changeplan.Person{Email: user.Login}
 			if user.Name != nil {
 				person.Name = *user.Name
 			}
 			people = append(people, person)
 		}
-		if len(answer.Items) == 0 || len(people) >= answer.Total {
-			return people, nil
+		switch {
+		case answer.Total != total || len(seen) != len(people) || len(people) > total:
+			return nil, false, nil
+		case len(people) == total:
+			return people, true, nil
+		case len(added) == 0:
+			return nil, false, nil
 		}
 	}
 }

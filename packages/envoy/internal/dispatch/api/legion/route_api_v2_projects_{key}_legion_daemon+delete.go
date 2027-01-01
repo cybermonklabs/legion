@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going:   goingapi.Declared{Row: "Stop reading the Legion daemon of", Example: "stop reading the Legion daemon of WEB"},
 		Handler: (&Server{Server: s}).DeleteLegionSetting,
 		Refusals: slices.Concat(core.HandlerJSONBodyRefusals, []apicode.Refusal{
-			pathProjectMalformedRefusal, core.ProjectMissingRefusal, legionDaemonUnsetRefusal, bearerNamesNoSessionRefusal,
+			pathProjectMalformedRefusal, core.ProjectMissingRefusal, legionDaemonUnsetRefusal, core.BearerNamesNoSessionRefusal,
 		}),
 		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape:      core.RouteShape{Status: http.StatusNoContent},

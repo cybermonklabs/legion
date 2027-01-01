@@ -535,7 +535,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}
 			switch {
 			case code == apicode.DocServiceUnavailable:
-				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(answer))
+				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(code, answer))
 			case code == apicode.WriteConflict:
 				refused = core.WriteConflictRefusal()
 			case code == apicode.IssueChecksChanged:
@@ -550,7 +550,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			case goingUndoRefusalPasses(answer.Status, code):
 				refused = core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			default:
-				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 			}
 		}
 		l.Reversal, err = receipt(ctx, pool)

@@ -12,11 +12,7 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-type ArtifactBlockChangeForTest = artifactBlockChange
-
 type BlockEditsResponseForTest = blockEditsResponse
-
-const ChangeChangedForTest = changeChanged
 
 var CompareVersionsForTest = compareVersions
 

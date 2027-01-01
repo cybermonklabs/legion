@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 import "fake-indexeddb/auto";
@@ -57,10 +58,11 @@ configure({
     }
     const left = timeLeft();
     if (left === 0) {
+      const { source } = deadlineFor(performance.now(), "setup.ts's wait guard");
       return Promise.reject(
         new Error(
-          "a wait or user action began with no time left before its row's deadline, a margin " +
-            "before the row's --timeout: refused, so the row ends here, at this line, inside its guard"
+          `a wait or user action began with no time left before its deadline, ${source}: ` +
+            "refused, so the row ends here, at this line, inside its guard"
         )
       );
     }

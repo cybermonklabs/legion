@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -475,6 +476,47 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 		if _, found, err := work.Issue(ctx, issue); err != nil || found != readable {
 			t.Errorf("in a private project of %s the planner finds the issue: %t, %v; want %t", owner, found, err, readable)
 		}
+	}
+}
+
+func seedPersonPastRow200(t *testing.T, database *store.Store) (name, email string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "more people than one page holds", `insert into people (email, name)
+		select 'person-' || lpad(n::text, 3, '0') || '@example.test', 'Reader ' || n from generate_series(1, 230) n`)
+	name, email = "Grace Hopper", "zz-harbour@example.test"
+	apitest.SeedExec(t, database, "the last person", `insert into people (email, name) values ($1, $2)`, email, name)
+	return name, email
+}
+
+func TestGoingChangePlannerReadsEveryPageOfPeople(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	name, email := seedPersonPastRow200(t, w.Db)
+	w.Ask(t, going.GoingRunInputForTest{Words: "assign the ferry work to Grace Hopper", Line: "do"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	routes := *api.ServerAgentReadsForTest(w.Server)
+	*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/v2/") {
+			t.Errorf("the planner reads %s, want /api/v2 alone", r.URL.Path)
+		}
+		routes.ServeHTTP(rw, r)
+	})
+	work := goingagent.NewWork(agent, *claim.Run)
+	people, err := work.People(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored int
+	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if last := (changeplan.Person{Email: email, Name: name}); len(people) != stored || !slices.Contains(people, last) {
+		t.Fatalf("the planner reads %d of %d people, with %+v among them: %t", len(people), stored, last, slices.Contains(people, last))
 	}
 }
 

@@ -73,13 +73,7 @@ import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
-import {
-  appKeymap,
-  DIALOG_SCOPE,
-  type KeymapAction,
-  MOD_KEY_LABEL,
-  useKeymap,
-} from "../shell/keymap";
+import { DIALOG_SCOPE, type KeymapAction, MOD_KEY_LABEL, useKeymap } from "../shell/keymap";
 import { OPEN_NEW_TAB_ACTION, openInNewTab } from "../shell/new-tab";
 import {
   PHONE_VIEWPORT_QUERY,
@@ -94,6 +88,7 @@ import { NEW_ISSUE_GROUP_ID, NEW_ISSUE_OPTION_ID, useNewIssueOffer } from "./New
 import { nextStep } from "./next-step";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
+import type { Opening } from "./opening";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
 import {
@@ -656,23 +651,23 @@ function useSearchNarrowing({
 export function SearchPalette({
   early,
   onClose,
-  open,
+  openedAt,
 }: {
-  early?: EarlyWords;
+  early: EarlyWords;
   onClose: () => void;
-  open: boolean;
+  openedAt: Opening | undefined;
 }): ReactNode {
   const pendingAction = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (open) {
+    if (openedAt !== undefined) {
       return;
     }
     const run = pendingAction.current;
     pendingAction.current = null;
     run?.();
-  }, [open]);
+  }, [openedAt]);
 
-  if (!open) {
+  if (openedAt === undefined) {
     return null;
   }
   return (
@@ -682,6 +677,7 @@ export function SearchPalette({
         pendingAction.current = run;
       }}
       onClose={onClose}
+      openedAt={openedAt}
     />
   );
 }
@@ -690,12 +686,14 @@ function PaletteDialog({
   early,
   onAction,
   onClose,
+  openedAt,
 }: {
-  early: EarlyWords | undefined;
+  early: EarlyWords;
   onAction: (run: () => void) => void;
   onClose: () => void;
+  openedAt: Opening;
 }): ReactNode {
-  const [query, setQuery] = useState(early?.text ?? "");
+  const [query, setQuery] = useState(early.text);
   const [active, setActive] = useState<{
     readonly hits: string;
     readonly id: string | null;
@@ -707,10 +705,10 @@ function PaletteDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  const scope = useBarScope(early?.openedAt);
+  const scope = useBarScope(openedAt);
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
-  const [actions] = useState(() => early?.openedAt?.actions ?? appKeymap.actions());
+  const { actions } = openedAt;
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   const runView = useRunView();
   useEffect(() => {
@@ -1082,7 +1080,7 @@ function PaletteDialog({
     }
     onClose();
   };
-  const entered = useRef(early?.entered);
+  const entered = useRef(early.entered);
   const openEntered = useEffectEvent(() => {
     if (entered.current !== true) return;
     entered.current = false;
