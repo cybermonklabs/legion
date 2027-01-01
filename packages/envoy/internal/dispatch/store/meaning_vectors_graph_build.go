@@ -242,9 +242,11 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 				}
 			}
 			past, err := sc.launcher.pastBuild(ctx, claims)
-			if launchErr == nil && errors.Is(err, ErrIndexBuildGaveWay) {
-				launchErr = err
-				slog.Info(meaningGraphPassStopsLine, "reason", err.Error(), "in_flight", len(inFlight), "pending", len(pending))
+			if errors.Is(err, ErrIndexBuildGaveWay) {
+				if launchErr == nil {
+					launchErr = err
+					slog.Info(meaningGraphPassStopsLine, "reason", err.Error(), "in_flight", len(inFlight), "pending", len(pending))
+				}
 				continue
 			}
 			if err != nil {
@@ -378,12 +380,10 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		return graphLaunch{}, err
 	}
 	var fillDone, paused, skip, recorded bool
-	var project string
 	if err := coordinatorStatement(ctx, p.coordinator, 0, func() error {
-		return p.coordinator.QueryRow(ctx, `select done, paused, `+meaningVectorPartitionTakesNoGraph+`,
-				coalesce((select p.key from public.projects p where public.meaning_vectors_partition_name(p.key) = $1), '')
+		return p.coordinator.QueryRow(ctx, `select done, paused, `+meaningVectorPartitionTakesNoGraph+`
 			from public.meaning_vectors_fill where singleton`,
-			graph.Partition).Scan(&fillDone, &paused, &skip, &project)
+			graph.Partition).Scan(&fillDone, &paused, &skip)
 	}); err != nil {
 		return graphLaunch{}, fmt.Errorf("read meaning vector fill: %w", err)
 	}
@@ -407,7 +407,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	}
 	err := coordinatorStatement(ctx, p.coordinator, 0, func() error {
 		return meaningVectorStepOn(ctx, p.coordinator, func(tx pgx.Tx) (err error) {
-			recorded, err = recordMeaningGraphFirstTry(ctx, tx, project, graph.Partition, build.Index)
+			recorded, err = recordMeaningGraphFirstTry(ctx, tx, graph.Project, graph.Partition, build.Index)
 			return err
 		})
 	})
@@ -451,7 +451,9 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		return graphLaunch{}, p.s.endGraphBuildSession(ctx, pooled, err)
 	}
 	settings := graph.settings(p.workers)
-	build.Settings, build.Before = &settings, deferGraphBuild
+	build.Settings, build.Before = &settings, func(ctx context.Context, conn *pgx.Conn) error {
+		return cmp.Or(deferGraphBuild(ctx, conn), p.graphGaveWay())
+	}
 	if graph.overCap() {
 		slog.Warn(meaningGraphOverBudgetLine, "index", build.Index, "need", graph.need, "budget", graph.memory)
 	}
@@ -468,7 +470,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		})
 		if err = backgroundGiveWay(err); errors.Is(err, ErrIndexBuildGaveWay) {
 			gaveWay := fmt.Errorf("build meaning graph %s: %w", build.Index, err)
-			p.gaveWay.Store(&gaveWay)
+			p.gaveWay.CompareAndSwap(nil, &gaveWay)
 		}
 		if !outlived {
 			err = p.s.endGraphBuildSession(worker, pooled, err)

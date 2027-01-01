@@ -1130,7 +1130,7 @@ describe("the command against a server that records every request", () => {
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],
       [
-        "POST /api/v1/issues/INFRA-6037/messages",
+        "POST /api/v2/issues/INFRA-6037/messages",
         "body",
         ["message", "--issue", "INFRA-6037", "--body", prose],
       ],

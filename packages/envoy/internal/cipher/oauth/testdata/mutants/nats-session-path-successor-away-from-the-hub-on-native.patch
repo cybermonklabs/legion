@@ -7,8 +7,8 @@
  
  func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
  	switch {
--	case r.AwayFromHub && !r.Actor, !slices.Contains(canRun(r.Actor, programs), Native):
-+	case !slices.Contains(canRun(r.Actor, programs), Native), r.AwayFromHub && !r.Actor && (replaced == nil || *replaced != Native):
+-	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
++	case !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native), r.AwayFromHub && !r.Actor && (replaced == nil || *replaced != Native):
  		return Legacy, nil
  	case replaced != nil && !replaced.Known():
  		return "", ErrUnknownPath

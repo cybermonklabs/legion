@@ -158,6 +158,14 @@ func (w *errorWatch) find(conn *nats.Conn, matches func(error) bool) (found erro
 	return w.heard[at].err, w.more
 }
 
+func (w *errorWatch) refused(conn *nats.Conn, own func(subscriptionRefusalText) bool) error {
+	refusal, _ := w.find(conn, func(err error) bool {
+		refused, ok := readSubscriptionRefusal(err)
+		return ok && own(refused)
+	})
+	return refusal
+}
+
 func (w *errorWatch) await(ctx context.Context, conn *nats.Conn, err error) error {
 	for {
 		found, more := w.find(conn, func(heard error) bool { return SameError(heard, err) })

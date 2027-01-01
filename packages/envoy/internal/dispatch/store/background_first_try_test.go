@@ -93,7 +93,7 @@ func TestAMeaningGraphsFirstTryIsItsFirstTurn(t *testing.T) {
 	if built, err := database.BuildMeaningVectorIndexes(ctx, budget); err != nil || len(built) != 2*len(MeaningGraphKinds) {
 		t.Fatalf("the pass once the key is free built %d graphs %q, %v; want every graph of both partitions", len(built), built, err)
 	}
-	if _, err := database.DeclaredIndexes(ctx); err != nil {
+	if err := database.SettleFirstTries(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if rows := meaningFirstTries(t, database); len(rows) != 0 {
@@ -167,7 +167,9 @@ func TestAnOlderBuiltinProcessKeepsTheBM25FirstTryUntilTheDatabaseDropsPgTextsea
 	requireNoFirstTry(t, newer, bm25.Name)
 }
 
-func TestTheDeclarationsReadDeletesOnlyBuiltFirstTries(t *testing.T) {
+// TestOnlySettlingDeletesTheFirstTryOfABuiltIndex: a read of the declarations leaves the first try
+// of a built index as it is, and SettleFirstTries deletes it and leaves a migration's declaration.
+func TestOnlySettlingDeletesTheFirstTryOfABuiltIndex(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
@@ -175,6 +177,10 @@ func TestTheDeclarationsReadDeletesOnlyBuiltFirstTries(t *testing.T) {
 		(0, 'public', 'search_items', 'search_items_kind_written_at', now()),
 		(1, 'public', 'search_items', 'search_items_search', now()) on conflict do nothing`)
 	if _, err := database.DeclaredIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	firstTryRow(t, database, "search_items_kind_written_at")
+	if err := database.SettleFirstTries(ctx); err != nil {
 		t.Fatal(err)
 	}
 	requireNoFirstTry(t, database, "search_items_kind_written_at")
