@@ -87,14 +87,20 @@ export function IssueHeader({
   useLayoutEffect(() => {
     const before = followingFailureSeen.current;
     followingFailureSeen.current = followingFailure;
-    if (followingFailure === null || followingFailure === before || followingOpen) return;
+    if (
+      !followingAsked ||
+      followingFailure === null ||
+      followingFailure === before ||
+      followingOpen
+    )
+      return;
     if (isEditableTarget(document.activeElement)) {
       setFollowingMarked(true);
       return;
     }
     setFollowingOpen(true);
     requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
-  }, [followingFailure, followingOpen]);
+  }, [followingAsked, followingFailure, followingOpen]);
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);

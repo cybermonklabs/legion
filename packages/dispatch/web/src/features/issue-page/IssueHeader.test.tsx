@@ -3320,6 +3320,59 @@ test.each([
   }
 );
 
+test.each([
+  { name: "outside a writing box", writing: false },
+  { name: "in a writing box", writing: true },
+])(
+  "a failed read of the agents that nobody asked for here neither opens nor marks Agents following: $name",
+  async ({ writing }) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient, <input aria-label="Draft" />);
+
+    try {
+      await screen.findByRole("heading", { level: 1, name: issue.title });
+      if (writing) act(() => screen.getByRole("textbox", { name: "Draft" }).focus());
+      await act(async () => {
+        await queryClient.prefetchQuery({
+          queryFn: () =>
+            Promise.reject(new ApiError(503, { code: "unavailable", error: "unavailable" })),
+          queryKey: ["subscribers", "CORE-1"],
+          retry: false,
+        });
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      expect(
+        screen.queryByTestId("issue-following"),
+        "a read nobody asked for put Agents following on the page"
+      ).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Issue actions" }),
+        "a read nobody asked for marked Issue actions"
+      ).not.toHaveAttribute("aria-description", "1 failed");
+      expect(getIssueSubscribers).not.toHaveBeenCalled();
+
+      await openIssueActions();
+      await user.click(
+        await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following })
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("issue-following"),
+          "the first press on Agents following did not open it"
+        ).toBeVisible()
+      );
+    } finally {
+      view.unmount();
+      getIssueSubscribers.mockRestore();
+      restore();
+    }
+  }
+);
+
 test("Copy reference in Issue actions copies the issue's reference and says it did", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
