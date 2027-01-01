@@ -310,8 +310,11 @@ test("the timeline draws each task's runs, sent-back sign, done ring, pull reque
       row(page, "t1").getByRole("img", { name: ran("Test 1h", -27, -26, "sent back") })
     ).toHaveClass(/border-page-failed/);
     await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
-    await expect(facts(page, "t1")).toHaveText(`${day(-21)} · ${TIMELINE_WORDS.agent_count(3)}`);
+    await expect(facts(page, "t1")).toHaveText(`${day(-21)} · 8h of 8h expected`);
     await expect(hours(page, "t1")).toHaveText("8h of 8h expected");
+    await expect(row(page, "t1").locator("[data-timeline-detail]")).toContainText(
+      TIMELINE_WORDS.agent_count(3)
+    );
     await expect(row(page, "t1").locator("[data-timeline-sign]")).toHaveText(
       TIMELINE_WORDS.sent_back(1)
     );
@@ -388,12 +391,15 @@ test("the timeline reads hours against estimates, forecasts what is still expect
     await openTimeline(page, key);
     await expect(hours(page, "t1")).toHaveText("3h of 8h expected");
     await expect(row(page, "t1").getByRole("img", { name: "Still expected, 5h" })).toHaveCount(1);
-    await expect(facts(page, "t1")).toHaveText(
-      `${TIMELINE_WORDS.by(day(5))} · ${TIMELINE_WORDS.agent_count(3)}`
+    await expect(facts(page, "t1")).toHaveText(`${TIMELINE_WORDS.by(day(5))} · 3h of 8h expected`);
+    await expect(row(page, "t1").locator("[data-timeline-detail]")).toContainText(
+      TIMELINE_WORDS.agent_count(3)
     );
     await expect(hours(page, "t2")).toHaveText(TIMELINE_WORDS.expected("4h"));
     await expect(row(page, "t2").getByRole("img", { name: "Still expected, 4h" })).toHaveCount(1);
-    await expect(facts(page, "t2")).toHaveText(TIMELINE_WORDS.by(day(9)));
+    await expect(facts(page, "t2")).toHaveText(
+      `${TIMELINE_WORDS.by(day(9))} · ${TIMELINE_WORDS.expected("4h")}`
+    );
     await expect(row(page, "t2").locator("[data-timeline-waits]")).toHaveText(
       TIMELINE_WORDS.waits_for("Draw the chart", 0)
     );
@@ -403,7 +409,9 @@ test("the timeline reads hours against estimates, forecasts what is still expect
     await expect(row(page, "t3").locator("[aria-hidden=true] .bg-page-failed")).toHaveCount(1);
     await expect(hours(page, "t4")).toHaveText(PLAN_WORDS.no_estimate);
     await expect(row(page, "t4")).not.toContainText("by ");
-    await expect(facts(page, "t5")).toHaveText(TIMELINE_WORDS.no_date_estimate("Write the notes"));
+    await expect(row(page, "t5").locator("[data-timeline-undated]")).toHaveText(
+      TIMELINE_WORDS.no_date_estimate("Write the notes")
+    );
     await expect(row(page, "t5").getByRole("img", { name: /^Still expected/ })).toHaveCount(0);
     await expect(timeline(page).locator("[data-timeline-due]")).toHaveText(
       TIMELINE_WORDS.due(day(11))
@@ -589,7 +597,10 @@ test("a pull request with no known review is open, one with a review is reviewed
       1, 1,
     ]);
     await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
-    await expect(facts(page, "t1")).toHaveText(`${day(-4)} · ${TIMELINE_WORDS.agent_count(1)}`);
+    await expect(facts(page, "t1")).toHaveText(`${day(-4)} · ${await hours(page, "t1").innerText()}`);
+    await expect(row(page, "t1").locator("[data-timeline-detail]")).toContainText(
+      TIMELINE_WORDS.agent_count(1)
+    );
     await expect(stateOf(page, "t3")).toHaveText(`${TIMELINE_WORDS.states.not_started}: `);
   } finally {
     await context.close();
