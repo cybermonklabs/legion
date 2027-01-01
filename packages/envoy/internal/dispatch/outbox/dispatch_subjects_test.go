@@ -164,7 +164,7 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 	}
 	for _, row := range []struct{ route, want string }{
 		{"session:s-subjects", "notifications.agent.s-subjects"},
-		{"role:legion-acme-controller", "notifications.role.legion-acme-controller"},
+		{"role:legion-acme-planner", "notifications.role.legion-acme-planner"},
 	} {
 		d := &destinations{seen: map[string]struct{}{}}
 		if err := addRoute(d, &row.route); err != nil {
@@ -182,11 +182,12 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 		{"role:legion-acme-controller", "s-subjects", "notifications.agent.s-subjects"},
 		{"session:s-subjects", "", "notifications.agent.s-subjects"},
 	} {
-		if got := intentKey(model.DeliveryIntent{Target: row.target, Addressee: "s-subjects"}, row.holder); got != row.want {
+		if got := intentKey(model.DeliveryIntent{Target: row.target, Addressee: "s-subjects", ControllerDelivery: contracts.ControllerDeliveryDeliberate}, row.holder); got != row.want {
 			t.Errorf("%s intent key with holder %q = %q, recorded %q", row.target, row.holder, got, row.want)
 		}
 	}
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopic("legion-acme-controller"), "dispatch-1")
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	forwarded, kept := &subjectsSent{}, &subjectsSent{}
 	(&roleForward{holder: "s-subjects", resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
 	(&roleForward{keptFor: "legion-acme-controller", keepAttempt: 1}).keep(context.Background(), Deps{}, kept, item, newKeptHandovers())

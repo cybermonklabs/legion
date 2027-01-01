@@ -125,7 +125,7 @@ func TestAnArchitectFactWaitsWhileItsArchitectHandedItBackOnEitherForm(t *testin
 			      values ('TT-1', 'architect', $1, 'parent-architect', true)`, architect)
 			fact := appendEvent(t, database, events.NewBroker(), model.Event{
 				IssueKey: new("TT-1"), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{contracts.DispatchChildKeyField: "TT-2", "from": "todo", "to": "in_progress"},
+				Payload: model.ChildStatusEventPayload{ChildKey: "TT-2", From: "todo", To: "in_progress"},
 			})
 			exec(`update events set owed_keys = $2 where id = $1`, fact.ID, []string{model.OwedIssueArchitect})
 			exec(`insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, handover, processed_at)
