@@ -660,7 +660,7 @@ export function DataTableRow<Row>({
   return (
     <tr
       {...props}
-      className={`align-top hover:*:data-pinned:bg-inherit ${listRowClass(chosen)}`}
+      className={`align-top ${listRowClass(chosen)}`}
       data-index={index}
       ref={measure}
       tabIndex={-1}

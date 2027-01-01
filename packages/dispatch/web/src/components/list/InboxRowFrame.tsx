@@ -20,7 +20,7 @@ import { UrgencyBadge } from "./urgency";
 
 const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
 
-const AGE_CLASS = `ml-auto shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
+const AGE_CLASS = `ml-auto shrink-0 text-xs opacity-50 ${textMutedOnSurfaceMuted}`;
 
 export function compactInboxRowAge(at: string | undefined, clock: number): string | undefined {
   return at === undefined ? undefined : compactAgeWords(at, clock);
