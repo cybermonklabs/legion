@@ -24,7 +24,6 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
-import { referencedByOwners } from "../features/refs/referenced-by-owners";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
@@ -44,6 +43,7 @@ import {
   readingAs,
   sharedRead,
 } from "./read-purpose";
+import { referencedByOwners } from "./referenced-by-owners";
 import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;

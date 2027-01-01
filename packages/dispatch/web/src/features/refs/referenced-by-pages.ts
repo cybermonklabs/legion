@@ -15,9 +15,9 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { api } from "../../api/client";
 import { lastReadContext } from "../../api/query-client";
 import { backgroundRead, promote, readingAs, sameRead } from "../../api/read-purpose";
+import { referencedByOwners } from "../../api/referenced-by-owners";
 import { referencedByRowKey } from "./referenced-by-keys";
 import { drawnKinds } from "./referenced-by-kinds";
-import { referencedByOwners } from "./referenced-by-owners";
 
 export type ReferencedBySurface = "details" | "header";
 
