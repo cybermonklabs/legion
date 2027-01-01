@@ -289,7 +289,20 @@ const SCOPED_BODY = [
         "capability.repository dependency_inputs.[].repository dependency_inputs.[].revision",
         "references to code, deployments or attachments",
       ],
-      ["capability.role", "agent, model and role selectors"]
+      ["capability.role", "agent, model and role selectors"],
+      [
+        under("retry", "attempt findings.[] inputs.[].attempt receipt"),
+        "references to other records",
+      ],
+      [
+        under("retry.round", "failed.[] id inputs.[] members.[] released.[] reports.[]"),
+        "references to other records",
+      ],
+      [
+        under("retry.ci.[]", "check head repository"),
+        "references to code, deployments or attachments",
+      ],
+      ["retry.ci.[].result", "state or routing tags (the recorded result of a check)"]
     ),
   },
   {
@@ -762,6 +775,10 @@ const SCOPED_QUERY = [
   {
     match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
     fields: exclusions(["report_write_route", "the fixed durable report route selector"]),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/tasks/{task}/take"]]),
+    fields: exclusions(["return", "the flag that takes returned work again (true)"]),
   },
   {
     match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
