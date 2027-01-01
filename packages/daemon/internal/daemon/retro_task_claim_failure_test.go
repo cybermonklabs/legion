@@ -34,7 +34,8 @@ import (
 // claim's ClaimFailed ends the retro (workflow's endRetroOfFailedClaim). So the failure of such a claim still
 // reaches the workflow, live and at the boot replay, and the retro ends stopped by its agent's going. A claim with no
 // failure time failed before the claims kept one, and its retro ends too. The failure of a claim in task custody that
-// works no retro open at its failure stays with the task observation.
+// works no open retro stays with the task observation. A failure from before the retro opened reaches the workflow
+// marked RetroOnly, and the workflow keeps the retro while its retro start is queued and ends it when none is.
 func TestARetroAfterTheCloseEndsWhenItsAgentsTaskClaimFails(t *testing.T) {
 	t.Parallel()
 	failedBeforeTheRetro := func(failed *supervise.Claim, opened time.Time) { failed.FailedAt = opened.Add(-time.Minute) }
@@ -45,6 +46,8 @@ func TestARetroAfterTheCloseEndsWhenItsAgentsTaskClaimFails(t *testing.T) {
 		atBoot     bool
 		noClose    bool
 		stored     func(failed *supervise.Claim, opened time.Time)
+		noStart    bool
+		wantKept   bool
 		wantEnded  bool
 	}{
 		{name: "live, the agent's claim holds a task launch", taskLaunch: true, wantEnded: true},
@@ -53,7 +56,10 @@ func TestARetroAfterTheCloseEndsWhenItsAgentsTaskClaimFails(t *testing.T) {
 		{name: "at the boot replay, the agent's claim holds no task launch", taskLaunch: false, atBoot: true, wantEnded: true},
 		{name: "live, a claim that holds a task launch works no open retro", taskLaunch: true, noClose: true},
 		{name: "at the boot replay, a claim that holds a task launch works no open retro", taskLaunch: true, atBoot: true, noClose: true},
-		{name: "at the boot replay, the claim failed before the retro opened", taskLaunch: true, atBoot: true, stored: failedBeforeTheRetro},
+		{name: "at the boot replay, the claim failed before the retro opened, whose start is queued", taskLaunch: true, atBoot: true,
+			stored: failedBeforeTheRetro, wantKept: true},
+		{name: "at the boot replay, the claim failed before the retro opened, with no start queued", taskLaunch: true, atBoot: true,
+			stored: failedBeforeTheRetro, noStart: true, wantEnded: true},
 		{name: "at the boot replay, the claim has no failure time", taskLaunch: true, atBoot: true, stored: noFailureTime, wantEnded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,6 +74,22 @@ func TestARetroAfterTheCloseEndsWhenItsAgentsTaskClaimFails(t *testing.T) {
 				if tc.stored != nil {
 					tc.stored(&failed, before.openedAt)
 				}
+				if tc.noStart {
+					if _, err := r.st.Pool().Exec(r.ctx, `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`,
+						custodyTestIssue); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.wantKept || tc.noStart {
+					var retroStarts int
+					if err := r.st.Pool().QueryRow(r.ctx, `select count(*) from outbox where kind = 'supervise' and issue = $1
+						and payload->>'op' = 'start' and payload->>'retroRun' is not null`, custodyTestIssue).Scan(&retroStarts); err != nil {
+						t.Fatal(err)
+					}
+					if (retroStarts > 0) != tc.wantKept {
+						t.Fatalf("UNKNOWN: the queued retro starts of %s = %d, want some: %t", custodyTestIssue, retroStarts, tc.wantKept)
+					}
+				}
 				restarted := &workflowRuntime{pool: r.st.Pool(), records: r.records, bootStore: r.st, handlers: []intake.Handler{r.engine},
 					log: quietLogger(), limits: r.sup.deps.Limits}
 				if err := restarted.replayTerminal(r.ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
@@ -80,6 +102,13 @@ func TestARetroAfterTheCloseEndsWhenItsAgentsTaskClaimFails(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := r.retro()
+			if tc.wantKept {
+				if !applied[id] || got.ended {
+					t.Fatalf("after the replay of a failure from before the retro opened, whose start is queued, the terminal fact %s is applied: "+
+						"%t and the retro is %+v; want it applied as RetroOnly and the retro open for its start", id, applied[id], got)
+				}
+				return
+			}
 			if !tc.wantEnded {
 				if applied[id] || got.ended {
 					t.Fatalf("after the failure of %s the terminal fact %s is applied: %t and the retro is %+v; want the fact left to the task "+
