@@ -76,6 +76,13 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction, 
 	var failed error
 	differs, known := false, map[string]string{}
 	for _, a := range merges {
+		for _, layer := range a.Layers {
+			if a.givesMerges() && layer.Commit != "" && layer.TestedTree != "" {
+				known[layer.Commit] = layer.TestedTree
+			}
+		}
+	}
+	for _, a := range merges {
 		if !a.givesMerges() {
 			continue
 		}
