@@ -50,7 +50,7 @@ func TestTheReaperIsTheParentAndTheStdioIsTheCallers(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdio, in, out, _ := pipes(t)
-	child, err := c.Launch(id, []string{"/bin/sh", "-c", `read line; echo "$line from $PPID"`}, dir, stdio, false)
+	child, err := c.Launch(id, []string{"/bin/sh", "-c", `read line; echo "$line from $PPID"; read release`}, dir, stdio, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +76,9 @@ func TestTheReaperIsTheParentAndTheStdioIsTheCallers(t *testing.T) {
 	}
 	if !s.Live() {
 		t.Fatal("the reaper does not own the child it forked")
+	}
+	if _, err := io.WriteString(in, "release\n"); err != nil {
+		t.Fatal(err)
 	}
 }
 

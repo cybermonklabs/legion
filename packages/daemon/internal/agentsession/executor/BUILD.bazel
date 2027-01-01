@@ -105,6 +105,7 @@ go_test(
     env = TOOLWRAP_ENV,  # keep
     services = ["postgres"],
     shared_inner = True,
+    tags = ["no-remote"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/credentialtest/identityprobe",
         "//packages/daemon/internal/agentsession/event",

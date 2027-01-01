@@ -88,7 +88,10 @@ rules:
       - calls:
           - name: bash
             input: {command: "until test -f audit-child-go; do sleep 0.05; done"}
-      - text: The child continued.
+      - calls:
+          - name: send_result
+            input: {text: "The child continued."}
+      - text: Sent the result.
 
   - name: primary-image-fallback
     match: Try the image fallback.
@@ -152,23 +155,26 @@ rules:
       - calls:
           - name: task
             input: {agent: worker, task: "e2e-child: write the child's file and report."}
-      - text: The parent's turn is done; the child reports when it ends.
+      - text: The parent's turn is done; the child will send its result.
   - name: child-end
     match: e2e-child-end
     steps:
-      - text: The parent read the child's end.
+      - text: The parent read the child's result.
   - name: child
     match: "e2e-child:"
     steps:
       - calls:
           - name: bash
             input: {command: "echo child-ran > e2e-child.txt && echo child-ran"}
-      - text: "e2e-child-end: the child wrote its file."
+      - calls:
+          - name: send_result
+            input: {text: "e2e-child-end: the child wrote its file."}
+      - text: Sent the result.
 
   - name: notes-child-end
     match: e2e-notes-child-end
     steps:
-      - text: The parent read the child's end.
+      - text: The parent read the child's result.
   - name: notes-parent
     match: e2e-notes-parent
     steps:
@@ -185,7 +191,10 @@ rules:
       - calls:
           - name: notes
             input: {text: N-C}
-      - text: "e2e-notes-child-end: the child wrote its notes."
+      - calls:
+          - name: send_result
+            input: {text: "e2e-notes-child-end: the child wrote its notes."}
+      - text: Sent the result.
 
   - name: turn-refusal
     match: e2e-turn-refusal

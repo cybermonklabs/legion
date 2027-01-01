@@ -1173,9 +1173,15 @@ func TestCrossSessionAppendNeedsNoSourceLease(t *testing.T) {
 	l := migratedActorLog(t)
 	parent := createAs(t, l, testOwner, SessionSpec{})
 	child := createAs(t, l, event.SessionActor(parent), SessionSpec{Parent: &parent})
+	if err := l.Release(ctx, parent, parentLease(t, l, parent)); err != nil {
+		t.Fatal(err)
+	}
 	stop := mustEvent(t, event.KindStopRequested, event.AuthorGateway,
 		event.StopRequested{DeliveryID: "stop-child", Reason: "test"})
 	seq, dup, err := l.AppendInput(ctx, child, event.SessionActor(parent), stop, AppendOpts{})
+	if errors.Is(err, ErrFenced) {
+		t.Fatalf("stopping a child required a live parent lease: %v", err)
+	}
 	if err != nil || dup || seq != 1 {
 		t.Fatalf("a parent stopping its child with no source lease: seq %d, duplicate %t, error %v", seq, dup, err)
 	}

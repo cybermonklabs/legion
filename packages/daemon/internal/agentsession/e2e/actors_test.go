@@ -53,7 +53,7 @@ func TestActorsAcceptance(t *testing.T) {
 			params any
 		}{
 			{legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: id, Prompt: []acp.ContentBlock{acp.TextBlock("peer submit")}}},
-			{legionacp.MethodClose, legionacp.CloseParams{SessionID: id, Reason: "peer close"}},
+			{legionacp.MethodStop, legionacp.StopParams{SessionID: id, Reason: "peer stop"}},
 			{legionacp.MethodCompact, legionacp.CompactParams{SessionID: id}},
 			{legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: id, Reason: legionacp.WorkspaceRelease}},
 		} {
@@ -96,12 +96,12 @@ func TestActorsAcceptance(t *testing.T) {
 		if in, err := event.Decode[event.Input](input.Body); err != nil || in.Wake {
 			t.Fatalf("the service's input is %+v (%v), want a quiet input", in, err)
 		}
-		closeFor := legionacp.CloseParams{SessionID: id, Reason: "end the actor acceptance session"}
-		if err := closeFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-peer@example.com"); err != nil {
+		stopFor := legionacp.StopParams{SessionID: id, Reason: "stop the actor acceptance session"}
+		if err := stopFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-peer@example.com"); err != nil {
 			t.Fatal(err)
 		}
-		_, err = service.conn.CallExtension(service.ctx, legionacp.MethodClose, closeFor)
-		assertForbidden(t, id, "the service acting for the peer must not close the owner's session", legionacp.MethodClose, err)
+		_, err = service.conn.CallExtension(service.ctx, legionacp.MethodStop, stopFor)
+		assertForbidden(t, id, "the service acting for the peer must not stop the owner's session", legionacp.MethodStop, err)
 
 		if err := operator.conn.Cancel(operator.ctx, cancel); err != nil {
 			t.Fatalf("the operator's session/cancel notification: %v", err)
@@ -113,22 +113,21 @@ func TestActorsAcceptance(t *testing.T) {
 			return errors.Is(syscall.Kill(-running.PGID, 0), syscall.ESRCH)
 		})
 
-		if err := closeFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-operator@example.com"); err != nil {
+		if err := stopFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-operator@example.com"); err != nil {
 			t.Fatal(err)
 		}
-		closed := actorCall[legionacp.Committed](t, service, legionacp.MethodClose, closeFor)
-		ended := r.waitEvent(sid, "the service acting for the operator to end the session", event.KindSessionEnded, nil)
+		stopped := actorCall[legionacp.StopResult](t, service, legionacp.MethodStop, stopFor)
+		complete := r.waitEvent(sid, "the operator's Stop to complete", event.KindStopComplete, func(ev event.Event) bool {
+			return decode[event.StopComplete](t, ev).RequestSeq == stopped.Seq
+		})
 		shown = actorCall[legionacp.HistoryResult](t, owner, legionacp.MethodHistory, history)
-		request := historyAt(shown, closed.Seq)
-		if closed.Dup || request.Kind != "close_requested" || request.Actor != "person:e2e-operator@example.com" || request.Via != "e2e-dispatch" {
-			t.Fatalf("the service's close answered %+v and history shows %+v, want close_requested from person:e2e-operator@example.com via e2e-dispatch", closed, request)
+		request := historyAt(shown, stopped.Seq)
+		if stopped.Dup || request.Kind != "stop_requested" || request.Actor != "person:e2e-operator@example.com" || request.Via != "e2e-dispatch" {
+			t.Fatalf("operator Stop returned %+v with history %+v", stopped, request)
 		}
-		end := historyAt(shown, ended.Seq)
-		if end.Kind != "session_ended" || end.Seq <= request.Seq {
-			t.Fatalf("history shows %+v after close_requested at %d, want a subsequent session_ended", end, request.Seq)
-		}
-		if body, err := event.Decode[event.SessionEnded](end.Body); err != nil || body.Code != "closed" {
-			t.Fatalf("history shows session_ended %+v (%v), want code closed", body, err)
+		end := historyAt(shown, complete.Seq)
+		if end.Kind != "stop_complete" || end.Seq <= request.Seq {
+			t.Fatalf("history shows %+v after Stop request %d", end, request.Seq)
 		}
 
 		parent := r.session(owner)
@@ -142,11 +141,12 @@ func TestActorsAcceptance(t *testing.T) {
 		if want := "session:" + parent.String(); task.Actor.String() != want || task.Actor.Via != "" {
 			t.Errorf("the child's task has actor %+v, want %s directly", task.Actor, want)
 		}
-		childEnd := r.waitEvent(parent, "the child's end in the parent's log", event.KindInput, func(ev event.Event) bool {
-			return decode[event.Input](t, ev).DeliveryID == event.ChildEndDeliveryID(child)
+		childResult := r.waitEvent(parent, "the child's result in the parent's log", event.KindInput, func(ev event.Event) bool {
+			in := decode[event.Input](t, ev)
+			return in.Source == event.SourceChildResult && in.SourceCall != "" && in.DeliveryID == event.ChildResultDeliveryID(child, in.SourceCall)
 		})
-		if want := "session:" + child.String(); childEnd.Actor.String() != want || childEnd.Actor.Via != "" {
-			t.Errorf("the child-end input has actor %+v, want %s directly", childEnd.Actor, want)
+		if want := "session:" + child.String(); childResult.Actor.String() != want || childResult.Actor.Via != "" {
+			t.Errorf("the child result input has actor %+v, want %s directly", childResult.Actor, want)
 		}
 	})
 }

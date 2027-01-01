@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -22,6 +23,13 @@ func reap(t *testing.T, dir string, generation int64) (*exec.Cmd, *reaper.Client
 	binary := os.Getenv("LEGION_TEST_TOOLREAP")
 	if binary == "" {
 		t.Skip("LEGION_TEST_TOOLREAP names no reaper binary")
+	}
+	if !filepath.IsAbs(binary) {
+		path, err := testbuild.Runfile(os.Getenv("TEST_SRCDIR"), binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binary = path
 	}
 	socket := filepath.Join(dir, "reap.sock")
 	cmd := exec.Command(binary, "--socket", socket, "--generation", strconv.FormatInt(generation, 10))
