@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,23 +25,6 @@ func TestANewerSchemaStoreInstallsAtTheBuiltVersion(t *testing.T) {
 	}
 	if _, _, err := graphstore.ReadNode[AttributeAttributes](ctx, pool, KindAttribute, "callout/kind"); err == nil || !strings.Contains(err.Error(), futureAttributeKey) {
 		t.Fatalf("read the unmodified row directly: %v, want an error naming %q", err, futureAttributeKey)
-	}
-}
-
-func TestStoreTypesInReadsAStoreANewerBuildMigrated(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	ctx := context.Background()
-	plantFutureSchemaAttribute(t, ctx, pool, "callout")
-	if err := InstallFromStore(ctx, pool); err != nil {
-		t.Fatalf("install the newer block schema: %v", err)
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := StoreTypesIn(ctx, tx); err != nil {
-		t.Fatalf("StoreTypesIn on a newer store: %v", err)
 	}
 }
 

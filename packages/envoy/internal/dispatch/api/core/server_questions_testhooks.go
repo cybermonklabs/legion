@@ -13,7 +13,7 @@ func (h *questionsTestHooks) RunAfterReferencesViewer() {
 	}
 }
 
-func (h *questionsTestHooks) beforePersonPageRows() {
+func (h *questionsTestHooks) BeforePersonPageRows() {
 	if h.BetweenPersonPageReads != nil {
 		h.BetweenPersonPageReads()
 	}

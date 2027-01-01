@@ -15,31 +15,31 @@ type searchTestHooks struct {
 	KeepLosingKeywordRead  bool                              `json:"-" dispatch:"private"`
 }
 
-func (h *searchTestHooks) beforeSearchAskStates(ctx context.Context, display bool) error {
+func (h *searchTestHooks) BeforeSearchAskStatesForAPI(ctx context.Context, display bool) error {
 	if !display || h.BeforeSearchAskStates == nil {
 		return nil
 	}
 	return h.BeforeSearchAskStates(ctx)
 }
 
-func (h *searchTestHooks) afterSearchScan(response displaymodel.SearchResponse) {
+func (h *searchTestHooks) AfterSearchScan(response displaymodel.SearchResponse) {
 	if h.SearchScanned != nil {
 		h.SearchScanned(response)
 	}
 }
 
-func (h *searchTestHooks) beforeCrossProjectRead(ctx context.Context) error {
+func (h *searchTestHooks) BeforeCrossProjectReadForAPI(ctx context.Context) error {
 	if h.BeforeCrossProjectRead == nil {
 		return nil
 	}
 	return h.BeforeCrossProjectRead(ctx)
 }
 
-func (h *searchTestHooks) beforeHedgedKeywordRead(ctx context.Context) context.Context {
+func (h *searchTestHooks) BeforeHedgedKeywordRead(ctx context.Context) context.Context {
 	if h.KeepLosingKeywordRead {
 		return context.WithoutCancel(ctx)
 	}
 	return ctx
 }
 
-func (h *searchTestHooks) keepsLosingKeywordRead() bool { return h.KeepLosingKeywordRead }
+func (h *searchTestHooks) KeepsLosingKeywordRead() bool { return h.KeepLosingKeywordRead }

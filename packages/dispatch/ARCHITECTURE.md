@@ -95,7 +95,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
 
-- The frame of `ModalForm`, `ConfirmDialog` and `NameVersionDialog`: `features/shell/AppDialog.tsx`.
+- The frame of `ModalForm`, `ConfirmDialog`, `NameVersionDialog`, `UnsubscribeDialog` and `ParentStatusDialog`: `features/shell/AppDialog.tsx`.
   The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
   A dialog that opens before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` until it closes, so no letter typed in it is lost.
   `components/EarlyList.tsx` does the same for a list and for a column's text filter.
@@ -196,6 +196,7 @@ Each concern goes through one module (paths under `web/src/`):
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or a project's document everything of it in the margin, but not the reader's unsent words (`useMarginItems`); beside a document at its issue's address the margin stays.
   While the reader presses a card in the margin, a read with no answer changes nothing there until the press ends, so that no line moves the card from under the pointer; only a refusal acts at once.
   Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
+  A refusal of an issue's list of handoffs stands for each handoff read of that issue too, and not the other way; each is then asked again.
   A refusal of one page of the members stands for every page, since Dispatch checks one right for the whole list.
   A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.
   The first refusal stands until an answer, except that an older server's word that it has no such route yet gives way to a later refusal, within one retried read as between reads.
@@ -212,6 +213,7 @@ Each concern goes through one module (paths under `web/src/`):
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, but for the handoffs, which a 403 or 404 takes out, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
+  While Plan is shown, that line also answers for the read of the plan's blocks, and for the tree only where a step of the plan serves a requirement, since Plan draws no tree otherwise.
   A read of the tree that Dispatch refuses only for its cursor, each time it begins again, counts as no answer, since the reader still has the tree.
   While an act on a row is out, a press or a key for another act on that row sends nothing, because the act's answer moves or replaces the row (`busy` in `useNodeActs.ts`); a save of words and Ctrl+Z always go out, so no typed word is lost.
 
@@ -315,7 +317,8 @@ Each concern goes through one module (paths under `web/src/`):
   The place that draws the button stays drawn while the read is out, through a retained read state or failure count; `usePageRead`, `readFailed`, `standsFailed` and callers' retained failures serve that purpose, since `isError` is false as soon as a first read is asked again.
 
 - Where the focus goes once a press's control has left the page: the press goes on at the control that the app then gives the focus, however the app gives it (`armPress` in `components/focus-place.ts`), since every act of the reader ends the press or is a Tab, and a control that the reader reaches with Tab is theirs.
-  In a dialog or a popover of the package, the library puts a lost focus on the popup's own frame at once, and again a frame later (`restoreFocus: "popup"`), and no prop turns that off; so the frame yields: it takes the focus only once no landing is owed (`landingAhead`), no press is out and the focus is still lost (`frameYieldsToLandings` in `components/focus-place.ts`).
+  In a dialog or a popover of the package, the library puts a lost focus on the popup's own frame at once, and again a frame later (`restoreFocus: "popup"`), and no prop turns that off; so the frame yields to that call: it takes the focus only once no landing is owed (`landingAhead`), no press is out and the focus is still lost (`frameYieldsToLandings` in `components/focus-place.ts`).
+  A call with options, or one after a new press or key, puts the focus on the frame at once.
   A hand-off that a control's ref cleanup finds belongs in a layout effect of the same commit (`hooks/useFocusHandOff.ts`): React reports no focus event while it removes nodes, so a place that keeps note of the focus misses a move made there.
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   When a selection bar parks the focus on a leaving row's checkbox, the press keeps that ownership for a refused read but yields to the bar's owed landing while the checkbox remains in sight; a reader who scrolls it away keeps the surviving-part hand-off.
@@ -334,7 +337,7 @@ Each concern goes through one module (paths under `web/src/`):
   When the reader pressed at that spot or with the same keys again after the item left and before it came back, or while it was held, that press can have opened it anew or the documents that free it are unread, so a Retry then waits out the second as any other press does.
   Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
   In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
-  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves, when the next one comes, however late, and when Approve, held while its request's documents load or while the reader's question back or upload is out, becomes free, since each of the four can bring a button under the reader's hand that they have not read yet.
+  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves, when the next one comes, however late, and when Approve becomes free after any hold, such as its request's documents loading, a text that failed, an older version on the screen, or the reader's question back or upload being out, since each of the four can bring a button under the reader's hand that they have not read yet.
   When the version that Approve, Answer or Send request for changes would name changes, none of the three sends until a second after the new version is drawn, at any place and by any key, and no other press or key ends that second early, since nobody can have read the new version in that time and the line that tells of a refused send can move the button further than 24 px.
   When the reading pane holds these controls until it draws the version they name, that version changes when the pane draws it, so a version the reader picks to read changes none.
   A press whose pointer or key was down when the version changed sends nothing however long it stays down, since it went down on the older version; the next press goes by the second.
@@ -342,12 +345,12 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Focus of the button for more rows, in Waiting on you, a tile of Progress and Threads: it goes away once no row is left, after the reader's press or because another person took the last rows away.
   Its focus goes to the first new row, else to a control that stays (`features/issue-page/first-new-row.ts`).
-  The page moves to that place, unless the reader scrolled after the press or, where no press waits for its rows, the button stands outside the window.
+  The page moves to that place, unless the reader scrolled after the press or, where no press waits for its rows, the reader does not see the button: it stands outside the window, or behind the title or the box at the foot.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
   An action in the Threads tab is offered no more once an act that this page sent on the comment was saved, was already decided or got no answer, until a read of the thread that began after the act ended succeeds; after any other failed read the actions stay (`actNotReadBack` in `api/query-client.ts`).
-  The focus on the Retry of a thread's failed read goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
+  The focus on the Retry of a thread's failed read, and in a reply box that goes before its thread was ever read, goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
   The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
 

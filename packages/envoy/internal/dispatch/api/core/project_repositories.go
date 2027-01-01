@@ -67,8 +67,3 @@ func ServiceSubjectOf(caller model.Actor) (subject ServiceSubject, proved bool) 
 	}
 	return ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}, true
 }
-
-func ListsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
-	subject, proved := ServiceSubjectOf(caller)
-	return proved && slices.Contains(subjects, subject)
-}
