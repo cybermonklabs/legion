@@ -4470,6 +4470,7 @@ go_test(
 # gazelle:exclude campaign_run_store_test.go
 # gazelle:exclude campaign_runs_test.go
 # gazelle:exclude campaign_search_index_test.go
+# gazelle:exclude campaign_dump_claim_test.go
 # gazelle:exclude campaign_seed_test.go
 # gazelle:exclude campaign_setup_test.go
 # gazelle:exclude campaign_store_flow_test.go
@@ -4722,6 +4723,7 @@ go_test(
     name = "loadtest_campaign_recall_test",
     size = "small",
     srcs = [
+        "campaign_dump_claim_test.go",
         "campaign_fixture_test.go",
         "campaign_plan_test.go",
         "campaign_recall_test.go",
