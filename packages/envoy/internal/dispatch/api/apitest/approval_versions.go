@@ -91,4 +91,6 @@ func (AcceptingPublisher) PublishStoredAsync(string, contracts.Envelope, string,
 	return accepted
 }
 
+func (AcceptingPublisher) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (AcceptingPublisher) Probe(time.Duration) error { return nil }
