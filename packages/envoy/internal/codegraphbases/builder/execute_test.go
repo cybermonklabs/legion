@@ -19,6 +19,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"google.golang.org/api/googleapi"
 )
 
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
@@ -339,8 +340,12 @@ func TestExecuteUpdateDistinguishesParentDownloadFailureFromMissingObjects(t *te
 				}
 			}
 			if tc.presentBucket != "" {
-				if !throttled.Load() || err == nil || !strings.Contains(err.Error(), throttledMessage) {
+				var injected *googleapi.Error
+				if !throttled.Load() || !errors.As(err, &injected) || injected.Code != http.StatusForbidden || !strings.Contains(injected.Error(), throttledMessage) {
 					t.Fatalf("update did not receive the injected exact-version download error: %v", err)
+				}
+				if strings.Contains(err.Error(), throttledMessage) {
+					t.Fatalf("the update's error holds the store's text %q: %v", throttledMessage, err)
 				}
 				throttleDownloads.Store(false)
 				client, err := codegraphbases.NewClient(ctx)

@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"google.golang.org/api/googleapi"
 )
 
 const forkReleases = "https://github.com/sjawhar/codegraph/releases/download"
@@ -124,6 +126,38 @@ func withheldIntegrity(prefix string, err error) error {
 	return &typedReason{reason: prefix + "the index or an object it lists failed verification", err: err}
 }
 
+func withheldDownload(region, generation string, err error) error {
+	class := "parent download failed"
+	var local *os.PathError
+	var status *googleapi.Error
+	switch {
+	case errors.Is(err, codegraphbases.ErrObjectIntegrity):
+		class = "parent objects failed verification"
+	case errors.Is(err, storage.ErrObjectNotExist):
+		class = "parent object missing"
+	case errors.Is(err, context.DeadlineExceeded):
+		class = "parent download timed out"
+	case errors.As(err, &local):
+		class = localFailure("parent staging", err)
+	case errors.As(err, &status):
+		class = fmt.Sprintf("parent download failed with HTTP %d", status.Code)
+	}
+	return &typedReason{reason: fmt.Sprintf("%s parent %s: %s", region, generation, class), err: err}
+}
+
+func localFailure(step string, err error) string {
+	class := step + " failed"
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		class += ": " + errno.Error()
+	}
+	return class
+}
+
+func withheldLocal(region, generation, step string, err error) error {
+	return &typedReason{reason: fmt.Sprintf("%s parent %s: %s", region, generation, localFailure(step, err)), err: err}
+}
+
 func installParent(ctx context.Context, store parentStore, req Request, scratch, engineStore string) (*codegraphbases.RunParent, []string, int64, error) {
 	indexName, err := codegraphbases.IndexObjectName(req.Repo, req.RepositoryID, req.Engine.Hash)
 	if err != nil {
@@ -203,26 +237,21 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		}
 		stage, err := os.MkdirTemp(scratch, "parent-")
 		if err != nil {
-			return nil, reasons, 0, err
+			return nil, reasons, 0, withheldLocal(candidate.region, candidate.entry.Generation, "parent staging", err)
 		}
 		bucket := req.Buckets[candidate.region]
 		bytes, err := store.Download(transfer, bucket, req.Repo, req.RepositoryID, req.Engine.Hash, candidate.entry, stage)
 		if err != nil {
-			var cause error = fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err)
-			failure := err
-			if errors.Is(err, codegraphbases.ErrObjectIntegrity) {
-				cause = &typedReason{reason: fmt.Sprintf("%s parent %s: parent objects failed verification", candidate.region, candidate.entry.Generation), err: err}
-				failure = cause
-			}
+			cause := withheldDownload(candidate.region, candidate.entry.Generation, err)
 			if clear := os.RemoveAll(stage); clear != nil {
-				return nil, reasons, 0, errors.Join(failure, clear)
+				return nil, reasons, 0, errors.Join(cause, withheldLocal(candidate.region, candidate.entry.Generation, "parent staging cleanup", clear))
 			}
 			if ctx.Err() != nil {
 				return nil, reasons, 0, ctx.Err()
 			}
 			var local *os.PathError
 			if errors.As(err, &local) {
-				return nil, reasons, 0, failure
+				return nil, reasons, 0, cause
 			}
 			if errors.Is(err, storage.ErrObjectNotExist) && transfer.Err() == nil {
 				missing = append(missing, cause)
@@ -233,10 +262,10 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		}
 		base := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", candidate.entry.Generation)
 		if err := os.MkdirAll(filepath.Dir(base), 0700); err != nil {
-			return nil, reasons, 0, err
+			return nil, reasons, 0, withheldLocal(candidate.region, candidate.entry.Generation, "parent install", err)
 		}
 		if err := os.Rename(stage, base); err != nil {
-			return nil, reasons, 0, err
+			return nil, reasons, 0, withheldLocal(candidate.region, candidate.entry.Generation, "parent install", err)
 		}
 		return &codegraphbases.RunParent{Generation: candidate.entry.Generation, Bucket: candidate.region}, reasons, bytes, nil
 	}
