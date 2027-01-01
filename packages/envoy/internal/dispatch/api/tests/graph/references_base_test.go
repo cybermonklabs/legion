@@ -247,7 +247,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	var goneFinding string
 	write("the gone lens and its finding", func() {
 		gone := invoke(blocked, "dispatch://"+blocked, "The import stalls.")
-		if response := apitest.WriteStateAs(t, handler, blocked, gone.Address, graphstore.StateGone, "alice"); response.Code != http.StatusOK {
+		if response := (apitest.NodeRoutes{Version: "v1"}).WriteStateAs(t, handler, blocked, gone.Address, graphstore.StateGone, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("take the lens %s gone: status=%d body=%s", gone.Address, response.Code, response.Body.String())
 		}
 		goneFinding = gone.Findings[0].ID

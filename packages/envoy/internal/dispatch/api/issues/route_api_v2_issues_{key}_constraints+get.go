@@ -23,8 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listIssueConstraintsV2,
 		Resource: "constraints", Kind: core.KindCollectionForAPI,
 		Query: issueConstraintsV2Query{}, List: core.ListBoundsForAPI{Whole: true},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[constraintRead]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[constraintRead]{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal),
 	}
 })

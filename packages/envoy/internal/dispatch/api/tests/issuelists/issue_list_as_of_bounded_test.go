@@ -259,7 +259,8 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 // events once its project has thousands more issues that it does not list, with their parents, and
 // that nobody touched since the cut, and neither do the /api/v2 read of one issue and its event log.
 // The first count is of a project that already holds as many. It counts events alone, since the list
-// filters the rows of its whole project's issues.
+// filters the rows of its whole project's issues. A list of named issues reads no more either once
+// thousands that it does not name changed since the cut.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
@@ -273,9 +274,10 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	const project = "AOLW"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A long project"}, "alice")
 	parent := apitest.CreateAtCutIssue(t, handler, project, "A parent", map[string]any{"labels": []string{"legion"}, "priority": 1})
-	for index := range 3 {
-		key := apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": parent, "labels": []string{"legion"}})
-		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
+	listed := make([]string, 3)
+	for index := range listed {
+		listed[index] = apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": parent, "labels": []string{"legion"}})
+		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+listed[index], map[string]any{"status": "in_progress"}, "alice")
 	}
 	top := apitest.CreateAtCutIssue(t, handler, project, "A parent that changes after the cut", nil)
 	changed := apitest.CreateAtCutIssue(t, handler, project, "A child of it that changes too", map[string]any{"parent": top})
@@ -336,11 +338,22 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		vacuumCutTables(t, database)
 	})
 
+	byKey := []string{"/api/v2/issues?key=" + parent, "/api/v2/issues?priority=1&key=" + listed[0], "/api/v2/projects/" + project + "/issues?open=true&key=" + parent + "&key=" + changed}
+	named := make([]apitest.RowsRead, len(byKey))
+	for index, target := range byKey {
+		named[index] = recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
+	}
 	cutBulk{project: project, first: next + children, count: 2000, title: `'An issue that changes after the cut ' || n`, states: []cutBulkState{
 		{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`},
 		{at: cut.Literal() + ` + interval '1 second'`, parent: `null`, blocked: `'{}'::text[]`},
 	}}.Write(t, database, template)
 	vacuumCutTables(t, database)
+	for index, target := range byKey {
+		if grown := recorder.ReadAtTheCut(t, handler, database, target, cut, "events"); grown.Rows > named[index].Rows || grown.Answer != named[index].Answer {
+			t.Errorf("GET %s as of the cut read %.0f rows of events before 2,000 issues that it does not name changed, and %.0f after:\nbefore %s\nafter  %s\n%s",
+				target, named[index].Rows, grown.Rows, named[index].Answer, grown.Answer, strings.Join(grown.Scans, "\n"))
+		}
+	}
 	every := recorder.ReadAtTheCut(t, handler, database, lists+"&limit=50", cut, "events")
 	if every.Rows < 2000 {
 		t.Fatalf("a list of a project where 2,000 issues changed since the cut read %.0f rows of events, want each of them built", every.Rows)

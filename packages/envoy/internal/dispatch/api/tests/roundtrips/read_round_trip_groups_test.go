@@ -306,14 +306,14 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 				stages[i] = slices.Insert(slices.Clone(stage), at+1, "pastWaitingOnStatement")
 			}
 		}
-		owner := "seenAskStatement"
+		sight := []apitest.ReadStage{{"seenAskStatement"}}
 		if row.pattern == apitest.IssueAsksRoute {
-			owner = "sightIssueStatement"
+			sight = []apitest.ReadStage{{"sightIssueStatement"}, {apitest.BeginRead}, {"sightIssueStatement"}, {apitest.RollbackRead}}
 		} else {
 			stages = append(slices.Clip(stages), apitest.SeenAgentsStage)
 		}
 		t.Run(row.label(), func(t *testing.T) {
-			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(apitest.SightGateStages, []apitest.ReadStage{{owner}}),
+			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(apitest.SightGateStages, sight),
 				stages, status, code, testserver.WithAsOf(t, row.Target(corpus), cut), n, "cut", names, descriptions, counts)
 		})
 	}

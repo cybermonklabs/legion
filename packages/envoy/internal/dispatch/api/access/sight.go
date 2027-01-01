@@ -89,10 +89,16 @@ func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model
 		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
 }
 
+// SightRowRefusal is the one refusal for a row that is not there and for one that viewer may not see
+// now. At a cut it also refuses so a row made after the cut: otherwise a read of the past would tell
+// that the row was made since. A project made after the cut is not refused: it lists nothing.
 func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
 	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
 		found, sees, err = core.ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
+	}
+	if _, atCut := asof.CutFrom(ctx); atCut && err == nil && found && sees && route.ProjectOf != core.ProjectPathProjectForAPI {
+		found, _, err = core.ReadSightRow(ctx, q, route.ProjectOf, path, viewer)
 	}
 	if err != nil || found && sees {
 		return nil, err

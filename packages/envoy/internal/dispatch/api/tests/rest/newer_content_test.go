@@ -206,7 +206,7 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 	apitest.CreateReferenceAPIProject(t, footnotes, "ENL")
 	declared := apitest.DeclaredIssue(t, footnotes, "ENL", ":::requirement{#r1}\n"+apitest.CallsDefinedFootnote+"\n:::\n\n"+apitest.FootnoteDefinedOutside)
 	requirement := refs.BlockRef("dispatch://"+declared.Key+"/spec", "r1")
-	if proposed := apitest.WriteStateAs(t, footnotes, declared.Key, requirement, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
+	if proposed := (apitest.NodeRoutes{Version: "v1"}).WriteStateAs(t, footnotes, declared.Key, requirement, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
 		t.Fatalf("propose %s: status=%d body=%s", requirement, proposed.Code, proposed.Body.String())
 	}
 	peer := apitest.ConnectBrowserPeer(t, declaredDeps.Docs.(*docs.Service), declared.PrimaryArtifactID)

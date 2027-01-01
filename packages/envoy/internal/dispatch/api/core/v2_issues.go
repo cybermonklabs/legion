@@ -318,16 +318,6 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		shared := []any{
-			projects, statuses, parent, store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
-			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
-			advances, noAdvances, anyAdvances, filters.Moved, filters.Own, labelsFrom, labelsTo,
-			store.MicrosecondCeiling(filters.UpdatedTo), viewerArg,
-		}
-		s.answerIssueListV2AtCut(w, r, cut, order, shared, keySet, filters.PageQuery)
-		return
-	}
 	noProjectSeen := false
 	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
@@ -351,6 +341,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		store.MicrosecondCeiling(filters.UpdatedTo),
 		viewerArg,
 		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		s.answerIssueListV2AtCut(w, r, cut, order, common, keySet, filters.PageQuery)
+		return
 	}
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority

@@ -174,7 +174,13 @@ func asksShadow(cut string) string {
 		null::text as node_kind,
 		null::text as node_address,
 		a.project_key,
-		a.turn as turn
+		coalesce(a.turn, case
+			when a.asked_of_at is not null and s.payload->>'asked_of_at' is null and a.author->>'kind' = 'user' then (
+				select 'agent' from (` + askEvents("a.id") + `) ev
+				where ev.type = 'ask.opened' and ev.payload->>'under' is not null and ev.payload->>'asked_of' is null
+				limit 1
+			)
+		end) as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Each `/api/v2` route of an issue's reasoning nodes answers `404 ISSUE_NOT_FOUND` for an issue that
+  does not exist and for one that the caller may not see. While no project is private, the `/api/v1`
+  routes of the constraints answer `404 NOT_FOUND` there. So a client that moves to `GET
+  /api/v2/issues/{key}/constraints` reads the constraints from `items` of a page, and tests for the new
+  code.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-10468

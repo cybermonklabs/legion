@@ -761,6 +761,102 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 	}
 }
 
+// TestAnAskAtACutWaitsOnWhomItWaitedThen: an ask that is handed to a person after the cut still waits
+// at the cut on whom it waited then, on the old routes and on the /api/v2 read of its issue. A
+// question that a person asked of nobody in the conversation tree waits on agents until somebody hands
+// it on, also to the assignee of its issue, which leaves the ask no recipient of its own.
+func TestAnAskAtACutWaitsOnWhomItWaitedThen(t *testing.T) {
+	t.Parallel()
+	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASTN")
+	database := api.ServerDepsForTest(world.Served).Store
+	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/issues/"+world.Issue, map[string]any{"assignee": "alice"}, "alice")
+	if known := apitest.DispatchRequest(t, world.Handler, http.MethodGet, "/api/v1/whoami", nil, "bob"); known.Code != http.StatusOK {
+		t.Fatalf("sign bob in: status=%d body=%s", known.Code, known.Body.String())
+	}
+	handOn := func(ask, person string) {
+		t.Helper()
+		apitest.AsOfWrite(t, world.Handler, http.MethodPut, "/api/v1/asks/"+ask+"/asked-of", map[string]any{"asked_of": person}, "alice")
+	}
+	inTheTree := map[string]any{"under": "dispatch://" + world.Issue}
+	asks := []struct {
+		name          string
+		bySession     bool
+		fields        map[string]any
+		before, after string
+		then          string
+	}{
+		{name: "in the tree, never handed on", fields: inTheTree, then: "agent"},
+		{name: "in the tree, handed on after the cut", fields: inTheTree, after: "bob", then: "agent"},
+		{name: "in the tree, handed to the assignee after the cut", fields: inTheTree, after: "alice", then: "agent"},
+		{name: "in the tree, handed on before the cut", fields: inTheTree, before: "bob", then: "human"},
+		{name: "in the tree, handed to the assignee before the cut and on after it", fields: inTheTree, before: "alice", after: "bob", then: "human"},
+		{name: "in the tree, asked of a person, handed on after the cut", fields: map[string]any{"under": "dispatch://" + world.Issue, "asked_of": "bob"}, after: "alice", then: "human"},
+		{name: "in the tree by an agent, handed on after the cut", bySession: true, fields: inTheTree, after: "bob", then: "human"},
+		{name: "out of the tree, handed on after the cut", after: "bob", then: "human"},
+	}
+	ids := make([]string, len(asks))
+	for index, ask := range asks {
+		body := map[string]any{"question": "Who has the turn: " + ask.name + "?"}
+		maps.Copy(body, ask.fields)
+		path := "/api/v1/issues/" + world.Issue + "/asks"
+		opened := func() *httptest.ResponseRecorder {
+			if ask.bySession {
+				return apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, path, body)
+			}
+			return apitest.AsOfWrite(t, world.Handler, http.MethodPost, path, body, "alice")
+		}()
+		ids[index] = apitest.DecodeBody[model.Ask](t, opened).ID
+		if ask.before != "" {
+			handOn(ids[index], ask.before)
+		}
+	}
+	cut := takeCut()
+	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	for index, ask := range asks {
+		if ask.after != "" {
+			handOn(ids[index], ask.after)
+		}
+	}
+	world.Settle(t)
+
+	type turn struct {
+		ID        string `json:"id"`
+		WaitingOn string `json:"waiting_on"`
+	}
+	turnsAt := func(target, member string) map[string]string {
+		t.Helper()
+		answer, _ := world.ReadAt(t, target, cut)
+		if member != "" {
+			answer = answer.(map[string]any)[member]
+		}
+		encoded, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed []turn
+		if err := json.Unmarshal(encoded, &listed); err != nil {
+			t.Fatalf("GET %s as of the cut: decode its asks: %v", target, err)
+		}
+		turns := map[string]string{}
+		for _, ask := range listed {
+			turns[ask.ID] = ask.WaitingOn
+		}
+		return turns
+	}
+	reads := map[string]map[string]string{
+		"GET /api/v1/issues/{key}/asks":              turnsAt("/api/v1/issues/"+world.Issue+"/asks", ""),
+		"GET /api/v1/issues/{key}":                   turnsAt("/api/v1/issues/"+world.Issue, "open_asks"),
+		"GET /api/v2/issues/{key}?include=open_asks": turnsAt("/api/v2/issues/"+world.Issue+"?include=open_asks", "open_asks"),
+	}
+	for index, ask := range asks {
+		for read, turns := range reads {
+			if got := turns[ids[index]]; got != ask.then {
+				t.Errorf("%s as of the cut: the ask %s waits on %q, want %q", read, ask.name, got, ask.then)
+			}
+		}
+	}
+}
+
 // TestTheOpenAsksAtACutAreTheOnesOpenThen: an ask closed after the cut is open at it, whatever its
 // row says now, and one closed before it is not. Two rows are written as no write today leaves
 // them: one closed half an hour before the cut, as a server whose clock runs behind the database's

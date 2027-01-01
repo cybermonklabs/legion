@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Two answers of Dispatch at a past time (`as_of`, or a read-only token that carries a time of its own)
+  are repaired, on `/api/v1` and `/api/v2` alike. `waiting_on` of an ask says who had the turn at that
+  time, also when somebody handed the ask on later. While a project is private, a read of an issue, a
+  document, a comment or a message that was made after that time gets the same 404 as one that nobody
+  made. Before, its words or its status told a reader that the item exists now. And at a past time `GET
+  /api/v2/issues` with `key=` or `ref=` no longer rebuilds every other issue that changed since.
+time: 2026-12-31T19:01:00Z
+custom:
+  Issue: INFRA-10468

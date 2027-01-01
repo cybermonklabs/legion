@@ -79,6 +79,47 @@ func TestAV2NodeRouteAnswersAnIssueItsReaderMayNotSeeAsOneNobodyFiled(t *testing
 	}
 }
 
+func TestAConstraintOnAnIssueItsWriterMayNotSeeAnswersAsOneOnAnIssueNobodyFiled(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewReasoningRig(t)
+	const nobodys = "RSN-404"
+	constraints := func() int64 {
+		return apitest.CountRows(t, rig.Database, `select count(*) from graph_nodes where kind = $1`, graphstore.KindConstraint)
+	}
+	write := func(routes apitest.NodeRoutes, issue, login string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, routes.Constraints(issue), map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, login)
+	}
+	requireMissing := func(when string, routes apitest.NodeRoutes, code apicode.Code, issue, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		answer := write(routes, issue, login)
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusNotFound || refusal.Code != code.Name() {
+			t.Errorf("%s, %s's constraint on %s on /api/%s: status=%d body=%s, want 404 %s", when, login, issue, routes.Version, answer.Code, answer.Body.String(), code.Name())
+		}
+		return answer
+	}
+	before := constraints()
+	requireMissing("while every project is open", apitest.NodeRoutes{Version: "v1"}, apicode.NotFound, nobodys, "alice")
+	requireMissing("while every project is open", apitest.NodeRoutes{Version: "v2"}, apicode.IssueNotFound, nobodys, "alice")
+	testserver.HideProject(t, rig.Database, rig.Deps, "RSN")
+	for _, version := range []string{"v1", "v2"} {
+		routes := apitest.NodeRoutes{Version: version}
+		requireMissing("with RSN private", routes, apicode.IssueNotFound, nobodys, "alice")
+		missing := requireMissing("with RSN private", routes, apicode.IssueNotFound, nobodys, "bob")
+		hidden := requireMissing("with RSN private", routes, apicode.IssueNotFound, rig.Issue, "bob")
+		if want := strings.ReplaceAll(missing.Body.String(), nobodys, rig.Issue); hidden.Body.String() != want {
+			t.Errorf("bob's constraint on an issue he may not see on /api/%s answers %s, want the answer to an issue nobody filed, %s", version, hidden.Body.String(), want)
+		}
+	}
+	if after := constraints(); after != before {
+		t.Errorf("the refused writes stored %d constraints, want none", after-before)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		if written := write(apitest.NodeRoutes{Version: version}, rig.Issue, "alice"); written.Code != http.StatusCreated {
+			t.Errorf("alice's constraint on her own issue on /api/%s: status=%d body=%s, want 201", version, written.Code, written.Body.String())
+		}
+	}
+}
+
 func TestAStateSentTwiceIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {

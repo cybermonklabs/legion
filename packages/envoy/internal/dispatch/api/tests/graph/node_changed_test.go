@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -288,6 +289,65 @@ func TestAStateWriteOfARequirementQueuesOneNodeChanged(t *testing.T) {
 	}
 	if got := logged[2].payload.Nodes[0]; got.Act != model.NodeActRejected || got.StateBefore == nil || *got.StateBefore != graphstore.StateSettled {
 		t.Fatalf("the delete names %s, want the agent's settled proposal rejected", describeChanged(got))
+	}
+}
+
+// TestAStateWriteAppendsNoEventAndReachesNoNodeOfTheConversation holds what the descriptions of the
+// state routes say of events: a write on a node of any kind they reach appends none, and a requirement
+// or a check of the conversation, whose writes append node.changed, is 404 there.
+func TestAStateWriteAppendsNoEventAndReachesNoNodeOfTheConversation(t *testing.T) {
+	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aStateWriteAppendsNoEventAndReachesNoNodeOfTheConversationOn)
+}
+
+func aStateWriteAppendsNoEventAndReachesNoNodeOfTheConversationOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
+	rig := testserver.NewReasoningRig(t)
+	tree := nodeOperationsRig{t: t, handler: rig.Handler, database: rig.Database, issue: rig.Issue}
+	requirement := tree.requirement("alice", tree.source()).Address
+	check := tree.check("alice", requirement).Address
+	storeAddress := func(kind, address string) string { return kind + "/" + address[strings.LastIndex(address, "/")+1:] }
+	created := func(path string, body map[string]any) string {
+		t.Helper()
+		answer := rig.Post(path, body, "alice")
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("write %s: status=%d body=%s", path, answer.Code, answer.Body.String())
+		}
+		return apitest.DecodeBody[struct {
+			Address string `json:"address"`
+		}](t, answer).Address
+	}
+	lens := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil).Address
+	choices := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "choices.md", ":::decision{#d1}\nKeep one.\n:::\n")
+	question := tree.item("ask", "/api/v1/issues/"+rig.Issue+"/asks", map[string]any{"question": "Which one?"}, "alice")
+	events := func() int64 {
+		return apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1`, rig.Issue)
+	}
+	for _, node := range []struct {
+		name, address string
+		answers       int
+	}{
+		{"a requirement of the conversation", requirement, http.StatusNotFound},
+		{"a requirement of the conversation by its store address", storeAddress(graphstore.KindRequirement, requirement), http.StatusNotFound},
+		{"a check of the conversation", check, http.StatusNotFound},
+		{"a check of the conversation by its store address", storeAddress(graphstore.KindCheck, check), http.StatusNotFound},
+		{"a requirement of a document", rig.Requirement, http.StatusOK},
+		{"a check of a document", rig.Check, http.StatusOK},
+		{"a decision", refs.BlockRef("dispatch://"+rig.Issue+"/artifact/"+choices.Artifact.Slug, "d1"), http.StatusOK},
+		{"an ask", graphstore.KindAsk + "/" + question, http.StatusOK},
+		{"a finding", created(apitest.NodePath(lens, "findings"), map[string]any{"text": "A finding."}), http.StatusOK},
+		{"a risk", created("/risks", map[string]any{"lens": lens, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}), http.StatusOK},
+		{"a constraint", created("/constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}), http.StatusOK},
+		{"a lens", lens, http.StatusOK},
+	} {
+		before := events()
+		for _, write := range []string{"a write that changes its state", "the same write again"} {
+			method, path, body := routes.State(rig.Issue, node.address, graphstore.StateProposed)
+			answer := apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice")
+			if appended := events() - before; answer.Code != node.answers || appended != 0 {
+				t.Errorf("%s, %s: status=%d body=%s with %d events appended, want %d and none", node.name, write, answer.Code, answer.Body.String(), appended, node.answers)
+			}
+		}
 	}
 }
 

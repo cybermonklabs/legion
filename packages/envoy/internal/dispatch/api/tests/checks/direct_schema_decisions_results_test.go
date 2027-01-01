@@ -31,7 +31,7 @@ func TestANodeStateJudgmentCannotCommitAfterItsBlockBecomesWaiting(t *testing.T)
 	ties := apitest.StateTupleCount(t, database)
 	events := apitest.LastEventID(t, database)
 	checks := apitest.InstallAtDirectCommit(t, waiting)
-	response := apitest.WriteStateAs(t, handler, issue.Key, address, graphstore.StateProposed, "alice")
+	response := apitest.NodeRoutes{Version: "v1"}.WriteStateAs(t, handler, issue.Key, address, graphstore.StateProposed, "alice")
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "ASK_HOLDS_STATE" {
 		t.Fatalf("state response=%d %s, want 409 ASK_HOLDS_STATE", response.Code, response.Body.String())
 	}

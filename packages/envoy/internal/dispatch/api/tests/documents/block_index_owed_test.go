@@ -205,7 +205,13 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 
 func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, theLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn)
+}
+
+func theLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
+	rig.Routes = routes
 	read := func(on string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/lenses?on="+url.QueryEscape(on), nil, "alice")
 	}
@@ -358,7 +364,7 @@ func TestAReferencesReadOfADecisionTheOwedVersionDroppedIsRefused(t *testing.T) 
 	if kept := rig.ReadNode("?to= d0, which version "+version+" holds", "d0", "alice"); !strings.Contains(kept.Text, "The spec keeps one decision.") {
 		t.Fatalf("?to= d0 answers the text %q, want its words as version %s holds them", kept.Text, version)
 	}
-	apitest.WantStatus(t, "proposed on d1, whose node stands", apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("d1"), graphstore.StateProposed, "alice"),
+	apitest.WantStatus(t, "proposed on d1, whose node stands", rig.Routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("d1"), graphstore.StateProposed, "alice"),
 		http.StatusOK)
 }
 
@@ -454,7 +460,7 @@ func TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex(t *testing.T) {
 	}
 	requirement := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r9")
 	apitest.WantStatus(t, "proposed on the requirement r9 after rebuild-refs",
-		apitest.WriteStateAs(t, handler, issue.Key, requirement, graphstore.StateProposed, "alice"), http.StatusOK)
+		apitest.NodeRoutes{Version: "v1"}.WriteStateAs(t, handler, issue.Key, requirement, graphstore.StateProposed, "alice"), http.StatusOK)
 	type nodeRead struct {
 		Node model.GraphNode `json:"node"`
 	}

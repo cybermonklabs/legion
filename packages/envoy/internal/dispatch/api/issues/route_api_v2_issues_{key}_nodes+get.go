@@ -30,6 +30,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[proposedNode]{}},
 		Refusals: core.ListRefusals(core.IssueMissingRefusal,
 			apicode.Refusal{Condition: apicode.NodeListStateUnnamed, Code: apicode.InvalidQuery}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -3,6 +3,7 @@
 package issuelists_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,9 +15,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -146,6 +149,14 @@ func TestTheV2IssueReadsAtACutAnswerWhatTheOldReadsAnswerThere(t *testing.T) {
 	settle()
 
 	requireV2AnswersTheOldReadAtTheCut(t, handler, project, cut, parent, blocker, child)
+	for filters, want := range map[string][]string{
+		"priority=1&key=" + child: {child}, "parent=" + parent + "&key=" + child: {child}, "label=kept&key=" + parent + "&key=" + child: {parent},
+		"priority=3&key=" + child: {}, "key=" + made: {},
+	} {
+		if page, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, testserver.WithAsOf(t, "/api/v2/issues?"+filters, cut)); !slices.Equal(page.keys(), want) {
+			t.Errorf("GET /api/v2/issues?%s at the cut lists %v, want %v", filters, page.keys(), want)
+		}
+	}
 	past, absent := issuestest.ReadAsAlice[map[string]any](t, handler, testserver.WithAsOf(t, "/api/v2/issues/"+parent+"?include=comment_count,open_asks,children,progress", cut))
 	present, _ := issuestest.ReadAsAlice[map[string]any](t, handler, "/api/v2/issues/"+parent+"?include=comment_count,open_asks,children,progress")
 	for _, member := range []string{"title", "labels", "priority", "last_seq", "comment_count", "progress", "children"} {
@@ -298,6 +309,23 @@ func refusalCodeOf(body []byte) string {
 	return refusal.Code
 }
 
+func queryFormsOf(route core.ApiRouteForTest) []string {
+	var forms []string
+	for key, field := range queryFieldsOf(route) {
+		if len(field.Enum) == 0 {
+			forms = append(forms, key)
+		}
+		for _, value := range field.Enum {
+			forms = append(forms, key+"="+value)
+		}
+	}
+	return forms
+}
+
+// TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt sends each form that the query type of an
+// /api/v2 issue read declares as of a cut. formsAtACut and memberFormsAtACut say for each whether a
+// past time answers it or refuses it 400 AS_OF_NOT_SERVED, and which form the refusal names, so a key
+// or a value that a later change declares fails here until its row says which.
 func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
@@ -306,33 +334,84 @@ func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 	issue := apitest.CreateAtCutIssue(t, handler, project, "An issue", nil)
 	cut := apitest.CutAfterSettling(t, database, settle)
 
-	forms := map[string]string{}
-	for _, list := range []string{"/api/v2/issues?project=" + project + "&", "/api/v2/projects/" + project + "/issues?"} {
-		for sent, named := range map[string]string{
-			"route_status=no_holder": "route_status", "claim=unclaimed": "claim=unclaimed",
-			"pinned=true": "pinned", "unread=true": "unread", "changed_after=0": "changed_after", "continuation=true": "continuation",
-			"include=steps": "include=steps", "include=billing_owner_email": "include=billing_owner_email",
-			"q=issue": "q", "open_asks=true": "open_asks", "roots=true": "roots", "ancestor=" + issue: "ancestor",
-		} {
-			forms[list+sent] = named
+	type formAtACut struct{ sent, refused string }
+	const day = "2026-12-01T00:00:00Z"
+	formsAtACut := map[string]formAtACut{
+		"limit": {sent: "limit=1"}, "offset": {sent: "offset=1"}, "sort=status": {}, "sort=rank": {},
+		"project": {sent: "project=" + project}, "ref": {sent: "ref=" + issue}, "key": {sent: "key=" + issue}, "parent": {sent: "parent=" + issue},
+		"status": {sent: "status=triage"}, "label": {sent: "label=bug"}, "priority": {sent: "priority=1"},
+		"advances": {sent: "advances=any"}, "own": {sent: "own=true&advances=any"}, "open": {sent: "open=true"}, "moved": {sent: "moved=true"},
+		"updated_from": {sent: "updated_from=" + day}, "updated_to": {sent: "updated_to=" + day},
+		"closed_from": {sent: "closed_from=" + day}, "closed_to": {sent: "closed_to=" + day},
+
+		"route_status=live": {refused: "route_status"}, "route_status=holder_unresponsive": {refused: "route_status"},
+		"route_status=no_holder": {refused: "route_status"}, "route_status=unknown": {refused: "route_status"},
+		"claim=takeable": {refused: "claim=takeable"}, "claim=unclaimed": {refused: "claim=unclaimed"},
+		"pinned": {"pinned=true", "pinned"}, "unread": {"unread=true", "unread"}, "changed_after": {"changed_after=0", "changed_after"},
+		"continuation": {"continuation=true", "continuation"}, "page_token": {"page_token=anything", "page_token"},
+		"include=steps": {refused: "include=steps"}, "include=billing_owner_email": {refused: "include=billing_owner_email"},
+		"q": {"q=issue", "q"}, "open_asks": {"open_asks=true", "open_asks"}, "roots": {"roots=true", "roots"}, "ancestor": {"ancestor=" + issue, "ancestor"},
+	}
+	memberFormsAtACut := map[string]formAtACut{"exclude=artifacts": {}}
+	for _, answered := range []string{"blocks", "comment_count", "open_asks", "children", "progress", "approval_gate"} {
+		memberFormsAtACut["include="+answered] = formAtACut{}
+	}
+	for _, refused := range []string{"design_gates", "reach", "referenced_by_count", "legion", "blocker_evidence", "plan_needs", "pull_request", "conversation_nodes"} {
+		memberFormsAtACut["include="+refused] = formAtACut{"include=progress," + refused, "include=" + refused}
+	}
+	onlyRefused := []string{"page_token", "claim=takeable"}
+
+	routes := map[string]core.ApiRouteForTest{}
+	for _, route := range api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
+		if route.Method == http.MethodGet {
+			routes[route.Pattern] = route
 		}
 	}
-	for _, member := range []string{"design_gates", "reach", "referenced_by_count", "legion", "blocker_evidence", "plan_needs", "pull_request", "conversation_nodes"} {
-		forms["/api/v2/issues/"+issue+"?include=progress,"+member] = "include=" + member
-	}
-	for target, named := range forms {
-		if present := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); present.Code != http.StatusOK {
-			t.Errorf("GET %s at the present: status=%d body=%s, want 200", target, present.Code, present.Body.String())
+	decided := map[string]bool{}
+	for pattern, read := range map[string]struct {
+		target string
+		forms  map[string]formAtACut
+	}{
+		issueListPatternV2:        {"/api/v2/issues", formsAtACut},
+		projectIssueListPatternV2: {"/api/v2/projects/" + project + "/issues", formsAtACut},
+		"/api/v2/issues/{key}":    {"/api/v2/issues/" + issue, memberFormsAtACut},
+	} {
+		declared := queryFormsOf(routes[pattern])
+		if !slices.Contains(declared, "as_of") {
+			t.Fatalf("GET %s declares %v, and no as_of", pattern, declared)
 		}
-		past := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, "alice")
-		if past.Code != http.StatusBadRequest || refusalCodeOf(past.Body.Bytes()) != contracts.DispatchAsOfNotServed || !strings.Contains(past.Body.String(), `"`+named+`: `) {
-			t.Errorf("GET %s as of the cut: status=%d body=%s, want 400 %s that begins with %s", target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
+		for _, form := range declared {
+			if form == "as_of" {
+				continue
+			}
+			row, held := read.forms[form]
+			if !held {
+				t.Errorf("GET %s declares %s, and no row says whether a past time answers it", pattern, form)
+				continue
+			}
+			decided[form] = true
+			target := read.target + "?" + cmp.Or(row.sent, form)
+			if !slices.Contains(onlyRefused, form) {
+				if present := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); present.Code != http.StatusOK {
+					t.Errorf("GET %s at the present: status=%d body=%s, want 200", target, present.Code, present.Body.String())
+				}
+			}
+			past := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, "alice")
+			switch {
+			case row.refused == "" && (past.Code != http.StatusOK || past.Header().Get(contracts.DispatchAsOfHeader) != cut.String()):
+				t.Errorf("GET %s as of the cut: status=%d %s=%q body=%s, want 200 as of %s", target, past.Code,
+					contracts.DispatchAsOfHeader, past.Header().Get(contracts.DispatchAsOfHeader), past.Body.String(), cut)
+			case row.refused != "" && (past.Code != http.StatusBadRequest || refusalCodeOf(past.Body.Bytes()) != contracts.DispatchAsOfNotServed ||
+				!strings.Contains(past.Body.String(), `"`+row.refused+`: `)):
+				t.Errorf("GET %s as of the cut: status=%d body=%s, want 400 %s that begins with %s", target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, row.refused)
+			}
 		}
 	}
-	for sent, named := range map[string]string{"page_token=anything": "page_token", "claim=takeable": "claim=takeable"} {
-		past := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues?"+sent, cut), nil, "alice")
-		if past.Code != http.StatusBadRequest || refusalCodeOf(past.Body.Bytes()) != contracts.DispatchAsOfNotServed || !strings.Contains(past.Body.String(), `"`+named+`: `) {
-			t.Errorf("GET /api/v2/issues?%s as of the cut: status=%d body=%s, want 400 %s that begins with %s", sent, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
+	for _, forms := range []map[string]formAtACut{formsAtACut, memberFormsAtACut} {
+		for form := range forms {
+			if !decided[form] {
+				t.Errorf("a row says what a past time does with %s, which no route declares", form)
+			}
 		}
 	}
 }

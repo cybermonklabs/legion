@@ -721,7 +721,7 @@ func v1MemberSeedGraph(t *testing.T, f *v1MemberFixture) {
 		values ($1::uuid, 1, '\x89504e47'::bytea, 'image/png', 4, repeat('0', 64),
 		        jsonb_build_array(jsonb_build_object('kind', 'session', 'id', $2::text)))
 	`, f.sessionFile, v1MemberSession)
-	proposed := apitest.WriteStateAs(t, f.handler, f.issue, "dispatch://"+f.issue+"/ask/"+f.ask, "proposed", "alice")
+	proposed := apitest.NodeRoutes{Version: "v1"}.WriteStateAs(t, f.handler, f.issue, "dispatch://"+f.issue+"/ask/"+f.ask, "proposed", "alice")
 	v1MemberResponse(t, "seed a real proposed ask", proposed, http.StatusOK)
 }
 
