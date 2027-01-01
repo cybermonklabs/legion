@@ -2106,7 +2106,7 @@ var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelatio
 // 20261105112616), which is built on `(lower(repo), head_sha)` for that reason:
 // pull_request_heads_issue_head is partial on `issue_key is not null` and keyed on the issue, so it
 // serves no lookup by repository and head commit. A parent's rows whose head is repoFull's commit
-// are a second lookup, on pull_request_heads_cross_head (migration 20261229023503).
+// are a second lookup, on pull_request_heads_cross_head (migration 20270101094310).
 //
 // answers is the caller's request's, as HeadsAttributedTo takes them: a head an earlier
 // read-through of a read-only caller's request learned holds that read off GitHub, as the row a

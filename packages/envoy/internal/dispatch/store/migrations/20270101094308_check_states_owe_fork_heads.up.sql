@@ -3,11 +3,11 @@
 -- check_states_owe_commit and ci_check_map_heads_owe as 20261231191500_check_states_owed_ci made
 -- them (each owes through check_states_owe_ci_pull_request, so the mark says CI set it), with the
 -- arms of a fork's head (INFRA-3663). check_states_owe_commit gains the arms of a row, or a former
--- head of a row, whose head_repo (20261229023500) is another repository than its key and names the
+-- head of a row, whose head_repo (20270101094306) is another repository than its key and names the
 -- record's repository, so a CI fact of a fork at an installed parent's head (read_via null) owes the
 -- issue. ci_check_map_heads_owe keeps its two arms and gains a third: the open rows whose head_repo
 -- is another repository than their key and is the map's repository, which
--- pull_request_heads_cross_head (20261229023503) holds, so it scans few entries.
+-- pull_request_heads_cross_head (20270101094310) holds, so it scans few entries.
 --
 -- Its number is above every migration of the set it was merged into: the runner applies each file a
 -- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
@@ -15,8 +15,9 @@
 -- and the CI marks would be lost.
 --
 -- Both keep their signatures and every arm they had, so the release before, which calls them, reads
--- a superset. Rolling back past this migration is an image rollback alone
--- (internal/dispatch/store/README.md, "Rolling releases").
+-- a superset. Rolling back past this migration is an image rollback
+-- (internal/dispatch/store/README.md, "Rolling releases"); its down file puts back the two
+-- functions of 20261231191500.
 create or replace function check_states_owe_commit(p_repo text, p_sha text) returns void language plpgsql as $$
 declare
   spellings text[] := check_states_repo_spellings(p_repo);

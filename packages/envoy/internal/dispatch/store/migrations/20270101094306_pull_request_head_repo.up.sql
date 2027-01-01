@@ -1,4 +1,4 @@
--- 20261229023500_pull_request_heads_head_repo.up.sql
+-- 20270101094306_pull_request_head_repo.up.sql
 --
 -- The repository of a pull request's head, stored beside the row keyed by the pull request's own
 -- repository (INFRA-3663):
@@ -27,10 +27,15 @@
 -- 20270101094308_check_states_owe_fork_heads, numbered after 20261231191500, which wrote both last.
 --
 -- Two nullable columns with no default are a change to the catalog alone; the function is new. The
--- release before neither reads nor
--- writes the columns, every insert of it names its columns, and its updates never name them, so the
--- trigger fires for it as before. Rolling back past this migration is an image rollback alone
--- (internal/dispatch/store/README.md, "Rolling releases").
+-- release before neither reads nor writes the columns, every insert of it names its columns, and its
+-- updates never name them, so the trigger fires for it as before. Rolling back past this migration is
+-- an image rollback (internal/dispatch/store/README.md, "Rolling releases"); its down file puts the
+-- schema back once no process of this release serves.
+--
+-- Its number is above every migration of the set it was merged into, as the view and the functions
+-- that read its columns (20270101094307, 20270101094308) are: the runner applies each file a database
+-- has not recorded in version order (pgmigrate.PlanRun), and no file of the branch carries a version
+-- below the newest of that set.
 --
 -- dispatch_reader reads both columns, since neither holds a credential.
 alter table pull_request_heads add column head_repo text, add column head_repo_id bigint;

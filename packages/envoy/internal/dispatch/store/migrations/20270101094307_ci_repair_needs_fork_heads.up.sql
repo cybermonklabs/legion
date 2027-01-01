@@ -3,7 +3,7 @@
 -- ci_repair_needs as 20261230123000_ci_repair_gap_reads made it (need 12, and the named columns of
 -- held_runs, held_suites and held_attempts), with the arms of a fork's head (INFRA-3663). A pull
 -- request of a fork's parent is keyed under the parent while its head is the fork's commit
--- (pull_request_heads.head_repo, 20261229023500, or read_via on a row the release before wrote), so
+-- (pull_request_heads.head_repo, 20270101094306, or read_via on a row the release before wrote), so
 -- the fork's record at that head was never listed. askable and quiet_heads each gain, beside every
 -- arm that selects (lower(h.repo), h.head_sha), the arm
 -- (lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), h.head_sha) where that is
@@ -16,13 +16,13 @@
 -- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
 -- 20261230123000 that replaced the view would run after it on a database that recorded it, and
 -- need 12 would be lost. Its own migration: a reader of ci_repair_needs locks the view and then
--- pull_request_heads, and 20261229023500 locks the table first, so one migration that did both could
+-- pull_request_heads, and 20270101094306 locks the table first, so one migration that did both could
 -- close a lock cycle.
 --
 -- The view keeps its columns in their order and answers a superset of 20261230123000's rows, so the
 -- release before, which reads it, reads it unchanged. Rolling back past this migration is an image
--- rollback alone (internal/dispatch/store/README.md, "Rolling releases"). A view alone, so no row is
--- rewritten.
+-- rollback (internal/dispatch/store/README.md, "Rolling releases"); its down file puts back the view
+-- of 20261230123000. A view alone, so no row is rewritten.
 --
 -- The change waits for the open reads of the view, and later reads wait behind it, so a try gives up
 -- after three seconds and the runner tries again.

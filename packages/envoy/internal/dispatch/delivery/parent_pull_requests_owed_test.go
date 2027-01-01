@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const pullRequestMovesOwedMigration, pullRequestMovesOwedAgainMigration = 20261222142001, 20261229152700
+const pullRequestMovesOwedMigration, pullRequestMovesOwedAgainMigration = 20261222142001, 20270101094312
 
 func recordedClient(t *testing.T, fake *fakeGitHub) (*githubapp.Client, func() []string) {
 	t.Helper()

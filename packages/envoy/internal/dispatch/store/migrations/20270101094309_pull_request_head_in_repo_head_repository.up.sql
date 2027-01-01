@@ -1,9 +1,9 @@
--- 20261229023502_pull_request_head_in_repo_head_repository.up.sql
+-- 20270101094309_pull_request_head_in_repo_head_repository.up.sql
 --
 -- pull_request_head_in_repo (20261222072730) answers whether a pull request's head branch is in
 -- its own repository: a merge-bot claim's read, else the merge window's fact, else true. A pull
 -- request of a fork's parent whose head Dispatch records as the fork's
--- (pull_request_heads.head_repo, 20261229023500, or read_via) has neither a claim nor a window fact
+-- (pull_request_heads.head_repo, 20270101094306, or read_via) has neither a claim nor a window fact
 -- where the App is not installed on the parent, so it answered true, and a check's unqualified
 -- branch rule matched the fork's branch as if it were the parent's (INFRA-3663). The function
 -- gains, before the final true, the row's own answer: its head is in its repository where
