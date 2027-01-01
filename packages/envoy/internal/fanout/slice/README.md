@@ -13,6 +13,7 @@ After each of the last four the slice needs a new claim and a new `Start`.
 The package needs inputs of the session records.
 `records` gives `Entries`, `ListOrigin` and `Wakes.Records` in the program.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
+For the same reason it has to hold each name to which a handover of the slice's own sessions leads, since a chain that leads nowhere leaves the mail with the session that handed over.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
@@ -37,6 +38,8 @@ While a note of a loss sign stands, it waits, and the place says `sign_note`.
 It goes on by itself, and `ErrLossSign` or `ErrLogSettings` says only what it waited for when its context ended.
 A row can name a list that `Entries` does not give: then `Take` looks for it at its number in the log.
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
+If it is a handover, `Take` also asks `History` for the lists of the names to which it leads.
+A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
 Each owner logs the number at which it begins with the log's last number, and its own number once it has first read to the log's end.
