@@ -69,6 +69,19 @@ A copy changed this way, or any artifact made off staging, is a control of the d
 `e2e/acceptance/graph-sizing.sh` reads five declarations from the Go source its check C10 measures, each with a `sed` pattern of its own, and fails C10 when one matches nothing: `deferBlockIndexBlocks` in `packages/envoy/internal/dispatch/docs/reference_excerpts.go`, `blockIndexDocumentBatch`, `BlockIndexReconcileInterval` and `BlockIndexLease` in `packages/envoy/internal/dispatch/docs/block_index.go`, and `LeaseNamespace`, the first key of a loop's lease, in the advisory lock registry's `packages/envoy/internal/dispatch/store/advisorystore/rows.go`.
 A change that moves or reshapes one of those declarations changes the driver's path or pattern with it.
 
+`e2e/acceptance/requirement-inventory.sh` is the inventory of plan step S3.9 of INFRA-1098.
+For each issue that is not `done` and has no parent issue, it lists each `requirement` and `check` block of the issue's documents and what the conversion does with it: `converted`, `redrawn` or `already`.
+Its header comment gives its records and its exit codes.
+It reads the paged issue list, and the unpaged list before and after it as the control of that read.
+From `packages/dispatch`, with the session's own credential:
+
+```bash
+DISPATCH_URL=<address> DISPATCH_TOKEN_BROKER=1 dispatch proxy --socket "$(mktemp -d)/d.sock" -- \
+  bash e2e/acceptance/requirement-inventory.sh --base <address> --all-projects --jobs 2 >"$(mktemp -d)/inventory.tsv"
+```
+
+Its records name issues and quote the addresses their words cite, so keep them out of the checkout.
+
 `e2e/acceptance/with-harness.sh` runs one command against a stack of its own, for a driver that
 has no server to speak to: it starts `e2e/harness-up.ts`, waits for the stack's exports, applies
 them, runs the command with `DISPATCH_E2E_PORT` and the rest in its environment, and stops the
