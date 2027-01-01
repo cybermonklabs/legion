@@ -259,6 +259,7 @@ var stampStates = map[string][]string{
 	"going_request_sources":   {`item_id = '` + movedComment + `'`},
 	"going_request_posts":     {`message_id = null`},
 	"kept_delivery_expiries":  {`post_id = '` + movedComment + `'`},
+	"deploys":                 {`commit_sha = 'gone'`},
 	"delivery_intents":        {`post_id = '` + movedComment + `'`},
 	"embedding_window_states": {`owner_key = 'comment/` + movedComment + `#b1'`},
 	"embeddings":              {`id = 'comment/` + movedComment + `#b1'`},
