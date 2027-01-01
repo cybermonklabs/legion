@@ -2949,9 +2949,8 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	// name, an issue key a stored reason names among them, costs the list one read. The list reads
 	// at most listRowsAtOnce rows at once, and a row whose read panics is left off and logged as
 	// one Dispatch did not answer for (readRow).
-	own, cancelOwn := m.clock().WithTimeout(ctx, listOwnRowsBound)
+	own, cancelOwn := m.ownRowsClock(ctx)
 	defer cancelOwn()
-	own = withAccessMemo(own)
 	fallback, cancel := m.clock().WithTimeout(own, listFallbackBound)
 	defer cancel()
 	insteadOf := func(i int) string {
@@ -3040,6 +3039,19 @@ const listFallbackBound = 2 * time.Second
 // whose reads have not answered when it runs out is left off and logged (logRowUnanswered); a row
 // whose projects the list or the client had already answered is still listed.
 const listOwnRowsBound = 3 * time.Second
+
+// listStoredBound is how much longer than listOwnRowsBound the reads of the stored answers may run, all of
+// them together, that decide the rows where Dispatch did not answer. A row that they leave open is left
+// off like one without an answer, so a slow database costs the list this time and not as much for each row.
+const listStoredBound = time.Second
+
+// ownRowsClock is ctx for the reads of a list's own rows: for listOwnRowsBound they ask Dispatch, each
+// question once (withAccessMemo), and for listStoredBound more they read the stored answers.
+func (m *Machine) ownRowsClock(ctx context.Context) (context.Context, context.CancelFunc) {
+	whole, cancelWhole := m.clock().WithTimeout(ctx, listOwnRowsBound+listStoredBound)
+	own, cancel := m.clock().WithTimeout(whole, listOwnRowsBound)
+	return withAccessMemo(projectaccess.KeptWithin(own, whole)), func() { cancel(); cancelWhole() }
+}
 
 // listRowsAtOnce is how many of a list's rows are read at once: each of the reader's own rows, and
 // the pending list's rows that name another person as responsible (listedInStead), which are read
@@ -3668,9 +3680,8 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 	// for the list, on that clock, and the list asks Dispatch at most MaySeeAtOnce questions at a
 	// time (withAccessMemo), as PendingForApprover's are. A grant whose read panics is left off
 	// and logged as one Dispatch did not answer for (readRow).
-	own, cancelOwn := m.clock().WithTimeout(ctx, listOwnRowsBound)
+	own, cancelOwn := m.ownRowsClock(ctx)
 	defer cancelOwn()
-	own = withAccessMemo(own)
 	verdicts := make([]rowVerdict, len(out))
 	var judging errgroup.Group
 	judging.SetLimit(listRowsAtOnce)
