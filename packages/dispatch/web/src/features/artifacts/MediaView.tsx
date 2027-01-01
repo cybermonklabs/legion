@@ -77,7 +77,7 @@ function MediaPlayer({
     if (failed !== undefined) return;
     const url = URL.createObjectURL(new Blob([blob], { type }));
     setSource({ blob, type, url });
-    return () => URL.revokeObjectURL(url);
+    return undefined;
   }, [blob, type, failed]);
 
   const url =
