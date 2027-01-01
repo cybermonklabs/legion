@@ -58,6 +58,8 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
+type VerdictTimingKey struct{}
+
 type Evaluator struct {
 	Pool                *store.Pool
 	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
@@ -317,17 +319,18 @@ type member struct {
 	cost              passCost
 	unread            string
 
-	class            classification
-	now              time.Time
-	snapshot         Snapshot
-	state            passState
-	fingerprint      string
-	wake             time.Time
-	mintGiveWaySince time.Time
-	undecided        []int64
-	fill             bool
-	judgement        int64
-	labelsSet        bool
+	class                            classification
+	now                              time.Time
+	snapshot                         Snapshot
+	state                            passState
+	fingerprint                      string
+	wake                             time.Time
+	mintGiveWaySince                 time.Time
+	undecided                        []int64
+	profileClassify, profileSnapshot time.Duration
+	fill                             bool
+	judgement                        int64
+	labelsSet                        bool
 }
 
 func (m *member) logPass() {
@@ -463,13 +466,16 @@ func (p *publication) stop(due time.Time) {
 
 func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	ctx, log := m.ctx, m.log
+	profileClassify := time.Now()
 	m.class, m.now = classUnread, e.clock().Now()
 	undecided, err := e.undecided(ctx, lease, m.repo)
 	if err != nil {
 		log.Error("dispatch: merge window: read the decision journal's undecided rows", "error", err)
 	}
 	m.undecided = undecided
+	profileSnapshot := time.Now()
 	s, err := e.snapshot(ctx, m.repo, m.now)
+	m.profileSnapshot = time.Since(profileSnapshot)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return
@@ -536,6 +542,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	m.fill = len(m.undecided) > 0 && state.decided == m.fingerprint && m.class != classDue
 	m.state = state
+	m.profileClassify = time.Since(profileClassify)
 }
 
 func (m *member) markGiveWayMint(state passState) {
@@ -553,6 +560,7 @@ func (m *member) markGiveWayMint(state passState) {
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
+	profileJudge := time.Now()
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
 		failures = case when excluded.pending in (merge_window_passes.pending, merge_window_passes.completed) then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
@@ -600,9 +608,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		s.Bot = &bot
 		w = newWindow(s)
 	}
+	profileAsk := time.Now()
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
+	profileEvaluate := time.Now()
 	evaluation := w.evaluate(answers)
+	profileEvaluated := time.Now()
 	decisionAt := e.clock().Now()
 	peerWake, peerErr := boundPeerReads(ctx, lease, s, evaluation, decisionAt)
 	if peerErr != nil {
@@ -617,7 +628,15 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		m.judgement = evaluation.Judgement
 	}
 	decisions := decisionsOf(s, evaluation)
+	profileJournal := time.Now()
 	decisionErr := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	if profileCase, ok := ctx.Value(VerdictTimingKey{}).(string); ok && len(s.PullRequests) == 700 {
+		log.Info("verdict live pass wall", "case", profileCase, "classify_ns", m.profileClassify.Nanoseconds(), "snapshot_ns", m.profileSnapshot.Nanoseconds(),
+			"prepare_ns", profileAsk.Sub(profileJudge).Nanoseconds(), "ask_ns", profileEvaluate.Sub(profileAsk).Nanoseconds(),
+			"evaluate_ns", profileEvaluated.Sub(profileEvaluate).Nanoseconds(),
+			"before_journal_ns", profileJournal.Sub(profileEvaluated).Nanoseconds(), "journal_ns", time.Since(profileJournal).Nanoseconds(),
+			"questions", m.cost.questions, "answered", m.cost.answered, "failed", m.cost.failed, "journal_events", m.undecided, "error", decisionErr)
+	}
 	if decisionErr != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", decisionErr)
 		if !peerWake.IsZero() {
@@ -782,7 +801,9 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	if s.Unread != "" {
 		return Answers{}, true
 	}
+	profileStarted := time.Now()
 	groups := w.subjectSets()
+	profileSubjects := time.Now()
 	if len(groups) == 0 {
 		return Answers{}, true
 	}
@@ -801,6 +822,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	}
 	hits := make(map[conflicts.Question]struct{}, len(memo.answers))
 	reusable := 0
+	profileMemo := time.Now()
 	needed := e.askSequence(repo, groups, func(q conflicts.Question) bool {
 		if _, seen := hits[q]; seen {
 			return true
@@ -814,6 +836,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		}
 		return ok
 	})
+	profileSequence := time.Now()
 	cost.questions = len(needed)
 	answers := memo.answers
 	if len(needed) > 0 || len(hits) != len(memo.answers) {
@@ -829,6 +852,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		e.servedFromMemo(repo, groups)
 		return answers, true
 	}
+	profileAnswers := time.Now()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
@@ -888,6 +912,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		})
 	}
 	wg.Wait()
+	profileRequests := time.Now()
 	memo.answers, memo.complete = answers, nil
 	cost.answered = reusable
 	cost.failed = len(hits) + len(needed) - reusable
@@ -902,7 +927,15 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	if cost.failed == 0 {
 		memo.complete = groups
 	}
+	profileRetained := time.Now()
 	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
+	if profileCase, ok := ctx.Value(VerdictTimingKey{}).(string); ok && len(s.PullRequests) == 700 {
+		e.log().Info("verdict ask phase wall", "case", profileCase, "needed", len(needed), "sent", len(sent),
+			"subjects_ns", profileSubjects.Sub(profileStarted).Nanoseconds(), "memo_ns", profileMemo.Sub(profileSubjects).Nanoseconds(),
+			"sequence_ns", profileSequence.Sub(profileMemo).Nanoseconds(), "prepare_answers_ns", profileAnswers.Sub(profileSequence).Nanoseconds(),
+			"rounds_ns", profileRequests.Sub(profileAnswers).Nanoseconds(), "retain_ns", profileRetained.Sub(profileRequests).Nanoseconds(),
+			"served_ns", time.Since(profileRetained).Nanoseconds())
+	}
 	return answers, cost.failed == 0
 }
 
