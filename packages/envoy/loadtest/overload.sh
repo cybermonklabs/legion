@@ -8,7 +8,7 @@
 #   overload.sh run NAME RATE STEPS [loadgen run flags]
 #                                  one run of STEPS at RATE times the mix's hour, and its verdict
 #   overload.sh search             the highest load that the base holds
-#   overload.sh series base|head   that load, twice it, that load again and a frozen database; the base
+#   overload.sh series base|head [LOAD]  that load, twice it, that load again and a frozen database; the base
 #                                  first, since it settles the load
 #   overload.sh page base|head     a live page while the pools that requests use are held for 20 s
 #   overload.sh four|burst|overload|stalls|live [base|head]
@@ -555,12 +555,13 @@ cmd_search() {
   note "the highest load that holds on the base: $rate"
 }
 
-# cmd_series BUILD: the check's one series in one run: the highest load, twice it for 3 minutes, that load
+# cmd_series BUILD [LOAD]: the check's one series in one run: the highest load, twice it for 3 minutes, that load
 # again, and later the database frozen for 90 s. A load that the base misses in its own series is none
 # that it holds, so the base's series starts again 5 % lower.
+# A trial of the base gives its LOAD and needs no search.
 cmd_series() {
   local build=$1 rate quiet freeze round=1 works=false
-  if [ "$build" = base ]; then rate=$(state '.load // .highest') || die "search first"; else rate=$(state .load) || die "series base first: it settles the load"; fi
+  if [ "$build" = base ]; then rate=${2:-$(state '.load // .highest')} || die "search first"; else rate=$(state .load) || die "series base first: it settles the load"; fi
   quiet=$((1 + $(whole 5)))
   freeze=$(($(whole 5) + $(whole 3) + quiet))
   while :; do
