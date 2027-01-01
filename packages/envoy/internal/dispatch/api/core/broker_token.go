@@ -57,6 +57,33 @@ func (k *BrokerSocketKept) Set(until time.Time) {
 	k.mu.Unlock()
 }
 
+func (s *Server) BrokerTokenHold(ctx context.Context, caller ciphertoken.Caller) error {
+	if caller.Held && caller.Person == "" {
+		return BrokerReportedHold("")
+	}
+	if caller.Person == "" {
+		return nil
+	}
+	person := model.CanonicalLogin(caller.Person)
+	recorded, err := s.recordedHold(ctx, person)
+	switch {
+	case err != nil:
+		return err
+	case recorded.Held:
+		return PersonHeldRefusal(person, recorded)
+	case caller.Held:
+		return BrokerReportedHold(caller.Person)
+	}
+	return nil
+}
+
+func BrokerReportedHold(person string) error {
+	if person == "" {
+		return Errorf(apicode.MembershipHeld, "Dispatch holds the credentials of the person this session's name belongs to; they work again once Dispatch confirms them")
+	}
+	return Errorf(apicode.MembershipHeld, "Dispatch holds %s's credentials; they work again once Dispatch confirms them", person)
+}
+
 func (s *Server) CallerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		return s.BrokerTokenCheck(r)
@@ -94,6 +121,9 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
+	if err := s.BrokerTokenHold(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, false, err
+	}
 	if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -107,6 +137,9 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
+	}
+	if caller.Held {
+		return model.Actor{}, false, BrokerReportedHold(caller.Person)
 	}
 
 	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
@@ -122,6 +155,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		writer = ServiceLoginPrefix + caller.Service
 	}
 	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
+	s.Deps.TestHooks.noteBrokerTokenAdmission(r.Context())
 	return actor, false, nil
 }
 

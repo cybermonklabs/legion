@@ -17,7 +17,6 @@ func TestDispatchRefusesASignInDomainDispatchWouldRefuse(t *testing.T) {
 		args func() *gcp.DispatchArgs
 	}{
 		{"beside Google sign-in", dispatchArgs},
-		{"beside iapAudience", dispatchIAPArgs},
 	} {
 		for name, domain := range map[string]string{
 			"a label of 64 characters": strings.Repeat("a", 64) + ".example.com",

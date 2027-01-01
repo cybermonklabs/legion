@@ -20,7 +20,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_INSECURE_COOKIE", Required: "no",
 			Description: "Any value drops the `Secure` attribute from Dispatch's cookies, for browsers that reach it over plain http."},
 		{Name: "DISPATCH_OIDC_ISSUER", Required: "when `DISPATCH_OIDC_AUDIENCE` is set",
-			Description: "OIDC issuers whose projected service-account tokens authenticate as agents: one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each Kubernetes cluster Dispatch trusts, such as `cipher=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`, the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`." +
+			Description: "OIDC issuers that sign the projected service-account tokens Dispatch verifies: one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each Kubernetes cluster Dispatch trusts, such as `cipher=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`, the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`." +
 				" A name is lowercase letters, digits and hyphens, at most 64. Dispatch checks each token against the " +
 				"issuer its `iss` names, and a token whose `iss` names none of them is `401 OIDC_TOKEN_INVALID`. " +
 				"Startup refuses an entry not of the form, two entries of one name or of one URL, a bare URL beside " +

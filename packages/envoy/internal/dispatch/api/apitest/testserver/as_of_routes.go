@@ -74,7 +74,9 @@ func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
 	return request
 }
 
-var CoveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: core.ServiceAccountCredentialForTest}})
+var CoveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("covered-repositories-reader"), Credential: &model.Credential{
+	ProjectScope: ciphertoken.ProjectScopeNamed, Session: "covered-repositories-reader",
+}}})
 
 var exclusionRosterReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(apitest.ExclusionRosterService), Credential: &model.Credential{
 	ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: apitest.ExclusionRosterService,

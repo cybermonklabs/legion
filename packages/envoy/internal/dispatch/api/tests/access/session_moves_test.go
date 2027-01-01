@@ -20,66 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-// Only the watch's own projected token, for Dispatch's audience, from the issuer its entry pins,
-// under the exact subject listed, consumes a session move, and on the consume route alone. A token
-// for another audience, the same subject from another trusted cluster's issuer, the same account
-// name in another namespace, and a token from an issuer Dispatch does not trust are each 401 and
-// leave the reservation unconsumed; the listed token is 401 on the reservation route and on whoami.
-// The listed token then consumes it, which shows the refusals were the token's and not the
-// reservation's.
-func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
-	t.Parallel()
-	central, other, untrusted := apitest.NewServiceTokenIssuer(t), apitest.NewServiceTokenIssuer(t), apitest.NewServiceTokenIssuer(t)
-	const (
-		sandbox  = "019a0000-1234-7000-8000-0000000000c1"
-		session  = "019a0000-1234-7000-8000-0000000000c2"
-		consume  = "/api/v2/session-moves/consume"
-		sameName = "system:serviceaccount:engineering:move-watch"
-	)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Oidc: oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: central.URL()}, {Name: "other", URL: other.URL()}},
-			apitest.ServiceTokenAudience),
-		SessionMoveConsumers: []core.ServiceSubject{{Issuer: "central", Subject: apitest.SessionMoveWatch}},
-	})
-	apitest.SeedExec(t, database, "a box session's reservation", `
-		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
-		values ($1, 'alice', 'box@project.iam.gserviceaccount.com', $2::uuid, clock_timestamp() + interval '15 minutes')`,
-		session, sandbox)
-	body := map[string]string{"sandbox_uid": sandbox, "session_id": session, "person": "alice"}
-	for _, refused := range []struct {
-		name, method, path, token string
-	}{
-		{"a token for the API server's audience", http.MethodPost, consume,
-			central.Mint(t, central.Signing, central.Claims(apitest.SessionMoveWatch, "https://kubernetes.default.svc"))},
-		{"the same subject from another trusted cluster", http.MethodPost, consume, other.MintAs(t, apitest.SessionMoveWatch)},
-		{"the same account name in another namespace", http.MethodPost, consume, central.MintAs(t, sameName)},
-		{"an issuer Dispatch does not trust", http.MethodPost, consume, untrusted.MintAs(t, apitest.SessionMoveWatch)},
-		{"the listed token on the reservation route", http.MethodPost, "/api/v2/session-moves", central.MintAs(t, apitest.SessionMoveWatch)},
-		{"the listed token on whoami", http.MethodGet, "/api/v1/whoami", central.MintAs(t, apitest.SessionMoveWatch)},
-	} {
-		var sent any
-		if refused.method == http.MethodPost {
-			sent = body
-		}
-		if response := apitest.AgentRequest(t, handler, refused.method, refused.path, sent, refused.token); response.Code != http.StatusUnauthorized {
-			t.Errorf("%s: %s %s answered %d %s, want 401", refused.name, refused.method, refused.path, response.Code, response.Body.String())
-		}
-	}
-	var consumed bool
-	if err := database.Pool.QueryRow(context.Background(), `select consumed_at is not null from session_moves where session_id = $1`,
-		session).Scan(&consumed); err != nil || consumed {
-		t.Fatalf("after the refusals the reservation is consumed: %t (%v), want it held", consumed, err)
-	}
-	taken := apitest.AgentRequest(t, handler, http.MethodPost, consume, body, central.MintAs(t, apitest.SessionMoveWatch))
-	apitest.RequireTaken(t, "the listed watch consumes the reservation", taken, http.StatusOK)
-	if got := apitest.DecodeBody[api.SessionMoveConsumedForTest](t, taken); got.SessionID != session {
-		t.Fatalf("consumed = %+v, want the session %s", got, session)
-	}
-}
 
 func TestConsumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming(t *testing.T) {
 	t.Parallel()
@@ -413,61 +355,6 @@ func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select consumed_at is not null from session_moves where sandbox_uid = $1`,
 		reserved).Scan(&consumed); err != nil || consumed {
 		t.Errorf("refused reservation consumed = %t: %v", consumed, err)
-	}
-}
-
-func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *testing.T) {
-	t.Parallel()
-	issuer := apitest.NewServiceTokenIssuer(t)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
-	})
-	const path = "/api/v2/session-moves/assign"
-	const sessionID = "019a0000-1234-7000-8000-000000000001"
-	const sandbox = "019a0000-1234-7000-8000-000000000003"
-	assign := func(subject, session, person, generation string) *httptest.ResponseRecorder {
-		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, path,
-			map[string]string{"sandbox_uid": sandbox, "session_id": session, "person": person, "generation": generation}, issuer.MintAs(t, subject))
-	}
-	const generation = "2026-12-21T14:25:00.123456789Z"
-	apitest.SeedExec(t, rig.Database, "the session's current assignment", `
-		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
-		values ($1, 'marin@example.com', 'box', '019a0000-1234-7000-8000-000000000004', $2, $2, $2)`,
-		sessionID, time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
-	taken := assign(apitest.SessionMoveWatch, sessionID, "marin", generation)
-	apitest.RequireTaken(t, "the listed watch records the assignment using the bare owner label", taken, http.StatusOK)
-	if got := apitest.DecodeBody[api.SessionMoveConsumedForTest](t, taken); got.Person != "marin@example.com" {
-		t.Errorf("assigned owner=%q, want the login from the reservation", got.Person)
-	}
-	attested := testserver.NewBrokerCaller(t)
-	for person, want := range map[string]int{"marin@example.com": http.StatusOK, "marin@example.net": http.StatusUnauthorized} {
-		answer := apitest.PersonScopedTokenAnswer(attested.Jkt)
-		answer.Session, answer.Person, answer.PersonPod, answer.SandboxUID = sessionID, person, true, sandbox
-		rig.Broker.Says(person, answer)
-		response := rig.Serve(attested.Presenting(t, http.MethodGet, "/api/v1/whoami", person, nil))
-		if response.Code != want {
-			t.Errorf("pod of %s on the current Sandbox: status=%d, want %d", person, response.Code, want)
-		}
-	}
-	var firstAt, expires time.Time
-	err := rig.Database.Pool.QueryRow(context.Background(), `select consumed_at, expires_at from session_moves where sandbox_uid = $1`, sandbox).Scan(&firstAt, &expires)
-	if err != nil || !firstAt.Equal(expires) {
-		t.Fatalf("assigned row must be consumed with the same expiry and consumption timestamps: %v", err)
-	}
-	apitest.RequireTaken(t, "a listed watch reads the existing assignment", assign(apitest.SessionMoveWatch, sessionID, "MARIN", generation), http.StatusOK)
-	var againAt time.Time
-	err = rig.Database.Pool.QueryRow(context.Background(), `select consumed_at from session_moves where sandbox_uid = $1`, sandbox).Scan(&againAt)
-	if err != nil || !againAt.Equal(firstAt) {
-		t.Fatalf("repeated assignment changed the consumption time: %v", err)
-	}
-	if got := assign("system:serviceaccount:engineering:task-runner", sessionID, "marin", generation); got.Code != http.StatusUnauthorized {
-		t.Errorf("unlisted caller status=%d, want 401", got.Code)
-	}
-	apitest.RequireRefused(t, assign(apitest.SessionMoveWatch, "019a0000-1234-7000-8000-000000000002", "marin", generation),
-		http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
-	apitest.RequireRefused(t, assign(apitest.SessionMoveWatch, sessionID, "robin", generation), http.StatusForbidden, "NOT_AUTHOR")
-	if got := assign(apitest.SessionMoveWatch, sessionID, "marin", "2026-12-21T14:25:00.123456790Z"); got.Code != http.StatusConflict {
-		t.Errorf("same Sandbox with a different generation: status=%d, want 409", got.Code)
 	}
 }
 

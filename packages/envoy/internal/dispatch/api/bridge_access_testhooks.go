@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -122,3 +123,5 @@ const TextNotFoundMessageForTest = textNotFoundMessage
 var TokenScopesForTest = tokenScopes
 
 var WithDocumentSocketCallerForTest = withDocumentSocketCaller
+
+var ServiceTokenOffRouteRefusalForTest = core.ServiceTokenOffRouteRefusal

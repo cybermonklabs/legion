@@ -29,9 +29,27 @@ The events of a direct conversation carry its words, so the event log (`GET /api
 A secrets-broker token still reads the events its own session took part in: a conversation with that session, an event the session wrote, or a message delivered to it.
 The shared token and a service-account token name no person, so this rule does not judge them.
 
+With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, Dispatch can verify a Kubernetes pod's projected service-account token.
+`DISPATCH_OIDC_ISSUER` names one issuer, or one named issuer for each Kubernetes cluster Dispatch trusts; the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives its form.
+At boot each process whose roles include `api` starts fetching each issuer's discovery document in the background.
+It retries discovery with backoff and rate-limits failure logs.
+Once discovery succeeds, Dispatch verifies a JWT-shaped bearer against the keys of the issuer its `iss` names, the configured audience and the token's expiry.
+Until that issuer's discovery succeeds, Dispatch answers its JWT-shaped bearer with `503 OIDC_ISSUER_UNAVAILABLE` and continues to serve other credentials.
+Startup rejects either setting without the other and names the missing variable.
+With neither setting, the server does not enable this credential.
+A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+`DISPATCH_PROJECT_REPOSITORY_READERS` grants the repository read, `DISPATCH_ACCESS_ACCOUNTS` grants the project membership and person access reads, and `DISPATCH_PRIVACY_STORES` grants the privacy-state and acknowledgement routes.
+`DISPATCH_SESSION_MOVE_CONSUMERS` grants the session-move consume and assign routes.
+Verification alone grants no route, even with all lists empty.
+Dispatch refuses a verified service token on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
+On the repository, membership, and person access routes, a verified token not listed for that route gets its route-specific `403` refusal.
+Privacy-store and session-move tokens must be listed for their own routes before the request can reach the handler.
+Beside named issuers, a repository or access-account entry is `<subject>=<issuer name>`.
+A privacy-store entry is `<store>/<subject>=<issuer name>`, or `<store>/<subject>` beside one unnamed issuer.
+The access log names a caller from a named issuer as `<issuer name>/<subject>`.
+
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
 On a broker that serves no approve capability, Dispatch refuses a process holding the file each route that creates or approves a credential, since such a credential would outlive the sign-in's revoke.
-Under `DISPATCH_IDENTITY=iap`, that holds only while IAP's programmatic-access list leaves out the client of `agent-secrets login` ([Identity](/legion/dispatch/server/identity/)).
 On a broker that serves the approve capability with the credential-request routes in its `allow` list, its approve-only proxy can instead approve a machine login or a `dispatch login` sign-in without releasing the approve token to the box.
 A machine token that names no person and is of no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 Dispatch checks that before it compares the session or the project, so that such a caller learns that it can make no write at all.
@@ -80,6 +98,9 @@ The person whose token, sign-in or login it is has to send each of the first thr
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
+
+The document socket checks only the credential that opened it, once a second by default.
+For a broker token it also checks Dispatch's recorded hold for a token naming a person, and a personal token's check also refuses a held person.
 
 A caller-introspection route also admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service, although each of these two services may otherwise call only the few reads whose declarations state `Judge` or `PublisherReads`.
 

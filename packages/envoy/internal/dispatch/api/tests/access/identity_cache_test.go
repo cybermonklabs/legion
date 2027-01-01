@@ -47,7 +47,7 @@ var identityStatements = []struct {
 	pattern *regexp.Regexp
 }{
 	{"CurrentSessionGeneration", regexp.MustCompile(`(?is)^\s*select\s+generation\s+from\s+user_sessions\s+where\s+login\b`)},
-	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*clock_timestamp\(\)\s*-\s*confirmed_at\b.*\bfrom\s+people\b`)},
+	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*asked\.read_at\s*-\s*confirmed_at\b.*\bfrom\s+\(select\s+clock_timestamp\(\)\s+as\s+read_at\)\s+as\s+asked\s+left\s+join\s+people\s+on\s+people\.email\s*=\s*\$1\s*$`)},
 	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+created\s+as\s*\(\s*insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)`)},
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},
 }
@@ -132,6 +132,44 @@ func TestIdentityStatementCounterDistinguishesRecordFromOtherPeopleWrites(t *tes
 	}
 	if got := process.counter.take(t); got.total() != 1 || got.statements["PgPeopleStore.Record"] != 1 {
 		t.Fatalf("Record ran %s, want PgPeopleStore.Record ×1", got)
+	}
+}
+
+func TestMembershipStatementCounterIgnoresOtherReads(t *testing.T) {
+	t.Parallel()
+	process, traced := newCacheStores(t, false, storetest.Open(t))
+	const login = "cookie-counter@d.example"
+	const membership = "PgPeopleStore.Membership"
+	ctx := t.Context()
+	if err := process.people.SignIn(ctx, login, "refresh-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := process.sessions.EnsureSession(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+	process.counter.take(t)
+	if _, found, err := process.sessions.CurrentSessionGeneration(ctx, login); err != nil || !found {
+		t.Fatalf("read the session generation: found=%t, err=%v", found, err)
+	}
+	if got := process.counter.take(t); got.statements["CurrentSessionGeneration"] != 1 || got.statements[membership] != 0 {
+		t.Errorf("counted %v for the session-generation read; want only CurrentSessionGeneration ×1", got)
+	}
+	tx, err := traced.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := process.people.LockForShare(ctx, tx, login); err != nil {
+		t.Fatal(err)
+	}
+	if got := process.counter.take(t); got.statements[membership] != 0 {
+		t.Errorf("counted %v for LockForShare; want no Membership read", got)
+	}
+	if _, found, err := process.people.Membership(ctx, login); err != nil || !found {
+		t.Fatalf("read the membership: found=%t, err=%v", found, err)
+	}
+	if got := process.counter.take(t); got.statements[membership] != 1 {
+		t.Errorf("counted %v for Membership; want PgPeopleStore.Membership ×1", got)
 	}
 }
 
@@ -319,35 +357,6 @@ func cacheRows() []cacheRow {
 				})
 				return process, func() *http.Request {
 					return asHeaderPerson(httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil))
-				}
-			},
-			reads: []string{"PgPeopleStore.Record"},
-		},
-		{
-			name: "Identity-Aware Proxy's identity",
-			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
-				const audience = "/projects/123456789012/global/backendServices/9876543210"
-				keys := oidctest.New(t)
-				signing := oidctest.NewES256Key(t, "iap-key")
-				keys.Publish(signing)
-				judged := clocktest.New(time.Now())
-				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
-					return identity.IAPIdentity{
-						Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
-						Rule:     identity.DomainRule{Domain: "example.com"},
-						People:   p.people,
-						Cache:    p.cache,
-					}
-				})
-				assertion := keys.Mint(t, signing, map[string]any{
-					"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
-					"email": "a.person@example.com", "hd": "example.com",
-					"iat": judged.Now().Add(-time.Minute).Unix(), "exp": judged.Now().Add(10 * time.Minute).Unix(),
-				})
-				return process, func() *http.Request {
-					request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil)
-					request.Header.Set(identity.IAPAssertionHeader, assertion)
-					return request
 				}
 			},
 			reads: []string{"PgPeopleStore.Record"},
@@ -854,8 +863,8 @@ type heldConfirmation struct {
 	wrote, letGo chan struct{}
 }
 
-func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
-	confirmed, err := s.PeopleStore.ConfirmJudged(ctx, email, judged, refreshToken)
+func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judged auth.PersonMembership, refreshToken, hostedDomain string) (bool, error) {
+	confirmed, err := s.PeopleStore.ConfirmJudged(ctx, email, judged, refreshToken, hostedDomain)
 	s.once.Do(func() {
 		close(s.wrote)
 		<-s.letGo
@@ -863,11 +872,10 @@ func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judg
 	return confirmed, err
 }
 
-var refreshWait = []string{
-	"sync.(*WaitGroup).Wait",
-	"golang.org/x/sync/singleflight.(*Group).Do",
-	"github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).confirm",
-}
+// refreshWait is the frame a request waits in once it joined a refresh: Membership.confirm takes the
+// refresh's answer from the flight's channel (singleflight's DoChan), so confirm is the top frame of
+// the waiting goroutine.
+const refreshWait = "github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).confirm"
 
 func waitsOnARefresh(parent uint64) bool {
 	createdIn := fmt.Sprintf(" in goroutine %d\n", parent)
@@ -881,13 +889,8 @@ func waitsOnARefresh(parent uint64) bool {
 				functions = append(functions, line[:open])
 			}
 		}
-		if !startedByParent {
-			continue
-		}
-		for i := 0; i+len(refreshWait) <= len(functions); i++ {
-			if slices.Equal(functions[i:i+len(refreshWait)], refreshWait) {
-				return true
-			}
+		if startedByParent && len(functions) > 0 && functions[0] == refreshWait {
+			return true
 		}
 	}
 	return false

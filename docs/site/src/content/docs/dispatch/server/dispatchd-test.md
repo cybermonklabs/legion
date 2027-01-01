@@ -7,10 +7,11 @@ title: dispatchd-test
 Every launcher of the test hooks starts it:
 the browser suite (`packages/dispatch/e2e/run-server.sh`), `scripts/e2e/verification-results.sh`, the process tests of `packages/envoy/cmd/dispatch` and the acceptance image, which the `dispatchd-test` stage of [`docker/Dockerfile`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/docker/Dockerfile) builds.
 It serves what the production build serves, and beside it the test hooks and the end-to-end tests' own settings.
-The production build, `go build ./cmd/dispatch` with no tag, takes neither:
-it mounts no hook, and it refuses to start when any of dispatchd-test's `DISPATCH_TEST_*` settings is set to a value, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
+The production build, `go build ./cmd/dispatch`, mounts no test hooks.
+It names test settings it refuses at startup when they are set to a value, for example `DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`.
 It ignores one that is set but empty.
-A `DISPATCH_TEST_` variable that is no setting of either build, such as the tests' `DISPATCH_TEST_DATABASE_URL`, is never read.
+Only the tagged build reads `DISPATCH_TEST_HOLD_BOUND_DIVISOR`.
+A variable such as `DISPATCH_TEST_DATABASE_URL` is read by the tests themselves.
 
 `dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line ([`settings_testhooks.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_testhooks.go)).
 The [configuration reference](/legion/dispatch/reference/configuration/) is generated from `envoy-dispatch settings`, so it lists the production build's settings alone.
@@ -32,5 +33,6 @@ The untagged vet fails if a file names a tag-only symbol without the tag, and th
 An older build needs `DISPATCH_TEST_HOOKS=1`, also where it has the `testhooks` tag: without it, the build mounts no hook and takes none of the other `DISPATCH_TEST_*` settings but `DISPATCH_TEST_RUM_INTAKE_ORIGIN`.
 The two-build test and the browser suite's cross-build run start such a build, the previous release (`packages/envoy/scripts/build-dispatch-build.sh`).
 Every launcher that can start one sets it.
-`dispatchd-test` takes that setting and ignores it, and the production build refuses it as it refuses every other test setting.
-When no pin names a build that needs the setting, remove it from the launchers and remove its row from `dispatchd-test`'s settings table.
+`dispatchd-test` mounts its hooks without this marker.
+The tagged settings `DISPATCH_TEST_HOLD_BOUND_DIVISOR` and `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER` still require `DISPATCH_TEST_HOOKS=1`.
+The production server refuses the marker.

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // Each statement of the mint and of a token's last use names its table in its own text and takes
@@ -82,6 +83,25 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if err := tokenEnded(token.Revoked, token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy), token.ExpiresAt); err != nil {
 		return model.Actor{}, err
 	}
+	standing, err := s.PersonHold(ctx, token.Person, token.Hold)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if standing.Held {
+		return model.Actor{}, PersonHeldRefusal(token.Person, standing)
+	}
+	take := func() bool { return s.Deps.IdentityCache.TakeTokenUse(hash) }
+	if err := token.Use.Record(ctx, take, func(ctx context.Context) error {
+		// Each statement names its table in its own text (agentTokenUse).
+		recordUse := `update agent_tokens ` + agentTokenUse
+		if token.ReadOnly {
+			recordUse = `update agent_read_tokens ` + agentTokenUse
+		}
+		_, err := s.Deps.Store.Pool.Exec(ctx, recordUse, hash[:])
+		return err
+	}); err != nil {
+		return model.Actor{}, fmt.Errorf("record agent token use: %w", err)
+	}
 	// The token's own row says what it may do, and it names the credential that acted: the
 	// person's token, not the person at a browser. Its expiry rides on the credential to every
 	// answer the request gets (nameTokenExpiry). The scopes and the list are the cache entry's,
@@ -143,9 +163,10 @@ func personalTokenCredential(token identity.KeptToken) *model.Credential {
 // a wait for a connection would refuse the token that long before its expiry.
 //
 // The statement also says whether the token's use is due: none written yet, or the last more than a
-// minute ago. Only then, and only where this process has not taken the token's use within
-// identity.TokenUseInterval (identity.Cache.TakeTokenUse), does the process write it
-// (agentTokenUse), before it keeps the answer. So a busy agent costs its row one write a minute
+// minute ago. Only then does the process write it (agentTokenUse), once the first request that takes
+// the answer passes the hold check (personalTokenActor), and only where this process has not taken
+// the token's use within identity.TokenUseInterval (identity.Cache.TakeTokenUse, taken after the
+// hold check through identity.TokenUse.Record). So a busy agent costs its row one write a minute
 // rather than one a request: each refill of the entry reads last_used_at again, which keeps that
 // bound across refills, a burst of first requests shares one lookup, and lookups that a drop of
 // the cache keeps apart, which may each read the use as due, send it once between them. A write
@@ -162,16 +183,20 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	var left time.Duration
 	var useDue bool
 	err = conn.QueryRow(ctx, `
-		select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
-		       last_used_at is null or last_used_at < now() - interval '1 minute', false
-		from agent_tokens
-		where token_hash = $1
-		union all
-		select id::text, name, owner, scopes, null::text[], revoked_at is not null, expires_at, expires_at - now(),
-		       last_used_at is null or last_used_at < now() - interval '1 minute', true
-		from agent_read_tokens
-		where token_hash = $1
-	`, hash[:]).Scan(&token.ID, &token.Name, &token.Owner, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &left, &useDue, &token.ReadOnly)
+		select token.id::text, token.name, token.owner, token.scopes, token.projects,
+		       token.revoked_at is not null, token.expires_at, token.expires_at - now(),
+		       token.last_used_at is null or token.last_used_at < now() - interval '1 minute',
+		       token.read_only, coalesce(people.email, ''), `+PersonRowColumns+`
+		from (
+			select id, name, owner, scopes, projects, revoked_at, expires_at, last_used_at, false as read_only
+			from agent_tokens where token_hash = $1
+			union all
+			select id, name, owner, scopes, null::text[], revoked_at, expires_at, last_used_at, true
+			from agent_read_tokens where token_hash = $1
+		) as token
+		left join people on people.email = `+fold.LoginSQL("token.owner"), hash[:]).
+		Scan(&token.ID, &token.Name, &token.Owner, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &left, &useDue,
+			&token.ReadOnly, &token.Person, &token.Hold.Held, &token.Hold.EarlierAccount, &token.Hold.TokenStored, &token.Hold.ConfirmedAge, &token.Hold.ReadAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return identity.KeptToken{}, false, nil
 	}
@@ -188,17 +213,8 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	stands := identity.IdentityCacheTTL
 	if !token.Revoked && !token.Expired {
 		stands = left
-		if useDue && s.Deps.IdentityCache.TakeTokenUse(hash) {
-			// Each statement names its table in its own text (agentTokenUse). It runs on the
-			// lookup's own connection: one more taken from the pool while this one is held could
-			// wait on a pool that such held connections fill.
-			recordUse := `update agent_tokens ` + agentTokenUse
-			if token.ReadOnly {
-				recordUse = `update agent_read_tokens ` + agentTokenUse
-			}
-			if _, err := conn.Exec(ctx, recordUse, hash[:]); err != nil {
-				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
-			}
+		if useDue {
+			token.Use = new(identity.TokenUse)
 		}
 	}
 	s.Deps.IdentityCache.KeepToken(hash, token, read, stands)

@@ -52,6 +52,13 @@ func (s *server) callerResolvesAgain(r *http.Request) error {
 		return s.CallerStillResolves(r)
 	}
 	defer core.AuthTimeOf(r.Context()).Span()()
+	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r)
+	if err != nil {
+		return s.VerifyRefusal(r, err)
+	}
+	if err := s.BrokerTokenHold(r.Context(), caller); err != nil {
+		return err
+	}
 	if err := s.BrokerCallerStands(r.Context(), r.Context(), s.Deps.Store.Pool, r); err != nil {
 		return err
 	}
@@ -78,12 +85,12 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	checkCtx, cancel := s.Clock().WithDeadline(r.Context(), from.Add(window))
 	defer cancel()
 
-	_, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+	caller, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
 		if kept != nil {
 			kept.Set(nextKept)
 		}
-		return nil
+		return s.BrokerTokenHold(checkCtx, caller)
 	}
 	if errors.Is(err, ciphertoken.ErrBrokerUnreachable) && errors.Is(checkCtx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
 		return errCheckPastBound

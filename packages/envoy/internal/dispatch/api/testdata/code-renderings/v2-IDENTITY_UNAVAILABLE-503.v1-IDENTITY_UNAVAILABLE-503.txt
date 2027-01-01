@@ -1,0 +1,3 @@
+v1 v2 IDENTITY_UNAVAILABLE 503, v1 IDENTITY_UNAVAILABLE 503	503	application/json	{}	{"code":"IDENTITY_UNAVAILABLE","error":"m"}
+v2 problem v2 IDENTITY_UNAVAILABLE 503, v1 IDENTITY_UNAVAILABLE 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#identity_unavailable","title":"Service Unavailable","status":503,"detail":"m","code":"IDENTITY_UNAVAILABLE","error":"m"}
+v2 v2 IDENTITY_UNAVAILABLE 503, v1 IDENTITY_UNAVAILABLE 503	503	application/json	{}	{"code":"IDENTITY_UNAVAILABLE","error":"m"}

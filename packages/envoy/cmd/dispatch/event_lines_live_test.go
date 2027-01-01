@@ -479,7 +479,7 @@ func (r *eventLinesRun) checkAnswers(lines []keptLine) []string {
 	for _, fact := range r.acks {
 		var matching []string
 		for _, line := range lines {
-			if answerOf(line, fact) {
+			if answersWithOutcome(line, fact) {
 				matching = append(matching, line.raw)
 				if f := line.fields; f["subject_family"] != fact.family || f["delivery_count"] != float64(fact.count) {
 					failures = append(failures, fmt.Sprintf("the %s line of %s's message at %d is not of family %s and delivery %d: %s",
@@ -493,7 +493,7 @@ func (r *eventLinesRun) checkAnswers(lines []keptLine) []string {
 	}
 	for _, line := range lines {
 		message := slices.IndexFunc(r.acks, func(fact ackFact) bool { return answersMessage(line, fact) })
-		if message >= 0 && !slices.ContainsFunc(r.acks, func(fact ackFact) bool { return answerOf(line, fact) }) {
+		if message >= 0 && !slices.ContainsFunc(r.acks, func(fact ackFact) bool { return answersWithOutcome(line, fact) }) {
 			failures = append(failures, answerNotGiven(r.acks[message], line.fields["outcome"]))
 		}
 	}
@@ -666,10 +666,10 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 		givenUp := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "give_up" })]
 		givingUp := slices.IndexFunc(lines, giveUp)
 		owed := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "ack" && fact.count == eventLinesHeadWriteCap })]
-		owing := slices.IndexFunc(lines, func(line keptLine) bool { return answerOf(line, owed) })
+		owing := slices.IndexFunc(lines, func(line keptLine) bool { return answersWithOutcome(line, owed) })
 		owedGivenUp := relabel(lines[owing], map[string]any{"outcome": "give_up"})
 		acknowledged := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "ack" && fact.count == 1 })]
-		acknowledging := slices.IndexFunc(lines, func(line keptLine) bool { return answerOf(line, acknowledged) })
+		acknowledging := slices.IndexFunc(lines, func(line keptLine) bool { return answersWithOutcome(line, acknowledged) })
 		codeControls = append(codeControls,
 			codeControl{"no line for the give-up", without(func(_ int, line keptLine) bool { return giveUp(line) }),
 				[]string{answerLines(givenUp, nil)}},

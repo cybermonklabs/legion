@@ -602,7 +602,7 @@ func (credentialExpired) CloseCode() (int, string) {
 }
 
 // signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
-// cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
+// cookie. It reads no Authorization
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
 // that the API's caller (optionalActor) and the document socket's credential check
 // (documentSocketStillResolves) make, and it is a span of the request's time on
@@ -657,7 +657,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 		return model.Actor{Credential: scopelessCredential}, false, nil
 	case CredentialServiceToken:
 		return s.serviceTokenActor(r, token)
-	case credentialPersonalToken:
+	case CredentialPersonalToken:
 		actor, err := s.personalTokenActor(r.Context(), token)
 		if err != nil {
 			return model.Actor{}, false, err
@@ -672,7 +672,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 		accesslog.NoteToken(r.Context(), accesslog.KindToken, *actor.Owner, tokenID)
 		return actor, false, nil
 	}
-	// What is left is credentialSignIn: no Authorization header, or a blank one.
+	// What is left is CredentialSignIn: no Authorization header, or a blank one.
 	login, err := s.SignInLogin(r)
 	if err != nil {
 		return model.Actor{}, false, err
@@ -683,26 +683,26 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	return signedInPerson(login), true, nil
 }
 
-// credentialKind is the credential a request presents, as PresentedCredential names it.
-type credentialKind int
+// CredentialKind is the credential a request presents, as PresentedCredential names it.
+type CredentialKind int
 
 const (
-	// credentialSignIn is a request with no Authorization header, or a blank one, whose caller is
+	// CredentialSignIn is a request with no Authorization header, or a blank one, whose caller is
 	// whoever the deployment's sign-in (Deps.Identity) reads it as, or nobody.
-	CredentialSignIn credentialKind = iota
-	// credentialBrokerToken is an access token the secrets broker issued, under the DPoP scheme.
+	CredentialSignIn CredentialKind = iota
+	// CredentialBrokerToken is an access token the secrets broker issued, under the DPoP scheme.
 	CredentialBrokerToken
 	// credentialNoBearer is an Authorization header Dispatch reads no token from: a scheme other
 	// than Bearer and DPoP, or either with no token. No credential matches it.
 	credentialNoBearer
 	// credentialSharedToken is the deployment's shared agent token (DISPATCH_AGENT_TOKEN).
 	credentialSharedToken
-	// credentialServiceToken is a bearer shaped as a JWT, where Dispatch verifies service-account
+	// CredentialServiceToken is a bearer shaped as a JWT, where Dispatch verifies service-account
 	// tokens (Deps.OIDC).
 	CredentialServiceToken
-	// credentialPersonalToken is every other bearer, which only a personal token can be
+	// CredentialPersonalToken is every other bearer, which only a personal token can be
 	// (personalTokenActor).
-	credentialPersonalToken
+	CredentialPersonalToken
 )
 
 // PresentedCredential names the credential r presents to a server of deps, with the bearer token it
@@ -713,7 +713,7 @@ const (
 // credential a request presents. It reads r's Authorization header and compares its bearer with the
 // shared token's values (auth.MatchesSharedAgentToken, which logs a value on its way out), and asks
 // no store, no sign-in and no verifier.
-func PresentedCredential(deps *Deps, r *http.Request) (credentialKind, string) {
+func PresentedCredential(deps *Deps, r *http.Request) (CredentialKind, string) {
 	defer AuthTimeOf(r.Context()).Span()()
 	if _, presented := ciphertoken.Presented(r); presented {
 		return CredentialBrokerToken, ""
@@ -729,10 +729,10 @@ func PresentedCredential(deps *Deps, r *http.Request) (credentialKind, string) {
 	case deps.OIDC != nil && oidc.LooksLikeJWT(token):
 		return CredentialServiceToken, token
 	}
-	return credentialPersonalToken, token
+	return CredentialPersonalToken, token
 }
 
-func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
+func (s *Server) CredentialOf(r *http.Request) (CredentialKind, string) {
 	return PresentedCredential(&s.Deps, r)
 }
 
@@ -785,10 +785,14 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While any service-account list has an entry, a verified token is
-// accepted only on a route whose caller kind names the list that holds it (callerKindFacts.services).
-// Dispatch records the actor's subject alone, so a named issuer's token must match a listed issuer
-// and subject even when the lists are empty: two trusted clusters can run accounts of one name.
+// reads its token as refused. A verified token is accepted only on the routes of a service-account
+// list, whether or not any list has an entry: the project repositories route and the access
+// answers, which check their lists themselves (servesServiceToken), and, for the issuer and
+// subject pair of the token (listsServiceToken), the session-move watch routes where
+// SessionMoveConsumers lists the pair and a project's privacy-state and acknowledgement routes
+// where PrivacyStores assigns the pair a store. A route's caller kind names its list
+// (mountedServiceList). Dispatch records the actor's subject alone, so a named issuer's token must
+// match a listed issuer and subject: two trusted clusters can run accounts of one name.
 func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.Deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -806,7 +810,7 @@ func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
-	if !servesServiceToken(MountedServiceList(r.Context()), s.ServiceSubjectLists(), issuer, claims.Subject) {
+	if served := MountedServiceList(r.Context()); !servesServiceToken(served) && !s.listsServiceToken(served, issuer, claims.Subject) {
 		return model.Actor{}, false, ErrServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
@@ -1274,7 +1278,7 @@ func (s *Server) resolvePersonalToken(r *http.Request) *http.Request {
 	if _, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); decided || s.Deps.Store == nil {
 		return r
 	}
-	if presented, _ := PresentedCredential(&s.Deps, r); presented != credentialPersonalToken {
+	if presented, _ := PresentedCredential(&s.Deps, r); presented != CredentialPersonalToken {
 		return r
 	}
 	return s.WithResolvedCaller(r)
@@ -1888,4 +1892,11 @@ func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Led
 		return "", false, nil
 	}
 	return stored.Text, err == nil, err
+}
+
+func (s *Server) Standing(ctx context.Context, email string) (identity.Standing, error) {
+	if s.Deps.Standing == nil {
+		return identity.Standing{}, nil
+	}
+	return s.Deps.Standing.Standing(ctx, email)
 }

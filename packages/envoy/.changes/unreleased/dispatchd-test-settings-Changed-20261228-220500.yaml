@@ -1,11 +1,12 @@
 kind: Changed
 body: |-
-  The production build of Dispatch's server (`envoy-dispatch`, `go build ./cmd/dispatch`) takes no
-  setting of the end-to-end tests. It refuses to start when one of them is set to a value,
-  `DISPATCH_TEST_HOOKS` included, and names it, so it mounts no test hook. It ignores one that is set
-  but empty. The server built with `-tags testhooks` (`dispatchd-test`) takes them all without
-  `DISPATCH_TEST_HOOKS=1`, which it accepts and ignores.
-  `dispatchd-test settings` lists them after the table that `envoy-dispatch settings` prints.
+  The production build of Dispatch's server (`envoy-dispatch`, `go build ./cmd/dispatch`) mounts
+  no test hooks. It names test settings that it refuses at startup when they are set to a value,
+  including `DISPATCH_TEST_HOOKS`, and ignores one that is set but empty.
+  The hold-bound timing divisor is read only by the server built with `-tags testhooks`
+  (`dispatchd-test`). That build mounts its hooks without `DISPATCH_TEST_HOOKS=1` and still
+  requires it for the hold-bound timing divisor and the stand-in sign-in domain issuer.
+  `dispatchd-test settings` lists the test settings after the production table.
   `DISPATCH_TEST_GOING_FROZEN_SEARCH` is now `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE`.
 time: 2026-12-28T22:05:00Z
 custom:

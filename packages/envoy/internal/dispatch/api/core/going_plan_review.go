@@ -11,7 +11,7 @@ import (
 
 func (s *Server) OwnGoingSignInStands(ctx context.Context, q Queryer, signIn GoingGrant) error {
 	defer AuthTimeOf(ctx).Span()()
-	return s.GoingSignInStands(ctx, q, signIn, true, CurrentGoingMembership)
+	return s.GoingSignInStands(ctx, q, signIn, true, CurrentGoingHold, CurrentGoingMembership)
 }
 
 func (s *Server) ConfirmGoingSignInOn(ctx context.Context, q Queryer, grant GoingGrant) error {

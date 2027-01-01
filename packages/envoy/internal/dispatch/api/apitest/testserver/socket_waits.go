@@ -95,6 +95,40 @@ func SocketChecksResolve(t *testing.T, served *api.ServerForTest, fake *clocktes
 	}
 }
 
+// DriveHeartbeats advances each tick after the sockets have armed it and waits for their checks to finish.
+func DriveHeartbeats(t testing.TB, served *api.ServerForTest, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
+	t.Helper()
+	at := first
+	for range n {
+		apitest.AwaitArmedCountAt(t, fake, "the sockets' check", at, sockets)
+		checked := api.ServerHeartbeatChecksForTest(served).Load() + int64(sockets)
+		fake.Set(at)
+		testwait.Until(t, fmt.Sprintf("heartbeat %s to finish %d total checks", at.Format(time.RFC3339Nano), checked), func() (int64, bool) {
+			completed := api.ServerHeartbeatChecksForTest(served).Load()
+			return completed, completed >= checked
+		})
+		at = at.Add(every)
+	}
+	apitest.AwaitArmedCountAt(t, fake, "the sockets' next check", at, sockets)
+	return at
+}
+
+// ResolvedThrough verifies that each driven heartbeat resolved the caller once.
+func ResolvedThrough(t testing.TB, served *api.ServerForTest, fake *clocktest.Fake, first time.Time, n int, every time.Duration, logins *apitest.CountedLogins) time.Time {
+	t.Helper()
+	looked := logins.Looked.Load()
+	_, beforeRefusals := logins.LookupCounts()
+	next := DriveHeartbeats(t, served, fake, first, n, every, 1)
+	returned, refused := logins.LookupCounts()
+	if calls := returned - looked; calls != int64(n) {
+		t.Fatalf("%d caller lookups returned for %d heartbeats, want one per heartbeat", calls, n)
+	}
+	if refusals := refused - beforeRefusals; refusals != 0 {
+		t.Fatalf("%d of the lookups by the %d checks the row moved through refused the socket's caller, want none: the caller has not ended", refusals, n)
+	}
+	return next
+}
+
 func LiveSocketOpen(client *SocketClient) func() (bool, string) {
 	return func() (bool, string) {
 		if client.Open() {

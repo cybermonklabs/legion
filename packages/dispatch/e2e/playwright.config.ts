@@ -63,7 +63,7 @@ const webkitPhoneRows = [
   /the Inbox count is the same badge in the phone top bar and the drawer/,
   /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
 ];
-const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
+const signInSpecs = /\/(signin|refused-sign-in)\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;

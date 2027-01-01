@@ -32,7 +32,7 @@ var UnmarkedGates = []string{
 	asks.FactsStatement,
 	"select coalesce(a.project_key, '') from",
 	"select generation from user_sessions where",
-	"select refresh_token, clock_timestamp() - confirmed_at",
+	"from (select clock_timestamp() as read_at) as asked left join people on people.email = $1",
 	"select access_token from github_connections",
 	"coalesce(github_login, '')",
 	"left join github_reader_proofs",

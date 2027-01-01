@@ -134,7 +134,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	})
 	release := apitest.LockArtifacts(t, rig.Database)
 	started, checked := api.ServerRoomReadsStartedForTest(rig.Served).Load(), api.ServerHeartbeatChecksForTest(rig.Served).Load()
-	after := apitest.DriveHeartbeats(t, fake, next, 1, check, 4)
+	after := testserver.DriveHeartbeats(t, rig.Served, fake, next, 1, check, 4)
 	testserver.ChecksReturnAlone(t, rig.Served, "the four sockets' checks at the check after the change to return, their project reads held", checked, 4)
 	if reads := api.ServerRoomReadsStartedForTest(rig.Served).Load() - started; reads != 4 {
 		t.Fatalf("the first check from roomReadInterval on started %d project reads, want one for each of the four sockets", reads)
@@ -205,7 +205,7 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	release := apitest.LockArtifacts(t, rig.Database)
 	started = api.ServerRoomReadsStartedForTest(rig.Served).Load()
 	checked := api.ServerHeartbeatChecksForTest(rig.Served).Load()
-	next = apitest.DriveHeartbeats(t, fake, next, 1, check, 2)
+	next = testserver.DriveHeartbeats(t, rig.Served, fake, next, 1, check, 2)
 	testserver.ChecksReturnAlone(t, rig.Served, "both sockets' checks at the first project read after the listed person left the list to return, their project reads held", checked, 2)
 	if reads := api.ServerRoomReadsStartedForTest(rig.Served).Load() - started; reads != 2 {
 		t.Fatalf("the first check from roomReadInterval on started %d project reads, want one for each of the two sockets", reads)
@@ -237,7 +237,7 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 	apitest.LockArtifacts(t, rig.Database)
 	checkOnce := func(at time.Time) time.Time {
 		checked := api.ServerHeartbeatChecksForTest(rig.Served).Load()
-		after := apitest.DriveHeartbeats(t, fake, at, 1, check, 1)
+		after := testserver.DriveHeartbeats(t, rig.Served, fake, at, 1, check, 1)
 		testserver.ChecksReturnAlone(t, rig.Served, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", checked, 1)
 		return after
 	}

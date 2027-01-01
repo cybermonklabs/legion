@@ -87,6 +87,8 @@ const commitAnswerBound = time.Second
 // leaves the process has commitAnswerBound, since the locks are held meanwhile, and none answered is
 // an outage.
 //
+// An earlier-account hold leaves the new account's browser session open. A write that makes or
+// widens a credential checks the hold in its own guard.
 // A membership confirmation that lapsed during the wait ends no sign-in: the next request renews it.
 // The shared agent token, a trusted header and a sign-in of another kind have no end to find.
 func (s *Server) CredentialStandsOn(ctx context.Context, tx pgx.Tx, r *http.Request) error {
@@ -98,17 +100,14 @@ func (s *Server) CredentialStandsOn(ctx context.Context, tx pgx.Tx, r *http.Requ
 	switch presented {
 	case CredentialBrokerToken:
 		return s.BrokerCallerStands(ctx, asking, tx, r)
-	case credentialPersonalToken:
+	case CredentialPersonalToken:
 		return personalTokenStands(ctx, tx, token)
 	case CredentialServiceToken:
 		_, _, err := s.serviceTokenActor(r.WithContext(asking), token)
 		return err
 	case CredentialSignIn:
-		switch people := s.Deps.Identity.(type) {
-		case identity.CookieIdentity:
+		if people, cookies := s.Deps.Identity.(identity.CookieIdentity); cookies {
 			return s.cookieStands(ctx, tx, people, r)
-		case identity.IAPIdentity:
-			return people.Stands(r.WithContext(asking))
 		}
 	}
 	return nil
@@ -120,11 +119,15 @@ func (s *Server) cookieStands(ctx context.Context, tx pgx.Tx, people identity.Co
 		return identity.ErrNoIdentity
 	}
 	grant := GoingGrant{Kind: GoingGrantSignIn, Login: session.Login, Generation: &session.Generation, Expires: &session.Expires}
-	err := s.GoingSignInStands(ctx, tx, grant, false, membershipNotEnded)
-	if _, ended := errors.AsType[GoingGrantEnded](err); ended {
+	err := s.GoingSignInStands(ctx, tx, grant, false, holdNotAsked, membershipNotEnded)
+	if _, ok := errors.AsType[GoingGrantEnded](err); ok {
 		return identity.ErrNoIdentity
 	}
 	return err
+}
+
+func holdNotAsked(*Server, context.Context, Queryer, string) (bool, error) {
+	return false, nil
 }
 
 func membershipNotEnded(membership *identity.Membership, ctx context.Context, q Queryer, login string) error {

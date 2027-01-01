@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -29,6 +30,40 @@ func runProductionBuild(t *testing.T, env map[string]string, args ...string) (in
 		t.Fatalf("run the production build with %q: %v", args, err)
 	}
 	return command.ProcessState.ExitCode(), out.String(), errOut.String()
+}
+
+func TestDeployedDispatchDoesNotReadTheHoldTestDivisor(t *testing.T) {
+	t.Parallel()
+	if !testSettingsTaken {
+		looked := false
+		env := readSettings(func(name string) (string, bool) {
+			switch name {
+			case "DISPATCH_TEST_HOOKS":
+				return "1", true
+			case holdBoundDivisorEnv:
+				looked = true
+				return "4", true
+			default:
+				return "", false
+			}
+		})
+		boot := collectBootTestSettings(env, bootConfig{}, &settingProblems{})
+		if looked || boot.HoldTimingScale != 0 || boot.maintenanceSweepInterval() != time.Minute {
+			t.Errorf("untagged build: read divisor=%v, hold scale=%d, sweep=%s; want no read, zero scale and 1m sweep",
+				looked, boot.HoldTimingScale, boot.maintenanceSweepInterval())
+		}
+	}
+
+	code, out, errOut := runProductionBuild(t, map[string]string{
+		"DISPATCH_TEST_HOOKS": "1",
+		holdBoundDivisorEnv:   "4",
+	}, "migrate")
+	if code != 1 || out != "" || !strings.Contains("\n"+errOut, "\nDISPATCH_TEST_HOOKS: refused\n") {
+		t.Fatalf("production migrate with test hooks set exited %d, want exit 1 and refusal of DISPATCH_TEST_HOOKS:\n%s%s", code, out, errOut)
+	}
+	if strings.Contains("\n"+errOut, "\n"+holdBoundDivisorEnv+": ") {
+		t.Errorf("production migrate read the hold test divisor, want it ignored:\n%s", errOut)
+	}
 }
 
 func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {

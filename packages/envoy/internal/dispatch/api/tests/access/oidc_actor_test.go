@@ -48,7 +48,7 @@ type commentAuthor struct {
 	Author model.Actor `json:"author"`
 }
 
-func TestServiceTokenActorCarriesVerifiedSubject(t *testing.T) {
+func TestAServiceTokenCannotWriteAsTheSessionItsBodyNames(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
@@ -59,68 +59,20 @@ func TestServiceTokenActorCarriesVerifiedSubject(t *testing.T) {
 		"body":  "the worker reports in",
 		"actor": map[string]any{"kind": "session", "id": "ses_x"},
 	}, token)
-	if created.Code != http.StatusCreated {
-		t.Fatalf("service-token comment: status=%d body=%s", created.Code, created.Body.String())
-	}
-	comment := apitest.DecodeBody[struct {
-		ID string `json:"id"`
-	}](t, created)
-
-	read := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, token)
-	if read.Code != http.StatusOK {
-		t.Fatalf("read comment: status=%d body=%s", read.Code, read.Body.String())
-	}
-	author := apitest.DecodeBody[struct {
-		Comment commentAuthor `json:"comment"`
-	}](t, read).Comment.Author
-	if author.Kind != "session" || author.ID != "ses_x" {
-		t.Fatalf("persisted author = %#v, want the session the body named", author)
-	}
-	if author.Owner != nil {
-		t.Fatalf("persisted author owner = %q, want none for a service token", *author.Owner)
-	}
-	if author.Service == nil || *author.Service != apitest.ServiceTokenSubject {
-		t.Fatalf("persisted author service = %v, want %q", author.Service, apitest.ServiceTokenSubject)
-	}
-
-	events := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, token)
-	if events.Code != http.StatusOK {
-		t.Fatalf("read events: status=%d body=%s", events.Code, events.Body.String())
-	}
-	log := apitest.DecodeBody[[]model.Event](t, events)
-	var found *model.Actor
-	for index, event := range log {
-		if event.Type == "comment.created" {
-			found = &log[index].Actor
-		}
-	}
-	if found == nil {
-		t.Fatalf("no comment.created event in %d events", len(log))
-	}
-	if found.Service == nil || *found.Service != apitest.ServiceTokenSubject {
-		t.Fatalf("comment.created actor service = %v, want %q", found.Service, apitest.ServiceTokenSubject)
-	}
+	requireServiceTokenRefused(t, created)
 }
 
-func TestServiceTokenWhoamiNamesTheSubject(t *testing.T) {
+func TestAServiceTokenIsRefusedAtWhoami(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
+	requireServiceTokenRefused(t, apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience)))
+}
 
-	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
-	if response.Code != http.StatusOK {
-		t.Fatalf("service-token whoami: status=%d body=%s", response.Code, response.Body.String())
-	}
-	got := apitest.DecodeBody[struct {
-		Kind    string  `json:"kind"`
-		Owner   *string `json:"owner"`
-		Service *string `json:"service"`
-	}](t, response)
-	if got.Kind != "agent" || got.Owner != nil {
-		t.Fatalf("service-token whoami = %#v, want an agent with a null owner", got)
-	}
-	if got.Service == nil || *got.Service != apitest.ServiceTokenSubject {
-		t.Fatalf("service-token whoami service = %v, want %q", got.Service, apitest.ServiceTokenSubject)
+func requireServiceTokenRefused(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if response.Code != http.StatusUnauthorized || apitest.GateRefusalOf(response).Code != "UNAUTHORIZED" {
+		t.Errorf("verified service-account token answered %d %s, want 401 UNAUTHORIZED", response.Code, response.Body.String())
 	}
 }
 

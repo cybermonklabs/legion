@@ -410,6 +410,17 @@ func (rig capabilityMatrixRig) Run(t *testing.T, each capabilityMatrixCase) {
 	targets := matrixTargets(t, rig.Check, each)
 	rig.RequireRowsHeld(t, what, matrixRowsNamed(t, each, targets)...)
 	body := apitest.CapabilityRequest(rig.class, each.tool, targets, each.policy)
+	if rig.class.Name == "service-token" {
+		checked := rig.Send(t, rig.class, body, nil)
+		apitest.RequireRefused(t, checked.Response, http.StatusUnauthorized, "UNAUTHORIZED")
+		if want.Gap == "" {
+			call := rig.callCase(t, each, targets)
+			if call.Status != http.StatusUnauthorized || call.Code != "UNAUTHORIZED" {
+				t.Errorf("%s: the call answered %d %s, want 401 UNAUTHORIZED", what, call.Status, call.Body)
+			}
+		}
+		return
+	}
 	var response *httptest.ResponseRecorder
 	if each.traced || each.route == "POST /api/v2/issues/{key}/result-carries" {
 		response, _ = rig.TracedSend(t, rig.class, body)
@@ -460,10 +471,7 @@ func (rig capabilityMatrixRig) Run(t *testing.T, each capabilityMatrixCase) {
 	if want.Reason == "TARGET_NOT_READABLE" {
 		apitest.RequireUnreadableStep(t, what, answer, step.Method, step.Route)
 	}
-	arguments := callArguments(targets, each.policy)
-	delete(arguments, "actor")
-	maps.Copy(arguments, each.withheld)
-	call := rig.MakeCall(t, rig.class, each.tool, arguments, each.added)
+	call := rig.callCase(t, each, targets)
 	if want.Reason != "TARGET_NOT_READABLE" && (step.Method != call.Method || step.Path != call.Path || step.Input != want.Input) {
 		t.Errorf("%s: the readable step names %s %s with input %q, want its real call %s %s with input %q",
 			what, step.Method, step.Path, step.Input, call.Method, call.Path, want.Input)
@@ -473,4 +481,12 @@ func (rig capabilityMatrixRig) Run(t *testing.T, each capabilityMatrixCase) {
 		return
 	}
 	apitest.RequireStepAsCall(t, what, step, call, want)
+}
+
+func (rig capabilityMatrixRig) callCase(t *testing.T, each capabilityMatrixCase, targets map[string]string) apitest.CallResult {
+	t.Helper()
+	arguments := callArguments(targets, each.policy)
+	delete(arguments, "actor")
+	maps.Copy(arguments, each.withheld)
+	return rig.MakeCall(t, rig.class, each.tool, arguments, each.added)
 }

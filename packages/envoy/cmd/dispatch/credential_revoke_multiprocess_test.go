@@ -355,7 +355,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			t.Fatalf("read the sign-in as Membership does: %v", err)
 		}
 		row.began = time.Now()
-		if ended, err := people.EndJudged(context.Background(), login, judged); err != nil || !ended {
+		if ended, err := people.EndJudged(context.Background(), login, judged, auth.EndForget); err != nil || !ended {
 			t.Fatalf("end the sign-in as Membership does: ended %t, %v; want true", ended, err)
 		}
 		row.revoked = time.Now()

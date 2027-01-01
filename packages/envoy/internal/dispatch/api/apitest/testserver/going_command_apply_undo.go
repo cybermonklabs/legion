@@ -57,7 +57,7 @@ func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandW
 	mux, _, _, served := NewRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
-		run, err := people.SignInPrincipal(t.Context(), login, "fixture-refresh-token", login, auth.Principal{Issuer: "https://issuer.example", Subject: login})
+		run, err := people.SignInPrincipal(t.Context(), login, "fixture-refresh-token", login, "", auth.Principal{Issuer: "https://issuer.example", Subject: login})
 		if err != nil {
 			t.Fatal(err)
 		}

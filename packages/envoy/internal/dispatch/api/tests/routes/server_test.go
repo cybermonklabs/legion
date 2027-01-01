@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -43,6 +45,37 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	t.Parallel()
 	if _, err := api.NewDeps(api.DepsInput{}); err == nil {
 		t.Fatal("an input with no document service was accepted, want it refused")
+	}
+}
+
+type standingAnswers map[string]identity.Standing
+
+func (answers standingAnswers) Standing(_ context.Context, email string) (identity.Standing, error) {
+	if standing, known := answers[email]; known {
+		return standing, nil
+	}
+	return identity.Standing{}, errors.New("cannot be read now")
+}
+
+func TestAServerReadsStandingFromItsReaderAndWithNoneHoldsNobody(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	held := identity.Standing{Held: true, Rule: identity.RuleRecorded, AsOf: time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)}
+	deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
+		IdentityDepsInput: api.IdentityDepsInput{Standing: standingAnswers{"ada@example.com": held}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
+	if got, err := served.Standing(ctx, "ada@example.com"); err != nil || got != held {
+		t.Errorf("ada's standing = %+v, %v; want %+v, the reader's answer", got, err, held)
+	}
+	if got, err := served.Standing(ctx, "bob@example.com"); err == nil {
+		t.Errorf("bob's standing, which the reader cannot read = %+v with no error; want the reader's failure", got)
+	}
+	if got, err := (&core.Server{}).Standing(ctx, "ada@example.com"); err != nil || got.Held {
+		t.Errorf("ada's standing on a server with no reader = %+v, %v; want not held", got, err)
 	}
 }
 

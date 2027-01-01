@@ -54,8 +54,6 @@ const dispatchServer = {
 
 const clientSecret = randomBytes(32).toString("base64url");
 
-export const harnessSigningKey = randomBytes(32).toString("base64url");
-
 function dispatchListeners(): HarnessListener[] {
   if (harnessProcessCount === 1) {
     const server = {
@@ -69,12 +67,15 @@ function dispatchListeners(): HarnessListener[] {
     return [
       {
         ...server,
-        env: { ...server.env, DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: harnessSigningKey },
+        env: {
+          ...server.env,
+          DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: randomBytes(32).toString("base64url"),
+        },
         heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_PORT" },
       },
     ];
   }
-  const sharedKey = harnessSigningKey;
+  const sharedKey = randomBytes(32).toString("base64url");
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;
   const rumInputs = { DISPATCH_E2E_RUM_FIXTURE: harnessSignIn === "dev" && !binaryB ? "1" : "0" };
   const heldAhead = {
@@ -86,7 +87,7 @@ function dispatchListeners(): HarnessListener[] {
       ? {
           DISPATCH_E2E_SIGNIN_CLIENT_ID: oidcSignIn.clientId,
           DISPATCH_E2E_SIGNIN_CLIENT_SECRET: clientSecret,
-          DISPATCH_E2E_SIGNIN_GROUP: oidcSignIn.group,
+          DISPATCH_E2E_SIGNIN_DOMAIN: oidcSignIn.domain,
           DISPATCH_E2E_SIGNING_KEY: sharedKey,
         }
       : { DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: sharedKey };

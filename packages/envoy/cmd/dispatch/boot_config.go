@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -127,9 +128,15 @@ type bootConfig struct {
 	ConversationTreeOff bool
 	OutboxLaneWindow    int
 	SessionCopyForm     subjectnames.SessionCopyForm
+
+	HoldTimingScale             clock.DurationScale
+	maintenanceSweepTimingScale clock.DurationScale
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
+	if strings.TrimSpace(env.get("DISPATCH_IDENTITY")) == "iap" {
+		return bootConfig{}, identityModeRefusal("iap")
+	}
 	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}

@@ -118,6 +118,9 @@ var subcommands = []subcommand{
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{name: "forget-hosted-domains", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return forgetHostedDomains(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},

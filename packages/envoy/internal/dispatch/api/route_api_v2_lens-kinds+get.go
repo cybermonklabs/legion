@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&server{Server: s}).listLensKindsV2, Resource: "lens-kinds", Kind: core.KindCollectionForAPI,
 		Query: lensKindsQuery{}, List: core.ListBoundsForAPI{Whole: true},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: lensKindsRead{}},
-		Refusals:    core.ListRefusals(),
+		Refusals:    core.ListRefusals(core.ServiceTokenOffRouteRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

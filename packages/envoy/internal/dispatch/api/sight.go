@@ -117,6 +117,10 @@ func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				next(w, r)
 				return
 			}
+			if accessAccountPassesUnread(route, caller) {
+				next(w, r)
+				return
+			}
 			r, viewer, resolved, err := s.RequestViewerOf(r)
 			if err != nil {
 				s.WriteAuthenticationError(w, r, err)
@@ -153,7 +157,11 @@ func (s *server) sightPassesUnread(route core.ApiRoute, key string, caller model
 		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && core.ReadsExclusionRoster(caller, s.Deps.ExclusionRosterReaders[key]) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
-		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
+		accessAccountPassesUnread(route, caller)
+}
+
+func accessAccountPassesUnread(route core.ApiRoute, caller model.Actor) bool {
+	return route.AccessAccountsReach && caller.Credential != nil && caller.Credential.ServiceAccount
 }
 
 func sightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {

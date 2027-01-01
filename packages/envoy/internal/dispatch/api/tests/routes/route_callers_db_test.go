@@ -62,9 +62,6 @@ func (w *callerWorld) observedAs(mount callerMount, kind capturedCaller) map[cor
 	if !mount.socket && mount.route.Caller.Kind == core.CallerNoneForTest && !slices.Contains([]core.AuthCredentialForTest{core.AuthPersonalTokenForTest, core.AuthBrokerTokenForTest, core.AuthServiceTokenForTest}, credential) {
 		return map[core.AuthCredentialForTest]int64{}
 	}
-	if _, behindProxy := w.deps.Identity.(identity.IAPIdentity); credential == core.AuthIAPForTest && !behindProxy {
-		credential = core.AuthNoneForTest
-	}
 	return map[core.AuthCredentialForTest]int64{credential: 1}
 }
 

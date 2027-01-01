@@ -48,7 +48,7 @@ func TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson(t *testing.T
 	rig := testserver.NewLegionStatusRig(t)
 	actsFor := map[string]string{apitest.LegionBrowserSignIn: "", "a personal token holding person": apitest.SessionActor()["id"].(string), apitest.LegionPersonScopedToken: apitest.BrokerTestSession}
 	for _, credential := range rig.Credentials {
-		if credential.Verdict == apitest.LegionRefusedFirst {
+		if credential.Verdict == apitest.LegionRefusedFirst && credential.Status != http.StatusUnauthorized {
 			continue
 		}
 		t.Run(credential.Name, func(t *testing.T) {
@@ -56,7 +56,12 @@ func TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson(t *testing.T
 			session, person := actsFor[credential.Name]
 			for _, write := range askCloses {
 				ask := testserver.OpenAskAs(t, rig.Handler, key, "session-asking", "Which transport, when "+credential.Name+" "+write.name+"?")
-				apitest.RequireTaken(t, credential.Name+" "+write.name, credential.Send(t, write.method, fmt.Sprintf(write.path, ask), write.body), http.StatusOK)
+				response := credential.Send(t, write.method, fmt.Sprintf(write.path, ask), write.body)
+				if credential.Verdict == apitest.LegionRefusedFirst {
+					apitest.RequireRefused(t, response, credential.Status, credential.Code)
+					continue
+				}
+				apitest.RequireTaken(t, credential.Name+" "+write.name, response, http.StatusOK)
 				if person {
 					requireCloser(t, rig, credential.Name+" "+write.name, ask, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, session)
 					continue

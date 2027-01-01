@@ -25,9 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -169,6 +171,76 @@ func TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 				t.Errorf("the write is stored %d times, want %d", stored, want)
 			}
 		})
+	}
+}
+
+func TestTheNewAccountsCookieWritesWhileAnEarlierAccountIsHeld(t *testing.T) {
+	t.Parallel()
+	pair := testserver.NewCheckPair(t, 0)
+	pair.CreateSpec(t)
+	deps := api.ServerDepsForTest(pair.B.Served)
+	membership := deps.Identity.(identity.CookieIdentity).Membership
+	membership.Rule = identity.DomainRule{Domain: "d.example"}
+	deps.Standing = membership
+
+	ctx := t.Context()
+	person := apitest.CheckPerson
+	people := peoplestore.NewPgPeopleStore(pair.Database.Pool, apitest.TestSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(pair.Database.Pool)
+	signIn := func(subject string, wantHeld bool) http.Header {
+		t.Helper()
+		principal := auth.Principal{Issuer: "https://accounts.google.com", Subject: subject}
+		_, held, err := people.SignInSubjectPrincipal(ctx, person, subject, "refresh-"+subject, "", "d.example", api.SignInOutlivingAsk(deps), principal)
+		if err != nil || held != wantHeld {
+			t.Fatalf("sign in %s: held %t, %v; want held %t", subject, held, err, wantHeld)
+		}
+		generation, err := sessions.EnsureSession(ctx, person)
+		if err != nil {
+			t.Fatalf("establish %s's browser session: %v", subject, err)
+		}
+		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, apitest.TestSigningKey, false))
+		if err != nil {
+			t.Fatalf("parse %s's browser cookie: %v", subject, err)
+		}
+		return http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}}
+	}
+	const earlier, newer = "earlier-account", "new-account"
+	pair.Cookie = signIn(earlier, false)
+	pair.Mint(t, map[string]any{"name": "earlier account's retained token"})
+	cookie := signIn(newer, true)
+	if row, found, err := people.Membership(ctx, person); err != nil || !found || !row.Held || row.HeldEarlierSub != earlier || row.Subject != newer {
+		t.Fatalf("the new account's sign-in: found %t, held %t for %q, subject %q, %v", found, row.Held, row.HeldEarlierSub, row.Subject, err)
+	}
+
+	late := answeredBehindALock(t, pair, holdIssueInAnotherProcess, lockedTitle.request(cookie), func(*testing.T) {})
+	if stored := apitest.CountRows(t, pair.Database, lockedTitle.stored); stored != 1 {
+		t.Errorf("the delayed ordinary write stored its title %d times, want one", stored)
+	}
+	freshWrite := lockedTitle.request(cookie)
+	freshWrite.Header.Set(contracts.IdempotencyKeyHeader, "a-new-write-under-the-earlier-account-hold")
+	fresh := apitest.ServedBy(pair.B.Handler, freshWrite)
+	if late.Code != http.StatusOK || fresh.Code != http.StatusOK {
+		t.Errorf("the delayed ordinary write was answered %d %s and the new request %d %s, want 200 for both", late.Code, late.Body, fresh.Code, fresh.Body)
+	}
+
+	mint := func() *http.Request {
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/me/agent-tokens", strings.NewReader(`{"name":"new account's token"}`))
+		request.Header = cookie.Clone()
+		request.Header.Set("Content-Type", "application/json")
+		return request
+	}
+	holdPerson := func(t *testing.T, pair *testserver.CheckPair) func() {
+		t.Helper()
+		return lockstep.HoldRow(t, pair.Database, &lockstep.Hold{Name: "the token's owner", Step: "people"},
+			`select 1 from people where email = $1 for update`, person).Release
+	}
+	const countTokens = `select (select count(*) from agent_tokens) + (select count(*) from agent_read_tokens)`
+	before := apitest.CountRows(t, pair.Database, countTokens)
+	lateMint := answeredBehindALock(t, pair, holdPerson, mint(), func(*testing.T) {})
+	freshMint := apitest.ServedBy(pair.B.Handler, mint())
+	requireAnsweredAsANewRequest(t, lateMint, freshMint, http.StatusUnauthorized, "MEMBERSHIP_HELD")
+	if after := apitest.CountRows(t, pair.Database, countTokens); after != before {
+		t.Errorf("the two refused mints stored %d tokens, want none", after-before)
 	}
 }
 

@@ -43,20 +43,6 @@ Delete the old subscriptions too: a browser registered before the leak can be mo
 A person's own browser registers again when they next open Dispatch in it.
 Have the issuer revoke each person's refresh tokens (at Google, remove Dispatch's access, since a sign-out leaves them), and have people revoke Dispatch's access at GitHub itself, not with **Disconnect GitHub**, which after (c) revokes nothing there: a holder of a backup and the old key can still use a GitHub access token sealed under it and, with the client's secret, redeem a refresh token, until they expire or are revoked.
 
-With IAP, use its signed assertion rather than its unsigned identity headers: a caller that bypasses IAP can supply the unsigned headers itself.
-An IAP assertion carries no `email_verified`; Google's guide says to use its `email` in place of the unsigned header.
-Google's guide names no `nbf` among its claims either, so an assertion without one is complete.
-`IAPClockSkew` is the skew that the guide tells an app to allow for `exp` and `iat`.
-An assertion whose signature, issuer or audience does not verify logs only its reason class, because an unverified assertion's `iss` and `aud` are chosen by its sender.
-IAP publishes its keys at a fixed address and provides no discovery document ([Google's signed-header guide](https://cloud.google.com/iap/docs/signed-headers-howto)).
-
-Under `DISPATCH_IDENTITY=iap`, leave every OAuth client whose tokens a box holds out of IAP's programmatic-access list.
-Otherwise a process with the Google refresh token kept by `agent-secrets login` can act as Dispatch's human caller and approve its own box request ([Google's programmatic-authentication guide](https://docs.cloud.google.com/iap/docs/authentication-howto)).
-Neither Dispatch nor `envoy-infra` checks that list.
-
-An IAP assertion does not prove same-origin browser intent: a browser can send IAP's cookie with another site's request, and IAP adds the assertion before forwarding it.
-IAP controls when its admission changes take effect for a new request, and a socket already open lasts until the assertion that it opened with expires, about ten minutes; Dispatch's logout does not sign a person out of IAP.
-
 To dev sign-in (`DISPATCH_DEV_SIGNIN`), a request that reaches the process looking local (`ssh -L`, `socat`, a proxy that rewrites `Host` and adds nothing) is indistinguishable from one that is.
 Use a dedicated test database for dev sign-in, because tokens it mints and sign-outs it records affect every server that reads that database.
 
@@ -80,7 +66,7 @@ It is read from the request's one resolution of its caller, so it costs no looku
 Each operation of both OpenAPI documents declares it on each of its answers.
 A server of a release that predates the header answers without it.
 
-Reusable HTTP responses vary on `Authorization`, `Cookie`, `X-Dispatch-User` and `X-Goog-IAP-JWT-Assertion`, including anonymous responses and `304` answers.
+Reusable HTTP responses vary on `Authorization`, `Cookie` and `X-Dispatch-User`, including anonymous responses and `304` answers.
 A response carrying `Dispatch-Caller` requires private revalidation, so a token whose scopes change cannot reuse an earlier caller without checking with Dispatch.
 A public read with supplied credentials that do not resolve returns the full response instead of `304`, replacing any caller fields a private cache kept before the credential stopped resolving.
 A refused read (`GET` or `HEAD`) that carries `Dispatch-Caller` is private and not stored.

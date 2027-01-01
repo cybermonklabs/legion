@@ -390,6 +390,34 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
+	testSignInDomainIssuerSetting: func(t *testing.T) {
+		const name = testSignInDomainIssuerSetting
+		pool := signInPool(t, "dispatch-client", "client-secret")
+		domain := func(overrides map[string]string) map[string]string {
+			values := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_SIGNIN_GROUP": "", "DISPATCH_SIGNIN_DOMAIN": "example.com"}
+			for setting, value := range overrides {
+				values[setting] = value
+			}
+			return values
+		}
+		boot := resolveWith(t, domain(map[string]string{name: "1"}))
+		if !boot.TestSignInDomainIssuer || boot.SignInIssuer != pool.URL() || boot.SignInDomain != "example.com" {
+			t.Errorf("%s=1: TestSignInDomainIssuer = %t, SignInIssuer = %q, SignInDomain = %q, want the fake issuer for example.com", name, boot.TestSignInDomainIssuer, boot.SignInIssuer, boot.SignInDomain)
+		}
+		for _, value := range []string{"", "true"} {
+			refusedWith(t, domain(map[string]string{name: value}), "DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com")
+		}
+		refusedWith(t, domain(map[string]string{name: "1", "DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with "+name)
+		t.Run("router", func(t *testing.T) {
+			handler := signInRouter(t, boot, peopleStore(t))
+			if response := googleSignIn(t, handler, pool, "example.com"); response.Code != http.StatusFound || !sessionCookieSet(response) {
+				t.Errorf("an account of example.com at the fake issuer: the callback answered %d %s, want a signed-in redirect", response.Code, response.Body.String())
+			}
+			if response := googleSignIn(t, handler, pool, "other.example"); response.Code != http.StatusForbidden || sessionCookieSet(response) {
+				t.Errorf("an account of other.example at the fake issuer: the callback answered %d %s, want 403 and no session", response.Code, response.Body.String())
+			}
+		})
+	},
 	"DISPATCH_TEST_OIDC_GIVE_UP": func(t *testing.T) {
 		const name = "DISPATCH_TEST_OIDC_GIVE_UP"
 		if boot := resolveWith(t, nil); !boot.OIDCGiveUp.IsZero() {
@@ -748,24 +776,20 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 	}
 }
 
-// dispatchd-test's own rows of the settings table (testSettingRows, the group it declares last) and
-// the names the production build refuses (testSettingNames) are one list, in one order: the
-// production build refuses exactly what dispatchd-test takes. A name that one list lacks fails naming
-// it, and a list in another order fails too. The table ends with those rows, so `dispatchd-test
-// settings` prints them after the rows every build reads, and no other row of it is a DISPATCH_TEST_
-// setting: one added to another group would be taken by the production build too, and refused by
-// nothing.
+// The tagged settings table ends with the production refusal list followed by the hold-bound
+// divisor. TestDeployedDispatchDoesNotReadTheHoldTestDivisor checks the production binary.
 func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	t.Parallel()
+	want := append(slices.Clone(testSettingNames), testHoldSweepDivisorSetting)
 	var rows []string
 	for _, row := range testSettingRows {
 		rows = append(rows, row.Name)
 	}
-	for _, mismatch := range nameMismatches("the testhooks rows", rows, "testSettingNames", testSettingNames) {
+	for _, mismatch := range nameMismatches("the testhooks rows", rows, "expected rows", want) {
 		t.Error(mismatch)
 	}
-	if !slices.Equal(rows, testSettingNames) {
-		t.Errorf("the testhooks rows are %q, want them in testSettingNames' order, %q", rows, testSettingNames)
+	if !slices.Equal(rows, want) {
+		t.Errorf("the testhooks rows are %q, want %q", rows, want)
 	}
 	table := settings()
 	if len(table) < len(rows) {
@@ -775,8 +799,8 @@ func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	for _, row := range table[len(table)-len(rows):] {
 		tail = append(tail, row.Name)
 	}
-	if !slices.Equal(tail, testSettingNames) {
-		t.Errorf("the settings table ends with %q, want dispatchd-test's rows in testSettingNames' order, %q", tail, testSettingNames)
+	if !slices.Equal(tail, want) {
+		t.Errorf("the settings table ends with %q, want %q", tail, want)
 	}
 	for _, row := range table[:len(table)-len(rows)] {
 		if strings.HasPrefix(row.Name, "DISPATCH_TEST_") {
@@ -849,8 +873,6 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 	pool := signInPool(t, cookieClientID, cookieClientSecret)
 	pods := oidctest.New(t)
 	pods.PublishKey(t, "pod-key")
-	keys, signing := iapKeySet(t)
-	assertion := iapAssertion(t, keys, signing, testIAPAudience, "example.com")
 	for _, run := range []struct {
 		name   string
 		giveUp clock.Deadline
@@ -860,15 +882,11 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 		{"a moment already past", clock.DeadlineAt(time.Now().Add(-time.Minute), true), true},
 	} {
 		ctx := testwait.Context(t)
-		iap := iapBoot(t, keys, nil)
-		iap.OIDCGiveUp = run.giveUp
-		_, verified := requestIdentityFor(iap, testSigningKey, nil, nil, nil, nil).(identity.IAPIdentity).Verifier.Verify(ctx, assertion)
 		signIn := bootConfig{SignInIssuer: pool.URL(), SignInClientID: cookieClientID, SignInClientSecret: cookieClientSecret, bootTestSettings: bootTestSettings{OIDCGiveUp: run.giveUp}}
 		services := bootConfig{OIDCIssuers: []oidc.NamedIssuer{{Name: "pods", URL: pods.URL()}}, OIDCAudience: "dispatch", bootTestSettings: bootTestSettings{OIDCGiveUp: run.giveUp}}
 		for reader, err := range map[string]error{
-			"the sign-in issuer's discovery":          signInFlow(signIn).Discover(ctx),
-			"the service-account issuer's discovery":  serviceTokenVerifier(services).Discover(ctx),
-			"the Identity-Aware Proxy key-set's read": verified,
+			"the sign-in issuer's discovery":         signInFlow(signIn).Discover(ctx),
+			"the service-account issuer's discovery": serviceTokenVerifier(services).Discover(ctx),
 		} {
 			if ended := err != nil; ended != run.ends {
 				t.Errorf("%s under %s: err = %v, want an ended read %t", reader, run.name, err, run.ends)
@@ -876,5 +894,3 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 		}
 	}
 }
-
-func giveUpOIDCAt(boot *bootConfig, at clock.Deadline) { boot.OIDCGiveUp = at }

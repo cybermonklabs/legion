@@ -108,7 +108,7 @@ func newUnreadableRowCallers(t *testing.T, rig *testserver.PrivateProjectRig, is
 	personOnly := apitest.MintPersonalToken(t, rig.Handler, apitest.UnlistedPerson, "the unlisted person's token without approve", []string{model.ScopePerson}).Token
 	by.personOnly = apitest.UnreadableRowCaller{Name: "the unlisted person's personal token without approve", NamesSession: true, Request: apitest.UnreadableStateBearer(personOnly)}
 	by.sharedAgent = apitest.UnreadableRowCaller{Name: "the shared agent token, naming another session", NamesSession: true, Scopeless: true, Request: apitest.UnreadableStateBearer("agent-token")}
-	by.serviceAgent = apitest.UnreadableRowCaller{Name: "a service-account token of the bare issuer, naming another session", NamesSession: true, Scopeless: true,
+	by.serviceAgent = apitest.UnreadableRowCaller{Name: "a service-account token of the bare issuer, naming another session", NamesSession: true, Scopeless: true, OffRoute: true,
 		Request: apitest.UnreadableStateBearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))}
 	return by
 }
@@ -360,11 +360,14 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 	for index, write := range sharedWrites {
 		t.Run(write.Route, func(t *testing.T) {
 			row := sharedRows[index]
-			want := write.CodeName(apicode.RetractionForbidden)
 			for _, caller := range []apitest.UnreadableRowCaller{sharedAgent, by.serviceAgent} {
+				status, want := http.StatusForbidden, write.CodeName(apicode.RetractionForbidden)
+				if caller.OffRoute {
+					status, want, _ = write.MissingAnswer(caller)
+				}
 				refused := sender.Send(t, caller, write, write.Body, row.Id, row.IfMatch)
-				if code, _ := apitest.UnreadableRowRefusal(refused); refused.Code != http.StatusForbidden || code != want {
-					t.Errorf("%s, of the result %s it reads: %d %s, want 403 %s", caller.Name, row.Id, refused.Code, strings.TrimSpace(refused.Body.String()), want)
+				if code, _ := apitest.UnreadableRowRefusal(refused); refused.Code != status || code != want {
+					t.Errorf("%s, of the result %s: %d %s, want %d %s", caller.Name, row.Id, refused.Code, strings.TrimSpace(refused.Body.String()), status, want)
 				}
 			}
 		})

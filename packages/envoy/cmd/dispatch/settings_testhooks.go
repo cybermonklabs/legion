@@ -46,7 +46,7 @@ type bootTestSettings struct {
 
 var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
-		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for an older build, which mounts the hooks and takes those settings only with it, also where it has that tag. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +
+		Description: "`dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes regardless of this value. A launcher still sets it to `1` for a build that needed it to mount hooks. The sign-in domain issuer and hold-bound divisor settings also require `1`. The production build refuses this setting." +
 			" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 			"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 			"path, then prefix `/api/v2/_test`."},
@@ -206,8 +206,8 @@ var testSettingRows = []setting{
 		Description: "How often a test process publishes its GitHub API use. Accepts a positive Go duration up to one minute."},
 	{Name: "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", Default: "`1s` first wait, `5s` spacing", Required: "no",
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait."},
-	{Name: "DISPATCH_TEST_OIDC_GIVE_UP", Default: "each read's own bound: `10s` after it starts; a lapsed sign-in's membership refresh: `15s` after it starts", Required: "no",
-		Description: "When each read a test process makes of an OIDC issuer ends, instead of 10 seconds after it starts: each discovery attempt of the sign-in issuer and of the service-account token issuers, each read of their key sets and of Identity-Aware Proxy's, and each code exchange, refresh and revocation at the sign-in issuer. The same moment bounds each refresh of a lapsed sign-in's membership instead of its 15 seconds. Accepts an RFC 3339 moment or `none` for no end. A test whose own stand-in issuer a loaded machine makes slow sets its own give-up moment, so the process waits for the issuer's answer rather than ending the read first. An OIDC read whose own context ends sooner still ends then; a shared membership refresh does not inherit a single request's cancellation or deadline."},
+	{Name: "DISPATCH_TEST_OIDC_GIVE_UP", Default: "OIDC reads: `10s` after starting. A lapsed sign-in's membership refresh: `15s` after starting.", Required: "no",
+		Description: "When each read a test process makes of an OIDC issuer ends: each discovery attempt of the sign-in issuer and the service-account token issuers, each read of their key sets, and each code exchange, refresh and revocation at the sign-in issuer. The same moment bounds a lapsed sign-in's membership refresh. Accepts an RFC 3339 moment or `none` for no end. A test whose stand-in issuer runs slowly can set its own give-up moment. An OIDC read ends sooner if its own context ends. A shared membership refresh does not inherit a single request's cancellation or deadline."},
 	{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
 		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported: Dispatch then sends the batches to this origin instead of Datadog, and the browser still posts them to Dispatch's `/api/v2/rum/forward` and never receives the override. Ordinary cookie mode, OIDC included, refuses the setting at boot."},
 	{Name: "DISPATCH_TEST_MODEL_URL", Required: "no",
@@ -230,6 +230,10 @@ var testSettingRows = []setting{
 		Description: "Each `anthropic` test model's ceiling on its share of its deployment's quota, a positive integer, as a model group's `_TOKENS_PER_MINUTE` is, with the floor `DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE` says for the `azure` test models."},
 	{Name: "DISPATCH_TEST_BROKER_IAM_URL", Required: "no",
 		Description: "Origin of a stand-in for Google's IAM Credentials, where a test process mints its purpose account's identity token for the broker in place of `https://iamcredentials.googleapis.com`, for an end-to-end test only and never a real deployment: an absolute http(s) URL with a host and no query or fragment. Read only beside `DISPATCH_BROKER_URL`."},
+	{Name: testSignInDomainIssuerSetting, Required: "no",
+		Description: "Set to `1` so a test process's `DISPATCH_SIGNIN_DOMAIN` takes a `DISPATCH_SIGNIN_ISSUER` other than `https://accounts.google.com`: a fake issuer the test serves in Google's place, whose ID tokens carry `hd`. Set only with `DISPATCH_TEST_HOOKS=1`."},
+	{Name: testHoldSweepDivisorSetting, Required: "no",
+		Description: "Divides the default maintenance sweep interval in a testhooks build with DISPATCH_TEST_HOOKS=1. Does not change an explicit sweep interval or any other timer."},
 }
 
 var _ = declareSettingGroup(settingGroup{Order: 130, Settings: testSettingRows})
@@ -438,6 +442,14 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	} {
 		testHookBool(env, setting.name, setting.target)
 	}
+	if value := strings.TrimSpace(env.get(testSignInDomainIssuerSetting)); value != "" {
+		if env.get("DISPATCH_TEST_HOOKS") == "1" {
+			boot.TestSignInDomainIssuer = value == "1"
+		} else {
+			problems.invalid(testSignInDomainIssuerSetting, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", testSignInDomainIssuerSetting))
+		}
+	}
+	collectHoldSweepTiming(env, &boot, problems)
 	return boot
 }
 

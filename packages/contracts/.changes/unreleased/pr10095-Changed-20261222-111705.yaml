@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch v2 API refusal catalog includes 401 MEMBERSHIP_HELD and 503 IDENTITY_UNAVAILABLE.
+  The person access answer includes member_kind_as_of for the member-kind read and sends as_of
+  for the hold read only when it sends held.
+time: 2026-12-22T11:17:05Z
+custom:
+  Issue: pr10095

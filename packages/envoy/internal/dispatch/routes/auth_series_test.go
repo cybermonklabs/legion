@@ -336,7 +336,7 @@ func TestAReadBesideTheRouteTableIsInItsRequestsObservedAuthTime(t *testing.T) {
 			return httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil)
 		}},
 		{"whoami's read of the browser's sign-in", "browser_principals", "cookie", http.StatusOK, func(t *testing.T, people *peoplestore.PgPeopleStore) *http.Request {
-			run, err := people.SignInPrincipal(t.Context(), signedInLogin, "fixture-refresh-token", "Inside", linkPrincipal)
+			run, err := people.SignInPrincipal(t.Context(), signedInLogin, "fixture-refresh-token", "Inside", "", linkPrincipal)
 			if err != nil {
 				t.Fatalf("sign in: %v", err)
 			}

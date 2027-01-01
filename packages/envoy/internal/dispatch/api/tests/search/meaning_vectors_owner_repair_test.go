@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -71,9 +72,14 @@ func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"})
 	apitest.AgeSearchRecord(t, database, records[0], "90 days 1 second")
 	apitest.SeedExec(t, database, "make repair queue unavailable", `alter table meaning_vectors_owner_repairs rename to meaning_vectors_owner_repairs_unavailable`)
-	api.MaintenancePassForTest(context.Background(), database.Pool)
+	checkedMembership := false
+	api.RunMaintenancePassForTest(t.Context(), clock.Real(), database.Pool, api.MaintenanceSweepInterval,
+		func(context.Context) { checkedMembership = true })
 	if left := testserver.SearchRecordsLeft(t, database); len(left) != 0 {
 		t.Fatalf("search sweep did not run after repair failed: %v", left)
+	}
+	if !checkedMembership {
+		t.Fatal("membership checks did not run after repair failed")
 	}
 }
 

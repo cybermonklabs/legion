@@ -920,15 +920,13 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * as a write. Every token that holds `read` is read-only: one
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
- * Dispatch refuses the token before the handler runs and before the idempotency key is read. The
- * refused request claims no key and writes only the record of the token's use: a broker token's
- * spent DPoP proof and, where the Dispatch process holds no memory of the tie, its session's tie
- * to the token's person (on the first request of its session in the process, when the token
- * names another person than the one the process last tied the session to, or when the process's
- * memory of 4096 sessions dropped it), or a personal token's last use. No sign-in or other scope
- * makes the refused request possible for that token. The document socket admits a read-only
- * personal token that also holds `person`, as a read, so there this code refuses only a read-only
- * token the secrets broker issued.
+ * Dispatch refuses the token before the handler runs and before the idempotency key is read.
+ * The refused request claims no key and writes only the record of the token's use. For a broker
+ * token, that is its spent DPoP proof and, when the process does not remember the tie, the
+ * session's tie to the token's person. For a personal token, it is the token's last use.
+ * No sign-in or other scope makes the refused request possible for that token. The document
+ * socket admits a read-only personal token that also holds `person`, as a read, so there this
+ * code refuses only a read-only broker token.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
@@ -1005,12 +1003,14 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
- * The close code of a document socket whose page the live processes no longer admit. The close
- * waits at most a second for the frame in flight, so a slow peer can read an abnormal close (1006)
- * instead. Hocuspocus reconnects on this code to have the page's admission judged again. Use it,
- * after document deletion, on the open socket of a page without the `document-delete` capability,
- * because that page destroys its editor on DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved
- * typing. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * The close code of a document socket whose page the live processes no longer admit, or of a
+ * room's sockets when the store fails or misses the deadline to save an edit they were to receive.
+ * The close waits at most a second for the frame in flight, so a slow peer can read an abnormal
+ * close (1006) instead. Hocuspocus reconnects on this code to have the page's admission judged
+ * again and read the document the store holds. Use it, after document deletion, on the open
+ * socket of a page without the `document-delete` capability, because that page destroys its editor
+ * on `DOCUMENT_DELETED_CLOSE_CODE` and may still hold unsaved typing.
+ * Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 
@@ -1027,11 +1027,12 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
 
 /** The close code Dispatch ends a live socket with once the socket reaches its age, a random point
- *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), once the Identity-Aware Proxy assertion
- *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once the check of its credential
- *  cannot reach the broker, runs past its bound or has only a stale answer. It is in the private
- *  4000-4999 range, apart from the 4000 a page closes a silent socket with: the page reopens at
- *  once and resumes every subscription, showing no pill and refreshing nothing. */
+ * in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), or when a credential recheck requires a
+ * fresh upgrade because it cannot reach the broker, runs past its bound or has only a stale
+ * answer. It is in the private 4000-4999 range, apart from the 4000 a page closes a silent socket
+ * with. The page reopens at once and resumes every subscription, showing no pill and refreshing
+ * nothing.
+ */
 export const LIVE_SOCKET_MAX_AGE_CLOSE = 4001;
 
 /** How a verified service token's subject reads wherever an actor is shown.

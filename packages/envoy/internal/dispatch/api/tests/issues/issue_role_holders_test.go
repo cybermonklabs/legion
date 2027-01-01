@@ -344,7 +344,7 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 		t.Run(credential.Name, func(t *testing.T) {
 			response := credential.Send(t, http.MethodPut, path, map[string]any{"holders": []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-c"}}})
 			if credential.Verdict == apitest.LegionRefusedFirst {
-				apitest.RequireRefused(t, response, http.StatusForbidden, credential.Code)
+				apitest.RequireRefused(t, response, credential.Status, credential.Code)
 			} else {
 				apitest.RequireRefused(t, response, http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN")
 				if _, message := testserver.RefusalOf(t, response); !strings.Contains(message, core.LegionDaemonSessionOfForTest(issue)) || !strings.Contains(message, "legion-status") {

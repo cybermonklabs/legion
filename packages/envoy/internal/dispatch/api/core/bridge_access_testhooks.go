@@ -51,7 +51,7 @@ func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.Brow
 
 const CredentialBrokerTokenForTest = CredentialBrokerToken
 
-const CredentialPersonalTokenForTest = credentialPersonalToken
+const CredentialPersonalTokenForTest = CredentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
 

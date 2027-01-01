@@ -1,9 +1,19 @@
 package core
 
 import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
+
+type PeopleLocks interface {
+	LockForShare(ctx context.Context, tx pgx.Tx, email string) (auth.PersonMembership, error)
+}
 
 type IdentityDeps struct {
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
@@ -20,4 +30,7 @@ type IdentityDeps struct {
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.
 	AgentSecrets *cipher.Client
+
+	Standing identity.StandingReader
+	People   PeopleLocks
 }

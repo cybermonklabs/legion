@@ -263,7 +263,7 @@ func TestAKeyedCommandWriteWhoseSignInCheckLostItsSessionRunsAgain(t *testing.T)
 		{"the review, at the run's sign-in after its writes", "plan-review",
 			[]string{"update going_plans set state", "from going_run_grants"}, "waiting"},
 		{"the review, at the reviewer's sign-in", "plan-review",
-			[]string{"update going_plans set state", "from going_run_grants", "from people where email", "from user_sessions", "from user_sessions"}, "waiting"},
+			[]string{"update going_plans set state", "from going_run_grants", "from user_sessions", "from user_sessions", "from user_sessions"}, "waiting"},
 		{"the undo, at the person's sign-in", "reversal", []string{"update going_plan_landings set reversal", "from user_sessions"}, revised},
 	} {
 		t.Run(row.name, func(t *testing.T) {

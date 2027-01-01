@@ -435,6 +435,8 @@ A receipt with `declared` set carries no tree status: trust it only from a Bazel
 Matching hashes bind the consumed bytes but do not prove their source commit or which sources the compiler read.
 Bazel's fixed test stamp preserves build caching; reading the checkout's real commit into that stamp would give each commit a different cache key.
 The stamp is a commit that no release has, so every row still tells this tree from each release.
+`TestTwoBuildsHoldAcrossARoll` checks that an older server's successful sign-in releases a hold for the same Google account when the new server next reads the person.
+It also checks that the older server's sign-out and its end of a sign-in that has no recorded Google account do not create a hold.
 
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.

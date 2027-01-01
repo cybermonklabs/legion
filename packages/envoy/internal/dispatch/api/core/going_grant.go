@@ -29,6 +29,7 @@ const (
 	goingGrantTokenRevoked    = "TOKEN_REVOKED"
 	goingGrantTokenExpired    = "TOKEN_EXPIRED"
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
+	goingGrantMembershipHeld  = "MEMBERSHIP_HELD"
 )
 
 type GoingGrantEnded struct {
@@ -47,6 +48,8 @@ func (e GoingGrantEnded) Error() string {
 		return "TOKEN_EXPIRED: the agent token this run acts with has expired"
 	case goingGrantMembershipEnded:
 		return "MEMBERSHIP_ENDED: the person this run acts for may no longer use Dispatch"
+	case goingGrantMembershipHeld:
+		return "MEMBERSHIP_HELD: the person this run acts for is held by Dispatch"
 	}
 	return e.Reason + ": this run's grant no longer names its person"
 }
@@ -78,8 +81,6 @@ func (s *Server) GoingGrantOf(r *http.Request, actor model.Actor, human bool) (G
 			return GoingGrant{}, false
 		}
 		return GoingGrant{Kind: GoingGrantSignIn, Login: login, Generation: &session.Generation, Expires: &session.Expires}, true
-	case identity.IAPIdentity:
-		return GoingGrant{Kind: goingGrantIAP, Login: login}, true
 	case identity.HeaderIdentity:
 		return GoingGrant{Kind: goingGrantHeader, Login: login}, true
 	}
@@ -133,14 +134,14 @@ func (s *Server) gateSignedRunGrant(route ApiRoute, next http.HandlerFunc) http.
 type RunGrantKey struct{}
 
 func (s *Server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (ResolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, s.Deps.Store.Pool, run, budgetEnds, false, refreshGoingMembership)
+	return s.goingGrantCallerChecked(ctx, s.Deps.Store.Pool, run, budgetEnds, false, refreshedGoingHold, confirmGoingMembership)
 }
 
 func (s *Server) GoingGrantCallerOn(ctx context.Context, q Queryer, run string, budgetEnds time.Time, hold bool) (ResolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, q, run, budgetEnds, hold, CurrentGoingMembership)
+	return s.goingGrantCallerChecked(ctx, q, run, budgetEnds, hold, CurrentGoingHold, CurrentGoingMembership)
 }
 
-func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (ResolvedCaller, error) {
+func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run string, budgetEnds time.Time, hold bool, held goingHoldCheck, confirm goingMembershipCheck) (ResolvedCaller, error) {
 	lock := ""
 	if hold {
 		lock = " for share"
@@ -157,27 +158,34 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run str
 	}
 	switch grant.Kind {
 	case GoingGrantSignIn:
-		if err := s.GoingSignInStands(ctx, q, grant, hold, check); err != nil {
+		if err := s.GoingSignInStands(ctx, q, grant, hold, held, confirm); err != nil {
 			return ResolvedCaller{}, err
 		}
+	// Only stored grants use the Identity-Aware Proxy kind.
 	case goingGrantIAP:
 		if !time.Now().Before(budgetEnds) {
 			return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantSignInExpired}
 		}
-		if err := s.goingMembershipStands(ctx, q, grant.Login, check); err != nil {
+		if err := s.goingHoldStands(ctx, q, grant.Login, held); err != nil {
+			return ResolvedCaller{}, err
+		}
+		if err := s.goingMembershipStands(ctx, q, grant.Login, confirm); err != nil {
 			return ResolvedCaller{}, err
 		}
 	case goingGrantToken:
-		return s.goingTokenCaller(ctx, q, grant, run, lock)
+		return s.goingTokenCaller(ctx, q, grant, run, lock, held)
 	case goingGrantHeader:
+		if err := s.goingHoldStands(ctx, q, grant.Login, held); err != nil {
+			return ResolvedCaller{}, err
+		}
 	default:
-		return ResolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.Kind)
+		return ResolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this Server does not read", grant.Kind)
 	}
 	person := model.Actor{Kind: "user", ID: grant.Login, Credential: personCredential, Proven: true}
 	return GoingBarCaller(person, true, run), nil
 }
 
-func (s *Server) GoingSignInStands(ctx context.Context, q Queryer, grant GoingGrant, hold bool, check goingMembershipCheck) error {
+func (s *Server) GoingSignInStands(ctx context.Context, q Queryer, grant GoingGrant, hold bool, held goingHoldCheck, confirm goingMembershipCheck) error {
 	people, cookies := s.Deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.Generation == nil || grant.Expires == nil {
 		return GoingGrantEnded{Reason: goingGrantSessionEnded}
@@ -185,10 +193,13 @@ func (s *Server) GoingSignInStands(ctx context.Context, q Queryer, grant GoingGr
 	if err := goingSignInCurrent(ctx, q, people.Sessions, grant); err != nil {
 		return err
 	}
+	if err := s.goingHoldStands(ctx, q, grant.Login, held); err != nil {
+		return err
+	}
 	if people.Membership == nil {
 		return nil
 	}
-	if err := s.goingMembershipStands(ctx, q, grant.Login, check); err != nil {
+	if err := s.goingMembershipStands(ctx, q, grant.Login, confirm); err != nil {
 		return err
 	}
 	if hold {
@@ -218,6 +229,7 @@ func goingSignInCurrent(ctx context.Context, q Queryer, sessions auth.SessionSto
 }
 
 type goingMembershipCheck func(*identity.Membership, context.Context, Queryer, string) error
+type goingHoldCheck func(*Server, context.Context, Queryer, string) (bool, error)
 
 func (s *Server) goingMembershipStands(ctx context.Context, q Queryer, login string, check goingMembershipCheck) error {
 	people, cookies := s.Deps.Identity.(identity.CookieIdentity)
@@ -235,7 +247,44 @@ func (s *Server) goingMembershipStands(ctx context.Context, q Queryer, login str
 	}
 }
 
-func refreshGoingMembership(membership *identity.Membership, ctx context.Context, _ Queryer, login string) error {
+func (s *Server) goingHoldStands(ctx context.Context, q Queryer, login string, check goingHoldCheck) error {
+	if !s.HoldsPeople() {
+		return nil
+	}
+	held, err := check(s, ctx, q, login)
+	if err != nil {
+		return err
+	}
+	if held {
+		return GoingGrantEnded{Reason: goingGrantMembershipHeld}
+	}
+	return nil
+}
+
+func refreshedGoingHold(s *Server, ctx context.Context, q Queryer, login string) (bool, error) {
+	facts, err := personRowFactsOn(ctx, q, login)
+	if err != nil {
+		return false, IdentityUnavailable(err)
+	}
+	standing, err := s.PersonHold(ctx, login, facts)
+	return standing.Held, err
+}
+
+func CurrentGoingHold(_ *Server, ctx context.Context, q Queryer, login string) (bool, error) {
+	var facts identity.RowFacts
+	var canRefresh bool
+	if err := q.QueryRow(ctx, `select `+personRowHoldColumns+`,
+		coalesce(asked.read_at - people.confirmed_at, interval '0'), asked.read_at,
+		coalesce(people.sub, '') <> ''
+		from (values (statement_timestamp())) as asked(read_at)
+		left join people on people.email = $1`, login).
+		Scan(&facts.Held, &facts.EarlierAccount, &facts.TokenStored, &facts.ConfirmedAge, &facts.ReadAt, &canRefresh); err != nil {
+		return false, IdentityUnavailable(fmt.Errorf("read the people row of a credential's person: %w", err))
+	}
+	return identity.DecideFromRowWithoutRefresh(facts, canRefresh).Held, nil
+}
+
+func confirmGoingMembership(membership *identity.Membership, ctx context.Context, _ Queryer, login string) error {
 	_, err := membership.Confirm(ctx, login)
 	return err
 }
@@ -249,7 +298,7 @@ func CurrentGoingMembership(membership *identity.Membership, ctx context.Context
 	}
 	return membership.ConfirmCurrent(ctx, login, read)
 }
-func (s *Server) goingTokenCaller(ctx context.Context, q Queryer, grant GoingGrant, run, lock string) (ResolvedCaller, error) {
+func (s *Server) goingTokenCaller(ctx context.Context, q Queryer, grant GoingGrant, run, lock string, check goingHoldCheck) (ResolvedCaller, error) {
 	if grant.Token == nil {
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
@@ -276,6 +325,9 @@ func (s *Server) goingTokenCaller(ctx context.Context, q Queryer, grant GoingGra
 	}
 	if token.Expired {
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenExpired}
+	}
+	if err := s.goingHoldStands(ctx, q, grant.Login, check); err != nil {
+		return ResolvedCaller{}, err
 	}
 	person := model.Actor{Kind: "user", ID: grant.Login, Credential: personalTokenCredential(token), Proven: true}
 	return GoingBarCaller(person, true, run), nil

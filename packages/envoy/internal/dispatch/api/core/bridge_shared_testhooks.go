@@ -112,8 +112,6 @@ const AuthCookieForTest = authCookie
 
 type AuthCredentialForTest = authCredential
 
-const AuthIAPForTest = authIAP
-
 const AuthNoneForTest = authNone
 
 const AuthPersonalTokenForTest = authPersonalToken

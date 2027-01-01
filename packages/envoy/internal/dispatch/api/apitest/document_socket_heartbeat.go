@@ -54,6 +54,12 @@ func (c *CountedLogins) End() { c.ended.Store(true) }
 
 func (c *CountedLogins) returned() int64 { return c.resolved.Load() + c.refused.Load() }
 
+// LookupCounts reports completed caller checks and how many refused the caller.
+func (c *CountedLogins) LookupCounts() (returned, refused int64) {
+	refused = c.refused.Load()
+	return c.resolved.Load() + refused, refused
+}
+
 func ResolvedThrough(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, logins *CountedLogins) time.Time {
 	t.Helper()
 	looked, refused := logins.Looked.Load(), logins.refused.Load()

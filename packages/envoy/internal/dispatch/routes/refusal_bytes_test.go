@@ -283,7 +283,7 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 
 	domain := newDomainSignInRig(t)
 	domain.people.afterSignIn = func() {
-		if err := domain.people.SignInSubject(t.Context(), rigGoogleEmail, "other-subject", "other-refresh", ""); err != nil {
+		if _, err := domain.people.SignInSubject(t.Context(), rigGoogleEmail, "other-subject", "other-refresh", "", "", nil); err != nil {
 			t.Errorf("record superseding sign-in: %v", err)
 		}
 	}

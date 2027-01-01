@@ -116,6 +116,7 @@ var removedSettings = []removedSetting{
 	{"DISPATCH_ASSET_STORE_BUCKET", "every server process now keeps its build's dashboard assets in Dispatch's database"},
 	{"DISPATCH_REPO_PROJECTS", "a project's default repository: `PUT /api/v1/projects/{key}/default-repository`, or Settings → Projects"},
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
+	{"DISPATCH_IAP_AUDIENCE", "the audience was only used for Identity-Aware Proxy; use DISPATCH_IDENTITY=cookie with DISPATCH_SIGNIN_DOMAIN instead"},
 	{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE", "the task progress reconciliation runs when its owed table's notification wakes it, so there is no tick to shorten; a test waits on its worker's owed round instead"},
 	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
 }
@@ -190,6 +191,8 @@ const (
 	blockIndexWakeSetting         = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
 	migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
 )
+
+const testSignInDomainIssuerSetting = "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER"
 
 var testSettingNames = []string{
 	"DISPATCH_TEST_HOOKS",
@@ -281,6 +284,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE",
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE",
 	"DISPATCH_TEST_BROKER_IAM_URL",
+	testSignInDomainIssuerSetting,
 }
 
 func refuseTestSettings(env settingValues, problems *settingProblems) {
@@ -316,6 +320,10 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	}
 	values := make(settingValues, count)
 	read := func(name string) {
+		if skipHoldSweepDivisorLookup(name, values) {
+			values[name] = settingValue{}
+			return
+		}
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
 	}

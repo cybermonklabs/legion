@@ -2,9 +2,9 @@ kind: Changed
 body: |-
   An answer of Dispatch that names its caller in `Dispatch-Caller` is private and asked for again on
   each use (`Cache-Control: private, no-cache`); a refused read that names one is not stored
-  (`private, no-store`). `Vary` names `Authorization`, `Cookie`, `X-Dispatch-User` and
-  `X-Goog-IAP-JWT-Assertion` on each answer. So a browser no longer keeps a picture or another file
-  version for a year, nor the question map of an ask, a comment or a message for a minute.
+  (`private, no-store`). `Vary` names `Authorization`, `Cookie` and `X-Dispatch-User` on each
+  answer. So a browser no longer keeps a picture or another file version for a year, nor the
+  question map of an ask, a comment or a message for a minute.
   `/api/v2`, `/api/v2/openapi`, `/api/v2/block-schema` and `/api/v2/lens-kinds` answer in full where
   they answered `304`, for a request with a credential that they do not resolve, a sign-in cookie
   among them.

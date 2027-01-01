@@ -1482,7 +1482,7 @@ func compareCallerPart(t *testing.T) {
 	if part.reads {
 		open = newCallerReads
 	}
-	world := open(t, part.server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t))
+	world := open(t, part.server, apitest.NewServiceTokenIssuer(t))
 	sent := map[callerMounted]bool{}
 	for _, mount := range part.sends(mounts) {
 		sent[callerMounted{part.server, mount.Name()}] = true

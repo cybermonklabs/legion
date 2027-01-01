@@ -15,7 +15,7 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
-web_dist= binaries= netlink= verified=
+web_dist='' binaries='' netlink='' verified=''
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   [ "$#" -ge 2 ] || usage
   case $1 in
@@ -47,6 +47,5 @@ if [ -n "$netlink" ] && [ -z "${DISPATCH_E2E_CHROMIUM_NETLINK:-}" ]; then
 fi
 if [ -n "$verified" ]; then
   export DISPATCH_E2E_LISTENER_BIN=$verified/listener
-  export DISPATCH_E2E_IAP_SERVER_BIN=$verified/dispatch-iap-e2e
 fi
 exec "$@"

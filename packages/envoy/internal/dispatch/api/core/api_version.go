@@ -81,3 +81,5 @@ func RouteName(ctx context.Context) string {
 	}
 	return ""
 }
+
+var mountedRoute = MountedRoute

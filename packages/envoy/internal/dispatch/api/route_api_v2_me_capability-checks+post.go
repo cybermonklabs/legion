@@ -51,7 +51,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"only says where a " +
 			"document is found may be left out too, when the call names the document by its id, and so may the title of an " +
 			"issue that external imports, since the call then takes that reference as the title. " +
-			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +
+			"Every credential class gets an answer. A verified projected service-account token gets 401 UNAUTHORIZED. " +
+			"The answer is advice and authorizes no call. The route writes " +
 			"nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
 		Handler: (&server{Server: s}).postCapabilityCheck,
 		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: capabilityCheckRequest{}},

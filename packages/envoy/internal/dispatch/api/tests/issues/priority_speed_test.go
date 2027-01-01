@@ -539,6 +539,12 @@ func speedLiterals(t *testing.T, arguments []any) string {
 		switch value := argument.(type) {
 		case string:
 			literals = append(literals, quote(value))
+		case *string:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
+			literals = append(literals, quote(*value))
 		case bool:
 			literals = append(literals, strconv.FormatBool(value))
 		case int:
@@ -563,12 +569,6 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				elements = append(elements, strconv.Itoa(int(element)))
 			}
 			literals = append(literals, "'{"+strings.Join(elements, ",")+"}'")
-		case *string:
-			if value == nil {
-				literals = append(literals, "null")
-				continue
-			}
-			literals = append(literals, quote(*value))
 		case []byte:
 			if value == nil {
 				literals = append(literals, "null")

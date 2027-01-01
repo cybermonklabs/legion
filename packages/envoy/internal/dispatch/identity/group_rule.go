@@ -43,12 +43,16 @@ func (r GroupRule) BootLog(issuer, clientID string) {
 	slog.Info("dispatch: signing people in through the sign-in pool", "issuer", redact.URL(issuer), "client_id", clientID, "group", r.Group)
 }
 
-func (r GroupRule) EndLog(email, reason string) {
+func (r GroupRule) EndLog(email string, mode auth.EndMode, reason string) {
 	slog.Warn("dispatch: sign-in ended: the sign-in pool did not confirm the person's membership", "email", email, "reason", reason)
 }
 
 func (r GroupRule) CanRefresh(stored string) bool {
 	return true
+}
+
+func (r GroupRule) Holds() bool {
+	return false
 }
 
 func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) error {
@@ -59,12 +63,12 @@ func (r GroupRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, e
 	return nil
 }
 
-func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
+func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk) error {
 	return people.SignIn(ctx, email, refreshToken, name)
 }
 
-func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
-	return people.SignInPrincipal(ctx, email, refreshToken, name, principal)
+func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, error) {
+	return people.SignInPrincipal(ctx, email, refreshToken, name, hostedDomain, principal)
 }
 
 func providerEmail(claims oidc.Claims) (string, bool) {

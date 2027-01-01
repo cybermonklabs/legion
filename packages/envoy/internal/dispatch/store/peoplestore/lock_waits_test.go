@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,7 +38,7 @@ func TestThePeopleRowWritersWaitPastTheRolesDefault(t *testing.T) {
 	const subject = "subject-of-the-writes"
 	signedIn := func(t *testing.T, email string) {
 		t.Helper()
-		if err := people.SignInSubject(ctx, email, subject, "signed-in-"+email, ""); err != nil {
+		if _, err := people.SignInSubject(ctx, email, subject, "signed-in-"+email, "", "", nil); err != nil {
 			t.Fatalf("sign %s in before the write: %v", email, err)
 		}
 	}
@@ -80,14 +81,15 @@ func TestThePeopleRowWritersWaitPastTheRolesDefault(t *testing.T) {
 			return people.SignIn(ctx, email, token, "")
 		}, stored: holdsToken},
 		{name: "a domain sign-in (SignInSubject)", write: func(ctx context.Context, email, token string) error {
-			return people.SignInSubject(ctx, email, subject, token, "")
+			_, err := people.SignInSubject(ctx, email, subject, token, "", "", nil)
+			return err
 		}, stored: holdsToken},
 		{name: "the end of a judged sign-in (EndJudged)", ready: signedIn, write: func(ctx context.Context, email, _ string) error {
 			judged, _, err := people.Membership(ctx, email)
 			if err != nil {
 				return err
 			}
-			ended, err := people.EndJudged(ctx, email, judged)
+			ended, err := people.EndJudged(ctx, email, judged, auth.EndForget)
 			if err == nil && !ended {
 				return errors.New("EndJudged answered that the row holds another sign-in than the one just read")
 			}
@@ -98,7 +100,7 @@ func TestThePeopleRowWritersWaitPastTheRolesDefault(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			confirmed, err := people.ConfirmJudged(ctx, email, judged, token)
+			confirmed, err := people.ConfirmJudged(ctx, email, judged, token, "")
 			if err == nil && !confirmed {
 				return errors.New("ConfirmJudged answered that the row holds another sign-in than the one just read")
 			}

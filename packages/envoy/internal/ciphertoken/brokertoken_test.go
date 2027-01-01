@@ -22,6 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -1056,9 +1057,9 @@ func (s *memoryReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _,
 	return used, nil
 }
 
-func newIntrospectionTimingVerifier(t *testing.T, client *http.Client, arm ciphertoken.WaitArm, transport http.RoundTripper) *ciphertoken.Verifier {
+func newIntrospectionTimingVerifier(t *testing.T, client *http.Client, arm ciphertoken.WaitArm, transport http.RoundTripper, configure ...func(*ciphertoken.Options)) *ciphertoken.Verifier {
 	t.Helper()
-	verifier, err := ciphertoken.New(ciphertoken.Options{
+	options := ciphertoken.Options{
 		BrokerURL: "https://broker.test",
 		Account:   ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN", accountTokenFile(t, accountToken)),
 		Origins:   []string{dispatchOrigin},
@@ -1066,7 +1067,11 @@ func newIntrospectionTimingVerifier(t *testing.T, client *http.Client, arm ciphe
 		Replay:    &memoryReplay{},
 		HTTP:      client,
 		WaitArm:   arm,
-	})
+	}
+	for _, option := range configure {
+		option(&options)
+	}
+	verifier, err := ciphertoken.New(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1124,6 +1129,115 @@ func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *test
 					t.Fatalf("Verify ended after %v and %d requests; want 5s and one request", took, asked.Load())
 				}
 			})
+		})
+	}
+}
+
+func TestFreshCallerRequiresTheKeyThatAdmittedTheRequest(t *testing.T) {
+	t.Parallel()
+	signer := newSigner(t)
+	for _, tc := range []struct {
+		name string
+		key  string
+		want error
+	}{
+		{name: "the admitted key", key: signer.jkt},
+		{name: "another key", key: newSigner(t).jkt, want: ciphertoken.ErrKeyMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRig(t)
+			const token = "a-token-whose-caller-is-read-again"
+			rig.broker.Says(token, liveToken(signer.jkt, time.Hour))
+			request := signer.at(resourcePath, token)
+			admitted, err := rig.verifier.Verify(t.Context(), request)
+			if err != nil {
+				t.Fatalf("initial admission: %v", err)
+			}
+			fresh := liveToken(tc.key, time.Hour)
+			fresh.Held = true
+			rig.broker.Says(token, fresh)
+			got, err := rig.verifier.FreshCaller(t.Context(), request, admitted.KeyThumbprint)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("FreshCaller = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && (got.Person != admitted.Person || !got.Held) {
+				t.Fatalf("FreshCaller = %+v, want the admitted person with the fresh hold", got)
+			}
+			if count := rig.broker.Count(); count != 2 {
+				t.Fatalf("the broker was asked %d times, want two", count)
+			}
+		})
+	}
+}
+
+func TestHoldTimingScaleBoundsIntrospectionRequest(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		arm  ciphertoken.WaitArm
+	}{
+		{name: "default wait"},
+		{name: "custom wait", arm: context.WithTimeout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const token = "late-token"
+				key := newSigner(t).jkt
+				transport, asked := lateIntrospection(t, token, liveToken(key, time.Hour))
+				v := newIntrospectionTimingVerifier(t, nil, row.arm, transport, func(o *ciphertoken.Options) {
+					o.HoldTimingScale = 10
+				})
+				began := time.Now()
+				_, err := v.FreshCaller(t.Context(), presented(token), key)
+				if !unavailable(err) || !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("FreshCaller = %v; want an unreachable broker at the deadline", err)
+				}
+				if took := time.Since(began); took != 500*time.Millisecond || asked.Load() != 1 {
+					t.Fatalf("FreshCaller ended after %v and %d requests; want 500ms and one request", took, asked.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestHoldTimingScaleLimitsIntrospectionValidity(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		scale envoyclock.DurationScale
+	}{
+		{name: "default"},
+		{name: "short", scale: 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const token = "answer-valid-for-four-seconds"
+			key := newSigner(t).jkt
+			body, err := json.Marshal(answerFor(key, 4))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var elapsed monotonic
+			transport := testRoundTrip(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				elapsed.advance(time.Second)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+			})
+			v := newIntrospectionTimingVerifier(t, nil, nil, transport, func(o *ciphertoken.Options) {
+				o.HoldTimingScale = row.scale
+			})
+			ciphertoken.SetElapsed(v, elapsed.elapsed)
+			check := func(name string, got ciphertoken.Caller, err error) {
+				t.Helper()
+				if row.scale == 0 {
+					if err != nil || got.Session != "ses_a1b2c3" {
+						t.Errorf("%s on arrival one second after send = %+v, %v; want the broker's caller", name, got, err)
+					}
+				} else if !unavailable(err) {
+					t.Errorf("%s on arrival exactly at the shortened deadline = %+v, %v; want ErrBrokerUnreachable", name, got, err)
+				}
+			}
+			got, _, err := v.LiveKeptUntil(t.Context(), presented(token))
+			check("LiveKeptUntil", got, err)
+			got, err = v.FreshCaller(t.Context(), presented(token), key)
+			check("FreshCaller", got, err)
 		})
 	}
 }

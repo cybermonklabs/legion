@@ -7,6 +7,6 @@
 +	scopes = slices.DeleteFunc(scopes, func(scope string) bool {
 +		return scope == model.ScopeIssueCreate
 +	})
- 	tx, err := s.Begin(r.Context())
+ 	write, err := s.beginPersonCredentialWrite(r, actor, scopes, r.PathValue("id"), false)
  	if err != nil {
- 		s.WriteHandlerError(w, r, err)
+ 		s.writeCredentialGuardError(w, r, err)

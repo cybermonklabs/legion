@@ -103,7 +103,7 @@ func TestARefusedRefreshEndsOnlyTheSignInItJudged(t *testing.T) {
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			signIn := func(subject, refreshToken string) (cookie *http.Request, generation int64) {
 				t.Helper()
-				if err := row.rule.WriteSignIn(ctx, people, memberEmail, subject, refreshToken, ""); err != nil {
+				if err := row.rule.WriteSignIn(ctx, people, memberEmail, subject, refreshToken, "", "", nil); err != nil {
 					t.Fatalf("sign in with %s: %v", refreshToken, err)
 				}
 				generation, err := sessions.EnsureSession(ctx, memberEmail)
@@ -228,7 +228,7 @@ func TestALateConfirmationKeepsWhatReplacedTheSignInItJudged(t *testing.T) {
 			people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 			sessions := peoplestore.NewPgSessionStore(database.Pool)
 			signIn := func(subject, refreshToken string) error {
-				return row.rule.WriteSignIn(ctx, people, memberEmail, subject, refreshToken, "")
+				return row.rule.WriteSignIn(ctx, people, memberEmail, subject, refreshToken, "", "", nil)
 			}
 			age := func(interval string) error {
 				_, err := database.Pool.Exec(ctx, `update people set confirmed_at = now() - $2::interval where email = $1`, memberEmail, interval)
@@ -252,7 +252,7 @@ func TestALateConfirmationKeepsWhatReplacedTheSignInItJudged(t *testing.T) {
 				case otherAccount:
 					return signIn(account+"-B", "refresh-2")
 				case otherProcess:
-					confirmed, err := people.ConfirmJudged(ctx, memberEmail, judged, "refresh-2")
+					confirmed, err := people.ConfirmJudged(ctx, memberEmail, judged, "refresh-2", "")
 					if err == nil && !confirmed {
 						err = errors.New("the other process confirmed nothing")
 					}

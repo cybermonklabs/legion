@@ -133,6 +133,20 @@ _TEST_BINARIES = [
         }],
         "command": "github-native-cost",
     },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipher)",
+        }],
+        "command": "agent-secrets",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipher-helper)",
+        }],
+        "command": "agent-secrets-helper",
+    },
 ] + _STAMPED_BINARIES.values() + [
     {
         "binaries": [{
@@ -347,6 +361,8 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     ":dispatch_test_nats_down",
     ":dispatch_test_worker_alone",
     ":dispatch_test_plain",
+    "//packages/envoy/cmd/cipher",
+    "//packages/envoy/cmd/cipher-helper",
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/dispatchlog:testdata/json.stderr",
     "//packages/envoy/dispatchlog:testdata/text.stderr",
@@ -364,6 +380,18 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
     "//bazel/tools:duckdb",
 ]
+
+# keep
+_HOLD_BOUNDS_PARTS = {
+    "dispatch_hold_bounds_requests_test": "TestAHoldIsAppliedWithinTheBound",
+    "dispatch_hold_bounds_pass_test": "TestAHoldIsAppliedWithinTheBoundByThePass",
+}
+
+# keep
+test_suite(
+    name = "dispatch_hold_bounds_test",
+    tests = [":" + name for name in _HOLD_BOUNDS_PARTS],
+)
 
 # keep
 _MERGE_BOT_RUNTIME = dict(
@@ -478,6 +506,29 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 
 # keep
 _DISPATCH_TEST_PARTS = [
+    dict(
+        cases = [case],
+        rule = dict(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            check = "//packages/envoy/scripts:hold_bound_verdicts",
+            deadline = 60,
+            env = {
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+                "GO_TEST_HOLD_BOUND_CASE": case,
+            },
+            services = ["postgres"],
+            tags = [
+                "cpu:16",
+                "exclusive-if-local",
+            ],
+            x_defs = {"github.com/sjawhar/envoy/cmd/dispatch.holdBoundDivisorBuild": "16"},
+        ),
+    )
+    for name, case in _HOLD_BOUNDS_PARTS.items()
+] + [
     dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(
@@ -611,6 +662,7 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = [
+            "TestDeployedDispatchDoesNotReadTheHoldTestDivisor",
             "TestTheProductionBinaryHoldsNoHookPath",
             "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
@@ -970,6 +1022,7 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/cirecord",
         "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
@@ -989,8 +1042,20 @@ go_test(
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+        "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
@@ -1014,6 +1079,7 @@ go_test(
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
+        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
@@ -1102,6 +1168,7 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
@@ -1161,6 +1228,7 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_stretchr_testify//require",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sys//unix",
     ],
 )

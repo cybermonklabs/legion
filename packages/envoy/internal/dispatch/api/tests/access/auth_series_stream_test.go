@@ -115,7 +115,7 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 			upgradedSum := testserver.AuthSum(t, registry, core.AuthCookieForTest)
 			testserver.RequireAuthMoved(t, socket.name+"'s upgrade", before, upgraded, map[core.AuthCredentialForTest]int64{core.AuthCookieForTest: 1})
 
-			apitest.ResolvedThrough(t, fake, opened.Add(check), 20, check, rig.Logins)
+			testserver.ResolvedThrough(t, rig.Served, fake, opened.Add(check), 20, check, rig.Logins)
 			testserver.RequireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{})
 			if afterSum := testserver.AuthSum(t, registry, core.AuthCookieForTest); afterSum != upgradedSum {
 				t.Errorf("20 checks of %s changed observed sum from %.6fs to %.6fs, want unchanged", socket.name, upgradedSum, afterSum)

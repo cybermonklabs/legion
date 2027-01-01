@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -142,12 +141,6 @@ var capturedCallers = []capturedCaller{
 	{id: "cookie-changed-login", credential: core.AuthCookieForTest, what: "alice's sign-in cookie, sending the Dispatch-Login " + callerOutsider + ": a press another person made, " +
 		"retried after alice signed in in that tab",
 		present: callerPressed(callerCookie("alice"), callerOutsider)},
-	{id: "iap", credential: core.AuthIAPForTest, what: "alice's assertion behind the Identity-Aware Proxy, which names her " + callerIAPEmail + ", and no cookie",
-		present: func(t *testing.T, w *callerWorld, send callerSend, _ callerTarget) *http.Request {
-			request := send.Request(t, "", "")
-			request.Header.Set(identity.IAPAssertionHeader, w.iapAssertion)
-			return request
-		}},
 	{id: "shared", credential: core.AuthSharedTokenForTest, what: "the deployment's shared token", present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string { return "agent-token" })},
 	{id: "personal-person", credential: core.AuthPersonalTokenForTest, what: "alice's personal token that holds person; a personal token lists no project",
 		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
@@ -437,7 +430,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 		} else {
 			built = build(t)
 		}
-		selected, bound := w.forCaller(t, mount, kind)
+		selected, bound := w.forMount(t, mount)
 		call := built
 		call.send = callerReleaseProof(t, mount, kind, built.send)
 		request := kind.present(t, selected, call.send, call.target)
@@ -536,9 +529,7 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 //
 // Such a tree also holds each request to one observation (passObserved). A route that takes no
 // credential still resolves the tokens it may have to refuse there, a personal, a broker-issued and
-// a service account's, so each of the three counts on it. The worlds' own sign-in is of no type
-// that envoy_dispatch_auth_duration_seconds names, so an IAP assertion it reads counts as none;
-// auth_series_test.go holds an assertion's label.
+// a service account's, so each of the three counts on it.
 //
 // With -capture-caller-answers this test alone runs. It writes the table from the answers it gets,
 // and judges only the mounts no caller is answered below 400 on, which must be callerUnadmitted's
@@ -558,7 +549,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 	requests := callerRequests(t, mounts)
 	run := &callerRun{capture: true}
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	t.Run("worlds", func(t *testing.T) {
 		for _, server := range callerServers {
 			for _, reads := range []bool{true, false} {
@@ -584,9 +575,9 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						t.Parallel()
 						var world *callerWorld
 						if reads {
-							world = newCallerReads(t, server, service, iap)
+							world = newCallerReads(t, server, service)
 						} else {
-							world = newCallerWrites(t, server, service, iap)
+							world = newCallerWrites(t, server, service)
 						}
 						for at := lane; at < len(sent); at += lanes {
 							mount := sent[at]

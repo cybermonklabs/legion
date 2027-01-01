@@ -396,8 +396,8 @@ describe.concurrent("release-smoke.sh", () => {
     const asked = await smoke([tag, row], {
       shell: {
         DISPATCH_E2E_EMBEDDER: "fake",
-        DISPATCH_E2E_IDENTITY: "iap",
         DISPATCH_E2E_SIGNIN: "oidc",
+        PLAYWRIGHT_BASE_URL: "http://127.0.0.1:9",
       },
     });
     expect(verdict(asked), asked.stderr).toMatchObject({ code: 0, result: "PASS" });
@@ -405,8 +405,8 @@ describe.concurrent("release-smoke.sh", () => {
       DISPATCH_E2E_EMBEDDER: "1",
       DISPATCH_E2E_NO_TEST_HOOKS: "1",
     });
-    expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
     expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
+    expect(asked.harness).not.toHaveProperty("PLAYWRIGHT_BASE_URL");
   }, 20_000);
 
   test(

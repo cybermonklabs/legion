@@ -450,7 +450,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTe
 		"read-only-personal": {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"read"}}},
 		"writing-personal":   {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"person"}}},
 		"shared-agent":       {want: api.MeV2ForTest{Kind: "agent"}},
-		"service-token":      {want: api.MeV2ForTest{Kind: "agent", Service: new(apitest.ServiceTokenSubject)}},
+		"service-token":      {refusal: "UNAUTHORIZED"},
 	}
 	for _, class := range testserver.CredentialClasses(t, issuer, cut, rig) {
 		credential, named := expected[class.Name]
@@ -459,6 +459,14 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTe
 		}
 		t.Run(class.Name, func(t *testing.T) {
 			me := rig.Serve(class.Request(t, http.MethodGet, "/api/v2/me", nil))
+			if credential.refusal == "UNAUTHORIZED" {
+				requireServiceTokenRefused(t, me)
+				for _, route := range routes {
+					request := class.Request(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), testserver.RouteProbeBodyValue(route))
+					assertIntrospectionAnswer(t, rig.Served, route, request, true)
+				}
+				return
+			}
 			if credential.refusal != "" {
 				if why := apitest.NotTheGatesRefusal(me, credential.refusal, ""); why != "" {
 					t.Fatalf("GET /api/v2/me %s, want 403 %s", why, credential.refusal)
@@ -507,6 +515,11 @@ func requireCaller(t *testing.T, me *httptest.ResponseRecorder, want api.MeV2For
 
 func assertIntrospectionAdmits(t *testing.T, served *api.ServerForTest, route core.ApiRouteForTest, request *http.Request) {
 	t.Helper()
+	assertIntrospectionAnswer(t, served, route, request, false)
+}
+
+func assertIntrospectionAnswer(t *testing.T, served *api.ServerForTest, route core.ApiRouteForTest, request *http.Request, refuseServiceToken bool) {
+	t.Helper()
 	name := route.Method + " " + route.Pattern
 	recorder := &apitest.CutRecorder{}
 	route.Handler = recorder.Handler
@@ -514,6 +527,13 @@ func assertIntrospectionAdmits(t *testing.T, served *api.ServerForTest, route co
 	mux.Handle(name, api.ServerRouteHandlerForTest(served, route))
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
+	if refuseServiceToken {
+		requireServiceTokenRefused(t, response)
+		if len(recorder.Runs) != 0 {
+			t.Errorf("%s ran the handler for the refused service-account token", name)
+		}
+		return
+	}
 	if response.Code != http.StatusNoContent || !slices.Equal(recorder.Runs, []string{""}) || response.Header().Get(contracts.DispatchAsOfHeader) != "" {
 		t.Errorf("%s answered %d %s, handler saw cuts %q, %s header %q; want one handler run with no cut and 204",
 			name, response.Code, strings.TrimSpace(response.Body.String()), recorder.Runs,

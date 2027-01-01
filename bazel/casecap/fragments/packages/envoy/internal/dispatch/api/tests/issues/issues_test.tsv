@@ -45,7 +45,6 @@
 ["TestAListedChildsReopenLeavesItsUnlistedParentClosed"]	300
 ["TestAListedParentCannotCloseOverAnOpenUnlistedChild"]	300
 ["TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer"]	300
-["TestAListedSubjectIsHeldToItsOwnListsRoutes"]	300
 ["TestAListenerFailureOneServerMetReadsUnknownOnTheOther"]	300
 ["TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound"]	300
 ["TestAListenerThatFailedIsAskedAgainOnceItsSilenceWindowPasses"]	300

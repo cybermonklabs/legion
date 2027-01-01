@@ -176,6 +176,7 @@ go_library(
         "graph_reader.go",
         "handler_errors.go",
         "handoffs.go",
+        "held_credentials.go",
         "hidden_rows.go",
         "id_prefix.go",
         "inbox.go",
