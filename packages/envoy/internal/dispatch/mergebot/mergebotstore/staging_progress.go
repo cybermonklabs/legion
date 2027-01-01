@@ -29,3 +29,11 @@ func stagingProgressMatches(ctx context.Context, tx pgx.Tx, repo string, id uuid
 	}
 	return sha == expected.SHA && sentAt.Equal(expected.SentAt) && completedAt.Equal(expected.CompletedAt) && lost == expected.Lost && timedOut == expected.TimedOut, nil
 }
+
+// RecordBuildRead stamps push n of staging id, when it is sent, with the database time of a pass
+// whose read of its build gave no error. It takes no staging lock: a stalled end compares the stamp
+// in its transaction (stagingProgressMatches), so a stamp committed before that read refuses it.
+func (s *Store) RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error {
+	_, err := s.pool.Exec(ctx, `update merge_bot_staging_pushes set build_read_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null`, repo, id, n)
+	return err
+}
