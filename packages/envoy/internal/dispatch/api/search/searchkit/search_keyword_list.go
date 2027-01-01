@@ -310,7 +310,7 @@ type searchKeywordListComplete struct {
 func (c searchKeywordListComplete) answered() string {
 	var held, gates []string
 	for _, gate := range c.gates {
-		gates = append(gates, "\n     and (held.source <> "+store.QuoteLiteral(gate.Source)+" or "+gate.Holds+")")
+		gates = append(gates, "(held.source <> "+store.QuoteLiteral(gate.Source)+" or "+gate.Holds+")")
 		for _, kind := range c.kinds {
 			held = append(held, fmt.Sprintf("select %s as kind, %s as source, (select count(*) from %s_%s) as matches", store.QuoteLiteral(kind), store.QuoteLiteral(gate.Source), gate.Source, kind))
 		}
@@ -318,8 +318,8 @@ func (c searchKeywordListComplete) answered() string {
 	return fmt.Sprintf(`%s as materialized (
   select distinct on (held.kind) held.kind, held.source, held.matches
     from (%s) held
-   where true%s
-   order by held.kind, held.source)`, core.SearchKeywordListAnswered, strings.Join(held, "\n          union all "), strings.Join(gates, ""))
+   where %s
+   order by held.kind, held.source)`, core.SearchKeywordListAnswered, strings.Join(held, "\n          union all "), strings.Join(gates, "\n     and "))
 }
 
 func (c searchKeywordListComplete) unanswered(kind, scan string) string {

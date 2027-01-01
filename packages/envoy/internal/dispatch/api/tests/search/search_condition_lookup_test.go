@@ -104,6 +104,43 @@ func TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds(t *testin
 	}
 }
 
+// TestTheLookupOfAConditionMayTakeWorkers holds the lookup's first statement, with and without the
+// filters of a search, to functions and tables that PostgreSQL lets a worker process read: one that it
+// does not would leave a phrase of very many rows to one process, and every answer as it was.
+func TestTheLookupOfAConditionMayTakeWorkers(t *testing.T) {
+	t.Parallel()
+	database, _ := conditionWorld(t)
+	since := keywordRowsEpoch
+	for name, fields := range map[string]searchkit.SearchParametersFieldsForTest{
+		"alone":        {Viewer: readerOf("HOME"), Text: `"aurora tidewater"`},
+		"with filters": {Viewer: readerOf("HOME"), Text: `"aurora tidewater"`, Project: "HOME", Status: "todo", Author: "alice", Since: &since, Until: &since},
+	} {
+		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, fields.Text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings, statement, arguments := searchkit.SearchConditionMetForTest(keywordListSearch{fields: fields}.parameters(t, oneList), engine, 100)
+			for _, setting := range append(slices.Clip(settings), "set local enable_seqscan = off", "set local min_parallel_table_scan_size = 0") {
+				if _, err := tx.Exec(ctx, setting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows, err := tx.Query(ctx, "explain "+statement, arguments...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := strings.Join(plan, "\n"); !strings.Contains(text, "Workers Planned: ") || !strings.Contains(text, "search_items_search") {
+				t.Errorf("%s: the lookup is planned without workers or without the word index:\n%s", name, text)
+			}
+		})
+	}
+}
+
 // conditionWorld holds rows that meet a quote and an exclusion, of each kind another number, rows that
 // hold the words alone, and rows of PRIV that no reader of the searches may read.
 func conditionWorld(t *testing.T) (database *store.Store, searches []keywordListSearch) {
@@ -130,7 +167,7 @@ func conditionWorld(t *testing.T) (database *store.Store, searches []keywordList
 	spillSearchIndexes(t, database)
 	restricted, full := readerOf("HOME", "SIDE"), model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true, Sees: []string{"HOME", "SIDE"}}
 	for reader, viewer := range map[string]model.Viewer{"a restricted member": restricted, "a full member": full} {
-		for _, text := range []string{`"aurora tidewater"`, `aurora tidewater -sentinel`} {
+		for _, text := range []string{`"aurora tidewater"`, `aurora tidewater -sentinel`, `"aurora tidewater" or sentinel`} {
 			searches = append(searches,
 				keywordListSearch{name: reader + ", " + text, fields: searchkit.SearchParametersFieldsForTest{Viewer: viewer, Text: text}},
 				keywordListSearch{name: reader + ", " + text + " in HOME", fields: searchkit.SearchParametersFieldsForTest{Viewer: viewer, Text: text, Project: "HOME"}},
