@@ -249,5 +249,5 @@ routes.ResolveAskStateInput actor.proven none
 routes.ResolveAskStateInput actor.service none
 routes.ResolveAskStateInput reason none
 routes.ResolveAskStateInput state none
-routes.WithdrawAskAnswerStateInput expected_answer_at none decoded as an RFC 3339 time that must match the answer it withdraws; holds no issue key
+routes.WithdrawAskAnswerStateInput expected_answer_at none
 routes.WithdrawAskAnswerStateInput state none
