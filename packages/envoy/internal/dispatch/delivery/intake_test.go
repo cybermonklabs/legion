@@ -19,7 +19,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -47,7 +46,6 @@ func tuningFor(t testing.TB) *intakeTuning {
 	}
 	tuning := newIntakeTuning()
 	tuning.callWait.Store(math.MaxInt64)
-	tuning.mergedHeadClock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	for ancestor := name; strings.Contains(ancestor, "/"); {
 		ancestor = ancestor[:strings.LastIndex(ancestor, "/")]
 		if parent, ok := tunings.byTest[ancestor]; ok {
@@ -73,11 +71,11 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		takeDeadline:            from.takeDeadline,
 		clock:                   from.clock,
 		callClock:               from.callClock,
-		mergedHeadClock:         from.mergedHeadClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
 		fallbackRetry:           from.fallbackRetry,
+		metrics:                 from.metrics,
 		log:                     from.log,
 	}
 	to.callWait.Store(from.callWait.Load())

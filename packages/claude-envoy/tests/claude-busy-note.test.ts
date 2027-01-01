@@ -403,13 +403,18 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     session,
     writer,
     runtime,
-    send(messageId: string, words = WORDS) {
+    send(
+      messageId: string,
+      words = WORDS,
+      sent: Partial<Parameters<typeof personSendFrame>[0]> = {},
+    ) {
       bodies.set(messageId, words)
       const raw = personSendFrame({
         session: sessionId,
         eventId: `event-${messageId}`,
         messageId,
         body: words,
+        ...sent,
       })
       const what = `message ${messageId} to end`
       return tracked(what, delivery.enqueue({ subject, raw }, openDelivery))
@@ -1230,6 +1235,32 @@ test("a message that waits for the running turn is not handled before its row, a
   expect(await running.named(FIRST)).toBe(rows[0]?.uuid)
   expect(running.asked.map(({ phase }) => phase)).toEqual(["before-next"])
   expect(await running.outcomes()).toEqual(["conversation", "conversation"])
+})
+
+test("a retry in the other mode that shows as a card while the first send waits for the running turn is handled by the card's row, and the first send by its own", async () => {
+  const at = await conversation()
+  const running = busyProcess(at, ENTERS)
+  const completed = async () =>
+    (await running.runtime.read()).completions.map(({ identity }) => identity.person?.attempt)
+  const first = running.send(FIRST, WORDS, { mode: "aside" })
+  await until("the message to wait for the turn", () => running.prompts.length === 1)
+  const retry = running.send(FIRST, WORDS, { eventId: "retry", attempt: 2, mode: "steer" })
+  await retry.settled
+  expect(retry.state.done).toBe(true)
+  expect(first.state).toEqual({ done: false, failed: false })
+  expect(await completed()).toEqual([2])
+  const [card] = await at.showing(WORDS)
+  expect(card?.text).toContain("\n  mark: ")
+
+  await running.prompts[0]?.enter()
+  await first.settled
+  expect(first.state.done).toBe(true)
+  expect(await completed()).toEqual([2, 1])
+  expect(await running.outcomes()).toEqual(["conversation", "conversation"])
+  const rows = await at.showing(WORDS)
+  expect(rows).toHaveLength(2)
+  expect(rows[0]).toEqual(card)
+  expect(await running.named(FIRST)).toBe(rows[1]?.uuid)
 })
 
 test("a process that ends while the message waits shows it once after the restart, as the person's own words", async () => {

@@ -245,8 +245,11 @@ func storedFormatNumber(value *int) string {
 
 func (d *storedFormatDocument) Upload(t *testing.T, number int) apitest.UploadedArtifact {
 	t.Helper()
-	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v2/issues/"+d.issue+"/artifacts",
-		map[string]string{"name": storedFormatDocumentName, "content": d.rows[number-1].Text(t, "markdown")}, "alice")
+	upload := map[string]any{"name": storedFormatDocumentName, "content": d.rows[number-1].Text(t, "markdown")}
+	if d.id != "" {
+		upload["precondition"] = apitest.UploadBase(t, d.handler, d.id)
+	}
+	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v2/issues/"+d.issue+"/artifacts", upload, "alice")
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("upload version %d: status=%d body=%s", number, response.Code, response.Body.String())
 	}
@@ -323,6 +326,7 @@ func (d *storedFormatDocument) Answers(t *testing.T) map[string]storedFormatAnsw
 	answers["POST /api/v1/issues/{key}/artifacts with version 1's stored text"] = storedFormatAnswerOf(t,
 		apitest.SessionRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts", map[string]any{
 			"actor": apitest.SessionActor(), "name": storedFormatDocumentName, "content": d.rows[0].Text(t, "markdown"),
+			"precondition": apitest.UploadBase(t, d.handler, d.id),
 		}))
 	testserver.AwaitSettled(t, d.database, d.id)
 	answers["GET /api/v1/artifacts/{id}/reviews"] = d.get(t, document+"/reviews", false)
