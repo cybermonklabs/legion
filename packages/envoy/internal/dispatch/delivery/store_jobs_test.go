@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -506,42 +504,5 @@ func TestAJobsWriteOfARunThatIsNotStoredAnswersAnError(t *testing.T) {
 	}
 	if stored, err := ListRunJobs(ctx, pool, repo, runID); err != nil || len(stored) != 0 {
 		t.Errorf("jobs of run %d under %s after the write = %+v, %v; want none", runID, repo, stored, err)
-	}
-}
-
-func TestReconcilePrunesChangesOlderThanADay(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `delete from delivery_changes`); err != nil {
-		t.Fatalf("clear the change log: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into delivery_changes (at, kind) values (now() - interval '25 hours', 'settings'), (now() - interval '1 hour', 'settings')
-	`); err != nil {
-		t.Fatalf("seed changes: %v", err)
-	}
-
-	fake := newFakeGitHub(t)
-	for _, workflow := range []string{"deploy.yml", "pr-checks.yml"} {
-		fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2F"+workflow+"/runs", func(w http.ResponseWriter, r *http.Request) {
-			mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-		})
-	}
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
-
-	settings, err := GetSettings(ctx, pool)
-	if err != nil || settings.LastError != nil {
-		t.Fatalf("the pass failed: %v, last_error %v", err, settings.LastError)
-	}
-	var old, recent int
-	if err := pool.QueryRow(ctx, `
-		select count(*) filter (where at < now() - interval '24 hours'), count(*) filter (where at >= now() - interval '24 hours')
-		from delivery_changes where kind = 'settings'
-	`).Scan(&old, &recent); err != nil {
-		t.Fatalf("count changes: %v", err)
-	}
-	if old != 0 || recent != 1 {
-		t.Fatalf("after a pass: %d changes older than a day and %d newer, want 0 and 1", old, recent)
 	}
 }

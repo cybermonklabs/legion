@@ -260,7 +260,7 @@ func TestAnIDRecordedBetweenAReadAndItsWriteLeavesThePullRequestDue(t *testing.T
 	}
 	r.answers[deliveryRepo] = creditedRepository
 	r.branchPass()
-	if _, err := StoreCommitPulls(r.ctx, r.pool, r.broker, read); err != nil {
+	if _, err := StoreCommitPulls(r.ctx, r.pool, r.broker, read, StoredCommitPulls{}); err != nil {
 		t.Fatal(err)
 	}
 	r.want("after the write of a read from before the project's id", nil, attributionRuleUncredited, true)

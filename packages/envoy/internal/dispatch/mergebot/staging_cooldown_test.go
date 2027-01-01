@@ -255,23 +255,7 @@ func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
 		t.Fatalf("control: while #1 and #2 wait the group holds %v and leaves out\n%s\nwant #3 and #4", botMembers(g), leftOutText(g.LeftOut))
 	}
 	const head = "head-2-new"
-	for i, pr := range r.readiness.Snapshot.PullRequests {
-		if pr.Number == 2 {
-			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
-			readiness := *pr.GitHubReadiness
-			checks := *readiness.HeadChecks
-			checks.Commit = head
-			readiness.Head, readiness.HeadChecks = head, &checks
-			pr.GitHubReadiness = &readiness
-			r.readiness.Snapshot.PullRequests[i] = pr
-		}
-	}
-	for i, a := range r.readiness.Evaluation.Admissions {
-		if a.Number == 2 {
-			a.Head = head
-			r.readiness.Evaluation.Admissions[i] = a
-		}
-	}
+	movePullRequestHead(r, 2, head)
 	r.g.pull[2] = mergebot.PullRequestState{Head: head, Base: botBranch}
 	deliverStagingPass(t, r)
 	for range 3 {
