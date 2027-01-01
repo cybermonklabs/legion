@@ -82,7 +82,9 @@ GAZELLE_INPUTS = (
     )),
 )
 
-DEMOTION_EXCEPTIONS = set()
+DEMOTION_EXCEPTIONS = {
+    f'//packages/envoy/internal/dispatch/api/tests/access:sight_walk_{part}_test' for part in range(1, 13)
+}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
@@ -146,6 +148,13 @@ NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 API = DISPATCH + '/api'
 SERVED_ROUTES = API + '/tests/routes'
+# The larger tests of an API package stand apart from it, in api/tests/<subject>, since they run the whole API, so a
+# change of the package alone would select none of them. A row names the test packages of a subject where they are not
+# the one of its own name ('' is the root of the API). One that the tested tree lacks is left out.
+API_SUBJECT_TESTS = {
+    '': ('routes', 'requests'), 'core': ('routes', 'requests'), 'access': ('access', 'sight'),
+    'documents': ('documents', 'artifacts'), 'legion': ('legion', 'workflow'), 'rest': ('rest', 'capabilities'),
+}
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
@@ -547,6 +556,13 @@ def labels_in(targets, definitions):
 
 def path_targets(path_patterns, definitions):
     return set().union(*(labels_in(PATH_READERS[pattern], definitions) for pattern in path_patterns))
+
+
+def api_subject_tests(changed, definitions):
+    """The packages in definitions that hold the larger tests of the changed packages of Dispatch's API."""
+    subjects = {name.removeprefix(API).lstrip('/').partition('/')[0] for name in changed if within(name, API)}
+    return {f'{API}/tests/{tests}' for subject in subjects
+            for tests in API_SUBJECT_TESTS.get(subject, (subject,))} & definitions.keys()
 
 
 def vet_status_pipe():
@@ -1403,6 +1419,8 @@ def select(base, head, mode='required'):
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
+    if mode == 'larger':
+        whole = api_subject_tests(before | packages, new_tree)
     if mode == 'required':
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label for label, selected in triggered.items() if selected}

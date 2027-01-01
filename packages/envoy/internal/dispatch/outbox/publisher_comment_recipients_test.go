@@ -421,7 +421,7 @@ func readEventRow(t *testing.T, database *store.Store, eventID int64) eventRow {
 	t.Helper()
 	var row eventRow
 	if err := database.Pool.QueryRow(context.Background(), `
-		select published_destinations, attempt_count, next_attempt_at, published_at from events where id = $1
+		select published_destinations, attempt_count, next_attempt_at, published_at from event_delivery where id = $1
 	`, eventID).Scan(&row.destinations, &row.attempts, &row.nextAttempt, &row.publishedAt); err != nil {
 		t.Fatalf("read event %d: %v", eventID, err)
 	}
@@ -562,7 +562,7 @@ func makeDue(t *testing.T, database *store.Store, events ...model.Event) {
 		ids = append(ids, event.ID)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
-		`update events set next_attempt_at = now() where id = any($1) and next_attempt_at is not null`, ids); err != nil {
+		`update event_delivery_state set next_attempt_at = now() where id = any($1) and next_attempt_at is not null`, ids); err != nil {
 		t.Fatalf("make events %v due: %v", ids, err)
 	}
 }
@@ -776,7 +776,7 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 		t.Fatalf("the reply on the broken thread has attempt_count %d after its batch, want 1", row.attempts)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
-		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, broken.ID); err != nil {
+		`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, broken.ID); err != nil {
 		t.Fatalf("move the broken reply's back-off out: %v", err)
 	}
 	message := appendIssueMessage(t, database, broker)
@@ -805,7 +805,7 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 func waitOut(t *testing.T, database *store.Store, event model.Event, reached ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		update events set next_attempt_at = now() + interval '1 hour', attempt_count = 1, published_destinations = $2
+		update event_delivery_state set next_attempt_at = now() + interval '1 hour', attempt_count = 1, published_destinations = $2
 		where id = $1
 	`, event.ID, reached); err != nil {
 		t.Fatalf("back event %d off: %v", event.ID, err)
@@ -856,7 +856,7 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 				earlier := reply(t, database, broker, spec, reached)
 				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
 				if _, err := database.Pool.Exec(context.Background(), `
-					update events set refused_destinations = jsonb_build_object($2::text, $3::text) where id = $1
+					update event_delivery_state set refused_destinations = jsonb_build_object($2::text, $3::text) where id = $1
 				`, earlier.ID, contracts.LegacyAgentSubject("TT."+twinOfRefused.ID), invalidDirectSubject); err != nil {
 					t.Fatalf("record the earlier event's refusal: %v", err)
 				}
@@ -1023,7 +1023,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		replied := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
 		unmark(t, database, replied.ID)
 		if _, err := database.Pool.Exec(context.Background(),
-			`update events set published_destinations = array['notifications.dispatch.issue.T-1.comment.created', 'notifications.dispatch.issue.TT.T-1.comment.created'] where id = $1`, replied.ID); err != nil {
+			`update event_delivery_state set published_destinations = array['notifications.dispatch.issue.T-1.comment.created', 'notifications.dispatch.issue.TT.T-1.comment.created'] where id = $1`, replied.ID); err != nil {
 			t.Fatalf("record both of the reply's owner subjects reached: %v", err)
 		}
 

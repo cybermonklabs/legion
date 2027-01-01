@@ -505,14 +505,6 @@ const SCOPED_BODY = [
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
-    match: routes([["POST", "/api/v2/me/capability-checks"]]),
-    fields: exclusions(["command", "the command a read-only capability check judges"]),
-    maps: exclusions([
-      "targets policy",
-      "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",
-    ]),
-  },
-  {
     match: routes([
       ["PUT", "/api/v1/settings/new-issue"],
       ["PUT", "/api/v2/settings/new-issue"],
@@ -793,9 +785,8 @@ export function dispatchTextExclusion(
     }
   }
   const mapValue = field.replace(/\.[^.]+$/, ".*");
-  for (const { match, fields, maps } of SCOPED_BODY) {
-    const reason =
-      fields.get(field) ?? fields.get(mapValue) ?? maps?.get(field.split(".", 1)[0] ?? field);
+  for (const { match, fields } of SCOPED_BODY) {
+    const reason = fields.get(field) ?? fields.get(mapValue);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/core/requestkit/route_callers.go
 +++ b/packages/envoy/internal/dispatch/api/core/requestkit/route_callers.go
-@@ -56,7 +56,7 @@
+@@ -57,7 +57,7 @@
  		timed.Start()
  		refusal := callerScopesRefusal(actor, facts)
  		timed.Stop()

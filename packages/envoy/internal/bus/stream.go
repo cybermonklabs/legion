@@ -693,6 +693,12 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
+// UnseenSessionSubject is the kept lane's subject for a copy of a message to a session that the
+// message's writer may not see. On the session's own subject the copy would reach the session or wake it. No
+// reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
+// notice, and the stream still answers a second copy under one message id as a duplicate.
+const UnseenSessionSubject = KeptTopicPrefix + "unseen"
+
 // KeptFilter names the whole kept lane, including role copies, cursors and notices.
 func KeptFilter() string {
 	return KeptTopicPrefix + ">"

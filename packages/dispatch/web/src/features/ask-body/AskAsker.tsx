@@ -1,8 +1,7 @@
-import { CONTROL_WRAP, CopyWordsButton, PaletteScope } from "@legion/design/ui";
+import { CONTROL_WRAP, CopyWordsButton, Icon, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { Ask, AskRead } from "../../api/types";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useTooltips } from "../../components/tooltips";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -96,7 +95,9 @@ export function AskAsker({
       label={
         <>
           {children}
-          <ChevronIcon expanded={open} />
+          <span className={open ? "rotate-180" : undefined}>
+            <Icon name="chevron-down" />
+          </span>
         </>
       }
       onOpenChange={onOpenChange}
