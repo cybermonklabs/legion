@@ -211,7 +211,8 @@ type failingReads struct {
 	gates, identities, passed atomic.Int32
 	broken                    atomic.Bool
 	failed                    atomic.Int32
-	hanging                   chan struct{}
+	hangs                     atomic.Bool
+	hung                      atomic.Int32
 }
 
 var errTestRead = errors.New("the test fails this read")
@@ -222,8 +223,8 @@ func (r *failingReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	if options.AccessMode != pgx.ReadOnly {
 		return r.Leases.BeginTx(ctx, options)
 	}
-	if r.hanging != nil {
-		close(r.hanging)
+	if r.hangs.Load() {
+		r.hung.Add(1)
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -344,6 +345,16 @@ func TestAHolderThatMayNotEmbedFreesTheHold(t *testing.T) {
 			}
 			c.Advance(holdTTL)
 		}, errTestRead},
+		{"reads have failed for a while and the next one hangs", func(t *testing.T, _ *store.Store, reads *failingReads, c *clocktest.Fake, _ context.Context) {
+			passed := c.Now()
+			reads.broken.Store(true)
+			testwait.Eventually(t, "a read to fail", func() bool { return reads.failed.Load() != 0 })
+			c.Advance(holdTTL - time.Second)
+			reads.hangs.Store(true)
+			testwait.Eventually(t, "a read to hang", func() bool { return reads.hung.Load() != 0 })
+			c.AwaitArmedAt(t, "the hanging read to end as long after the last one that passed as a hold lives", passed.Add(holdTTL))
+			c.Advance(time.Second)
+		}, context.DeadlineExceeded},
 		{"the gate is off", func(t *testing.T, db *store.Store, _ *failingReads, _ *clocktest.Fake, _ context.Context) {
 			mustExec(t, db.Pool, `update search_upkeep_state set marking = false, activated_at = null where id`)
 		}, errQueueGateOff},
@@ -371,11 +382,12 @@ func TestAHangingGateReadDoesNotHideALostHold(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	activateTestQueue(t, db)
-	reads := &failingReads{Leases: storetest.RawLeases(t, db.Pool), hanging: make(chan struct{})}
+	reads := &failingReads{Leases: storetest.RawLeases(t, db.Pool)}
+	reads.hangs.Store(true)
 	deps, hold := takeTestQueue(t, Deps{Store: db, Embedder: &fakeEmbedder{}, Leases: reads})
 	ended := make(chan error, 1)
 	go func() { ended <- runHeld(t.Context(), deps, hold) }()
-	testwait.Receive(t, "a read of the gate to hang", reads.hanging)
+	testwait.Eventually(t, "a read of the gate to hang", func() bool { return reads.hung.Load() != 0 })
 	if err := hold.Lapse(t.Context()); err != nil {
 		t.Fatal(err)
 	}
