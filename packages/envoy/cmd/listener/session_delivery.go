@@ -1327,6 +1327,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		return outcome, nil
 	case creating.err != nil:
 		if start, underWay := m.consumers.StartUnderWay(sessionID); underWay {
+			start = startNoLater(start, create.Start.StartSeq)
 			m.keepCreateFailure(sessionID, createFailure{start: start.StartSeq, cause: creating.err.Error()})
 			outcome := m.startingAnswer(sessionID, streamID, epoch, start, gap, toldResume)
 			outcome.look = creating.look()
