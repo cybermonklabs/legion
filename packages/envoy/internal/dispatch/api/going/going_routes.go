@@ -107,8 +107,8 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
 		// its reader sees that project, which a private project's own daemon always does.
 		viewer, err := s.ViewerAt(r.Context(), caller)
-		unseen := viewer.AnyPrivate && !viewer.Reads(project)
-		if err == nil && covers.Tied() {
+		unseen := (viewer.AnyPrivate || viewer.Restricted) && !viewer.Reads(project)
+		if err == nil && !unseen && covers.Tied() {
 			var private, found bool
 			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
