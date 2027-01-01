@@ -92,6 +92,7 @@ func TestATableStatementIsRefused(t *testing.T) {
 
 		{"the same thing as another table", []string{"old text | The  posts", posts}, "old and posts hold the same thing"},
 		{"the same thing as the table that takes its rows", []string{"old text | the posts | until posts holds its rows, then ABC-1 deletes it | into posts", posts}, "old and posts hold the same thing"},
+		{"the same thing under another concept", []string{"old judgement | the posts", posts}, "old and posts hold the same thing"},
 		{"the same thing as the table that it replaces", []string{"old text | the posts | until posts holds its rows, then ABC-1 deletes it", posts + " | replaces old"}, ""},
 		{"it replaces a table that stays", []string{"old text | the posts", posts + " | replaces old"}, "posts replaces old, which has no end"},
 
