@@ -775,7 +775,11 @@ test("a failing report reads Failed beside an agent's pass that counts, at an ol
     state: "fail",
     tests: [{ freshness: "fresh", outcome: "fail", revision: 1, test_id: DECLARING_TEST }],
   });
-  const olderPass = result({ check_block_id: DECLARED, commit_sha: "c".repeat(40), id: "agent-older" });
+  const olderPass = result({
+    check_block_id: DECLARED,
+    commit_sha: "c".repeat(40),
+    id: "agent-older",
+  });
   const atOlder = declared({
     pass_stands: { answer: "no", subjects: [{ answer: "no", basis: HEAD, reason: "fail" }] },
     report: failing,
@@ -783,7 +787,11 @@ test("a failing report reads Failed beside an agent's pass that counts, at an ol
   });
   expect(checkStanding(atOlder)).toEqual({ report: failing, state: "failed" });
 
-  const otherHeadPass = result({ check_block_id: DECLARED, commit_sha: OTHER_COMMIT, id: "agent-other-head" });
+  const otherHeadPass = result({
+    check_block_id: DECLARED,
+    commit_sha: OTHER_COMMIT,
+    id: "agent-other-head",
+  });
   const split = declared({
     pass_stands: {
       answer: "no",

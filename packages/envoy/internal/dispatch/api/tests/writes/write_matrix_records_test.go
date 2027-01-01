@@ -469,8 +469,8 @@ func TestAResultWhoseCIReadFailsIsTakenWithNoRun(t *testing.T) {
 
 	call := rig.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", matrixCIResult(apitest.NewHeadCommit)))
 	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusCreated)
-	if strings.Contains(call.Body, "lock timeout") {
-		t.Errorf("the result answered %s, want no word of the failed read's lock timeout", call.Body)
+	if strings.Contains(call.Body.String(), "lock timeout") {
+		t.Errorf("the result answered %s, want no word of the failed read's lock timeout", call.Body.String())
 	}
 	if stored := apitest.CountRows(t, rig.Database, `select count(*) from check_results
 		where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2 and ci_absent
