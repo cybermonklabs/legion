@@ -22,6 +22,11 @@ func runSessionBroadcast(cmd *cobra.Command, _ []string) error {
 	in := envoyops.BroadcastInput{Filter: sessionFilter(cmd), InvocationID: invocation}
 	in.AllMachines, _ = cmd.Flags().GetBool("all-machines")
 	in.Filter.Local, _ = cmd.Flags().GetBool("local")
+	if cmd.Flags().Changed("message") {
+		if err := refuseInlineBody(ops); err != nil {
+			return err
+		}
+	}
 	if dryRun, _ := cmd.Flags().GetBool("dry-run"); dryRun {
 		preview, err := ops.PreviewBroadcast(cmd.Context(), in)
 		if err != nil {

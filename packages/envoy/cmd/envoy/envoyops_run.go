@@ -81,8 +81,8 @@ func invocationID(cmd *cobra.Command) (string, error) {
 
 func messageText(cmd *cobra.Command, ops *envoyops.Ops) (string, error) {
 	if cmd.Flags().Changed("message") {
-		if detection := ops.Detection(); detection.Agent {
-			return "", clikit.Usage("Use --message-file PATH or --message-file - inside an agent session; the shell can expand an inline --message body before Envoy sees it (" + detection.Reason + ").")
+		if err := refuseInlineBody(ops); err != nil {
+			return "", err
 		}
 		text, _ := cmd.Flags().GetString("message")
 		return text, nil
@@ -99,6 +99,13 @@ func messageText(cmd *cobra.Command, ops *envoyops.Ops) (string, error) {
 		return "", clikit.Usage(fmt.Sprintf("--message-file %s could not be read: %v.", path, err))
 	}
 	return string(data), nil
+}
+
+func refuseInlineBody(ops *envoyops.Ops) error {
+	if detection := ops.Detection(); detection.Agent {
+		return clikit.Usage("Use --message-file PATH or --message-file - inside an agent session; the shell can expand an inline --message body before Envoy sees it (" + detection.Reason + ").")
+	}
+	return nil
 }
 
 func sessionFilter(cmd *cobra.Command) envoyops.SessionFilter {
