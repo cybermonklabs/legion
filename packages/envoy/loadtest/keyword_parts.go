@@ -211,7 +211,7 @@ func keywordPartsText(dir string) []string {
 		add("after the restart in the step prewarm-"+r.step+", at the end of its window", r.end)
 	}
 	add("at the end of the run", own(keywordPartsAfterFile))
-	return lines
+	return nil
 }
 
 func joinSpeedText(dir string) []string {
@@ -291,7 +291,7 @@ func readKeywordParts(ctx context.Context, dsn string) (parts keywordParts, err 
 	if err != nil {
 		return parts, err
 	}
-	parts.Indexes, parts.Unread = keywordIndexesOf(count.parts), count.unmeasured+strings.TrimPrefix(count.unread, "; ")
+	parts.Unread = count.unmeasured
 	for i := range parts.Indexes {
 		index := &parts.Indexes[i]
 		if err := conn.QueryRow(ctx, `select pg_relation_size(quote_ident($1)::regclass)`, index.Index).Scan(&index.FileBytes); err != nil {
