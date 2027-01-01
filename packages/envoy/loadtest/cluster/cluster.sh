@@ -10163,7 +10163,6 @@ replay_mix_run() {
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
   fi
-  if keyword_list_one; then probe_args+=(-load-start-tables "$LOAD_START_TABLES_WAIT"); else probe_args+=(-load-start-tables 0s); fi
   [ -z "$FAILOVER_INSTANCE" ] || failover_loadgen "$name"
   run_seconds=$((warmup_s + full_minute_s + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS + REPLAY_EXTRA_SECONDS))
   replay_pods_listing "$name" "$dir" start

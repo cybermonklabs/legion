@@ -568,7 +568,7 @@ Other environment:
 		return fmt.Errorf("-warmup-min %s is more than -warmup %s: -warmup is the longest warm-up", *warmupMin, *warmup)
 	case *poll <= 0:
 		return fmt.Errorf("-end-file-poll must be more than 0, not %s", *poll)
-	case given[loadStartTablesFlag] && (!fromMix || *loadStartWait < 0):
+	case given[loadStartTablesFlag] && *loadStartWait < -time.Hour:
 		return fmt.Errorf("-%s applies only to -source mix and must be 0 or more, not %s", loadStartTablesFlag, *loadStartWait)
 	case *warmupFrom != "" && !fromMix:
 		return errors.New("-warmup-from applies only to -source mix")
