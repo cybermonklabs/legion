@@ -54,6 +54,10 @@ func closedToLimitedMembers(route core.ApiRouteForTest, login string) bool {
 	return route.FullMembersOnly && login == apitest.SightRestricted && !refusesEveryBrowser(route.Caller)
 }
 
+func refusedAsLimitedMember(response *httptest.ResponseRecorder) bool {
+	return response.Code == http.StatusForbidden && apitest.GateRefusalOf(response).Code == apicode.RestrictedMember.Name()
+}
+
 func refusesEveryBrowser(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
 	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest, core.CallerServiceAloneForTest,
@@ -131,7 +135,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.ServeHTTP(response, sightRequest(route, path, login))
 					visits.Add(served)
 					if closedToLimitedMembers(route, login) {
-						if runs != 0 || response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
+						if runs != 0 || !refusedAsLimitedMember(response) {
 							t.Errorf("%s (%s, full members only) at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
 								name, route.Sight, path, login, runs, response.Code, response.Body.String())
 						}
@@ -166,7 +170,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == core.SightProjectSettingsForTest && login == apitest.SightRestricted:
-						if runs != 0 || response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
+						if runs != 0 || !refusedAsLimitedMember(response) {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
 								name, path, login, runs, response.Code, response.Body.String())
 						}

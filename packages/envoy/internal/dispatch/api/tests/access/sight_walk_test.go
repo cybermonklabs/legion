@@ -351,6 +351,7 @@ func holdSightWalkPart(t *testing.T) {
 		walked++
 		w.accounts(route)
 		w.refusals(route)
+		w.closedToLimited(route)
 		if route.Method == http.MethodGet || answersEveryBrowserItsRule(route) || sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true) {
 			visits.Add(route)
 		}
