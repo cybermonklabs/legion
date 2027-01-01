@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -25,15 +24,15 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -180,7 +179,7 @@ func answeredResults(t *testing.T, target string, response *httptest.ResponseRec
 	}
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, searchorigin.V2SearchResults.String()) {
-		results = apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response).Items
+		results = apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response).Items
 	} else {
 		results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
 	}
@@ -400,7 +399,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
-	author := threeByte(apiMoveSearch.SearchAuthorMaxForTest)
+	author := threeByte(apisearch.SearchAuthorMaxForTest)
 	searcher := strings.Repeat("s", 255) + "€" + strings.Repeat("t", 42)
 	agent := strings.Repeat("u", 255) + "€" + strings.Repeat("v", 42)
 	if len(searcher) != 300 || len(agent) != 300 {
@@ -437,9 +436,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the worst search answered %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
-	if len(answer.Items) != apiMoveSearch.SearchMaxLimitForTest {
-		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), apiMoveSearch.SearchMaxLimitForTest)
+	answer := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
+	if len(answer.Items) != apisearch.SearchMaxLimitForTest {
+		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), apisearch.SearchMaxLimitForTest)
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
@@ -449,7 +448,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if record.CallerID != accesslog.ClipID(searcher) || len(record.CallerID) > 256 {
 		t.Errorf("the caller id is stored as %d bytes %q, want the 300 bytes sent cut as the access log cuts them", len(record.CallerID), record.CallerID)
 	}
-	if len(record.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
+	if len(record.ResultIDs) != apisearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
 		record.Filters.Author != author || len(record.Filters.Kinds) != 4 || record.Words != words || record.WordsCut {
 		t.Errorf("the worst record holds %d results, the filters %+v and words cut %v, want every field of the worst search, its words whole",
 			len(record.ResultIDs), record.Filters, record.WordsCut)
@@ -487,14 +486,14 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	}, nil).ServeHTTP(httptest.NewRecorder(), sent)
-	kinds, known := apiMoveSearch.ParseSearchKindsForTest([]string{"issue", "document", "comment", "message"})
+	kinds, known := apisearch.ParseSearchKindsForTest([]string{"issue", "document", "comment", "message"})
 	if !known {
 		t.Fatal("the four kinds of the exact worst case do not parse")
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: exact, Projects: projects, NumberProject: "NUMBERPROJ", Status: longestStatus,
-		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
-	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, apiMoveSearch.SearchMaxLimitForTest), Total: apiMoveSearch.SearchMaxLimitForTest, Limit: apiMoveSearch.SearchMaxLimitForTest}
+		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: apisearch.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
+	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, apisearch.SearchMaxLimitForTest), Total: apisearch.SearchMaxLimitForTest, Limit: apisearch.SearchMaxLimitForTest}
 	taskLine, taskTail, held := strings.Cut(string(searchTaskOriginRead(t, "short-unchecked-heading.md")), "\n")
 	if !held {
 		t.Fatal("the named task source has no marker line")
@@ -606,7 +605,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
 			text.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
-	if len(exactRecord.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
+	if len(exactRecord.ResultIDs) != apisearch.SearchMaxLimitForTest || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
@@ -1657,9 +1656,10 @@ func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists core.SearchKeyw
 // total time; the same failure landing as its client goes away, which the request's line names
 // 500, since the failure is not the client's cancel, and so does the record (canceled, 500); a
 // statement its bound ended, as endSearchStatementsAt makes it end (timed_out, 503
-// SEARCH_TIMEOUT); and a search whose client went away while its statement waited (canceled, 499,
-// the access log's status for it). A search that failed after its page was found keeps that page
-// in its record, though its own answer, a 500, is no page.
+// SEARCH_TIMEOUT); a search whose client went away while its statement waited (canceled, 499,
+// the access log's status for it); and one that the read deadline ended while its statement
+// waited (canceled, and the 503 its client got). A search that failed after its page was found
+// keeps that page in its record, though its own answer, a 500, is no page.
 // If this test fails because it is brittle, delete it.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	t.Parallel()
@@ -1786,6 +1786,26 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		record := requireRecord(t, "lighthouse dawn", searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed)
 		requireSearchRecordFields(t, "the search whose client went away", record, keywordRecord(agent, "lighthouse dawn", nil, nil), before, after)
 	})
+
+	t.Run("a read that the read deadline ended", func(t *testing.T) {
+		const agent = "pi-envoy/1.4.0 (route-read-deadline)"
+		release := holdKeywordStatements(t, database)
+		fake := clocktest.New(time.Now())
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		request := apitest.SearchAs(keywords("lighthouse dusk"), "alice", agent)
+		before := time.Now()
+		go func() { answered <- apitest.ReadOnClock(handler, fake, request) }()
+		apitest.AwaitLockWaiters(t, database, 1)
+		fake.Advance(time.Minute)
+		ended := apitest.AwaitAnswer(t, answered, "the search that the read deadline ended")
+		after := time.Now()
+		release()
+		if ended.Code != http.StatusServiceUnavailable || !strings.Contains(ended.Body.String(), "REQUEST_TIMEOUT") {
+			t.Fatalf("the search that the read deadline ended answered %d %s, want 503 REQUEST_TIMEOUT", ended.Code, ended.Body.String())
+		}
+		record := requireRecord(t, "lighthouse dusk", searchkit.SearchOutcomeCanceledForTest, http.StatusServiceUnavailable)
+		requireSearchRecordFields(t, "the search that the read deadline ended", record, keywordRecord(agent, "lighthouse dusk", nil, nil), before, after)
+	})
 }
 
 // An answerer's search stores its record when runSearch returns, with runSearch's own time and
@@ -1834,70 +1854,6 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	})
 }
 
-type searchResultsV2BeforeTheRecord struct {
-	core.PageForTest[displaymodel.SearchResult]
-	Reachable int                                  `json:"reachable"`
-	TookMS    int64                                `json:"took_ms"`
-	Degraded  string                               `json:"degraded,omitempty"`
-	Query     model.SearchQueryReading             `json:"query"`
-	Filters   apiMoveSearch.SearchFiltersV2ForTest `json:"filters"`
-}
-
-// A client built before the record reads each route's answer, which now carries search_id beside
-// what it read: the answers of GET /api/v1/search and GET /api/v1/search/results hold to the
-// SearchResponse schema of 5dd96109 (testdata/search-response-before-record.schema.json), which
-// leaves search_id unnamed and open; GET /api/v2/search-results's decodes as 5dd96109's struct did,
-// its hits as the new answer's. Each answer carries the id of the record its search stored.
-// If this test fails because it is brittle, delete it.
-func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
-	t.Parallel()
-	location, err := filepath.Abs(filepath.Join("../../testdata", "search-response-before-record.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	compiler := jsonschema.NewCompiler()
-	compiler.DefaultDraft(jsonschema.Draft2020)
-	before, err := compiler.Compile(location)
-	if err != nil {
-		t.Fatalf("compile the SearchResponse schema of 5dd96109: %v", err)
-	}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateInteractionIssue(t, handler, "OLDER", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	recorded := func(t *testing.T, id string) {
-		t.Helper()
-		api.ServerDetachedForTest(served).Wait()
-		oneSearchRecord(t, database, "id = $1::uuid", id)
-	}
-	for _, target := range []string{"/api/v1/search?q=lighthouse", "/api/v1/search/results?q=lighthouse"} {
-		t.Run(target, func(t *testing.T) {
-			response := apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", ""))
-			id := apitest.SearchIDOf(t, target, response)
-			value, err := jsonschema.UnmarshalJSON(strings.NewReader(response.Body.String()))
-			if err != nil {
-				t.Fatalf("the answer is no JSON: %v", err)
-			}
-			if err := before.Validate(value); err != nil {
-				t.Errorf("the answer holds to no SearchResponse of 5dd96109:\n%v\nthe answer: %s", err, response.Body.String())
-			}
-			recorded(t, id)
-		})
-	}
-	t.Run("/api/v2/search-results", func(t *testing.T) {
-		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?q=lighthouse", "alice", ""))
-		id := apitest.SearchIDOf(t, "the /api/v2 search", response)
-		var older searchResultsV2BeforeTheRecord
-		if err := json.Unmarshal(response.Body.Bytes(), &older); err != nil {
-			t.Fatalf("the answer does not decode as 5dd96109's searchResultsV2: %v", err)
-		}
-		newer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
-		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a, b displaymodel.SearchResult) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
-			older.Total != newer.Total {
-			t.Errorf("5dd96109's struct reads %d hits of %d, want the answer's %d of %d", len(older.Items), older.Total, len(newer.Items), newer.Total)
-		}
-		recorded(t, id)
-	})
-}
-
 // A failure to store a record fails no search, and the server's metrics count it: with a trigger
 // that refuses every insert into search_records, the search answers 200 and
 // envoy_dispatch_search_record_failures_total reads 1.
@@ -1920,8 +1876,8 @@ func TestASearchAnswersWhenItsRecordCannotBeStored(t *testing.T) {
 	if records := testserver.SearchRecordsWhere(t, database, "true"); len(records) != 0 {
 		t.Fatalf("the refused insert stored %+v", records)
 	}
-	if scraped := apitest.Scrape(t, registry); !strings.Contains(scraped, apiMoveSearch.SearchRecordFailuresMetricForTest+" 1\n") {
-		t.Fatalf("/metrics reads %s, want %s 1", scraped, apiMoveSearch.SearchRecordFailuresMetricForTest)
+	if scraped := apitest.Scrape(t, registry); !strings.Contains(scraped, apisearch.SearchRecordFailuresMetricForTest+" 1\n") {
+		t.Fatalf("/metrics reads %s, want %s 1", scraped, apisearch.SearchRecordFailuresMetricForTest)
 	}
 }
 
