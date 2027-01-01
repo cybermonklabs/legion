@@ -128,7 +128,7 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 			}
 			keys = slices.Concat(keys[at:], keys[:at])
 		}
-		left = w.reconcileIssues(ctx, issueReconcileOnGiveUp, keys)
+		left = w.reconcileIssues(ctx, issueReconcileOnGiveUp, keys[:0])
 	default:
 		return
 	}
