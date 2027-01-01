@@ -2593,6 +2593,12 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			return err
 		}
 		if !ended {
+			if check == nil {
+				return errors.New("the saved CI notice target has no failed check")
+			}
+			if _, _, err := r.currentTaskCheckFailure(ctx, row, originalRole, *check); err != nil {
+				return err
+			}
 			_, err := r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first, json.RawMessage(first.Payload), false, nil)
 			if err != nil {
 				// The listener can refuse this retry before it looks up the earlier send's key.
@@ -2723,28 +2729,36 @@ func releaseEndedTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row record.Out
 	return true, record.ClearTaskNoticeTarget(ctx, tx, row)
 }
 
-func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy bool) (string, store.SavedTaskLaunch, error) {
-	discard := discardTaskCheckFailure(row, oldRole, check)
+func (r *outbox) currentTaskCheckFailure(ctx context.Context, row record.OutboxRow, role string, check record.TaskCheckFailure) (dispatch.WorkflowSnapshot, dispatch.WorkflowPull, error) {
 	client, ok := r.dispatch.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	})
 	if !ok {
-		return "", store.SavedTaskLaunch{}, errors.New("cannot read Dispatch's current pull request for a task CI notice")
+		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, errors.New("cannot read Dispatch's current pull request for a task CI notice")
 	}
 	snapshot, err := client.WorkflowSnapshot(ctx, row.Issue)
 	if dispatch.Missing(err) {
-		return "", store.SavedTaskLaunch{}, discard
+		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, discardTaskCheckFailure(row, role, check)
 	}
 	if err != nil {
-		return "", store.SavedTaskLaunch{}, err
+		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, err
 	}
 	at := slices.IndexFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
 		return pull.State == "open" && pull.Number == check.Pull && strings.EqualFold(pull.Repository, check.Repository) && pull.Head == check.Head
 	})
 	if !snapshot.Open || at < 0 || !taskCheckStillFails(snapshot, check) {
-		return "", store.SavedTaskLaunch{}, discard
+		// A later failure of this check needs a fresh notice for whoever holds the work then.
+		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, discardTaskCheckFailure(row, role, check)
 	}
-	pull := snapshot.PullRequests[at]
+	return snapshot, snapshot.PullRequests[at], nil
+}
+
+func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy bool) (string, store.SavedTaskLaunch, error) {
+	snapshot, pull, err := r.currentTaskCheckFailure(ctx, row, oldRole, check)
+	if err != nil {
+		return "", store.SavedTaskLaunch{}, err
+	}
+	discard := discardTaskCheckFailure(row, oldRole, check)
 	var launch store.SavedTaskLaunch
 	role := oldRole
 	switch {

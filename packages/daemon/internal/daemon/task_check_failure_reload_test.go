@@ -1533,31 +1533,57 @@ func TestAnAcceptedLegacyCIFailureIsHeardOnceAfterRestart(t *testing.T) {
 
 func TestACIFailureReplaysAnAcceptedSendWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
-	testCIFailureAfterLostReply(t, true, false, true)
+	testCIFailureAfterLostReply(t, ciFailureLostReplyCase{forwarded: true, restart: true})
 }
 
 func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 	t.Parallel()
-	testCIFailureAfterLostReply(t, true, true, false)
+	testCIFailureAfterLostReply(t, ciFailureLostReplyCase{forwarded: true, end: true})
 }
 
 func TestACIFailureSettlesAnUnknownSend(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name           string
-		forwarded, end bool
-	}{
+	for _, tc := range []ciFailureLostReplyCase{
 		{name: "accepted while A lives", forwarded: true},
 		{name: "never forwarded while A lives"},
 		{name: "never forwarded and A ends", end: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testCIFailureAfterLostReply(t, tc.forwarded, tc.end, false)
+			testCIFailureAfterLostReply(t, tc)
 		})
 	}
 }
 
-func testCIFailureAfterLostReply(t *testing.T, forwarded, end, restart bool) {
+func TestACIFailureCanGoStaleBeforeRetryingAnUnknownSend(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []ciFailureLostReplyCase{
+		{name: "check passes", amend: func(snapshot *dispatch.WorkflowSnapshot) {
+			snapshot.Checks = slices.Clone(snapshot.Checks)
+			snapshot.Checks[0].Checks = slices.Clone(snapshot.Checks[0].Checks)
+			check := &snapshot.Checks[0].Checks[0]
+			check.State, check.Reason, check.CI = "yes", "pass", "success"
+		}},
+		{name: "pull head moves", nextHead: reloadFailureOtherHead},
+		{name: "pull merges", amend: func(snapshot *dispatch.WorkflowSnapshot) {
+			snapshot.PullRequests = slices.Clone(snapshot.PullRequests)
+			snapshot.PullRequests[0].State = "merged"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCIFailureAfterLostReply(t, tc)
+		})
+	}
+}
+
+type ciFailureLostReplyCase struct {
+	name                    string
+	forwarded, end, restart bool
+	nextHead                string
+	amend                   func(*dispatch.WorkflowSnapshot)
+}
+
+func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
+	forwarded, end, restart := tc.forwarded, tc.end, tc.restart
 	t.Helper()
 	r, issue, sessions := newCIFailureReceiptRig(t)
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
@@ -1567,7 +1593,12 @@ func testCIFailureAfterLostReply(t *testing.T, forwarded, end, restart bool) {
 	base := ciFailureReceiptSnapshot(t, r, issue, "tester")
 	attempt := base.Attempts[0]
 	launch := recordCIFailureReceiptLaunch(t, r, issue, attempt.TaskKey, attempt.ID, role, checker.session)
-	setHead := serveCIFailureReceiptSnapshot(r, issue, base)
+	var changed atomic.Bool
+	setHead := serveCIFailureReceiptSnapshot(r, issue, base, func(snapshot *dispatch.WorkflowSnapshot) {
+		if changed.Load() && tc.amend != nil {
+			tc.amend(snapshot)
+		}
+	})
 	target, err := url.Parse(sessions.listener.url)
 	if err != nil {
 		t.Fatal(err)
@@ -1667,6 +1698,10 @@ func testCIFailureAfterLostReply(t *testing.T, forwarded, end, restart bool) {
 		checker.beat(nil)
 	}
 	registerCheckFailureSession(t, sessions.listener, other, string(role))
+	if tc.nextHead != "" {
+		setHead(tc.nextHead)
+	}
+	changed.Store(true)
 	holdRetry.Store(restart)
 	release()
 	if restart {
@@ -1676,6 +1711,24 @@ func testCIFailureAfterLostReply(t *testing.T, forwarded, end, restart bool) {
 		r.restart(nil)
 	}
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	if tc.nextHead != "" || tc.amend != nil {
+		requireCIFailureReceiptCount(t, r, sessions, checker, 0)
+		requireCIFailureReceiptCount(t, r, sessions, other, 0)
+		a, b := checker.framesOf(ciFailureSummary(reloadFailureHead)), other.framesOf(ciFailureSummary(reloadFailureHead))
+		t.Logf("stale CI notice receipts A=%d B=%d, outbox rows=0", a, b)
+		select {
+		case replay := <-sends:
+			t.Errorf("stale notice was sent again after the first request was lost: %+v", replay)
+		default:
+		}
+		told, err := store.ReadOnly(t.Context(), r.st.Pool(), "read the discarded CI notice's mark", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return workflow.ToldTaskCheckFailure(ctx, tx, issue, liveRepo, reloadFailureHead, reloadFailureCheck)
+		})
+		if err != nil || told {
+			t.Errorf("discarded CI notice's told mark = %t (%v), want false", told, err)
+		}
+		return
+	}
 	replay := testwait.Receive(t, "the send that settles the row", sends)
 	t.Logf("first send %+v, retry %+v", first, replay)
 	if end {
