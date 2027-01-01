@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { type ContributionKind, stringField } from "../web/scripts/contributions/kind";
 import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
 import {
@@ -240,7 +241,7 @@ describe("writing the modules", () => {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
-      await Bun.sleep(0);
+      await setImmediate();
     }
     expect(await exits).toEqual([0, 0, 0, 0]);
     expect(partial).toEqual([]);

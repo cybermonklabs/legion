@@ -188,6 +188,9 @@ export const ROUTES = [
 
 export type RouteId = (typeof ROUTES)[number]["id"];
 
+/** Each path of ROUTES. */
+export type RoutePath = (typeof ROUTES)[number]["paths"][number];
+
 /** The page a path of the route draws: its component, or for a redirect the component of the route it sends its reader to. */
 export function routePage(route: RouteEntry): string {
   if (route.redirectTo === undefined) return route.component;
