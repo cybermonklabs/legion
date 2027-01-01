@@ -26,13 +26,13 @@ const (
 )
 
 var sightDaemonExempt = map[string]string{
+	"GET /api/v2/issues":                      sightNotToTheDaemon,
 	"GET /api/v1/agents/{session_id}/answers": sightNotToTheDaemon,
 	"GET /api/v2/agents/{session_id}/answers": sightNotToTheDaemon,
 	"GET /api/v1/events/log":                  sightNotToTheDaemon,
 	"GET /api/v2/events":                      sightNotToTheDaemon,
 	"GET /api/v1/messages/{id}":               sightNotToTheDaemon,
 	"GET /api/v1/messages/{id}/blocks":        sightNotToTheDaemon,
-	"GET /api/v2/messages/{id}":               sightNotToTheDaemon,
 }
 
 var sightReceivedByTheCaller = map[string][2]string{
