@@ -151,8 +151,17 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		if !known || plan.Generation <= 0 {
 			continue
 		}
-		launch := shownLaunch(a)
-		if launch == nil || launch.Session == "" || a.Report != nil && (uint64(launch.Number) != a.Report.Launch || launch.Session != a.Report.Session) {
+		launch := a.LatestLaunch()
+		if a.Report != nil {
+			at := slices.IndexFunc(a.Launches, func(l AttemptLaunch) bool {
+				return uint64(l.Number) == a.Report.Launch && l.Session == a.Report.Session
+			})
+			if at < 0 {
+				continue
+			}
+			launch = &a.Launches[at]
+		}
+		if launch == nil || launch.Session == "" {
 			continue
 		}
 		a.Step = projection.step(a, launch, plan.Generation)
