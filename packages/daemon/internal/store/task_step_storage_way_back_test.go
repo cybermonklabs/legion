@@ -86,7 +86,7 @@ func TestTaskCutoverRemovesPositionalStorageAndRestoresEarlierRows(t *testing.T)
 	if notices := rowsAsText(t, st, importedNotice); !slices.Equal(notices, oldNotice) {
 		t.Errorf("cutover notices = %v, want one original notice for its architect %v", notices, oldNotice)
 	}
-	execAll(t, st, wayBackOf(t, 20270101102215, "step end times"))
+	execAll(t, st, wayBackOf(t, 20270101215500, "step end times"))
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, positionalTaskStorageVersion, "the task cutover")); err != nil {
 		t.Fatalf("run the positional storage migration's way back: %v", err)
 	}

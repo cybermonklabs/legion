@@ -26,7 +26,7 @@ import (
 // firstAttemptVersion is the store migration that adds the outbox's first-attempt column. Its way
 // back parks each queued task end, which the release before cannot read, and its roll-forward puts
 // each back.
-const firstAttemptVersion = 20270101102217
+const firstAttemptVersion = 20270101215502
 
 // parkedTaskEndWarning begins the warning the way back of the first-attempt column raises for each
 // task end it parks.

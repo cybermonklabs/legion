@@ -28,7 +28,7 @@ const attestationBlockIdentityStamp = 20261222161400
 
 var seedReadColumns = map[int]bool{
 	20261224115612: true, 20261224115613: true, 20261224115614: true,
-	20261228153509: true, 20261228153523: true, 20270101102216: true,
+	20261228153509: true, 20261228153523: true, 20270101215501: true,
 }
 
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {

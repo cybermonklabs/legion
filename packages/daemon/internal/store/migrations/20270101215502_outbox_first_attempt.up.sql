@@ -1,4 +1,4 @@
--- 20270101102217_outbox_first_attempt.up.sql — when the outbox first took a row to run it, on the
+-- 20270101215502_outbox_first_attempt.up.sql — when the outbox first took a row to run it, on the
 -- daemon's clock. The claim that starts an attempt writes it once (record's claimRowSQL:
 -- coalesce of the column and the claim's time), so it holds the moment of the first attempt and no
 -- later one, and a finish that frees a row queued again during its run clears it with the row's
@@ -113,7 +113,7 @@
 -- alter table if exists task_branch_rows_removed drop column if exists first_attempt_at;
 -- alter table if exists daemon_task_writes_removed drop column if exists first_attempt_at;
 -- alter table outbox drop column if exists first_attempt_at;
--- delete from schema_version where version = 20270101102217;
+-- delete from schema_version where version = 20270101215502;
 -- commit;
 alter table outbox add column first_attempt_at timestamptz;
 alter table if exists task_branch_rows_removed add column if not exists first_attempt_at timestamptz;

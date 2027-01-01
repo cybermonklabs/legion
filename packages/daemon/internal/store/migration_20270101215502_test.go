@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const outboxFirstAttemptVersion = 20270101102217
+const outboxFirstAttemptVersion = 20270101215502
 
 const outboxFirstAttemptRelease = "the release that counts a task end's bound from its first attempt"
 

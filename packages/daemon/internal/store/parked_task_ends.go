@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// parkedTaskEndsTable is the table the way back of 20270101102217_outbox_first_attempt moves each
+// parkedTaskEndsTable is the table the way back of 20270101215502_outbox_first_attempt moves each
 // queued task end into, since the release before cannot read one. No code of the release before
 // names it.
 const parkedTaskEndsTable = "outbox_task_finished_parked"
@@ -103,7 +103,7 @@ func RestoreParkedTaskEndsAtBoot(ctx context.Context, pool *Pool) ([]ParkedTaskE
 
 // parkedTaskEndColumns reads the columns that outbox and the parked table both have, in outbox's order:
 // the way back made the table like outbox as it found it, so this is every column a parked row kept,
-// also one that a migration after 20270101102217 added, as first_reading. It leaves out what the
+// also one that a migration after 20270101215502 added, as first_reading. It leaves out what the
 // outbox fills itself, a generated column or an identity always generated, as the ways back of the
 // tables that keep removed rows do.
 func parkedTaskEndColumns(ctx context.Context, tx pgx.Tx) ([]string, error) {
