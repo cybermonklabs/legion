@@ -96,7 +96,7 @@ func TestAnEditReadsNoParentOfABlockItLeavesInPlace(t *testing.T) {
 	}
 	edit := func(t *testing.T) (tuplesRead float64) {
 		t.Helper()
-		parents, statements := document.planEdit(t, 2, after, stored)
+		parents, statements := document.planEdit(t, 3, after, stored)
 		if !slices.Equal(parents, wantParents) {
 			t.Errorf("the edit states the parents %q, want %q", parents, wantParents)
 		}
@@ -114,11 +114,32 @@ func TestAnEditReadsNoParentOfABlockItLeavesInPlace(t *testing.T) {
 	if read := edit(t); read > few {
 		t.Errorf("an edit of 3 of the document's %d blocks reads %g tuples, want at most %d", len(after.blocks), read, few)
 	}
-	if _, err := database.Pool.Exec(ctx, `update document_block_versions set version = null where artifact_id = $1::uuid`, document.artifact); err != nil {
-		t.Fatalf("owe the document its index: %v", err)
-	}
-	if read := edit(t); read < paragraphs {
-		t.Errorf("an edit of a document that is owed its index reads %g tuples, want the parent of each of its %d paragraphs", read, paragraphs)
+	for _, owed := range []struct{ by, sql, restore string }{
+		{
+			"a row without a version",
+			`update document_block_versions set version = null where artifact_id = $1::uuid`,
+			`update document_block_versions set version = 1 where artifact_id = $1::uuid`,
+		},
+		{
+			"a mark",
+			`update document_block_versions set store_owed_at = now() where artifact_id = $1::uuid`,
+			`update document_block_versions set store_owed_at = null where artifact_id = $1::uuid`,
+		},
+		{
+			"a later version that was indexed without its row",
+			`insert into document_indexed_versions (artifact_id, version) values ($1::uuid, 2)`,
+			`delete from document_indexed_versions where artifact_id = $1::uuid and version = 2`,
+		},
+	} {
+		if _, err := database.Pool.Exec(ctx, owed.sql, document.artifact); err != nil {
+			t.Fatalf("owe the document its index by %s: %v", owed.by, err)
+		}
+		if read := edit(t); read < paragraphs {
+			t.Errorf("an edit of a document that is owed its index by %s reads %g tuples, want the parent of each of its %d paragraphs", owed.by, read, paragraphs)
+		}
+		if _, err := database.Pool.Exec(ctx, owed.restore, document.artifact); err != nil {
+			t.Fatalf("take back %s: %v", owed.by, err)
+		}
 	}
 }
 
