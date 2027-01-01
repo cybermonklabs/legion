@@ -88,38 +88,19 @@ func TestATodoNewerThanTheStopAboveItStarts(t *testing.T) {
 	t.Parallel()
 	eachFirstSight(t, func(t *testing.T, h *historyRig, leave func(*historyRig) intake.IssueHint, todo rootStep, read func(*historyRig, intake.IssueHint)) {
 		left := leave(h)
-		h.store(stopFromAbove)
+		notice := h.store(stopFromAbove)
 		read(h, h.store(todo))
 		h.deliver(left)
 		h.listTwice()
 		if err := h.runsAlone(); err != nil {
-			t.Errorf("a todo after the stop does not start the issue: %v", err)
+			t.Fatalf("a todo after the stop does not start the issue: %v", err)
+		}
+		h.deliver(notice)
+		h.listTwice()
+		if err := h.runsAlone(); err != nil {
+			t.Errorf("the notice of that stop, read after the start, ends the issue: %v", err)
 		}
 	})
-}
-
-func TestAStopNoticeOlderThanTheTodoThatStartedTheIssueStopsNothing(t *testing.T) {
-	t.Parallel()
-	for state, leave := range liveParentLeaves {
-		for _, parent := range []string{liveParent, middleParent} {
-			t.Run(fmt.Sprintf("%s %s above %s", liveParent, state, parent), func(t *testing.T) {
-				t.Parallel()
-				h := firstSeenUnder(t, parent)
-				h.deliver(leave(h))
-				notice := h.store(stopFromAbove)
-				h.deliver(h.store(todoRoot))
-				h.listTwice()
-				if err := h.runsAlone(); err != nil {
-					t.Fatalf("a todo after the stop does not start the issue: %v", err)
-				}
-				h.deliver(notice)
-				h.listTwice()
-				if err := h.runsAlone(); err != nil {
-					t.Errorf("a stop older than the todo, read after the start, ends the issue: %v", err)
-				}
-			})
-		}
-	}
 }
 
 func TestATodoOlderThanTheStopAboveItStartsNothingUntilTheNextTodo(t *testing.T) {
