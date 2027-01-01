@@ -321,20 +321,29 @@ func runtimePushCI(t *testing.T) {
 			h.mu.Unlock()
 			h.assert("bound-run-is-its-branchs-push-run", "c-staging-runtime", nil,
 				bound && run.Event == "push" && run.Branch == s.Pushes[0].Ref && run.SHA == s.SHA, map[string]any{"run": run, "pushes": s.Pushes})
+			// The bot read the started run's aggregate: in the run's jobs, or, where the listed checks
+			// passed first (spec R21) and the bot read no job, in the check runs at the staging commit.
 			foundJob := false
+			jobPath := fmt.Sprintf("/actions/runs/%d/attempts/1/jobs", s.Pushes[0].Run)
+			checksPath := fmt.Sprintf("%s/commits/%s/check-runs", runtimeRepoPath, s.SHA)
 			for _, request := range h.recorder.all() {
-				jobPath := fmt.Sprintf("/actions/runs/%d/attempts/1/jobs", s.Pushes[0].Run)
-				if request.Method != "GET" || !strings.Contains(request.URL, jobPath) {
+				path, _, _ := strings.Cut(request.URL, "?")
+				if request.Method != "GET" {
 					continue
 				}
 				var answer struct {
-					Jobs []struct {
-						Name, Status, Conclusion string
-					} `json:"jobs"`
+					Jobs   []runtimeCheck `json:"jobs"`
+					Checks []runtimeCheck `json:"check_runs"`
+				}
+				switch {
+				case strings.Contains(request.URL, jobPath):
+				case path == checksPath && request.Status == http.StatusOK:
+				default:
+					continue
 				}
 				if json.Unmarshal([]byte(request.Answer), &answer) == nil {
-					for _, job := range answer.Jobs {
-						foundJob = foundJob || job.Name == mergebot.CIOKCheck && job.Status == "completed" && job.Conclusion == tc.conclusion
+					for _, end := range append(answer.Jobs, answer.Checks...) {
+						foundJob = foundJob || end.Name == mergebot.CIOKCheck && end.Status == "completed" && end.Conclusion == tc.conclusion
 					}
 				}
 			}

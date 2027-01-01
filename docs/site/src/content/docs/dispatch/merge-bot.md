@@ -412,12 +412,16 @@ deployment's own list (`DISPATCH_MERGE_BOT_STAGING_CHECKS`). The bot finds each 
 and by the App the rules take it from, and reads no job name. `success`, `neutral` and `skipped`
 pass, and one listed check at least must end with `success`; `cancelled`, `stale` and
 `startup_failure` are no result; any other conclusion fails the group. The checks decide first: a
-list that passed, or a listed check that failed, is the verdict while the run still runs and
-however a job no list names ended; the run then gives only recovery and a failure's evidence. A
-listed check that is missing or still runs waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the
-run's completion, or from 10 minutes after the send where GitHub cannot list the push's runs, and
-while the run still runs, up to **6 hours** after the send. Then the run has no result, and the bot
-tests the same commit again, at most twice. For each failed check, the bot reads the failed-test
+list that passed is the pass while the run still runs and however a job no list names ended. A
+listed check that failed fails the group while the run still runs, unless the run's jobs show a
+cancelled job, a lost runner or a setup failure that explains it, or the run itself ended with no
+result: then the bot tests the same commit again. A later push of the staging tests the same commit
+again, whose checks still hold the earlier push's ends, so a failed check decides it only where the
+check is a job of the push's own run, or once that run completed. A listed check that is missing or
+still runs waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the run's completion, or from 10
+minutes after the send where GitHub cannot list the push's runs, and while the run still runs, up to
+**6 hours** after the send. Then the run has no result, and the bot tests the same commit again, at
+most twice. For each failed check, the bot reads the failed-test
 file of the Actions run and attempt that made it. With no matching run after
 **10 database-time minutes** from the send, the reader takes the `start` restart below. Before
 accepting a verdict, it records the run's completion using database time and rereads readiness
