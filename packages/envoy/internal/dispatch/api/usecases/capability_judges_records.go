@@ -7,6 +7,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apichecks "github.com/sjawhar/envoy/internal/dispatch/api/checks"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -54,7 +55,7 @@ func (s *Server) judgeIssueHandoff(ctx context.Context, q core.Queryer, caller c
 		return nil, err
 	}
 	input := step.Decoded.Body.(apiissues.CreateHandoffV2Input)
-	if err := apiissues.HandoffPhaseRefusal(input.Phase); err != nil {
+	if err := apiissues.HandoffPhaseRefusal(input.Phase, apicode.HandoffInput); err != nil {
 		return nil, err
 	}
 	author, err := core.SessionActorOf(ctx, q, caller.Actor, input.Actor)

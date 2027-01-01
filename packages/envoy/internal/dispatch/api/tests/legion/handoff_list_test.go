@@ -138,6 +138,10 @@ func TestHandoffsRefusesWhatItDoesNotRead(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "LIST", "Refused lists", "spec").Key
+	tooMany := make([]string, contracts.HandoffBodiesMaxIDs+1)
+	for index := range tooMany {
+		tooMany[index] = uuid.NewString()
+	}
 	for _, refused := range []struct {
 		query, code string
 		status      int
@@ -146,13 +150,14 @@ func TestHandoffsRefusesWhatItDoesNotRead(t *testing.T) {
 		{"", "INVALID_QUERY", http.StatusBadRequest, []string{"issue is required"}},
 		{"ids=" + uuid.NewString(), "INVALID_QUERY", http.StatusBadRequest, []string{"issue is required"}},
 		{"issue=LIST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, []string{"LIST-999"}},
-		{"issue=" + issue + "&phase=Plan", "HANDOFF_INPUT", http.StatusBadRequest, []string{"phase"}},
+		{"issue=" + issue + "&phase=Plan", "INVALID_INPUT", http.StatusBadRequest, []string{"phase"}},
 		{"issue=" + issue + "&limit=201", "INVALID_LIMIT", http.StatusBadRequest, []string{"200"}},
 		{"issue=" + issue + "&include=body&limit=21", "INVALID_LIMIT", http.StatusBadRequest, []string{"from 0 to 20"}},
 		{"issue=" + issue + "&sort=phase", "INVALID_QUERY", http.StatusBadRequest, []string{"created_at", "version"}},
 		{"issue=" + issue + "&offset=1", "QUERY_KEY_UNKNOWN", http.StatusBadRequest, []string{"offset", "issue", "phase", "ids", "include", "sort", "limit"}},
-		{"issue=" + issue + "&ids=", "INVALID_QUERY", http.StatusBadRequest, []string{"ids"}},
-		{"issue=" + issue + "&ids=first", "HANDOFF_ID_INPUT", http.StatusBadRequest, []string{"first"}},
+		{"issue=" + issue + "&ids=", "INVALID_INPUT", http.StatusBadRequest, []string{"ids"}},
+		{"issue=" + issue + "&ids=first", "INVALID_INPUT", http.StatusBadRequest, []string{"first"}},
+		{"issue=" + issue + "&ids=" + strings.Join(tooMany, ","), "CAP_EXCEEDED", http.StatusBadRequest, []string{"ids", "at most"}},
 	} {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/handoffs?"+refused.query, nil, "alice")
 		code, words := testserver.RefusalOf(t, answer)

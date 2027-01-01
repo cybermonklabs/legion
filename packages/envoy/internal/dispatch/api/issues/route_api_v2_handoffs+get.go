@@ -26,8 +26,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whatever their size, and so can pass it alone. limit 0 to %d "+
 			"(default %d), at most %d with include=body, which is its default there too; limit=0 answers the count alone. "+
 			"{items, total}, total the exact count of the handoffs that the filters keep. "+
-			"Without issue 400 INVALID_QUERY; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
-			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, routing.MaxListLimit, routing.DefaultListLimit, routing.IncludedPageMax),
+			"Without issue 400 INVALID_QUERY; 400 INVALID_INPUT for a phase that is no lowercase slug and for ids that hold an "+
+			"empty id, one id twice or an id that is no whole uuid; 400 CAP_EXCEEDED for more than %d ids; 404 ISSUE_NOT_FOUND for "+
+			"an issue that does not exist.",
+			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, routing.MaxListLimit, routing.DefaultListLimit, routing.IncludedPageMax, contracts.HandoffBodiesMaxIDs),
 		Resource: "handoffs", Kind: routing.KindCollection, Key: "{id}",
 		Query:       handoffListQuery{},
 		List:        handoffListBounds,
@@ -50,9 +52,8 @@ func issueHandoffListRow(s *core.Server) core.RouteRow {
 		List:  handoffListBounds,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: handoffList{}},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.LimitRefusal, documentkit.IssueMissingRefusal, handoffInputRefusal,
-			{Condition: apicode.HandoffBodiesIDsInvalid, Code: apicode.InvalidQuery},
-			{Condition: apicode.HandoffBodiesIDMalformed, Code: apicode.HandoffIDInput},
+			core.UndeclaredKeyRefusal, core.LimitRefusal, documentkit.IssueMissingRefusal, core.ValuePastBoundRefusal,
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		},
 		RefusalForm: routing.RefusalProblem,
 	}

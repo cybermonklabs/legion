@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,13 +47,13 @@ type handoffSelection struct {
 	Body   bool
 }
 
-func handoffsOf(issue, phase string) (handoffSelection, error) {
+func handoffsOf(issue, phase string, invalid apicode.Code) (handoffSelection, error) {
 	kept := handoffSelection{Issue: issue, Where: "issue_key = $1", Args: []any{issue}}
 	if phase == "" {
 		return kept, nil
 	}
 	kept.and("phase = $%d", phase)
-	return kept, HandoffPhaseRefusal(phase)
+	return kept, HandoffPhaseRefusal(phase, invalid)
 }
 
 func (kept *handoffSelection) and(condition string, value any) {
@@ -91,13 +92,13 @@ func (s *Server) listHandoffsOfIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func handoffsAsked(issue string, query issueHandoffListQuery) (handoffSelection, error) {
-	kept, err := handoffsOf(issue, query.Phase)
+	kept, err := handoffsOf(issue, query.Phase, apicode.InvalidInput)
 	if err != nil {
 		return kept, err
 	}
 	kept.Order, kept.Limit, kept.Body = handoffListOrderByID(query.Sort), query.Limit, slices.Contains(query.Include, "body")
 	if query.IDs != nil {
-		ids, err := parseHandoffBodyIDs([]string{*query.IDs})
+		ids, err := parseHandoffBodyIDs([]string{*query.IDs}, apicode.InvalidInput, apicode.InvalidInput, apicode.CapExceeded)
 		if err != nil {
 			return kept, err
 		}

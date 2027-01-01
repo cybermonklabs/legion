@@ -242,7 +242,7 @@ func TestARefusedValueOfAHandoffNamesItsMember(t *testing.T) {
 		{"no body", "body", noBody},
 		{"a body that is no object", "body", noObject},
 		{"a blank step_session", "step_session", blankStep},
-		{"a phase that is no slug", "phase", issues.HandoffPhaseRefusal("No Slug")},
+		{"a phase that is no slug", "phase", issues.HandoffPhaseRefusal("No Slug", apicode.HandoffInput)},
 	} {
 		var refusal *apicode.Refused
 		if !errors.As(refused.err, &refusal) || refusal.Code != apicode.HandoffInput || refusal.Input != refused.member {

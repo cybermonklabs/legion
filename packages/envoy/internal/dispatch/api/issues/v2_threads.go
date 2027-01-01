@@ -64,7 +64,7 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	kept, err := handoffsOf(key, query.Phase)
+	kept, err := handoffsOf(key, query.Phase, apicode.HandoffInput)
 	if err != nil {
 		writeHandoffPhaseError(w, r, query.Phase)
 		return
@@ -94,7 +94,7 @@ func (s *Server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[CreateHandoffV2Input](r)
-	if err := HandoffPhaseRefusal(input.Phase); err != nil {
+	if err := HandoffPhaseRefusal(input.Phase, apicode.HandoffInput); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
