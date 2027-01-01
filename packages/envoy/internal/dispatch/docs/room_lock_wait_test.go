@@ -37,7 +37,8 @@ func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsWaitForLocks(t *testing.T) {
 		t.Fatalf("%d steps may wait at a lock in PostgreSQL, want fewer than the %d held rooms: this test proves nothing", places, heldRooms)
 	}
 	holdRoomsResident(t, service)
-	closing := createIssueDocument(t, database, 1, "Room cap probe.\n")
+	ids := createDocuments(t, database, heldRooms+1)
+	held, closing := ids[:heldRooms], ids[heldRooms]
 	alice := connectWithScope(t, server.URL, closing, "alice", "read-write", "Room cap probe.\n")
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -47,15 +48,17 @@ func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsWaitForLocks(t *testing.T) {
 	if err := storetest.LetSitIdle(ctx, holder); err != nil {
 		t.Fatalf("let the transaction that holds the issues sit idle: %v", err)
 	}
-	held := make([]string, heldRooms)
-	for index := range held {
+	for index, room := range held {
 		number := index + 2
-		held[index] = createIssueDocument(t, database, number, "Held.\n")
-		if err := service.warmLiveDocument(ctx, held[index]); err != nil {
-			t.Fatalf("load the room of document %s: %v", held[index], err)
-		}
 		issue := fmt.Sprintf("DOC-%d", number)
-		markDocumentDeleted(t, database, issue, held[index])
+		createIssueDocument(t, database, number, "")
+		if _, err := database.Pool.Exec(ctx, `update artifacts set issue_key = $2 where id = $1`, room, issue); err != nil {
+			t.Fatalf("move document %s to an issue of its own: %v", room, err)
+		}
+		if err := service.warmLiveDocument(ctx, room); err != nil {
+			t.Fatalf("load the room of document %s: %v", room, err)
+		}
+		markDocumentDeleted(t, database, issue, room)
 		if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
 			t.Fatalf("hold %s: %v", issue, err)
 		}
