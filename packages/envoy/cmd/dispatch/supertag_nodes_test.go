@@ -325,11 +325,13 @@ func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool
 func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	var out strings.Builder
+	takeBack := storetest.LendWhatTheTupleWriterAsks(t, database)
 	report, err := graphcensus.Backfill(ctx, database, &out)
 	t.Logf("backfill-graph-store:\n%s", out.String())
 	if err != nil {
 		t.Fatalf("backfill-graph-store: %v", err)
 	}
+	takeBack()
 	for _, kind := range report.Kinds {
 		if kind.Kind != "comment" {
 			continue
