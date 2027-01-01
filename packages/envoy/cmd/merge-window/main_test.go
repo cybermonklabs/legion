@@ -208,6 +208,23 @@ func TestWorkerRefusesAnOriginThatDoesNotParseBeforeItListens(t *testing.T) {
 	}
 }
 
+func TestWorkerRefusesASubBatchCountThatIsNotAPositiveInteger(t *testing.T) {
+	t.Setenv("MERGE_WINDOW_LISTEN", "no-port")
+	t.Setenv("MERGE_WINDOW_GIT_DIR", t.TempDir())
+	t.Setenv("MERGE_WINDOW_PARALLEL", "1")
+	t.Setenv("MERGE_WINDOW_ORIGIN", "https://github.com")
+	for _, value := range []string{"0", "-1", "x", "1.5", " 2"} {
+		t.Setenv("MERGE_WINDOW_SUB_BATCHES", value)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "MERGE_WINDOW_SUB_BATCHES must be a positive integer") {
+			t.Errorf("MERGE_WINDOW_SUB_BATCHES=%q: %v, want a refusal naming the setting", value, err)
+		}
+	}
+	t.Setenv("MERGE_WINDOW_SUB_BATCHES", "2")
+	if err := run(); err == nil || !strings.Contains(err.Error(), "no-port") {
+		t.Errorf("MERGE_WINDOW_SUB_BATCHES=2: %v, want it taken and the listen address refused", err)
+	}
+}
+
 func TestWorkerRefusesAGitDirectoryWithAColonBeforeItListens(t *testing.T) {
 	t.Setenv("MERGE_WINDOW_LISTEN", "no-port")
 	within := filepath.Join(t.TempDir(), "a:b")

@@ -4,7 +4,7 @@ load("@rules_go//go:def.bzl", "go_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored")
 
-def go_test_by_hand(name, of, tests, visibility = None):
+def go_test_by_hand(name, of, tests, gotags = [], visibility = None):
     """Build of's package's tests into a binary that runs only tests, started with `bazel run`.
 
     It is for tests that read what no input of a test target declares: a database or a server that
@@ -17,12 +17,14 @@ def go_test_by_hand(name, of, tests, visibility = None):
     _of picks. It repeats that rule rather than sharing it, because _of is private and editing
     bazel/go/defs.bzl makes CI select nearly all Go targets. `name` runs the binary through
     by-hand.sh, from its package's directory as `bazel test` would, with -test.v, so each test's
-    log reaches the terminal.
+    log reaches the terminal. `gotags` adds build tags to of's, for tests in files that a tag
+    constrains and of does not set.
 
     Args:
       name: the target a person runs.
       of: the go_test whose package's tests it compiles.
       tests: the top-level tests it runs, as anchored takes them.
+      gotags: the build tags the binary adds to of's.
       visibility: the packages allowed to use the target.
     """
     build = native.existing_rule(of)
@@ -32,6 +34,10 @@ def go_test_by_hand(name, of, tests, visibility = None):
     if build["kind"] in ["sh_test", "service_test", "timed_service_test"] and inner and "ci-inner" in (inner.get("tags") or []):
         build = inner
     binary = name + "_binary"
+    tags = build.get("gotags", [])
+    if gotags:
+        # existing_rule gives a list attribute as a tuple, or a select as it is.
+        tags = (tags if type(tags) == "select" else list(tags)) + gotags
     args = ["-test.paniconexit0", "-test.v", "-test.run", anchored(tests)]
     go_test_binary(
         name = binary,
@@ -43,7 +49,7 @@ def go_test_by_hand(name, of, tests, visibility = None):
         data = build.get("data", []),
         x_defs = build.get("x_defs", {}),
         gc_goopts = build.get("gc_goopts", []),
-        gotags = build.get("gotags", []),
+        gotags = tags,
         target_compatible_with = build.get("target_compatible_with", []),
         testonly = True,
     )
