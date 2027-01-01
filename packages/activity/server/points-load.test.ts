@@ -5,6 +5,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
+import { apiRoutes } from "../shared/routes";
 import { start } from "./index";
 import { openModel } from "./model";
 import { processRow } from "./process-row";
@@ -158,6 +159,14 @@ processRow(
     const running = await startWithModel();
     try {
       await running.service.ready;
+      // The service is ready once one model-lane worker has loaded; the others may still start.
+      // One that opened after the publish below would hold the new generation's points from its
+      // start and, first in the pool's order, answer every read, so no read would come from a
+      // worker that loads them itself. Health says ready once every read worker has loaded.
+      await until("every read worker to load", async () => {
+        const health = await fetch(new URL(apiRoutes.health, running.service.server.url));
+        return health.status === 200 && (await health.json()).state === "ready";
+      });
       const g1 = running.first.id;
       expect(await running.get("/api/points", `ids=${g1}`)).toEqual([
         200,
