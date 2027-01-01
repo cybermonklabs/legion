@@ -1965,14 +1965,34 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 	}
 	revision, err := attestedTaskRevision(snapshot, attempt)
+	if workspace := attempt.Definition.Workspace; err == nil && revision == "" && b.Repository != "" &&
+		len(attempt.Launches) == 0 && workspace != nil && *workspace == "worktree" {
+		revision = neededTaskRevision(snapshot, attempt, b.Repository)
+	}
 	b.Revision = revision
 	return b, err
+}
+
+func neededTaskRevision(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, repository string) string {
+	var targets []*dispatch.WorkflowAttempt
+	for _, input := range attempt.Inputs {
+		source, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found || source.Report == nil {
+			continue
+		}
+		if input.Attests {
+			return ""
+		}
+		if !source.Delivered && preparedCommit(source.Report.Commit) && strings.EqualFold(taskReportRepository(snapshot, source), repository) {
+			targets = append(targets, &source)
+		}
+	}
+	return coveringTaskRevision(snapshot, targets)
 }
 
 func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt) (string, error) {
 	var targets []*dispatch.WorkflowAttempt
 	var lastReported string
-	commits := map[string]bool{}
 	for _, input := range check.Inputs {
 		if !input.Attests {
 			continue
@@ -1986,23 +2006,48 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 			continue
 		}
 		targets = append(targets, &source)
-		commits[source.Report.Commit] = true
 	}
 	if len(targets) == 0 {
 		return lastReported, nil
 	}
+	if revision := coveringTaskRevision(snapshot, targets); revision != "" {
+		return revision, nil
+	}
+
+	repositories := map[string]bool{}
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, cmp.Or(target.Task, target.Definition.ID))
+		if repository := taskReportRepository(snapshot, *target); repository != "" {
+			repositories[strings.ToLower(repository)] = true
+		}
+	}
+	slices.Sort(names)
+	task, inputs := cmp.Or(check.Task, check.Definition.ID), strings.Join(names, ", ")
+	if len(repositories) > 1 {
+		return "", fmt.Errorf("task %q attests inputs %s in different repositories. Give each repository its own check", task, inputs)
+	}
+	return "", fmt.Errorf("task %q attests inputs %s at different revisions and none contains the others. Add a task that joins them and include it in attests, or set pull_request on the check", task, inputs)
+}
+
+func coveringTaskRevision(snapshot dispatch.WorkflowSnapshot, targets []*dispatch.WorkflowAttempt) string {
+	if len(targets) == 0 {
+		return ""
+	}
+	commits := make(map[string]bool, len(targets))
+	selected := make(map[string]string, len(targets))
+	for _, target := range targets {
+		commits[target.Report.Commit] = true
+		selected[target.ID] = target.Report.Commit
+	}
 	if len(commits) == 1 {
-		return targets[0].Report.Commit, nil
+		return targets[0].Report.Commit
 	}
 
 	attempts := make(map[string]*dispatch.WorkflowAttempt, len(snapshot.Attempts))
 	for i := range snapshot.Attempts {
 		source := &snapshot.Attempts[i]
 		attempts[source.ID] = source
-	}
-	attested := make(map[string]string, len(targets))
-	for _, target := range targets {
-		attested[target.ID] = target.Report.Commit
 	}
 	for _, target := range targets {
 		seen, covered := map[string]bool{}, map[string]bool{}
@@ -2012,7 +2057,7 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 				return
 			}
 			seen[id] = true
-			if head := attested[id]; head != "" {
+			if head := selected[id]; head != "" {
 				covered[head] = true
 			}
 			if source := attempts[id]; source != nil {
@@ -2023,35 +2068,25 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 		}
 		visit(target.ID)
 		if len(covered) == len(commits) {
-			return target.Report.Commit, nil
+			return target.Report.Commit
 		}
 	}
 
-	defaultRepository := ""
+	return ""
+}
+
+func taskReportRepository(snapshot dispatch.WorkflowSnapshot, source dispatch.WorkflowAttempt) string {
+	repository := source.Definition.Repository
 	if snapshot.Repository != nil {
-		defaultRepository = *snapshot.Repository
+		repository = cmp.Or(repository, *snapshot.Repository)
 	}
-	repositories := map[string]bool{}
-	names := make([]string, 0, len(targets))
-	for _, target := range targets {
-		names = append(names, cmp.Or(target.Task, target.Definition.ID))
-		repository := cmp.Or(target.Definition.Repository, defaultRepository)
-		if p := taskBindingPlace(snapshot, claim.TaskLaunch{Attempt: target.ID, Launch: target.Report.Launch}); p != nil {
-			repository = cmp.Or(p.Repository, repository)
-		}
-		if p := target.Report.PullRequest; p != nil {
-			repository = cmp.Or(p.Repository, repository)
-		}
-		if repository != "" {
-			repositories[strings.ToLower(repository)] = true
-		}
+	if p := taskBindingPlace(snapshot, claim.TaskLaunch{Attempt: source.ID, Launch: source.Report.Launch}); p != nil {
+		repository = cmp.Or(p.Repository, repository)
 	}
-	slices.Sort(names)
-	task, inputs := cmp.Or(check.Task, check.Definition.ID), strings.Join(names, ", ")
-	if len(repositories) > 1 {
-		return "", fmt.Errorf("task %q attests inputs %s in different repositories. Give each repository its own check", task, inputs)
+	if p := source.Report.PullRequest; p != nil {
+		repository = cmp.Or(p.Repository, repository)
 	}
-	return "", fmt.Errorf("task %q attests inputs %s at different revisions and none contains the others. Add a task that joins them and include it in attests, or set pull_request on the check", task, inputs)
+	return repository
 }
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {

@@ -1038,11 +1038,29 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				t.Logf("%s first assignment %s at %s used report %s at %s", id, task.start.Run, task.placement.Revision, input.ID, input.Commit)
 				return task
 			}
-			finishTwin := func(id, parent string, work attestationTask) {
+			finishTwin := func(id string, work attestationTask) {
 				t.Helper()
-				branch := "work-" + id
-				r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, parent)
-				head := r.repo.Commit(t, branch, map[string]string{id + ".txt": "dependent change\n"}, "Implement the dependent change")
+				launch := lastLaunch(t, r.rt, work.worker.token)
+				copy := launch.TaskWorktree
+				if copy == nil || copy.Revision != work.placement.Revision {
+					t.Fatalf("%s's process did not get a worktree at the assigned revision %s: %+v", id, work.placement.Revision, copy)
+				}
+				r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+copy.Name, copy.Revision)
+				if err := r.pod.runWorkingCopy(work.worker.token, copy.Name, false); err != nil {
+					t.Fatal(err)
+				}
+				dir := r.taskDir(copy.Name)
+				if head := r.inPod(dir, "rev-parse", "HEAD"); head != work.placement.Revision {
+					t.Fatalf("%s's worktree starts at %s, want %s", id, head, work.placement.Revision)
+				}
+				file := id + ".txt"
+				if err := os.WriteFile(filepath.Join(r.local(r.key, dir), file), []byte("dependent change\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				r.inPod(dir, "add", file)
+				r.inPod(dir, "commit", "--quiet", "-m", "Implement the dependent change")
+				head := r.inPod(dir, "rev-parse", "HEAD")
+				r.inPod(dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+copy.Name)
 				review(id, reportWork(work, head, 0), 0)
 			}
 
@@ -1053,7 +1071,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 			provider, pull := attestationPull(r, "work-m", mHead, base)
 			merging := reportWork(m, mHead, pull)
 			review("m", merging, pull)
-			finishTwin(row.onA, aHead, firstAssignment(row.onA, "", reported))
+			finishTwin(row.onA, firstAssignment(row.onA, aHead, reported))
 			requireTaskNotStarted(r, view(), row.onM)
 
 			r.repo.Commit(t, "intermediate", map[string]string{"intermediate.txt": "unprotected branch\n"}, "Advance the intermediate branch")
@@ -1132,7 +1150,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				t.Fatalf("confirm %s with current readiness: %+v, %v", row.onM, confirmed, err)
 			}
 			deliver()
-			finishTwin(row.onM, protected, late)
+			finishTwin(row.onM, late)
 			attempts := taskAttempts(view(), row.onM)
 			if len(attempts) != 1 || attempts[0].ID != late.start.Run || len(attempts[0].Launches) != 1 {
 				t.Fatalf("replayed delivery replaced or relaunched %s: %+v", row.onM, attempts)

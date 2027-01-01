@@ -1,0 +1,5 @@
+kind: Fixed
+body: A task with its own worktree can start at the unmerged revision reported by a prerequisite named in `needs`.
+time: 2027-01-01T22:33:38Z
+custom:
+  Issue: INFRA-3570
