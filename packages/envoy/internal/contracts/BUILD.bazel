@@ -54,7 +54,6 @@ go_library(
         "//packages/envoy/internal/prtext",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/topology",
     ],
 )
 

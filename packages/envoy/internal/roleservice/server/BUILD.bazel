@@ -6,12 +6,14 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
 
 # keep
-LOST_CASES = [
-    "TestALostProjectEndsWithItsLastToken",
-    "TestALostProjectEndsWithinTenMinutes",
-    "TestAMachineWithAPersonsKeySeesWhatThatPersonSees",
-    "TestTheRoleServiceServesAgainOnceTheLoginDatabaseIsBack",
-]
+LOST_CASES = {
+    "server_lost_cases_test": [
+        "TestALostProjectEndsWithItsLastToken",
+        "TestALostProjectEndsWithinTenMinutes",
+        "TestAMachineWithAPersonsKeySeesWhatThatPersonSees",
+    ],
+    "server_login_database_test": ["TestTheRoleServiceServesAgainOnceTheLoginDatabaseIsBack"],
+}
 
 # keep
 SIDES_CASES = {
@@ -78,7 +80,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + LOST_CASES + SIDES_CASES.values()),
+        anchored(PLAIN_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
@@ -179,33 +181,37 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "server_lost_cases_test",
-    size = "medium",
-    of = "server_test",
-    args = [
-        "-test.run",
-        anchored(LOST_CASES),
-    ],
-    data = [
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/role-service",
-    ],
-    env = {"ENVOY_TEST_BINARIES": json.encode([
-        {
-            "command": command,
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath %s)" % label,
-            }],
-        }
-        for command, label in {
-            "broker": "//packages/envoy/cmd/cipherd",
-            "envoy-role-service": "//packages/envoy/cmd/role-service",
-        }.items()
-    ])},
-    services = ["postgres"],
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "server_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        data = [
+            "//packages/envoy/cmd/cipherd",
+            "//packages/envoy/cmd/role-service",
+        ],
+        env = {"ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": command,
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath %s)" % label,
+                }],
+            }
+            for command, label in {
+                "broker": "//packages/envoy/cmd/cipherd",
+                "envoy-role-service": "//packages/envoy/cmd/role-service",
+            }.items()
+        ])},
+        services = ["postgres"],
+    )
+    for name, tests in LOST_CASES.items()
+]
 
 # keep
 exports_files(
