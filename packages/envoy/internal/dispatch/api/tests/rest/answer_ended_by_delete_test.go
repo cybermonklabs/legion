@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testing.T) {
@@ -74,6 +75,14 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 		{route: "POST /api/v1/artifacts/{id}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
 			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/asks", map[string]any{"question": asked(match)}), withdraw
+		}},
+		{route: "POST /api/v2/issues/{key}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			withdraw := commented(t, match, phrase)
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/issues/"+asker+"/asks", map[string]any{"question": asked(match)}), withdraw
+		}},
+		{route: "POST /api/v2/artifacts/{id}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			withdraw := commented(t, match, phrase)
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/asks", map[string]any{"question": asked(match)}), withdraw
 		}},
 		{route: "POST /api/v1/artifacts/{id}/edits", write: func(t *testing.T, letter, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
@@ -197,6 +206,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 					if !present || string(still) == string(value) {
 						t.Fatalf("the repeat answers the advice %s, want advice made without the answer the delete ended, not %s", still, value)
 					}
+					askedWithoutTheDeleted(t, first, again)
 				case row.afresh && kept && string(still) != string(value):
 					t.Fatalf("the repeat answers the first answer's %s as %s, want %s: the delete withdrew nothing of it", name, still, value)
 				case !row.afresh && present:
@@ -207,6 +217,44 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				t.Fatalf("the first answer carries a member of %v: %t, want %t: %s", core.ReplayKeptMembersForTest, carried, row.carries, first.Body.String())
 			}
 		})
+	}
+}
+
+type askAdvised struct {
+	Question string `json:"question"`
+	Advice   struct {
+		Suggestions *struct {
+			Outcome string          `json:"outcome"`
+			Related json.RawMessage `json:"related"`
+			Missing string          `json:"missing"`
+		} `json:"suggestions"`
+	} `json:"advice"`
+}
+
+func askedWithoutTheDeleted(t *testing.T, first, again *httptest.ResponseRecorder) {
+	t.Helper()
+	asked, repeat := apitest.DecodeBody[askAdvised](t, first), apitest.DecodeBody[askAdvised](t, again)
+	var listed []struct {
+		ID string `json:"id"`
+	}
+	if asked.Advice.Suggestions != nil {
+		_ = json.Unmarshal(asked.Advice.Suggestions.Related, &listed)
+	}
+	if asked.Question == "" || len(listed) == 0 || listed[0].ID == "" {
+		t.Fatalf("the first answer: %s, want its question and a related item, so this row can fail", first.Body.String())
+	}
+	if repeat.Question != asked.Question {
+		t.Fatalf("the repeat asks %q, want the question asked, %q", repeat.Question, asked.Question)
+	}
+	made := repeat.Advice.Suggestions
+	if made == nil || string(made.Related) != "[]" || made.Outcome != searchkit.RelatedNotMade || made.Missing != searchkit.ReplayedSuggestions().Missing {
+		t.Fatalf("the repeat's suggestions: %s, want no related item, %q, and why none was made: %q",
+			again.Body.String(), searchkit.RelatedNotMade, searchkit.ReplayedSuggestions().Missing)
+	}
+	for _, item := range listed {
+		if strings.Contains(again.Body.String(), item.ID) {
+			t.Fatalf("the repeat names %s, which its first answer listed as related and a delete ended: %s", item.ID, again.Body.String())
+		}
 	}
 }
 

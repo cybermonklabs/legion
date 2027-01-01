@@ -47,15 +47,21 @@ func TestRigGivesEachMemberTheHubsSync(t *testing.T) {
 	}
 }
 
-func TestRigRefusesAMemberThatDoesNotSyncEachWrite(t *testing.T) {
+func TestRigRefusesAMemberWithOtherSettings(t *testing.T) {
 	synced := map[string]string{"/jsz": `{"config":{"sync_interval":120000000000,"sync_always":true}}`}
 	unsynced := map[string]string{"/jsz": `{"config":{"sync_interval":120000000000}}`}
-	if err := monitors(t, synced, synced, synced).requireSyncedWrites(t.Context()); err != nil {
+	if err := monitors(t, synced, synced, synced).requireSettings(t.Context()); err != nil {
 		t.Fatalf("a rig whose members all sync each write: %v", err)
 	}
-	err := monitors(t, synced, unsynced, synced).requireSyncedWrites(t.Context())
+	err := monitors(t, synced, unsynced, synced).requireSettings(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "n2") || !strings.Contains(err.Error(), "sync_interval: always") {
 		t.Fatalf("a rig whose second member does not sync each write: %v, want a refusal that names n2 and the setting", err)
+	}
+	limited := map[string]string{"/jsz": `{"config":{"sync_always":true,"max_storage":1024}}`}
+	rig := monitors(t, limited, limited, synced)
+	rig.StoreLimit = 1024
+	if err := rig.requireSettings(t.Context()); err == nil || err.Error() != "member n3 may store 0 bytes, want 1024" {
+		t.Errorf("a rig whose third member has another limit: %v, want a refusal that names n3 and both limits", err)
 	}
 }
 

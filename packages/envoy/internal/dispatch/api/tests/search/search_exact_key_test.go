@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -62,7 +62,7 @@ func searchForIssueKey(t *testing.T, w *searchAtCutWorld, login, path string, qu
 	id := apitest.SearchIDOf(t, target+" as "+login, response)
 	var answer issueKeyAnswer
 	if path == issueKeySearchPathV2 {
-		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 		answer.hits, answer.total, answer.reachable = page.Items, page.Total, page.Reachable
 		answer.capped, answer.degraded = page.TotalCapped, page.Degraded
 	} else {

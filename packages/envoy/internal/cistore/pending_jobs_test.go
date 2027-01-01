@@ -351,6 +351,7 @@ func TestADroppedRunWaitsForItsUnreadPendingAttemptBeforeCreatingARecord(t *test
 	run := actionsRun(h, "build", 7001, dropped.SuiteID, "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")
 	run.RunAttempt = 2
 	r.record(run, completedSuite(h, dropped.SuiteID, 2, "2026-11-19T16:05:00Z"))
+	r.attemptEnds(h, dropped.SuiteID, 2, "2026-11-19T16:05:00Z")
 	if got := r.settle(h); got != 1 {
 		t.Fatalf("the healed attempt-2 suite published %d settlements, want 1", got)
 	}

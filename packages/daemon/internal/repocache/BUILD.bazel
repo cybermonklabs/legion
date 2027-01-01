@@ -7,6 +7,7 @@ go_library(
         "bucket_s3.go",
         "listed_packs.go",
         "narrow.go",
+        "schedule.go",
         "server.go",
         "verified.go",
     ],
@@ -42,9 +43,11 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "bucket_test.go",
+        "fetch_trigger_test.go",
         "listed_packs_test.go",
         "main_test.go",
         "reap_linux_test.go",
+        "schedule_test.go",
         "server_test.go",
         "verified_test.go",
     ],

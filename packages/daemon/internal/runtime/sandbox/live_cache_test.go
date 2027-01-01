@@ -51,8 +51,8 @@ func (r *liveRig) checkRepositoryCache() error {
 	if !health.Ready || health.Repo != r.env.repo.String() || health.Bytes <= 0 || health.LastFetchAt.IsZero() {
 		return fmt.Errorf("the cache's /healthz answered %+v, want ready for %s", health, r.env.repo)
 	}
-	if refresh := liveRepositoryCache().Refresh; time.Since(health.LastFetchAt) > refresh+2*time.Minute {
-		return fmt.Errorf("the cache's last fetch was at %s, more than its %s refresh and two minutes ago", health.LastFetchAt.Format(time.RFC3339), refresh)
+	if backstop := max(liveRepositoryCache().Refresh, repocache.DefaultBackstop); time.Since(health.LastFetchAt) > backstop+2*time.Minute {
+		return fmt.Errorf("the cache's last fetch was at %s, more than its %s backstop and two minutes ago", health.LastFetchAt.Format(time.RFC3339), backstop)
 	}
 	if err := r.headAtFetch(r.defaultBranch, head, health); err != nil {
 		return err
@@ -444,7 +444,7 @@ func (r *liveRig) headAtFetch(branch, now string, health repocache.Health) error
 			if landed.Before(health.LastFetchAt.Add(-10 * time.Second)) {
 				return fmt.Errorf("the cache serves %s from its fetch at %s, but %s's next commit on %s, %s, landed at %s, more than ten seconds before that fetch", health.Head, health.LastFetchAt, health.Head, branch, child, landed)
 			}
-			note("operator", "the cache serves %s, %s's head at its fetch at %s; %s has moved to %s since, its next commit %s landing at %s, which the cache's next refresh takes", health.Head, branch, health.LastFetchAt.Format(time.RFC3339), branch, now, child, landed.Format(time.RFC3339))
+			note("operator", "the cache serves %s, %s's head at its fetch at %s; %s has moved to %s since, its next commit %s landing at %s, which the cache's next fetch takes", health.Head, branch, health.LastFetchAt.Format(time.RFC3339), branch, now, child, landed.Format(time.RFC3339))
 			return nil
 		}
 		child = commit.Parents[0].SHA

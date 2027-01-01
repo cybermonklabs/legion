@@ -28,16 +28,16 @@ const (
 
 const answersAccessPath = "/api/v2/me/answers"
 
-type answersReader func(t *testing.T, target string) *httptest.ResponseRecorder
+type answersAccessReader func(t *testing.T, target string) *httptest.ResponseRecorder
 
-func answersBrowser(handler http.Handler, login string) answersReader {
+func answersBrowser(handler http.Handler, login string) answersAccessReader {
 	return func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
 	}
 }
 
-func answersToken(handler http.Handler, token string) answersReader {
+func answersToken(handler http.Handler, token string) answersAccessReader {
 	return func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
@@ -62,7 +62,7 @@ type answersAccessFixture struct {
 	hiddenIssue     string
 }
 
-func answersAccessPage(t *testing.T, read answersReader, target string) ([]json.RawMessage, int) {
+func answersAccessPage(t *testing.T, read answersAccessReader, target string) ([]json.RawMessage, int) {
 	t.Helper()
 	response := read(t, target)
 	if response.Code != http.StatusOK {
@@ -247,7 +247,7 @@ func TestAPersonTokenThatDoesNotListAPrivateProjectReadsNoneOfItsAnswersOrMarks(
 func TestAMemberWhoKeepsAPrivateProjectStillReadsItsAnswersAndMarks(t *testing.T) {
 	t.Parallel()
 	f := newAnswersAccessFixture(t)
-	for name, read := range map[string]answersReader{
+	for name, read := range map[string]answersAccessReader{
 		"browser":                     answersBrowser(f.handler, answersKeeper),
 		"token listing OPEN and HUSH": answersToken(f.handler, f.keeperBoth),
 	} {
@@ -346,7 +346,7 @@ func TestAMarkThatEitherRuleOfItsAskHidesStaysHidden(t *testing.T) {
 	f := newAnswersAccessFixture(t)
 	leaver, keeper := answersBrowser(f.handler, answersLeaver), answersBrowser(f.handler, answersKeeper)
 	const marksPath = "/api/v1/me/agreements?limit=200"
-	marksOf := func(read answersReader) ([]string, int) {
+	marksOf := func(read answersAccessReader) ([]string, int) {
 		t.Helper()
 		response := read(t, marksPath)
 		if response.Code != http.StatusOK {

@@ -16,8 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
@@ -77,6 +77,30 @@ type unreadableStateCall struct {
 	keyed        bool
 	approveOnly  bool
 	row, missing testserver.GoingCall
+}
+
+var unreadableStateV1Rows = map[string]core.GoingRoute{
+	"dispatch_edit_ask":        {Method: http.MethodPatch, Pattern: "/api/v1/asks/{id}", Path: map[string]string{"id": "ask"}},
+	"dispatch_resolve_ask":     {Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve", Path: map[string]string{"id": "ask"}},
+	"dispatch_edit_comment":    {Method: http.MethodPatch, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
+	"dispatch_delete_comment":  {Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
+	"dispatch_resolve_comment": {Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve", Path: map[string]string{"id": "comment"}},
+	"dispatch_edit_message":    {Method: http.MethodPatch, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
+	"dispatch_delete_message":  {Method: http.MethodDelete, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
+	"dispatch_result":          {Method: http.MethodPost, Pattern: "/api/v1/results/{id}/retract", Path: map[string]string{"id": "retract"}},
+}
+
+func unreadableStateV1Catalogue() core.GoingCatalogue {
+	catalogue := core.GoingCatalogue{ByAction: map[string]int{}}
+	for _, tool := range toolspec.DispatchTools {
+		if row, held := unreadableStateV1Rows[tool.Name]; held {
+			catalogue.ByAction[tool.Name] = len(catalogue.ActionsForAPI)
+			catalogue.ActionsForAPI = append(catalogue.ActionsForAPI, core.GoingAction{
+				Action: tool.Name, Routes: []core.GoingRoute{row}, Request: tool.Arguments,
+			})
+		}
+	}
+	return catalogue
 }
 
 func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
@@ -135,7 +159,7 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 	arguments := callArguments(targets, state.each.policy)
 	delete(arguments, "actor")
 	maps.Copy(arguments, state.each.withheld)
-	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), api.ServerGoingForTest(rig.Served)} {
+	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), unreadableStateV1Catalogue()} {
 		call, row, err := unreadableStateCallAt(catalogue, routes, state.each.tool, arguments, built.missing)
 		if err != nil {
 			return built, err
@@ -244,8 +268,8 @@ func unreadableStateNamingCallers(rig *testserver.BrokerTokenRig, caller *testse
 	scoped.Person, scoped.Projects = apitest.UnlistedPerson, []string{project}
 	delegated := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	delegated.Person, delegated.Subject, delegated.Scope = apitest.UnlistedPerson, apitest.BrokerTestSession, ""
-	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{project}
-	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + project}
+	delegated.ProjectScope, delegated.Projects = cipheroauth.ProjectScopeDelegated, []string{project}
+	delegated.Act = &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + project}
 	scopedToken, delegatedToken := "the unlisted person's token naming "+project, "the unlisted person's delegated token of "+project
 	rig.Broker.Says(scopedToken, scoped)
 	rig.Broker.Says(delegatedToken, delegated)

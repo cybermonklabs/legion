@@ -12,7 +12,7 @@ import (
 
 func attachLabel(ctx context.Context, db *Store) error {
 	return pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-		_, err := attachMeaningVectorPartitionInTx(ctx, tx, "LABL", meaningVectorMoveBatch)
+		_, err := attachMeaningVectorPartitionAtOnce(ctx, tx, "LABL", meaningVectorMoveBatch)
 		return err
 	})
 }
@@ -156,7 +156,7 @@ func TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := attachMeaningVectorPartitionInTx(ctx, tx, "LABL", meaningVectorMoveBatch); err != nil {
+		if _, err := attachMeaningVectorPartitionAtOnce(ctx, tx, "LABL", meaningVectorMoveBatch); err != nil {
 			tx.Rollback(context.Background())
 			t.Fatal(err)
 		}

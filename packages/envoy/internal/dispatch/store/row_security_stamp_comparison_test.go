@@ -17,6 +17,7 @@ const (
 	stampCompareCopy       = "stamp_compare_copy"
 	stampCompareCopiedHome = "stamp_compare_copied_home"
 	stampCompareWriter     = "stamp_compare_writer"
+	stampCompareDirect     = "stamp_compare_direct"
 )
 
 func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) {
@@ -39,6 +40,8 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 			Parents: from{copiedRowOf(rowOf(stampCompareOwned, "p.id = t.source_id"))}},
 		stampCompareWriter: {Class: RowSecurityOwned, Writer: true, Owner: actorOwner("author"), KeyOrder: []string{"id"}, LockOrder: 1400,
 			Parents: from{rowOf(stampCompareOwned, "p.id = t.source_id")}},
+		stampCompareDirect: {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 1500,
+			Parents: from{requiredRowOf(stampCompareProject, "p.id = t.source_id", "t.source_id is not null")}},
 	}
 	var subjects []string
 	for _, source := range []struct {
@@ -59,7 +62,12 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 			Parents: from{rowOf(source.name, "p.id = t.source_id"), rowOf(source.name, "p.id = t.fallback_id")}}
 		subjects = append(subjects, name)
 	}
-	subjects = append(subjects, stampCompareScalar, stampCompareList, stampCompareCopy, stampCompareCopiedHome, stampCompareWriter)
+	subjects = append(subjects, stampCompareScalar, stampCompareList, stampCompareCopy, stampCompareCopiedHome, stampCompareWriter, stampCompareDirect)
+	for _, name := range subjects {
+		table := classes[name]
+		table.primaryKeyRead = true
+		classes[name] = table
+	}
 	database := openTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility)
 		values ('STAMPPUB', 'stamp public', 'carol', 'public'), ('STAMPPRIV', 'stamp private', 'carol', 'private')`)
@@ -115,6 +123,31 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 		}
 	}
 	return database, classes, subjects
+}
+
+func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"installed", "predecessor"} {
+		t.Run(stage, func(t *testing.T) {
+			database := openTestStore(t)
+			seedRacedChildren(t, database)
+			if stage == "predecessor" {
+				down, err := RowSecurityPrimaryKeyReadDownSQL()
+				if err != nil {
+					t.Fatal(err)
+				}
+				changeRow(t, database, down)
+			}
+			for _, child := range []struct{ table, insert string }{
+				{"comment_blocks", insertRacedBlock},
+				{"comment_block_texts", insertRacedText},
+			} {
+				changeRow(t, database, child.insert, racedComment)
+				requireStampComparison(t, database, RowSecurityClasses, child.table, "true", 1, 0)
+				requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), "select to_jsonb(t) from public."+child.table+" t where comment_id = $1", racedComment), `{"project_key":"ALPHA"}`)
+			}
+		})
+	}
 }
 
 func requireStampComparison(t *testing.T, database *Store, classes RowSecurityList, table, where string, rows, incomplete int) {
@@ -192,6 +225,39 @@ func TestStampAndQueryAgreeOnSourceExistence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStampAndQueryAgreeOnTheDirectKey(t *testing.T) {
+	database, classes, _ := openStampComparisonStore(t)
+	stamp, err := classes.stampSQL(stampCompareDirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assignment := "new.project_key := case when "; !strings.Contains(stamp, assignment) {
+		t.Fatalf("the stamp of %s does not set its key directly with %q:\n%s", stampCompareDirect, assignment, stamp)
+	}
+	for caseIndex, state := range []struct {
+		name    string
+		source  string
+		want    string
+		pending int
+	}{
+		{"public", "1", `{"project_key":"STAMPPUB"}`, 0},
+		{"private", "2", `{"project_key":"STAMPPRIV"}`, 0},
+		{"no-project", "3", `{"project_key":null}`, 1},
+		{"absent", "99", `{"project_key":"!"}`, 0},
+		{"present-without-keys", "4", `{"project_key":null}`, 1},
+		{"unnamed", "null", `{"project_key":null}`, 1},
+	} {
+		for operationIndex, operation := range []string{"insert", "changed-source", "old-row-first-keys"} {
+			t.Run(state.name+"/"+operation, func(t *testing.T) {
+				id := caseIndex*10 + operationIndex + 1
+				writeStampComparisonRow(t, database, stampCompareDirect, operation, id, "source_id", state.source)
+				requireStampComparison(t, database, classes, stampCompareDirect, fmt.Sprintf("id = %d", id), 1, state.pending)
+				requireStampComparisonFields(t, database, stampCompareDirect, id, state.want)
+			})
+		}
 	}
 }
 

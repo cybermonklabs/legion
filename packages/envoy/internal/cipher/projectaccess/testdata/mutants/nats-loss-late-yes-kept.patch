@@ -5,12 +5,12 @@
 # must fail: TestAYesThatALossOvertakesIsNotKept/the_project_becomes_private
 --- a/packages/envoy/internal/cipher/store/project_standing.go
 +++ b/packages/envoy/internal/cipher/store/project_standing.go
-@@ -72,7 +72,7 @@
- 		if err != nil {
- 			return err
- 		}
--		if moved = slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }); moved {
-+		if moved = slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] < counts[name] }); moved {
- 			_, err := tx.Exec(ctx, endMissingProjectSQL, project, standing.AskedAt)
- 			return err
- 		}
+@@ -78,7 +78,7 @@
+ func overtaken(ctx context.Context, tx pgx.Tx, person, project string, counts accesscount.Counts) (bool, error) {
+ 	names := accesscount.Question(project, person)
+ 	now, err := accesscount.Share(ctx, tx, names)
+-	return slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }), err
++	return slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] < counts[name] }), err
+ }
+ 
+ func (s *Store) keepShownProject(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {

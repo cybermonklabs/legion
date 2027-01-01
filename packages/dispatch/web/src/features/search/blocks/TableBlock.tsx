@@ -1,3 +1,4 @@
+import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
@@ -19,10 +20,8 @@ import { type BlockOf, cellText, columnText, columnWords } from "./block-cells";
 
 export const TABLE_ROWS = 8;
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$/u;
-
 function issueKeyOf(value: unknown): string | undefined {
-  return typeof value === "string" && ISSUE_KEY.test(value) ? value : undefined;
+  return typeof value === "string" && ISSUE_KEY_PATTERN.test(value) ? value : undefined;
 }
 
 export function TableBlock({

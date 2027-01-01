@@ -13,6 +13,14 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts packages/envoy/cmd/listener/README.md` checks the layout, and `--write` fixes it.
 
+## Cloud webhook intake
+
+`ENVOY_INTAKE_FAILURE_LIMIT` sets how long the listener retries a failing delivery while other deliveries in its lane succeed.
+It defaults to `12h` and accepts a positive duration such as `90m`.
+An invalid value stops listener startup.
+A delivery that keeps failing warns once at one hour if it is still being retried.
+See the [deployment guide](../../deploy/README.md#cloud-webhook-intake) for the work and failed queues.
+
 ## Run model: an active pod and standbys
 
 Every pod of a machine id, active or standby:
@@ -31,6 +39,11 @@ Every pod of a machine id, active or standby:
 
 - takes the role sends that the role service hands over, unless it is an edge listener or signs in to NATS with no service credential (`takesNoRolePass`, `role_pass.go`):
   it starts once its `/v1` is open, whether or not it holds the delivery lease, answers each as its own publish route answers one, and leaves the queue group (`native.RolePassQueue`), of which NATS gives each send to one pod, before its HTTP server stops;
+
+- writes the record that says that the listeners of its stack run (key `_listeners` in the bucket `envoy_presence`, `listeners_record.go`), unless it is the listener beside Dispatch or a host's (`ENVOY_LISTENER_ROLE=host`):
+  from the moment its `/v1` is open it writes every 15 seconds while it reaches the store, also with no session, and all listeners share the one record, so a stop shows only once none of them has written for 90 seconds;
+  those two serve no session, so their record would hide a stop of the others, and a host's NATS user holds no right to it;
+  a pod whose NATS grant lacks the key logs `listeners' record refused` once, stays ready, and tries again when it signs in to NATS again;
 
 - runs the self-health monitor over its caches and its own role lane; an inactive role lane is logged at each probe and is never a reason to rebuild or restart the pod (`isUnrecoverableSelfHealthFailure`);
 
@@ -321,7 +334,10 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 4. the HTTP server shuts down within what is left of the budget, and then the endpoints for Dispatch take no further request and answer those they have begun within the same budget;
 
-5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s);
+5. the work on base pushes ends after the HTTP server and, where the listener reads cloud queues, after that reader.
+   It works off the pushes that the listener still holds, for 5 s at most (`lastPushWork`), and the stop waits for it within the same 10 s budget.
+   A push it does not finish keeps its note, and the next scan of the listener that holds the delivery lease works it off.
+   Role handovers are then joined within that budget, and the role lane drains (5 s);
 
 6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
 
@@ -450,6 +466,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 - `200 {"status":"healthy","role":"active",…}`:
   The pod receives the durable.
   The body carries the durable's lag, `num_pending` and `num_ack_pending`.
+  It leaves both out while NATS still counts the messages that wait, since the number in that answer can be too high.
 
 - `200 {"status":"healthy","role":"standby",…}`:
   The pod is ready, does not deliver, and another pod of the machine holds the lease: `active_instance` names it.
@@ -597,7 +614,7 @@ A same-epoch registration starts an ended relay, wakes a paused relay and leaves
 A pod that does not relay the session rewrites that entry unchanged through a compare-and-set when a consumer creation finishes after the entry write.
 This notifies the active pod without another heartbeat, while preserving a newer registration or a removed entry.
 The active pod tells its own relay instead and writes nothing.
-When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer for up to 30 s (`relayMissingBound`): NATS can finish the creation later.
+When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer until it is there or the session has ended: NATS can finish the creation later.
 
 ## Two builds of the listener
 
@@ -664,7 +681,7 @@ Before that delete this build stores where the consumer stopped, so the registra
 An older build stores nothing before the delete of a restart, so the registration creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
-The active pod's relay can look in between and find none, so it looks again for 30 s before it pauses, and goes on once the consumer is back.
+The active pod's relay can look in between and find none, so it looks again for 2 minutes (`relayMissingBound`) before it pauses, and goes on once the consumer is back.
 The check can also end such a restart between its delete and its create, which leaves the session with no consumer.
 
 An unreleased record stays in the bucket for 20 minutes.
@@ -801,7 +818,7 @@ Each fact has its own proof and ownership.
 | Failure to deliver or use the lease cannot stay silent | Affected pods time failures, report their reason and duration, and emit the bounded ERROR alarm. | `TestALeaseNoPodCanUseIsReportedAndAlarmed`, `TestAPreLeaseBindingIsWaitedOutAndAlarmedOn` |
 | Reapers, interest-marker collection, kept-role sweep and session-consumer sweep have one owner | Holder loops start for the accepted receive term and stop when it ends; no-lease mode has one pod. | `TestATermHandlesOnlyItsOwnMessages` |
 | Failed consumer deletes observed from a standby get a retry | The term installs record hooks before relay ownership starts its consumer list. Retries and full sweeps remain holder-owned. | `TestTheHolderRetriesAStandbysFailedDeleteAfterItsEmptyTermListBeforeItsLoopsStart`, `TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList` |
-| A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create on another pod writes the entry again; the active pod looks for the consumer of a create it could not confirm. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay`, `TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration` |
+| A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create on another pod writes the entry again; the active pod looks for the consumer of a create it could not confirm. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay`, `TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration`, `TestARelayFindsTheConsumerThatTheServerMadeAfterTheCreatesBound` |
 | Accepted GitHub deliveries survive a late merge-state open | Each pod that missed deliveries refreshes once after opening; only the holder runs the ongoing loop. | `TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened` |
 | CI repair folding, wake reports and presence observations remain process-owned | They run independently of receive terms. A wake liveness report proves no delivery ownership. | `TestARepairAnswerFoldsOnlyOntoHeldRecords`, `TestAWakeReportIsRetriedUntilTheBusTakesIt`, `TestPresenceReadsAreBoundedAndNoneIsDropped` |
 | Holder-produced gauges remain last-pass observations | Only holder passes write `envoy_ci_legacy_records_held` and `envoy_role_kept_sweep_hold_age_seconds`; each process retains its last value after handover. They are not live fleet totals. | `TestTheHeldBacklogIsCountedAndLoggedOnce`, `TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk` |

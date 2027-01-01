@@ -5,6 +5,7 @@ import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
+import { DocumentParagraphsActive } from "../doc/document-paragraphs";
 import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
@@ -59,6 +60,7 @@ export function ArtifactDocument({
   onFirstText,
   highlightTerm,
   isClosed,
+  paragraphsActive = true,
   owner,
   onToolbarChange,
   onVersionChange,
@@ -74,6 +76,7 @@ export function ArtifactDocument({
   onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
+  paragraphsActive?: boolean;
   owner: MarginOwner;
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
@@ -146,7 +149,7 @@ export function ArtifactDocument({
   }
 
   return (
-    <>
+    <DocumentParagraphsActive.Provider value={paragraphsActive}>
       {}
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
@@ -168,6 +171,6 @@ export function ArtifactDocument({
         user={user.data}
         version={version}
       />
-    </>
+    </DocumentParagraphsActive.Provider>
   );
 }

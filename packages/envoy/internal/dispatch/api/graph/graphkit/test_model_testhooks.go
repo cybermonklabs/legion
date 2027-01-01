@@ -2,12 +2,21 @@
 
 package graphkit
 
-import "github.com/sjawhar/envoy/internal/dispatch/reviewer"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+)
 
-func (s *Server) testModel(name string) (chosen reviewer.Model, listed, hooksOn bool) {
+func (s *Server) testModel(name string, base reviewer.Model, refused error) (reviewer.Model, error) {
 	if !s.Deps.TestHooks.Enabled {
-		return reviewer.Model{}, false, false
+		return reviewer.Model{}, refused
 	}
-	chosen, listed = s.Deps.TestHooks.Models[name]
-	return chosen, listed, true
+	served, listed := s.Deps.TestHooks.Models[name]
+	if !listed {
+		return reviewer.Model{}, core.Errorf(apicode.TestModelRefused,
+			"the %s header names %q, which DISPATCH_TEST_MODELS does not list", TestModelHeader, name)
+	}
+	base.Model, base.Pace = served.Model, served.Pace
+	return base, nil
 }

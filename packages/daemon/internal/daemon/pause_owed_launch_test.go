@@ -144,7 +144,7 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 				pause = r.pauseProject().ID
 			}
 			before := len(r.rt.launchesOf(worker.Token))
-			r.awaitState(worker.Token, supervise.StateQueued, "the pause ends the worker's session")
+			r.runLegacyPauseStop(pause, worker.Token)
 			if owed := r.stoppedByThePause(pause, worker.Token); owed != tc.owed {
 				t.Fatalf("pause %d's stop of %s owes a launch: %t, want %t", pause, worker.Token, owed, tc.owed)
 			}
@@ -265,6 +265,7 @@ func TestAPauseStopWhoseEndCannotWriteTheClaimLeavesNoStopOwingALaunchOverALiveC
 	refused := func() int {
 		return r.count(`select case when is_called then last_value::int else 0 end from end_writes_refused`)
 	}
+	_ = r.machine(worker.Token).Handle(r.ctx, r.openLegacyPauseStop(pause, worker.Token))
 	r.eventually("the end's claim write to be refused", func() bool { return refused() >= 1 })
 	again := func() {
 		r.t.Helper()

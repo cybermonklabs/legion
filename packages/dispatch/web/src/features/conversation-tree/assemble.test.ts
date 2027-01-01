@@ -1,17 +1,19 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
+import { displayTree } from "../../__tests__/display-trees";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   answerRowId,
   askedBy,
   assembleTree,
   checksServingOnly,
-  firstLine,
   firstLineIn,
   hereOf,
   isOpenQuestion,
   isRemoved,
   rowIdOf,
   rowKindOf,
+  type TreeRow,
   treeMap,
   visibleRows,
   waitsOnReader,
@@ -28,6 +30,14 @@ const R3 = rowIdOf("requirement", IDS.r3);
 const C1 = rowIdOf("check", IDS.c1);
 const C2 = rowIdOf("check", IDS.c2);
 const POST = rowIdOf("comment", IDS.post);
+
+beforeAll(warmMarkdownRenderer);
+
+const worded = (text: string): Pick<TreeRow, "chosen" | "text" | "tree"> => ({
+  chosen: [],
+  text,
+  tree: displayTree(text),
+});
 
 test("an answered question gives its answer its own row, and what was written under the question after the answer stands under the answer in stored order", () => {
   const tree = assembleTree(sampleNodes());
@@ -495,27 +505,6 @@ test("the issue as the read's parent is the top of the tree, and a node under a 
   expect(tree.rows.get(R1)).toMatchObject({ depth: 3, parent: ANSWER });
 });
 
-test("the map and a row's first line read a link to another row of the tree as that row's words, and leave an address of no row as it is", () => {
-  const nodes = sampleNodes().map((node) =>
-    node.id === IDS.post
-      ? {
-          ...node,
-          text: `As [the rule](dispatch://requirement/${IDS.r2}) says, and dispatch://requirement/${IDS.r1} too.`,
-        }
-      : node
-  );
-  const tree = assembleTree(nodes);
-  const words = treeMap(tree, true, READER.id).find((entry) => entry.id === POST)?.words ?? "";
-  expect(words).toStartWith("As the rule says, and Each requirement stands under the answer");
-  expect(words).not.toContain("dispatch://");
-  expect(firstLineIn(tree, tree.rows.get(POST)?.text ?? "", 200)).toBe(
-    "As the rule says, and Each requirement stands under the answer or post that caused it. too."
-  );
-  expect(
-    firstLineIn(tree, "See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.")
-  ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
-});
-
 test("you are here: what waits on the reader in the branch they wrote in last, else what waits anywhere, newest first, else the newest", () => {
   const nodes = underTheIssue();
   const tree = assembleTree(nodes);
@@ -729,24 +718,40 @@ test("a dropped node that stood between two siblings stays in its own place, not
   expect(tree.rows.get(R1)).toMatchObject({ children: [C1], state: "withdrawn" });
 });
 
-test("a first line drops the marks of a heading, a list or emphasis, skips empty lines, and is cut at its limit", () => {
-  expect(firstLine("\n  \n## A heading line\nthe second line")).toBe("A heading line");
-  expect(firstLine("- **bold** and `code`")).toBe("bold and code");
-  expect(firstLine("1. Step one")).toBe("Step one");
-  expect(firstLine("> quoted words")).toBe("quoted words");
-  expect(firstLine("x".repeat(80))).toBe("x".repeat(80));
-  expect(firstLine("x".repeat(81))).toBe(`${"x".repeat(79)}…`);
-  expect(firstLine("x".repeat(61), 60)).toBe(`${"x".repeat(59)}…`);
+test("a row's first line is its first sentence in the first block of its words, else its chosen answers, without the marks of Markdown and cut to the room", () => {
+  const tree = assembleTree([]);
+  for (const [text, line] of [
+    ["\n  \n## A heading line\nthe second line", "A heading line"],
+    ["- **bold** and `code`", "bold and code"],
+    ["1. Step one", "Step one"],
+    ["> quoted words", "quoted words"],
+    ["One line\nbroken in two. Then more.", "One line broken in two."],
+    ["x".repeat(80), "x".repeat(80)],
+    ["x".repeat(81), `${"x".repeat(79)}…`],
+  ] as const) {
+    expect(firstLineIn(tree, worded(text)), text).toBe(line);
+    expect(firstLineIn(tree, { chosen: [], text, tree: undefined }), `${text}, no tree yet`).toBe(
+      line
+    );
+  }
+  expect(firstLineIn(tree, worded("x".repeat(61)), 60)).toBe(`${"x".repeat(59)}…`);
+  expect(firstLineIn(tree, worded(`${"x".repeat(58)}😀yy`), 60)).toBe(`${"x".repeat(58)}…`);
+  expect(firstLineIn(tree, { ...worded(""), chosen: ["Write order", "Read order"] })).toBe(
+    "Write order, Read order"
+  );
+  expect(firstLineIn(tree, { chosen: [], text: "Typed just now. More.", tree: undefined })).toBe(
+    "Typed just now."
+  );
 });
 
-test("the map's words are a root's first line to 80 characters and a sub entry's to 60; an answer with no words reads as the options it chose", () => {
+test("the map's words are a root's first sentence to 80 characters and a sub entry's to 60; an answer with no words reads as the options it chose", () => {
   const words = (tree: ReturnType<typeof assembleTree>) =>
     new Map(treeMap(tree, true, READER.id).map((entry) => [entry.id, entry.words]));
   const full = words(assembleTree(sampleNodes()));
   expect(full.get(Q1)).toBe(
     "Where should a requirement stand in the tree: under the answer that caused it,…"
   );
-  expect(full.get(ANSWER)).toBe("Under the answer. A reader should see the words that asked…");
+  expect(full.get(ANSWER)).toBe("Under the answer.");
   for (const text of ["", null]) {
     const nodes = sampleNodes().map((node) =>
       node.id === IDS.q1 ? answered(node, { selected: ["Under the answer", "Both"], text }) : node
@@ -803,15 +808,18 @@ test("you are here: in the reader's own branch the waiting row nearest her last 
 });
 
 test("the map and a row's first line read a link to another row of the tree as that row's words, and leave an address of no row as it is", () => {
+  const postText = `As [the rule](dispatch://requirement/${IDS.r2}) says, and dispatch://requirement/${IDS.r1} too.`;
+  const answerText = `[See](dispatch://requirement/${IDS.r3}) the map.`;
   const nodes = sampleNodes().map((node) => {
     if (node.id === IDS.post) {
       return {
         ...node,
-        text: `As [the rule](dispatch://requirement/${IDS.r2}) says, and dispatch://requirement/${IDS.r1} too.`,
+        text: postText,
+        text_tree: displayTree(postText),
       };
     }
     return node.id === IDS.q1
-      ? answered(node, { text: `[See](dispatch://requirement/${IDS.r3}) the map.` })
+      ? answered(node, { text: answerText, text_tree: displayTree(answerText) })
       : node;
   });
   const tree = assembleTree(nodes);
@@ -821,15 +829,46 @@ test("the map and a row's first line read a link to another row of the tree as t
   expect(treeMap(tree, true, READER.id).find((entry) => entry.id === ANSWER)?.words).toBe(
     "See the map."
   );
-  expect(firstLineIn(tree, tree.rows.get(POST)?.text ?? "", 200)).toBe(
+  expect(firstLineIn(tree, worded(postText), 200)).toBe(
     "As the rule says, and Each requirement stands under the answer or post that caused it. too."
   );
-  expect(firstLineIn(tree, `Per [ ](dispatch://requirement/${IDS.r2}).`, 200)).toBe(
-    "Per A rejected requirement stays drawn in its place until the page is loaded again.."
-  );
+  const cited = `Per [ ](dispatch://requirement/${IDS.r2}).`;
+  for (const text of [cited, `${cited} It follows [the rule](dispatch://requirement/${IDS.r2}).`]) {
+    expect(firstLineIn(tree, worded(text), 200), text).toBe(
+      "Per A rejected requirement stays drawn in its place until the page is loaded again.."
+    );
+  }
+  for (const [text, line] of [
+    [`[**Use** *this*](dispatch://requirement/${IDS.r2}) first.`, "Use this first."],
+    ["[`a` `b`](https://example.com/a) first.", "a b first."],
+    ["[a\\\n*b*](https://example.com/a) first.", "a b first."],
+    ["See [` ` ` `](https://example.com/a).", "See https://example.com/a."],
+    [
+      "See [ ](https://example.com/a). More at [the page](https://example.com/a).",
+      "See https://example.com/a.",
+    ],
+    [
+      "[ ](https://example.com/a) blocks A, and [ ](https://example.com/a) blocks B.",
+      "https://example.com/a blocks A, and https://example.com/a blocks B.",
+    ],
+    ["[Start ![a](a) ![b](b) end](https://example.com/a) first.", "Start end first."],
+  ] as const) {
+    expect(firstLineIn(tree, worded(text)), text).toBe(line);
+  }
   expect(
-    firstLineIn(tree, "See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.")
+    firstLineIn(tree, worded("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d."))
   ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
+});
+
+test("a row that cites a very long row very often has a name of its room", () => {
+  const long = "x".repeat(1_000_000);
+  const often = `dispatch://requirement/${IDS.r2} `.repeat(2_200);
+  const nodes = sampleNodes().map((node) =>
+    node.id === IDS.r2 ? { ...node, text: long, text_tree: displayTree(long) } : node
+  );
+  const tree = assembleTree(nodes);
+  expect(firstLineIn(tree, worded(often))).toBe(`${"x".repeat(79)}…`);
+  expect(firstLineIn(tree, worded(`At ${often}`), 40)).toBe(`At ${"x".repeat(36)}…`);
 });
 
 test("times that differ below a millisecond keep their order: a post made just before the answer stands above it", () => {
