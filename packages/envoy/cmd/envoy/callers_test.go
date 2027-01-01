@@ -920,18 +920,32 @@ func programRefuses(args []string) (bool, string) {
 	return false, "runs " + cmd.CommandPath()
 }
 
+// agreementException excuses, in the agreement test, the texts of one row of the case table whose
+// words after envoy are words, where the contract's policy differs from the program: the check
+// finds the text, and envoy does not refuse it.
+type agreementException struct {
+	id    string
+	words []string
+	why   string
+}
+
+// excuses says whether e excuses a text of row id whose words after envoy are args, where found is
+// the problem that the check gives for it and refused says whether envoy refuses args.
+func (e agreementException) excuses(id string, args []string, found string, refused bool) bool {
+	return found != "" && !refused && e.id == id && slices.Equal(e.words, args)
+}
+
 // TestTheFormCheckAgreesWithTheProgram holds the check to the program's own parser. For each text of
 // the table and of the repository that shows a command (decision 78), holds no placeholder and is
 // not a retired script or executable, the check finds it exactly when a fresh envoy refuses it
 // (programRefuses). Where the contract's policy differs from the program, the test excuses a text
-// by its shape or by its row: a code span that names a group alone, in the table and in the
-// repository alike, and each exception, a row of the table with the words after envoy of one of
-// its texts. The shape and each exception fail when they excuse no text. The repository's texts
-// come from the process's one read of the repository (readRepository).
+// by its shape or by its row: a code span that names a group alone, which the check passes and
+// envoy refuses, in the table and in the repository alike, and each exception (agreementException).
+// The shape and each exception fail when they excuse no text. The repository's texts come from the
+// process's one read of the repository (readRepository).
 func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
-	type exception struct{ id, words, why string }
-	exceptions := []exception{
-		{"c5-lower-case-word", "session whoami --help", "an unknown path fails with --help too (decision 70), where envoy prints the group's help"},
+	exceptions := []agreementException{
+		{"c5-lower-case-word", []string{"session", "whoami", "--help"}, "an unknown path fails with --help too (decision 70), where envoy prints the group's help"},
 	}
 	type source struct {
 		id, path string
@@ -987,12 +1001,11 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 					mentioned++
 					continue
 				}
-				words := strings.Join(args, " ")
-				if k := slices.IndexFunc(exceptions, func(e exception) bool { return e.id == s.id && e.words == words }); k >= 0 {
+				if k := slices.IndexFunc(exceptions, func(e agreementException) bool { return e.excuses(s.id, args, found, refused) }); k >= 0 {
 					used[k] = true
 					continue
 				}
-				t.Errorf("%s %s %s:%d: envoy %s: the check finds %q, and envoy %s", group.name, s.id, s.path, r.line, words, found, why)
+				t.Errorf("%s %s %s:%d: envoy %s: the check finds %q, and envoy %s", group.name, s.id, s.path, r.line, strings.Join(args, " "), found, why)
 			}
 		}
 		if compared == bare {
@@ -1007,7 +1020,31 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 	}
 	for i, e := range exceptions {
 		if !used[i] {
-			t.Errorf("the exception for %s, envoy %s (%s), excused no text; remove it", e.id, e.words, e.why)
+			t.Errorf("the exception for %s, envoy %s (%s), excused no text; remove it", e.id, strings.Join(e.words, " "), e.why)
+		}
+	}
+}
+
+// TestAnAgreementExceptionExcusesOnlyItsOwnDisagreement holds a fixture exception to the
+// disagreement it is for: a text of its row, with its words word for word, that the check finds and
+// envoy does not refuse. The other direction, another row and other words with the same text when
+// joined are not excused.
+func TestAnAgreementExceptionExcusesOnlyItsOwnDisagreement(t *testing.T) {
+	e := agreementException{id: "zz-row", words: []string{"zz", "yy --help"}, why: "a fixture"}
+	for _, tc := range []struct {
+		name, id string
+		args     []string
+		found    string
+		refused  bool
+		want     bool
+	}{
+		{"the check finds, envoy runs", "zz-row", []string{"zz", "yy --help"}, "envoy has no command zz", false, true},
+		{"the check passes, envoy refuses", "zz-row", []string{"zz", "yy --help"}, "", true, false},
+		{"another row", "zz-other", []string{"zz", "yy --help"}, "envoy has no command zz", false, false},
+		{"other words, same joined text", "zz-row", []string{"zz", "yy", "--help"}, "envoy has no command zz", false, false},
+	} {
+		if got := e.excuses(tc.id, tc.args, tc.found, tc.refused); got != tc.want {
+			t.Errorf("%s: %s %q (found %q, refused %t): excused %t, want %t", tc.name, tc.id, tc.args, tc.found, tc.refused, got, tc.want)
 		}
 	}
 }
