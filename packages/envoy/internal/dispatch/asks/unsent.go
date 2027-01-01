@@ -35,6 +35,7 @@ type Unsent struct {
 type known struct {
 	ask       Ask
 	scope     string
+	project   string
 	blockHeld bool
 	opened    *int64
 	changed   bool
@@ -88,12 +89,12 @@ func (u *Unsent) remember(ask known) {
 	u.known[ask.ask.ID] = ask
 }
 
-func (u *Unsent) open(ask Ask, scope string, marked bool) {
+func (u *Unsent) open(ask Ask, scope, project string, marked bool) {
 	if u.added == nil {
 		u.added = make(map[string]bool, 1)
 	}
 	u.added[ask.ID] = marked
-	u.change(known{ask: ask, scope: scope})
+	u.change(known{ask: ask, scope: scope, project: project})
 }
 
 func (u *Unsent) isOpening(askID string) bool {
@@ -211,7 +212,11 @@ func (u *Unsent) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
 	if !found || !kept.changed || kept.ask.BlockID == nil {
 		return refs.PendingBlockAsk{}, false
 	}
-	return pendingBlockAsk(kept.ask), true
+	pending := pendingBlockAsk(kept.ask)
+	if pending.ArtifactID != nil && kept.project != "" {
+		pending.Project = &kept.project
+	}
+	return pending, true
 }
 
 func pendingBlockAsk(ask Ask) refs.PendingBlockAsk {
