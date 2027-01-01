@@ -195,7 +195,7 @@ export function CreateProjectDocument({ project }: { readonly project: string })
   });
   const fillsRow = form.open || form.unanswered !== undefined;
   return (
-    <div className={fillsRow ? "w-full md:order-last" : "w-full md:ml-auto md:w-auto"}>
+    <div className={fillsRow ? "w-full" : "w-full md:ml-auto md:w-auto"}>
       <DocumentForm {...form}>
         <Button
           onClick={(event) => {
