@@ -300,6 +300,55 @@ func TestAnUnreadRecordMakesAConsumerOnlyForASessionThatIsNew(t *testing.T) {
 	}
 }
 
+func TestThePathThatOneListenerHearsStopsTheOthers(t *testing.T) {
+	t.Parallel()
+	for name, elsewhere := range map[string]ciphertoken.Introspection{"native": {StoredPath: "native", StoredPathPlace: new(int64(0))}, "ended": {StoredPath: "ended"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			session := "ses_heard_" + name
+			serves, hears := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax), newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			records := followMoves(t, serves.sessionConsumerRig)
+			records.look(t)
+			followMoves(t, hears.sessionConsumerRig).look(t)
+			standby := newEdgeRigServingOn(t, []string{"PRIV"}, hears)
+			hears.relays.setOwned(false)
+			serves.relays.setOwned(true)
+			registers := func(says ciphertoken.Introspection, status int) {
+				t.Helper()
+				answer := sessionAnswer(session, "outside@example.com", standby.caller.JKT())
+				answer.Projects, answer.StoredPath, answer.StoredPathPlace = []string{"PRIV"}, says.StoredPath, says.StoredPathPlace
+				token := "access-token-of-" + session + "-" + says.StoredPath
+				standby.broker.Says(token, answer)
+				if response := standby.subscribe(t, token, session); response.Code != status {
+					t.Fatalf("a heartbeat at %s was answered %d %s, want %d", says.StoredPath, response.Code, response.Body, status)
+				}
+			}
+			standIn := startSessionStandIn(t, serves.url, session, answerDone)
+			serves.subscribe(t, consumerRegistration(session, "epoch-1"))
+			serves.noneThroughMarker(t, standIn, session)
+
+			registers(elsewhere, http.StatusServiceUnavailable)
+			stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
+			waitFor(t, "the relay of the listener that serves to stop", func() bool {
+				return len(linesIn(serves.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
+			})
+			waits, _ := serves.storeEvent(t, contracts.LegacyAgentSubject(session))
+
+			starts := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			followMoves(t, starts.sessionConsumerRig)
+			if side := starts.deps.consumers.lastSide(session, nil).Side; side != sessionpath.NotOld {
+				t.Errorf("a listener that starts now takes the session's side as %d, want %d", side, sessionpath.NotOld)
+			}
+			if waiting := len(standIn.frames); waiting != 0 {
+				t.Errorf("%d frames reached a session on another path, want none", waiting)
+			}
+
+			registers(ciphertoken.Introspection{StoredPath: "legacy", StoredPathPlace: new(int64(0))}, http.StatusOK)
+			standIn.noneBefore(t, waits)
+		})
+	}
+}
+
 func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	t.Parallel()
 	const moves, stays = "ses_socket_moves", "ses_socket_stays"
