@@ -30,6 +30,20 @@ func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 	return system.RequestStore(pool), nil
 }
 
+// RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
+// It holds no copy of how keyword search ranks, so that a decision s makes later holds for it too.
+func (s *Store) RequestStore(pool *Pool) *Store {
+	return &Store{
+		Pool: pool,
+		storeSettings: storeSettings{
+			TextVersionsReachMargin: s.TextVersionsReachMargin,
+			FileSearch:              s.FileSearch,
+			locking:                 s.locking,
+		},
+		system: s,
+	}
+}
+
 func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
 	if system.IsRequest() {
 		return nil, errors.New("store: a request pool opens beside the system pool, not beside another request pool")

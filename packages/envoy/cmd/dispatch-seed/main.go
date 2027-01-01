@@ -37,8 +37,8 @@
 // of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
 //
 // The seed opens every connection with statement_timeout=0: openSeedStore puts that setting in the
-// database URL, so each connection sends it at its start in place of the role's default, and every
-// pool the store opens copies it. The role that migrates
+// configuration of its store, so each connection sends it at its start in place of the role's
+// default, and every pool the store opens copies it. The role that migrates
 // the database gets a 30 s default (migration 20261224031500_role_statement_timeout), which bounds
 // a server's statements, while the seed is a one-off bulk load of a database it alone writes, whose
 // statements grow with --scale.
@@ -66,10 +66,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -80,6 +78,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -221,11 +220,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	databaseURL := options.DatabaseURL
-	if options.ApplicationName != nil {
-		databaseURL = withSetting(databaseURL, "application_name", *options.ApplicationName)
-	}
-	database, err := openSeedStore(ctx, databaseURL)
+	database, err := openSeedStore(ctx, options.DatabaseURL, options.ApplicationName)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -362,29 +357,27 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 
 var seedTables = []string{"projects", "issues"}
 
-func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
-	return store.Open(ctx, withSetting(databaseURL, "statement_timeout", "0"))
+func openSeedStore(ctx context.Context, databaseURL string, applicationName *string) (*store.Store, error) {
+	config, err := seedConfig(databaseURL, applicationName)
+	if err != nil {
+		return nil, err
+	}
+	return store.OpenConfig(ctx, config)
 }
 
-// withSetting is databaseURL, a URL or keyword=value pairs, with the server's setting name at value,
-// in place of a value that it gives the setting itself. A connection reads the setting there before
-// the environment and the service file.
-func withSetting(databaseURL, name, value string) string {
-	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
-		return databaseURL + " " + name + "='" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
-	}
-	parsed, err := url.Parse(databaseURL)
+// seedConfig is what the store reads in databaseURL, with no statement timeout and with applicationName where one is
+// given. It sets them on the configuration and leaves the URL alone: pgx reads some URLs in another way than net/url.
+func seedConfig(databaseURL string, applicationName *string) (*pgxpool.Config, error) {
+	config, err := store.ReadConfig(databaseURL)
 	if err != nil {
-		// store.Open refuses such a URL too, in words that print no part of it.
-		return databaseURL
+		return nil, err
 	}
-	pairs := slices.DeleteFunc(strings.Split(parsed.RawQuery, "&"), func(pair string) bool {
-		key, _, _ := strings.Cut(pair, "=")
-		given, err := url.QueryUnescape(key)
-		return pair == "" || err == nil && strings.EqualFold(given, name)
-	})
-	parsed.RawQuery = strings.Join(append(pairs, name+"="+strings.ReplaceAll(url.QueryEscape(value), "+", "%20")), "&")
-	return parsed.String()
+	params := config.ConnConfig.RuntimeParams
+	if applicationName != nil {
+		pgdsn.SetRuntimeParam(params, "application_name", *applicationName)
+	}
+	pgdsn.SetRuntimeParam(params, "statement_timeout", "0")
+	return config, nil
 }
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {

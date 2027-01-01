@@ -36,7 +36,7 @@ type storedQuestion struct {
 // source event, so only a question that writes none keeps the ask's edges what they would be. It
 // refuses an edited ask, whose ask.edited events hold the wording each edit replaced.
 func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (int, error) {
-	database, err := openSeedStore(ctx, databaseURL)
+	database, err := openSeedStore(ctx, databaseURL, nil)
 	if err != nil {
 		return 0, fmt.Errorf("open database: %w", err)
 	}

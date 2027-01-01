@@ -716,9 +716,14 @@ func (s stepStore) stored(t *testing.T, what string) int {
 	return rows
 }
 
+const notRead = -1
+
 func (s stepStore) requireCounts(t *testing.T, ended, again, passed int) {
 	t.Helper()
 	for name, want := range map[string]int{"holds_ended_total": ended, "holds_ended_again_total": again, "holds_passed_total": passed} {
+		if want == notRead {
+			continue
+		}
 		metric := "envoy_dispatch_background_" + name
 		line := fmt.Sprintf("%s{step=\"stored-attribution\"} %d\n", metric, want)
 		if served := string(s.registry.Text(metric)); !strings.Contains(served, line) {
@@ -787,6 +792,10 @@ func TestAStepGoesOnToTheLimitOfItsOwn(t *testing.T) {
 		t.Errorf("a step past its own longer limit: %v, want a HoldEndedError", err)
 	}
 	s.requireCounts(t, 1, 0, 3)
+	if err := s.process.pool.InBackground(turnBackground(t), s.step("usual", 0, untilItsLimit)); !errors.As(err, &ended) || ended.Limit != 100*time.Millisecond {
+		t.Errorf("a step that states no limit, past the usual one: %v, want a HoldEndedError at 100ms", err)
+	}
+	s.requireCounts(t, 2, 0, notRead)
 	s.process.requireNobodyLeft()
 }
 

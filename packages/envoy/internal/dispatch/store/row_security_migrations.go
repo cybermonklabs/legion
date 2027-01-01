@@ -31,18 +31,6 @@ func (l RowSecurityList) OwnedBySession(name string) bool {
 	return owned(name)
 }
 
-// RowSecurityRelations lists the canonical relations owned by a work surface.
-func RowSecurityRelations(surface string) []string {
-	var names []string
-	for name, table := range RowSecurityClasses {
-		if table.Surface == surface {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	return names
-}
-
 // RegisterRowSecuritySurface activates the relations annotated with surface after its migration is included.
 func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
 	for name, table := range classes {
@@ -51,16 +39,6 @@ func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
 			classes[name] = table
 		}
 	}
-}
-
-// RowSecuritySurfaceActive reports whether a migration registered the surface's stored-row contract.
-func RowSecuritySurfaceActive(surface string) bool {
-	for _, table := range RowSecurityClasses {
-		if table.Surface == surface && table.Activated {
-			return true
-		}
-	}
-	return false
 }
 
 // RowSecurityErrorAuthorMarkDownSQL renders that function as it was before.
@@ -176,8 +154,8 @@ const (
 	contentStampsHeader    = "-- Stored content keys are stamped and propagated only after all protection columns exist.\nset local lock_timeout = '500ms';\n"
 )
 
-// CopyKeys updates the live parent and target keys of rows below one row of parent, and the rows
-// below each row it changes, in q's transaction. RowSecurityClasses defines those relationships.
+// copyKeys updates the live parent and target keys of rows below one row of parent, and the rows
+// below each row it changes, in q's transaction. The registry defines those relationships.
 // Copied words retain the keys stored with them. row names each identifying column and its value as text.
 // Where parent holds no such row, as for a repository that no project owns, the rows below take
 // what they hold without it. The caller writes the parent's own key first.
@@ -185,10 +163,6 @@ const (
 // A trigger that copies a key at an insert must lock the parent's row for share, so that the insert
 // commits before the parent's key changes, or reads the new key. Stored keys are kept current only
 // for writers at read committed: a writer with a fixed snapshot can keep a key its parent has left.
-func CopyKeys(ctx context.Context, q Queryer, parent string, row map[string]string) error {
-	return RowSecurityClasses.copyKeys(ctx, q, parent, row)
-}
-
 func (l RowSecurityList) copyKeys(ctx context.Context, q Queryer, parent string, row map[string]string) error {
 	if err := l.validateCopyKeys(parent, row); err != nil {
 		return err

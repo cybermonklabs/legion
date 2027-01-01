@@ -285,13 +285,6 @@ func init() {
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	documentRevisionSources(RowSecurityClasses)
-	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
-		table := RowSecurityClasses[name]
-		table.ParentGuard = true
-		RowSecurityClasses[name] = table
-	}
-	markOnePlan(RowSecurityClasses, true)
-	markPrimaryKeyRead(RowSecurityClasses, true)
 }
 
 func visibleToWriter(column string) string {

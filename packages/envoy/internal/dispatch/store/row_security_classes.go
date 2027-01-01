@@ -49,7 +49,7 @@ const (
 // Second says the row takes the parent's second project in place of its project.
 //
 // Copy says this edge records the protection of copied words. Insert and replacement triggers
-// stamp the source's key, and the backfill reads it for an unfilled row. CopyKeys never refreshes
+// stamp the source's key, and the backfill reads it for an unfilled row. copyKeys never refreshes
 // it when the source's key changes.
 //
 // Required is the SQL condition under which the row names a parent. A row whose parent nobody stores takes the
@@ -61,7 +61,7 @@ const (
 //
 // LateWhen is the SQL condition on the parent's row alone, p, that limits Late. An empty one limits nothing.
 //
-// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and CopyKeys add
+// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and copyKeys add
 // it, and no stamp does.
 //
 // Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
@@ -241,9 +241,13 @@ type RowSecurityParent struct {
 // several of them in one: the two have at most one row in common, one of them keeps the other from running beside it, or
 // a deadlock between them is accepted, and the reason says what its loser gets.
 //
+// GeneratorMarks is what only the generator of the migrations reads, so a build with no tag holds nothing in it.
+//
 // LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 // one come after the rest, by name.
 type RowSecurityTable struct {
+	GeneratorMarks
+
 	Class                           RowSecurityClass
 	Key                             string
 	OwnerKey                        string
@@ -282,7 +286,6 @@ type RowSecurityTable struct {
 	CopyChanges                     []string
 	Surface                         string
 	Activated                       bool
-	ParentGuard                     bool
 	sessionTuplesBefore             bool
 	FixedKeys                       string
 	StoredAgain                     bool
@@ -293,8 +296,6 @@ type RowSecurityTable struct {
 	JudgedTriggers                  map[string]string
 	GenericPlanStamp                bool
 	PlainStamp                      bool
-	onePlan                         bool
-	primaryKeyRead                  bool
 	OneArtifactSearch               bool
 	PlainWhen                       string
 	GenericPlanPropagation          bool
@@ -692,7 +693,7 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of schema public, and where
-// each table's rows take their project from. FillKeys and CopyKeys are made from it.
+// each table's rows take their project from. FillKeys and copyKeys are made from it.
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //
