@@ -19,7 +19,7 @@ const (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 109,
+	Order: 111,
 	Settings: []setting{
 		{Name: mlflowURLSetting, Default: "none: Dispatch reads no experiment's MLflow run", Required: "when `DISPATCH_MLFLOW_AUDIENCE` or `DISPATCH_MLFLOW_ACCOUNT` is set",
 			Description: "The HTTPS base URL of the MLflow server, such as `https://mlflow.example`. " +
