@@ -442,3 +442,33 @@ func TestTheCarrierListsAKeptQuestionAgainUntilItsDelivery(t *testing.T) {
 		t.Fatalf("the listener took %+v, want three sends under the key definition:%s", sends, rig.id)
 	}
 }
+
+func TestTheCarrierDeliversOnceAQuestionThatTCommittedAndNeverTried(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	plain := rig.another(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update definitions set created_at = now() - interval '1 hour', question_owed = false,
+			side_question_writer = writer, side_question_text = agent_question, side_question_claimed_at = now() - $2::interval
+		where id = $1::uuid`, rig.id, core.IntervalOf(core.SideQuestionClaimBound+time.Second)); err != nil {
+		t.Fatalf("commit a question whose claimed send never returned: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update definitions set created_at = now() - interval '1 hour', question_owed = false where id = $1::uuid`, plain.id); err != nil {
+		t.Fatalf("deliver the plain-path question: %v", err)
+	}
+	rig.lapseAsRelease82(t)
+	code, printed := rig.carry(t)
+	if code != 0 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": delivered\n") {
+		t.Fatalf("the first run exited %d, want 0 with the question T committed and never tried delivered\n%s", code, printed)
+	}
+	if strings.Contains(printed, plain.id) {
+		t.Fatalf("the carrier sent the question T delivered on the plain path\n%s", printed)
+	}
+	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
+		t.Fatalf("the second run exited %d, want 0 with nothing owed: a delivered question is carried once\n%s", code, printed)
+	}
+	if sends, _ := rig.listener.taken(); len(sends) != 1 || sends[0].TargetSession != carriedWriter || sends[0].Message != carriedQuestion {
+		t.Fatalf("the listener took %+v, want the one question to %s", sends, carriedWriter)
+	}
+}
