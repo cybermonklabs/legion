@@ -117,9 +117,10 @@ func (l *landing) advance(ctx context.Context) error {
 	proved := false
 	for i, unit := range units {
 		_, confirmed := confirmedIn(merges, unit)
+		pending, _ := pendingMergeIn(merges, unit)
 		var workflows bool
 		var profileErr error
-		if !confirmed && mode != ModeDrain {
+		if !confirmed && pending.directReply() == "" && mode != ModeDrain {
 			workflows, profileErr = l.unitChangesWorkflows(ctx, unit)
 		}
 		done, commit, pulls, err := l.landed(ctx, merges, unit, mainAt)
@@ -330,9 +331,8 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if a, confirmed := confirmedIn(merges, unit); confirmed {
 		return unitLanded, a.top().Commit, nil, nil
 	}
-	var journal MergeAction
-	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.settled() }); i >= 0 {
-		journal = merges[i]
+	journal, pending := pendingMergeIn(merges, unit)
+	if pending {
 		journal.Layers = slices.Clone(journal.Layers)
 	}
 	pulls, layers := make([]PullRequestState, len(unit)), make([]MergeLayer, len(unit))
@@ -479,6 +479,14 @@ func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
 	return merges[i], true
 }
 
+func pendingMergeIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
+	i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.settled() })
+	if i < 0 {
+		return MergeAction{}, false
+	}
+	return merges[i], true
+}
+
 func invalidLandTrailers(ctx context.Context, s Staging, layers []MergeLayer, commits []Commit, allowMissing bool) (string, error) {
 	run := landRun(s)
 	members := make([]Member, len(layers))
@@ -600,8 +608,7 @@ func squashOn(ctx context.Context, reads LandReads, repo, parent string, number 
 }
 
 func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []Member, parent string) (int64, bool, error) {
-	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.settled() }); i >= 0 {
-		a := merges[i]
+	if a, pending := pendingMergeIn(merges, unit); pending {
 		return a.ID, a.directReply() == "" && (a.Request == "" || !l.merged[a.Request]), nil
 	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, parent)
