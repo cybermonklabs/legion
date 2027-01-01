@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/google/uuid"
@@ -80,6 +81,12 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
 		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/messages/{id}": {
+		{Name: "a direct thread read while the listener reads its successors", Change: refusalSuccessorsPending, Code: apicode.EnvoyUnavailable},
+	},
+	"GET /api/v2/messages/{id}/corrections": {
+		{Name: "a direct thread read while the listener reads its successors", Change: refusalSuccessorsPending, Code: apicode.EnvoyUnavailable},
+	},
 	"GET /api/v2/issues/{key}/message-threads": {
 		{Name: "a before that is no time and id", Change: refusalQueryReplaced("before", "yesterday"), Code: apicode.PositionInvalid},
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
@@ -107,6 +114,16 @@ func refusalWithoutHeader(name string) func(*testing.T, *testserver.RouteTour, t
 		request.Header = request.Header.Clone()
 		request.Header.Del(name)
 		return request
+	}
+}
+
+func refusalSuccessorsPending(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	testcleanup.Add(t, tour.Listener.HoldSuccessors(apitest.TourRecipient))
+	return testserver.TourRequest{
+		Path:  map[string]string{"id": tour.DirectMessage(t)},
+		Query: url.Values{"session": {"session-tour-successor"}},
+		As:    testserver.TourBearer("agent-token"),
 	}
 }
 
