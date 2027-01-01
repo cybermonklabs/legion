@@ -758,6 +758,74 @@ func TestAStartRowWaitsForADroppedLaunchOnlyUntilTheBootTimersFirstLook(t *testi
 	}
 }
 
+// A boot look that finds gone the process whose end an exact task claim had already recorded, while the claim is
+// launching over that process with no process of its own (a daemon restart or a rebuild of its machine dropped the
+// launch, launchDropped), counts that one end a second time. Since main's #20339 a death of a claim that is not ready
+// ends as a failed start (taskProcessDied, finishTaskLaunchFailure), so the look charges a second failed launch, and
+// a claim whose failed launches then fill the hour waits an hour for its start (the daemon test
+// TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce). Before #20339 the look charged no budget, but it
+// reported the end again as a failed start of the role. The look must charge and report nothing for that end, and
+// queue the claim for the task roster, as after the end. The control is a claim launching over a live process that
+// dies: its start failed, and the look charges one failed launch and reports one failed start, as main does. The test
+// fails while the look counts the recorded end again.
+func TestABootLookAtTheRecordedEndOfADroppedLaunchsProcessCountsNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		endRecorded bool
+	}{
+		{name: "the claim launches over the process whose end it recorded", endRecorded: true},
+		{name: "control: the claim launches over a live process, which dies"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			process := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77"}
+			c := queuedClaim()
+			c.State, c.Session, c.Generation, c.Locator = StateLaunching, "ses_kept", 2, process
+			if tc.endRecorded {
+				c.ProcessEnded = EndedProcess{At: time.Now().UTC(), Generation: 2, Incarnation: process.Incarnation}
+			}
+			reported := &atomic.Int32{}
+			h, _ := refusingHarness(t, c, func(h *harness) {
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
+				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.RoleFailed = func(RoleFailure) { reported.Add(1) }
+			})
+			built := h.claim()
+			if built.State != StateLaunching || built.ProcessEndedAt().IsZero() == tc.endRecorded || built.DeathCharged ||
+				built.Budgets.LaunchFailures != 0 || len(built.LaunchFailureTimes) != 0 {
+				t.Fatalf("the premise: the built machine holds the claim %s, its process ended at %v, its death charged %t, %d launch "+
+					"failures charged and %d failed launch times; want it launching, its end recorded %t, and nothing charged",
+					built.State, built.ProcessEndedAt(), built.DeathCharged, built.Budgets.LaunchFailures, len(built.LaunchFailureTimes),
+					tc.endRecorded)
+			}
+
+			h.rt.ScriptProbeOf(testToken, fake.ProbeResult{Kind: runtime.Gone})
+			h.advance(testBoot)
+			looked := h.claim()
+			t.Logf("after the boot timer's first look: the claim %s over %+v, its process ended at %v, its death charged %t, %d launch "+
+				"failures charged, %d failed launch times, %d failed starts reported; %d probes", looked.State, looked.Locator,
+				looked.ProcessEndedAt(), looked.DeathCharged, looked.Budgets.LaunchFailures, len(looked.LaunchFailureTimes),
+				reported.Load(), len(h.calls("Probe")))
+			if len(h.calls("Probe")) != 1 || looked.State != StateQueued || looked.ProcessEndedAt().IsZero() {
+				t.Fatalf("the premise: the boot timer made %d probes, and the claim is %s with its process ended at %v; want one look "+
+					"that finds the process gone and queues the claim over its ended process", len(h.calls("Probe")), looked.State,
+					looked.ProcessEndedAt())
+			}
+			want := 1
+			if tc.endRecorded {
+				want = 0
+			}
+			if looked.Budgets.LaunchFailures != want || len(looked.LaunchFailureTimes) != want || int(reported.Load()) != want {
+				t.Fatalf("the boot look that found the process gone (its end recorded before the look: %t) charged %d launch failures, "+
+					"left %d failed launch times in the hour and reported %d failed starts of the role; want %d of each: a recorded "+
+					"end was counted when it was recorded, and a start that fails is counted once", tc.endRecorded,
+					looked.Budgets.LaunchFailures, len(looked.LaunchFailureTimes), reported.Load(), want)
+			}
+		})
+	}
+}
+
 // podRoundRetryWait is the wait of a launch for its pod's update round: the machine tries the launch again after
 // podRoundRetry (startWaitsForPodRound).
 func podRoundRetryWait(*harness) (time.Duration, bool) { return podRoundRetry, true }
