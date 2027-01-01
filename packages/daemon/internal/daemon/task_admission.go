@@ -224,14 +224,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
-		if w.taskIssues != nil && recorded != nil && !claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(fact.Seq) &&
-			fact.Status == "todo" && fact.HandedOver {
-			if fact.ClosedRootReopened, err = w.taskIssues.closedRootReopened(ctx, fact); err != nil {
-				w.log.Warn("could not read whether the closed root of the child's todo was reopened with it; the issue reconcile reads it again", "issue", fact.Key, "error", err)
-				w.taskIssues.deferAdmissionRead(fact.Key)
-				continue
-			}
-		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
 		if err != nil {

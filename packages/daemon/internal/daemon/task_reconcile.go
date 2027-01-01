@@ -1156,15 +1156,13 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 
 // closedRootReopened reads, before a handed-over child's todo applies, whether Dispatch's parent-status
 // rule reopened the closed root of the child's tree in the same write (INFRA-3570 R41): the bus can
-// deliver the child's todo before the root's move. It is true when the root's record is in this project,
-// re-admittable, parentless, handed over and not stopped, Dispatch shows the root at an active status past
-// that record, still with the legion label and no parent (the only roots the listing re-admits on the
-// rule's reopen, takesAncestorReopen), and the root's history after the record holds the rule's reopen
-// (intake.ReadTaskAncestorReopen), the move that re-admits the root. The lifecycle apply of the child's
-// todo and the listing of a child behind its todo read it (intake.DispatchIssue.ClosedRootReopened).
-// When it is true, admission records nothing of the todo and reads the root and the child again
-// (admit.Admission.orphan), so a later change of the root is decided on the next read. When it is false
-// the todo waits for no root, and admission takes it as any child's todo under a tree that is not live.
+// deliver the child's todo before the root's move. It is true when the root's record is re-admittable,
+// parentless, handed over and not stopped, Dispatch shows the root at an active status past that record,
+// still with the legion label and no parent (the only roots the listing re-admits on the rule's reopen,
+// takesAncestorReopen), and the root's history after the record holds the rule's reopen
+// (intake.ReadTaskAncestorReopen), the move that re-admits the root. Only such a todo reads Dispatch
+// (intake.DispatchIssue.ClosedRootReopened). When it is false the todo waits for no root, and admission
+// takes it as any child's todo under a tree that is not live (admit.Admission.orphan).
 func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
 	if fact.Status != "todo" || !fact.HandedOver {
 		return false, nil
@@ -1174,7 +1172,7 @@ func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.Dis
 		return false, err
 	}
 	root, err := q.readTaskIssue(ctx, "read the closed root of a child's todo", child.Tree)
-	if err != nil || root == nil || root.Project != q.work.dispatchProject || !root.Readmittable() || root.Parent != nil || !root.HandedOver || root.StoppedBy != "" {
+	if err != nil || root == nil || !root.Readmittable() || root.Parent != nil || !root.HandedOver || root.StoppedBy != "" {
 		return false, err
 	}
 	shown, err := q.work.dispatch.IssueRow(ctx, root.Key)
