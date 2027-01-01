@@ -92,22 +92,25 @@ func statedAt(event int64) (statedAtOnce, error) {
 		written, params, err := graphstore.WriteArmsWhere(1, nil, tuples, claims, conditional)
 		return statedAtOnce{file: file, sql: "with " + written + "\nselect 1", params: params, facts: facts}, err
 	}
-	fact := func(kind, toKind, to string) graphstore.Tuple {
-		return graphstore.Tuple{FromKind: "ab", FromID: id, Kind: kind, ToKind: toKind, ToID: to, At: at, Who: who, SourceEvent: event, Asserted: true}
+	link := func(kind graphstore.LinkKind) graphstore.Tuple {
+		return graphstore.Tuple{FromKind: "ab", FromID: id, Kind: kind, ToKind: "gh", ToID: "ij", At: at, Who: who, SourceEvent: event, Asserted: true}
+	}
+	value := func(attribute, stated string) graphstore.Tuple {
+		return graphstore.Tuple{FromKind: "ab", FromID: id, Attribute: attribute, ToKind: graphstore.KindValue, ToID: stated, At: at, Who: who, SourceEvent: event, Asserted: true}
 	}
 	switch event % 3 {
 	case 0:
-		return arms("arms.sql", 4, []graphstore.Tuple{fact("relation", "gh", "ij"), fact("stated", graphstore.KindValue, "ij")},
+		return arms("arms.sql", 4, []graphstore.Tuple{link(graphstore.LinkMentions), value("stated", "ij")},
 			[]graphstore.Claim{{
-				FromKind: graphstore.KindRole, FromID: id, Kind: graphstore.TupleHeldBy, ToKind: graphstore.KindSession, ToID: "holder",
+				FromKind: graphstore.KindRole, FromID: id, Kind: graphstore.LinkHeldBy, ToKind: graphstore.KindSession, ToID: "holder",
 				At: at, Who: who, SourceEvent: event,
 			}},
-			graphstore.ConditionalTuples{Where: "true", Tuples: []graphstore.Tuple{fact("conditional", "gh", "ij")}})
+			graphstore.ConditionalTuples{Where: "true", Tuples: []graphstore.Tuple{link(graphstore.LinkServes)}})
 	case 1:
 		return arms("values.sql", 3, []graphstore.Tuple{
-			fact(graphstore.AttributeProject, graphstore.KindValue, "RACE"),
-			fact(graphstore.AttributeState, graphstore.KindValue, graphstore.StateLive),
-			fact(graphstore.AttributeVisibility, graphstore.KindValue, graphstore.VisibilityProject),
+			value(graphstore.AttributeProject, "RACE"),
+			value(graphstore.AttributeState, graphstore.StateLive),
+			value(graphstore.AttributeVisibility, graphstore.VisibilityProject),
 		}, nil, graphstore.ConditionalTuples{})
 	default:
 		var batch pgx.Batch

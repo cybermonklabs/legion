@@ -3,16 +3,23 @@
 `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
 The deadline is each package's own, and the time that its test binary waits for slots of [the test connection budget](the-test-connection-budget.md) counts against it.
 
-The tests of `packages/envoy/internal/dispatch/api` are in one package for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
-`access`, `asks`, `checks`, `conversations`, `delivery`, `dependencies`, `documents`, `github`, `going`, `graph`, `inbox`, `issuelists`, `issues`, `issuestate`, `legion`, `plain`, `projects`, `rest`, `roundtrips`, `routes` and `search`.
-Four of them hold the tests of issues and projects, and a new test goes to the one of its topic:
+The tests of `packages/envoy/internal/dispatch/api` are in packages below `packages/envoy/internal/dispatch/api/tests/`, one for each subject or more.
+A new test of a subject that has more than one goes to the one of its topic:
 
 |Package|What it tests|
 |---|---|
+|`access`|who a caller is: tokens, sessions and sign-in|
+|`sight`|what a caller may see, its private projects and hidden targets, and what its requests are charged|
+|`documents`|a document's text, blocks, anchors and edits|
+|`artifacts`|artifacts: uploads, versions, approvals, reviews and reads, a document's socket and its search, and suggestions of similar issues|
 |`issues`|an issue's fields, tree, links and steps|
 |`issuelists`|the lists of issues and their query plans|
 |`issuestate`|status changes, closes, claims and role holders|
+|`legion`|Legion's fence, board, issues and agents, and the reports and the reviews of its runs|
+|`workflow`|Legion's plans and tasks, their approval and settlement, and a parent's approval|
 |`projects`|projects, priorities and ranks|
+|`rest`|the server beside its subjects: turns, rooms, sockets and answers|
+|`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|
 
 A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
 Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
@@ -29,8 +36,8 @@ In any other package it leaves out the tests in the files that this tag constrai
 A Legion issue pod does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
-Where a package has more than one shard, the target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` is the suite of `<subject>_test_shard_1` onwards and of the targets that run a group of the package's tests.
-With one shard, it runs the tests that no group's target takes, and those targets run by their own names.
+Where a package's test has `shards`, the target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` is the suite of `<subject>_test_shard_1` onwards and of the targets that run a group of the package's tests.
+Without `shards`, it runs all of the package's tests.
 Each of these shards has a 300-second deadline, or 60 seconds in `dependencies`, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
 the source-guard tests (`source_guards_test`, in `issuelists`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issuelists`), run by name as targets of their own.
 `docs` runs under `-race` as the numbered shards of `docs_test`, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
@@ -50,15 +57,15 @@ To run a named Dispatch API test on the build service, send one Bazel label to t
 
 Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
 Name the package that holds the test's file.
-On `<subject>_test_shard_1`, or on `<subject>_test` where the package has one shard, the name filter selects tests from the whole package, not just that shard.
+On `<subject>_test_shard_1`, or on `<subject>_test` where that has no `shards`, the name filter selects tests from the whole package, not just that shard.
 The target still applies its configured exclusions and starts its own PostgreSQL.
 It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:
 send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
 Bazel's `--test_filter` selects the same test when you run Bazel directly on the target.
 A name filter that matches no test of the target fails rather than returning a pass.
 
-The write matrices of `rest` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `rest_test`'s limit.
-A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
+The write matrices of `writes` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `writes_test`'s limit.
+A new test in one of the files below needs its empty file in that file's group, or it runs in `writes_test`:
 `write_matrix` for `write_matrix_*_test.go`, and `write_rows` for every other `write_*_test.go` and each other file that has a test in `test_membership/write_rows/`.
 The exception is `write_check_test.go`, whose tests run in `rest_test`.
 
@@ -116,7 +123,7 @@ These tests assert a bound of a few seconds on wall time, and run beside the oth
 `TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject` (`usual`, 3 s), `TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt` (`readWindow` and a second), `TestASettingDeletedDuringAHoldDropsTheHeldMessage` (5 s) and `TestTheStateReadIsBoundedByTheRequestTimeout` (5 s).
 One that misses its bound under that load on a correct product runs alone, with a `//nolint:paralleltest // reason` directive above the function that names the bound.
 
-CI runs it as the target `//packages/envoy/internal/dispatch/legion:legion_test`, with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/legion/BUILD.bazel`),
+CI runs it as the target `//packages/envoy/internal/dispatch/legion:legion_test_shard_1`, with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/legion/BUILD.bazel`),
 and a command that runs the whole package passes `-timeout 20m`:
 
 ```sh
@@ -137,9 +144,7 @@ Envoy's Go tests run the same way: each package's tests are the targets of its `
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
 `bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
-To run the store's Go tests with the same targets as CI, use the remote runner for all 30 shards and the separate `go_test_part` targets listed below.
-`store_test_shard_1` through `store_test_shard_30` each run one shard.
-Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`, and `part_count` to `_DOWN_FILE_PARTS` there.
+To run the store's Go tests with the same targets as CI, give the remote runner the suite `store_test`, which holds every shard and every `go_test_part` of the package.
 Each target starts its own PostgreSQL server, except `store_calibration_test`, which needs none.
 `store_builtin_ranker_test` runs a plain build on PostgreSQL 17; each `store_down_files_<part>_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
 `store_policy_rule_postgres17_test` runs under the race detector on PostgreSQL 17, and the other targets do on PostgreSQL 18.
@@ -153,28 +158,9 @@ Set `project` to the lowercase form of your Dispatch project key and `sha` to th
 Set `owner` to the login or team responsible for the run.
 
 ```sh
-(
-  set -e
-  shard_count=30
-  part_count=20
-  set --
-  shard=1
-  while [ "$shard" -le "$shard_count" ]; do
-    set -- "$@" "store_test_shard_$shard"
-    shard=$((shard + 1))
-  done
-  part=1
-  while [ "$part" -le "$part_count" ]; do
-    set -- "$@" "store_down_files_${part}_test"
-    part=$((part + 1))
-  done
-  for target in "$@" store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
-    store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test \
-    store_reader_grants_test store_autovacuum_test store_policy_rule_postgres17_test; do
-    "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
-      --bazel "//packages/envoy/internal/dispatch/store:$target"
-  done
-)
+"$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
+  --cpus 14 --mem 48Gi --test-disk 32Gi \
+  --bazel //packages/envoy/internal/dispatch/store:store_test
 ```
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.

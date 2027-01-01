@@ -27,16 +27,17 @@ const (
 )
 
 type SessionRun struct {
-	Profile       string          `json:"profile,omitempty"`
-	WorkerModel   string          `json:"workerModel,omitempty"`
-	WorkerRelease string          `json:"workerRelease,omitempty"`
-	WorkerImage   string          `json:"workerImage,omitempty"`
-	Backend       runtime.Backend `json:"backend,omitempty"`
-	Role          claim.Role      `json:"role,omitempty"`
-	RoleType      string          `json:"roleType,omitempty"`
-	Ends          int             `json:"ends,omitempty"`
-	Endings       []string        `json:"endings,omitempty"`
-	TurnFinished  bool            `json:"turnFinished,omitempty"`
+	Profile        string          `json:"profile,omitempty"`
+	WorkerModel    string          `json:"workerModel,omitempty"`
+	WorkerRelease  string          `json:"workerRelease,omitempty"`
+	WorkerImage    string          `json:"workerImage,omitempty"`
+	Backend        runtime.Backend `json:"backend,omitempty"`
+	Role           claim.Role      `json:"role,omitempty"`
+	RoleType       string          `json:"roleType,omitempty"`
+	Ends           int             `json:"ends,omitempty"`
+	Endings        []string        `json:"endings,omitempty"`
+	TurnFinished   bool            `json:"turnFinished,omitempty"`
+	TurnFinishedAt time.Time       `json:"turnFinishedAt,omitzero"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`

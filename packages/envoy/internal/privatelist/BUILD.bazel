@@ -30,6 +30,7 @@ go_test(
         "reader_test.go",
     ],
     embed = [":privatelist"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

@@ -1,0 +1,15 @@
+# nats-settings-new-address-compared-as-text: an address of today's servers is taken for one of the new ones where it is spelled another way.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/the_new_servers_one_of_todays_without_its_port
+# must fail: TestNATSCalloutSettings/the_new_servers_one_of_todays_in_capitals
+--- a/packages/envoy/internal/cipher/config/nats.go
++++ b/packages/envoy/internal/cipher/config/nats.go
+@@ -99,7 +99,7 @@
+ 	}
+ 	todays = natsurl.Named(todays)
+ 	for index, entry := range natsurl.Named(urls) {
+-		if slices.ContainsFunc(todays, func(today string) bool { return hubAddress(today) == hubAddress(entry) }) {
++		if slices.ContainsFunc(todays, func(today string) bool { return today == entry }) {
+ 			return nil, fmt.Errorf("%s entry %d is an address of BROKER_NATS_URLS too: name each server in the list of its own set alone", NativeNATSURLsVariable, index+1)
+ 		}
+ 	}
