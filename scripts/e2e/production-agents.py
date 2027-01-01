@@ -320,11 +320,17 @@ def work_of(claim, agent):
 def maybe_open(event, rows, work):
     """Whether a turn can have been open at the event: a line shows one that had not ended, or nothing could show it.
 
-    Of a turn of Legion v2 the daemon writes only the end, so only the pod's log shows one that began after it.
+    Of a turn of Legion v2 the daemon writes only the end, so only the pod's log shows one that began after it. The last
+    end in that log must be the one of the newest turn: it comes just before the daemon's line, and after the line of the
+    turn before. A turn that was interrupted has not ended, because the next launcher goes on with it.
     """
-    turns = [said['msg'] for at, said in rows if at <= event['last'] and (said['msg'] in TURN_V1 or said['msg'] == TURN_V2)]
-    newest = turns[-1] if turns else None
-    return newest == TURN_V1[0] or newest == TURN_V2 and not work or bool(work) and work[-1][1] != 'agent_end'
+    turns = [(at, said['msg']) for at, said in rows if at <= event['last'] and (said['msg'] in TURN_V1 or said['msg'] == TURN_V2)]
+    if work and (work[-1][1] != 'agent_end' or work[-1][2] == '_interrupted'):
+        return True
+    if not turns or turns[-1][1] != TURN_V2:
+        return bool(turns) and turns[-1][1] == TURN_V1[0]
+    earlier = [at for at, _ in turns[-2:-1]]
+    return not work or parse_time(work[-1][0]) <= max([turns[-1][0] - MINUTE, *earlier])
 
 
 def said_before(event, rows, agent, pod_last=None):
@@ -729,8 +735,9 @@ def stops_faults():
     failed = said(FAILED[0], '10:00:00.200', cause='prompt_retires_exhausted', why='prompt retirements ran out')
     somebody, cut = ended('its claim was stopped', True), ended('its turn showed no progress for 1h0m0s', True)
     before = {'turns': [said(COUNTED, '09:59:00')]}
-    work = lambda *texts, last=None, who=claim: {'pods': {f'{who} {at}': {'pod_last': last, 'agent': [
-        {'timestamp': '2030-01-01T09:59:00Z', 'pod': 'p', 'text': text} for text in texts]}}}
+    shown = lambda *rows, last=None, who=claim: {'pods': {f'{who} {at}': {'pod_last': last, 'agent': [
+        {'timestamp': f'2030-01-01T{when}Z', 'pod': 'p', 'text': text} for when, text in rows]}}}
+    work = lambda *texts, **more: shown(*(('09:59:00', text) for text in texts), **more)
     wants = {
         'no stop': ('PASS', case()),
         'a person stops a turn': ('PASS', case(somebody, said('api: operator request', '09:59:58', route='POST /claims/{token}/stop'))),
@@ -746,6 +753,8 @@ def stops_faults():
             said(FAILED[0], cause='provider_error'), turns=[said(TURN_V1[0], '09:58:00'), said(TURN_V1[1], '09:59:00')])),
         'an agent that failed after a turn of Legion v2, as its pod shows too': ('PASS', case(
             said(FAILED[0], cause='provider_error'), turns=[said(TURN_V2, '09:55:00')], **work('tester: agent_start', 'tester: agent_end'))),
+        "an agent that failed after a turn of Legion v2, and its pod's log lacks only an earlier one": ('PASS', case(
+            said(FAILED[0], cause='provider_error'), turns=[said(TURN_V2, '09:51:00'), said(TURN_V2, '09:55:00')], **shown(('09:54:59', 'tester: agent_end')))),
         'an agent that never started': ('PASS', case(said(FAILED[0], cause=NEVER_RAN, why='no image'))),
         'a notice about a worker that the daemon keeps': ('PASS', case(
             said("supervise: the far side keeps answering the pending task's sends with a failure; the issue's architect is told"))),
@@ -791,6 +800,12 @@ def stops_faults():
             said(FAILED[0], cause='provider_error'), turns=[said(TURN_V2, '09:55:00')])),
         "an agent that failed after a turn of Legion v2, and its pod's log stops before it": ('UNKNOWN', case(
             said(FAILED[0], cause='provider_error'), turns=[said(TURN_V2, '09:55:00')], **work(last='2030-01-01T09:00:00Z'))),
+        "an agent that failed after a turn of Legion v2, and its pod's log ends with an older one": ('UNKNOWN', case(
+            said(FAILED[0], cause='provider_error'), turns=[said(TURN_V2, '09:55:00')], **shown(('09:51:00', 'tester: agent_end')))),
+        "an agent that failed after two short turns of Legion v2, and its pod's log has only the first": ('UNKNOWN', case(
+            said(FAILED[0], cause='provider_error'), turns=[said(TURN_V2, '09:58:30'), said(TURN_V2, '09:59:10')], **shown(('09:58:29', 'tester: agent_end')))),
+        "an agent that failed after its launcher died in a turn of Legion v2": ('UNKNOWN', case(
+            said(FAILED[0], cause='provider_error'), turns=[said(TURN_V2, '09:59:10')], **shown(('09:59:09', 'tester: agent_end _interrupted')))),
         'a stop that names no agent': ('UNKNOWN', case(log('10:00:00', RETIRED))),
         'a cause with new words': ('UNKNOWN', case(ended('the moon was full', False))),
         'a hole in the log': ('UNKNOWN', case(probes_found=27)),
