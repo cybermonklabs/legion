@@ -1374,6 +1374,7 @@ func TestARelayTriesARefusedDirectSendsRecordsUntilTheirTimeIsOver(t *testing.T)
 	tries.AwaitArmedWhere(t, "only the origin still retrying after the host's window", func(armed []time.Time) bool {
 		return len(armed) == 2 && slices.ContainsFunc(armed, originEnd.Equal)
 	})
+	time.Sleep(20 * time.Millisecond)
 	tries.Set(originEnd.Add(-time.Nanosecond))
 	tries.AwaitArmedWhere(t, "the origin still retrying just before its minute ends", func(armed []time.Time) bool {
 		return len(armed) == 2 && slices.ContainsFunc(armed, originEnd.Equal)
