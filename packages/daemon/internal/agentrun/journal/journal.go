@@ -167,7 +167,8 @@ func Retryable(status int) *bool {
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
 // and is zero when it does not. LastTry says that the failure used up the new tries after a model
 // error, so the launcher does not try again by itself. NextTry and LastTry count only for a turn that
-// ends as failed.
+// ends as failed. Command says that the message of the turn was a command of the program: a failed
+// command is a failed compaction, so work that failed before it keeps its own new try.
 type Ending struct {
 	Reason  launcherwire.EndReason `json:"reason"`
 	Model   string                 `json:"model,omitempty"`
@@ -175,6 +176,7 @@ type Ending struct {
 	Error   TurnError              `json:"error,omitzero"`
 	NextTry time.Time              `json:"next_try,omitzero"`
 	LastTry bool                   `json:"last_try,omitempty"`
+	Command bool                   `json:"command,omitempty"`
 }
 
 func (e Ending) halts() bool {
@@ -719,9 +721,10 @@ func (j *Journal) Unread() (messages []string, due bool) {
 }
 
 // Halted says whether a turn ended with a person's stop, a full context or a refusal of the model, and since then no turn
-// of a prompt ended in another way. A compaction and a turn that the program started itself change nothing: Claude Code
-// can write a note about a dead job in one, and ask the model nothing. No turn for an unread message or for a lost job
-// starts by itself then.
+// of a prompt that asked the model ended in another way. A compaction, a turn that the program started itself and a turn
+// that asked the model nothing, such as a command that the program answers itself, change nothing: Claude Code can write
+// a note about a dead job in one, and ask the model nothing. No turn for an unread message or for a lost job starts by
+// itself then.
 func (j *Journal) Halted() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -936,7 +939,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		case work || ending.Reason == launcherwire.EndReasonFailed:
 			s.owe(open.Kind, end, calls)
 		case len(saved) > 0:
-			s.Owed = nil
+			s.Owed, s.Retry = nil, Retry{}
 		}
 		if open.Kind == KindWork && work || ending.halts() {
 			s.Halted = ending.halts()

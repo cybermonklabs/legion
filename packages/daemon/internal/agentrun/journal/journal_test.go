@@ -1797,22 +1797,26 @@ func TestATurnThatAsksNoModelLiftsNoStop(t *testing.T) {
 }
 
 // A turn that asked the model nothing settles no debt and counts as no try, also when the program dies in it: the failed
-// turn is still owed its new try. But a report that the agent saved settles it, also when the end of such a turn is the
-// first one after it.
+// turn is still owed its new try. But a report that the agent saved settles it and its count, also when the end of such a
+// turn is the first one after it. A failed command, asked or not, is a failed compaction: it takes away no try and counts
+// as none.
 func TestATurnThatAsksNoModelSettlesNoDebt(t *testing.T) {
 	t.Parallel()
 	tried := Retry{Failures: 1, Due: start.Add(time.Minute)}
 	for name, tc := range map[string]struct {
-		asks   bool
-		reason launcherwire.EndReason
-		keys   []string
-		owed   bool
-		tries  Retry
+		asks    bool
+		command bool
+		reason  launcherwire.EndReason
+		keys    []string
+		owed    bool
+		tries   Retry
 	}{
-		"it asked the model nothing":               {reason: launcherwire.EndReasonCompleted, owed: true, tries: tried},
-		"the program died in it":                   {reason: launcherwire.EndReasonInterrupted, owed: true, tries: tried},
-		"it asked the model nothing, and a report": {reason: launcherwire.EndReasonCompleted, keys: []string{"report-1"}, tries: tried},
-		"it asked the model":                       {asks: true, reason: launcherwire.EndReasonCompleted},
+		"it asked the model nothing":                   {reason: launcherwire.EndReasonCompleted, owed: true, tries: tried},
+		"the program died in it":                       {reason: launcherwire.EndReasonInterrupted, owed: true, tries: tried},
+		"it asked the model nothing, and a report":     {reason: launcherwire.EndReasonCompleted, keys: []string{"report-1"}},
+		"it asked the model":                           {asks: true, reason: launcherwire.EndReasonCompleted},
+		"a command that asked the model nothing fails": {command: true, reason: launcherwire.EndReasonFailed, owed: true, tries: tried},
+		"a command that asked the model fails":         {asks: true, command: true, reason: launcherwire.EndReasonFailed, owed: true, tries: tried},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1822,7 +1826,7 @@ func TestATurnThatAsksNoModelSettlesNoDebt(t *testing.T) {
 			if tc.asks {
 				r.must(r.Asked(command))
 			}
-			_, err := r.EndTurn(command, Ending{Reason: tc.reason}, tc.keys)
+			_, err := r.EndTurn(command, Ending{Reason: tc.reason, Command: tc.command}, tc.keys)
 			r.must(err)
 			r.reopen()
 			if debt, owed := r.Owed(); owed != tc.owed || owed && debt.End.Turn != failed.Turn {

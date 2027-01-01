@@ -257,6 +257,58 @@ func TestAJobThatRanIsNotForgottenWhenATurnEndsBeforeTheAgentReadsOfIt(t *testin
 	})
 }
 
+// After a stop a person types a command that asks the model nothing, while the launcher holds the word about a job that a
+// death took. The launcher steers a word only into a turn that has asked the model, so the command runs alone, and a death
+// in it leaves nothing unread. The word reaches the agent once, with the person's next message.
+func TestAWordGoesOnlyIntoATurnThatAskedTheModel(t *testing.T) {
+	t.Parallel()
+	for name, dies := range map[string]func(r *rig){
+		"the command ends":        nil,
+		"the program dies in it":  func(r *rig) { r.crash(); r.launch() },
+		"the launcher dies in it": func(r *rig) { r.dies() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				r.agent.Steering, r.agent.Commands, r.agent.Local = true, []string{"usage"}, []string{"usage"}
+				r.launch()
+				r.starts("One")
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Do it." {
+						turn.Show()
+						return turn.Hold()
+					}
+					return turn.Reply("OK")
+				}
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
+				pass(time.Minute)
+				wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+				pass(time.Minute)
+				wantHeld(t, r, "job:One")
+				before := len(r.prompts())
+				r.turn("m-2", "/usage").next()
+				pass(100 * time.Millisecond)
+				if dies != nil {
+					dies(r)
+				}
+				pass(time.Minute)
+				if got := r.prompts()[before:]; len(got) != 1 || got[0] != "/usage" {
+					t.Fatalf("after the stop a person typed /usage, and the program got %q", got)
+				}
+				r.turn("m-3", "Go on.").next()
+				pass(time.Minute)
+				got := r.prompts()[before+1:]
+				if all := strings.Join(got, "\n"); strings.Count(all, "job One") != 1 || !strings.Contains(all, "Go on.") || strings.Contains(all, "you have not read yet") {
+					t.Fatalf("after /usage the person wrote Go on., and the program got %q; want the word about job One once, with it", got)
+				}
+				wantHeld(t, r)
+			})
+		})
+	}
+}
+
 func TestTheJobsOfATurnInWhichTheProgramDiedAreInTheJournalWhenItEnds(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

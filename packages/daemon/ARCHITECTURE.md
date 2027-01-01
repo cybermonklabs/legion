@@ -51,6 +51,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
+  A failed command of the program, a message whose first word is a command that the program lists, is the same: no new try of its own, and no count of a failed try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
 
 - The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, or an answer of Dispatch that can still change, and later ends wait behind it.
@@ -126,8 +127,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The count of the failed tries goes on in that turn, so after a last new try it has one try.
   No message gets a second such turn: when it fails for good, the next turn has the messages.
   Only a message that the launcher found in the conversation after that turn began gets one of its own.
-  After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has ended.
+  After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has asked the model and ended.
+  Only a request to the model is work: the journal saves with the first request of a turn that the model was asked, and a turn that asked nothing, such as a command that Claude Code answers itself, lifts no stop, settles no debt and counts as no try.
+  A program that cannot say when it asks the model, such as Codex, has each of its turns counted as asking it from its start.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
+  The launcher steers such a word only into a turn that has asked the model, since a word steered into any other turn starts work.
   When that turn is over and the conversation does not show it, the launcher looks for it for at least 1.5 seconds more before it gives it to another turn: after a stopped or failed turn, Claude Code can run a message that waited in a turn of its own, and writes it after the answer to the prompt.
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
   When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.

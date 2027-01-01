@@ -238,7 +238,9 @@ func (r *runner) nextItem() func() {
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
 		case r.starts(it):
 			return func() { r.startFor(it) }
-		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
+		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.asked && t.ending == nil && !t.stopped:
+			// A turn that has not asked the model is no work yet, such as a command that the program answers itself: a word
+			// steered into it would start work, and only starts decides that.
 			session := r.session
 			return func() { r.steer(it, t, session) }
 		}

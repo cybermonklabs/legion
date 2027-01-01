@@ -34,13 +34,18 @@ func (r *runner) heard(signal Signal) {
 	}
 }
 
-// asks saves that the program asked the model in the turn that runs, at the first request of the turn. A turn of the
-// program that the journal does not have yet gets it with its start.
+// asks saves that the program asked the model in the turn that runs, at the first request of the turn.
 func (r *runner) asks() {
 	t := r.work
 	if t == nil {
 		t = r.prompted()
 	}
+	r.ask(t)
+}
+
+// ask saves that the program asked the model in the turn t. A turn of the program that the journal does not have yet gets
+// it with its start.
+func (r *runner) ask(t *turn) {
 	if t == nil || t.asked {
 		return
 	}
@@ -150,6 +155,9 @@ func (r *runner) took(id string) {
 		return
 	default:
 		r.queue = slices.DeleteFunc(r.queue, func(queued *turn) bool { return queued == r.work })
+		if r.work.asked {
+			r.ask(t)
+		}
 		r.work = t
 	}
 	t.took = append(t.took, id)
@@ -376,7 +384,8 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	ending := *t.ending
-	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact && commandIn(t.blocks) == "" {
+	ending.Command = r.commands[commandIn(t.blocks)]
+	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact && !ending.Command {
 		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()

@@ -151,6 +151,9 @@ func (s *state) works(kind Kind) {
 func (s *state) rests(kind Kind) bool { return kind == KindProgram && s.Halted }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
+	if end.Command && end.Reason == launcherwire.EndReasonFailed {
+		kind = KindCompact
+	}
 	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped ||
 		len(end.Saved) > 0 || end.Conversation != s.Owed.End.Conversation) {
 		s.Owed = nil
