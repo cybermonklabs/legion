@@ -34,7 +34,7 @@ func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispat
 		case team == "" || attempt.TeamRun != team:
 			continue
 		}
-		row, err := record.NewOutboxRow(issue, due, taskWait.WakeAt)
+		row, err := record.NewOutboxRow(issue, due, taskWait.WakeAt.Add(time.Second))
 		if err != nil {
 			return err
 		}
