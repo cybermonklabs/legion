@@ -425,6 +425,93 @@ func TestAFailedLinkReadLeavesTheNativeNotificationForRetry(t *testing.T) {
 	linked(t, rig, key, "retrying the same notification", linkedPull{Repo: "acme/widgets", Number: 8})
 }
 
+type delayedIssueDetail struct {
+	*droppingTaskDispatch
+	older dispatch.Issue
+	ready atomic.Bool
+}
+
+func (d *delayedIssueDetail) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if key == d.older.Key && !d.ready.Load() {
+		return d.older, nil
+	}
+	return d.droppingTaskDispatch.IssueRow(ctx, key)
+}
+
+func delayIssueDetail(t *testing.T, rig *issueReconcileRig, key string) *delayedIssueDetail {
+	t.Helper()
+	older, err := rig.client.IssueRow(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &delayedIssueDetail{droppingTaskDispatch: rig.w.dispatch.(*droppingTaskDispatch), older: older}
+	rig.w.dispatch, rig.w.taskIssues.client = client, client
+	return client
+}
+
+func TestALinkNoticeWaitsForItsIssueDetail(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	key := reconcileRunning
+	client := delayIssueDetail(t, rig, key)
+	rig.client.move(t, key, "title", func(*dispatch.IssueSummary) {})
+	event := rig.client.linkPullRequest(t, key, aloneLinkURL)
+	done := make(chan error, 1)
+	hint := intake.IssueHint{Issue: key, Revision: event.Seq, Event: 1000 + event.Seq, Kind: "issue.updated", Links: true}
+	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the native issue worker refused to queue the link event")
+	}
+	if err := testwait.Receive(t, "intake's result after a successful but behind detail read", done); err == nil {
+		t.Errorf("intake can acknowledge the notice at sequence %d after reading detail at %d", event.Seq, client.older.LastSeq)
+	}
+	if !rig.w.owesIssueReconcile() {
+		t.Error("the native worker left no issue read owed")
+	}
+	linkedAll(t, rig, key, "the older detail with no link")
+
+	client.ready.Store(true)
+	rig.receiveWithTaskWorker(t, event)
+	linked(t, rig, key, "retrying the same notification with current detail", linkedPull{Repo: "acme/widgets", Number: 8})
+}
+
+func TestAIssueListingWaitsForItsIssueDetail(t *testing.T) {
+	for _, boot := range []bool{true, false} {
+		name := "gap"
+		if boot {
+			name = "boot"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newIssueReconcileRig(t)
+			rig.useTaskIssueWorker(t)
+			key := reconcileWaiting
+			client := delayIssueDetail(t, rig, key)
+			event := rig.client.linkPullRequest(t, key, aloneLinkURL)
+			if boot {
+				if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				rig.w.wakeIssueRelist()
+				rig.w.reconcileOwed(t.Context())
+			}
+			for _, when := range []string{"after the listing", "after a second read of the still-behind detail"} {
+				got := readIssue(t, rig.w.pool, key)
+				if !rig.w.owesIssueReconcile() || got == nil || got.LastDispatchSeq != 1 || got.LinksSeq != 0 {
+					t.Errorf("%s: issue is %+v with a read owed = %v; want the record at sequence 1, links sequence 0 and a read still owed",
+						when, got, rig.w.owesIssueReconcile())
+				}
+				rig.w.reconcileOwed(t.Context())
+			}
+			client.ready.Store(true)
+			payOwedIssueReads(t, rig)
+			linked(t, rig, key, "the owed read once the detail catches up", linkedPull{Repo: "acme/widgets", Number: 8})
+			if got := readIssue(t, rig.w.pool, key); got == nil || got.LinksSeq != event.Seq {
+				t.Errorf("the owed read recorded %+v, want the link at sequence %d", got, event.Seq)
+			}
+		})
+	}
+}
+
 func TestABootRefillKeepsAnIssueWhoseLinkReadFails(t *testing.T) {
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)

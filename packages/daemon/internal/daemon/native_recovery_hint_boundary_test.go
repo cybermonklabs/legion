@@ -1003,16 +1003,18 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 	architect := dispatch.Actor{Kind: "session", ID: "ses-architect"}
 	person := dispatch.Actor{Kind: "user", ID: "reviewer"}
 	for _, tc := range []struct {
-		name   string
-		bound  bool
-		kept   bool
-		atDone []dispatch.WorkflowPull
-		after  []dispatch.WorkflowPull
-		ends   bool
+		name      string
+		bound     bool
+		kept      bool
+		movedLink bool
+		atDone    []dispatch.WorkflowPull
+		after     []dispatch.WorkflowPull
+		ends      bool
 	}{
 		{name: "a parentless root whose head is merged at the done", atDone: mergedHead(head), ends: true},
 		{name: "a root still bound to a Dispatch parent task whose head is merged at the done", bound: true, atDone: mergedHead(head), ends: true},
 		{name: "a parentless root whose head merges after the done", after: mergedHead(head), ends: true},
+		{name: "a held close whose historical link has moved by the time its head merges", movedLink: true, after: mergedHead(head), ends: true},
 		{name: "a root still bound to a Dispatch parent task whose head merges after the done", bound: true, after: mergedHead(head), ends: true},
 		{name: "a parentless root of which another head merges after the done", after: mergedHead(other)},
 		{name: "a member a done row kept in its old tree, bound on a positional plan to a parent task of another tree, whose head is merged at the done",
@@ -1025,6 +1027,13 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 				Title: key, Phase: phase.Verifying, Generation: 2, Status: "testing", DispatchStatus: "testing", Rank: "U", LastDispatchSeq: 2, HandedOver: true}
 			payload := map[string]any{"key": key, "title": key, "status": record.DoneStatus, "rank": "U", "labels": []string{dispatch.LegionLabel},
 				"resolved_repo": "acme/widgets", "changed": []string{"status", "closed_at"}, "closed_at": time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)}
+			const linkOwner = "LEGION-311"
+			if tc.movedLink {
+				payload["external_links"] = []dispatch.IssueLink{{URL: aloneLinkURL}}
+				putOutboxIssue(t, pool, records, record.Issue{Key: linkOwner, Tree: linkOwner, Title: linkOwner, Project: "LEGION",
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1,
+					Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 6, HandedOver: true})
+			}
 			var bound *dispatch.WorkflowTaskReference
 			if tc.bound {
 				root.Parent, payload["parent"] = new(parent), parent
@@ -1109,8 +1118,27 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 			if tc.atDone == nil && (got.Phase != phase.Verifying || got.Status != "testing") {
 				t.Fatalf("%s after the agent's done that Dispatch shows with no merge = %s/%s; want it kept in verifying at testing", key, got.Phase, got.Status)
 			}
+			if tc.movedLink {
+				if got.LinksSeq != 0 || !queue.work.owesIssueReconcile() {
+					t.Fatalf("the first close left links sequence %d and a read owed = %v; want sequence zero and the current read owed",
+						got.LinksSeq, queue.work.owesIssueReconcile())
+				}
+				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.ReplacePullRequestLinks(ctx, tx, linkOwner, []record.PullRequestLink{{Repo: "acme/widgets", Number: 8}})
+				})
+			}
 			if tc.after != nil {
 				got = read(intake.IssueHint{Issue: key, Kind: "pull_request.finalized", Revision: 4, Event: 1004, Reload: true}, tc.after)
+			}
+			if tc.movedLink {
+				var owner string
+				if err := pool.QueryRow(t.Context(), `select issue from pull_request_links where repo = 'acme/widgets' and number = 8`).Scan(&owner); err != nil {
+					t.Fatal(err)
+				}
+				if owner != linkOwner || got.LinksSeq != 0 {
+					t.Errorf("after rejudging the held close, link owner is %s and the former owner's links sequence is %d; want %s and sequence zero",
+						owner, got.LinksSeq, linkOwner)
+				}
 			}
 			if tc.ends && !ended(got) {
 				t.Fatalf("%s after the read of its merge = %s/%s, Dispatch's %s; want its kept done judged again and the run ended", key, got.Phase, got.Status, got.DispatchStatus)

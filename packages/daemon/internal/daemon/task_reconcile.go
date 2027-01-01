@@ -1146,8 +1146,7 @@ func (q *taskIssueQueue) judgeHeldCloseAgain(ctx context.Context, snapshot dispa
 	q.work.log.Info("issue worker: Dispatch shows a delivery for an agent's done the record kept in verifying, so the done is judged again",
 		"issue", issue.Key, "seq", issue.Seq, "revision", snapshot.Revision, "delivered", delivered)
 	id := fmt.Sprintf("held-close:%s:%d:%d", issue.Key, issue.Seq, snapshot.Revision)
-	_, err = intake.ApplyFact(intake.WithHeldCloseJudged(ctx, issue.Key, issue.Seq), q.work.pool, "dispatch", id, issue, q.lifecycleHandlers...)
-	return err
+	return q.applyTaskCloseIssue(intake.WithHeldCloseJudged(ctx, issue.Key, issue.Seq), "dispatch", id, issue, max(issue.Seq, snapshot.Revision))
 }
 
 func (q *taskIssueQueue) applyTaskChildResult(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
@@ -1285,26 +1284,29 @@ func legacyProductionTask(key string) bool {
 }
 
 func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source string, id int64, fact intake.Fact) error {
+	event := intake.DispatchEventID(id)
+	if issue, ok := fact.(intake.DispatchIssue); ok {
+		if err := q.work.catchUpPendingOwnWrite(ctx, issue); err != nil {
+			return err
+		}
+		return q.applyTaskCloseIssue(ctx, source, event, issue, issue.Seq)
+	}
 	handlers := q.lifecycleHandlers
 	if failed, ok := fact.(intake.DispatchResultChanged); ok {
 		handlers = []intake.Handler{taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
 			return q.work.engine.KeepClosedCheckFailure(ctx, tx, failed)
 		})}
 	}
-	var readLinks string
-	if issue, ok := fact.(intake.DispatchIssue); ok {
-		if err := q.work.catchUpPendingOwnWrite(ctx, issue); err != nil {
-			return err
-		}
-		if issue.LinksKnown {
-			readLinks = issue.Key
-			issue.Links, issue.LinksKnown = nil, false
-			fact = issue
-		}
-	}
-	_, err := intake.ApplyFact(ctx, q.work.pool, source, intake.DispatchEventID(id), fact, handlers...)
-	if err == nil && readLinks != "" {
-		q.work.wakeIssueReconcile(readLinks)
+	_, err := intake.ApplyFact(ctx, q.work.pool, source, event, fact, handlers...)
+	return err
+}
+
+func (q *taskIssueQueue) applyTaskCloseIssue(ctx context.Context, source, event string, issue intake.DispatchIssue, through int64) error {
+	readLinks := issue.LinksKnown
+	issue.Links, issue.LinksKnown = nil, false
+	_, err := intake.ApplyFact(ctx, q.work.pool, source, event, issue, q.lifecycleHandlers...)
+	if err == nil && readLinks {
+		q.work.wakeIssueReconcileThrough(issue.Key, through)
 	}
 	return err
 }
@@ -1863,7 +1865,8 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 }
 
 func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.IssueHint) error {
-	read, err := q.work.readIssueLinks(ctx, hint.Issue)
+	row, err := q.work.readIssueThrough(ctx, hint.Issue, hint.Revision)
+	read := intake.ObservedIssue(row)
 	var versions record.PullRequestLinkVersions
 	if err == nil {
 		versions, err = q.work.confirmIssueLinkRead(ctx, read)
@@ -1874,7 +1877,7 @@ func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.Issue
 		}
 		q.work.log.Warn("issue worker: could not read the row of an issue whose links an event changed; the issue reconcile reads it",
 			"issue", hint.Issue, "seq", hint.Revision, "event_id", intake.DispatchEventID(hint.Event), "error", err)
-		q.work.wakeIssueReconcile(hint.Issue)
+		q.work.wakeIssueReconcileThrough(hint.Issue, max(hint.Revision, read.Seq))
 		return err
 	}
 	ctx = record.WithPullRequestLinkVersions(ctx, map[string]record.PullRequestLinkVersions{hint.Issue: versions})
@@ -1883,19 +1886,9 @@ func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.Issue
 	})
 	var changed *record.PullRequestLinkOwnershipChanged
 	if errors.As(err, &changed) {
-		q.work.wakeIssueReconcile(hint.Issue)
+		q.work.wakeIssueReconcileThrough(hint.Issue, read.Seq)
 	}
 	return err
-}
-
-func (w *workflowRuntime) readIssueLinks(ctx context.Context, key string) (intake.DispatchIssue, error) {
-	read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancel()
-	row, err := w.dispatch.IssueRow(read, key)
-	if err != nil {
-		return intake.DispatchIssue{}, err
-	}
-	return intake.ObservedIssue(row), nil
 }
 
 func (w *workflowRuntime) confirmIssueLinkRead(ctx context.Context, read intake.DispatchIssue) (record.PullRequestLinkVersions, error) {
@@ -1908,10 +1901,11 @@ func (w *workflowRuntime) confirmIssueLinkRead(ctx context.Context, read intake.
 	if err != nil {
 		return nil, err
 	}
-	current, err := w.readIssueLinks(ctx, read.Key)
+	row, err := w.readIssueThrough(ctx, read.Key, 0)
 	if err != nil {
 		return nil, err
 	}
+	current := intake.ObservedIssue(row)
 	if !current.LinksKnown || current.Key != read.Key || current.Seq < read.Seq || len(current.Links) != len(read.Links) {
 		return nil, &record.PullRequestLinkOwnershipChanged{Issue: read.Key}
 	}

@@ -33,11 +33,13 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	// The refill mirrors the full listing even when admission cannot read an issue's row.
 	bootListing := listed
 	reads := map[string]intake.DispatchIssue{}
-	listed, err = w.readListedMoves(ctx, "boot", listed, reads, w.wakeIssueReconcile)
+	listed, err = w.readListedMoves(ctx, "boot", listed, reads, w.wakeIssueReconcileThrough)
 	if err != nil {
 		return fmt.Errorf("read the rows of the issues the boot's listing moves: %w", err)
 	}
-	if err := w.reconcileReadTaskAdmission(ctx, listed, reads, true, bootListing, w.wakeIssueReconcile); err != nil {
+	if err := w.reconcileReadTaskAdmission(ctx, listed, reads, true, bootListing, func(key string) {
+		w.wakeIssueReconcileThrough(key, reads[key].Seq)
+	}); err != nil {
 		return err
 	}
 	return w.readRankOrder(ctx)
@@ -143,10 +145,12 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 						}
 						w.log.Warn("workflow: could not read an issue's history before recording its shown status; the issue reconcile reads it again", "issue", read.Key, "error", err)
 						owe(read.Key)
-					} else if covered {
-						standingReads[read.Key] = recorded
+						continue
 					}
-					continue
+					if covered {
+						standingReads[read.Key] = recorded
+						continue
+					}
 				}
 				if !boot && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 					unseen = append(unseen, fact)

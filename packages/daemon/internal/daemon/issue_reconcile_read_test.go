@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -772,6 +773,33 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 		}
 		if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.StoppedBy != reconcileRunning || got.StopSeq != park.Seq {
 			t.Fatalf("the reload recorded %+v, want the park at sequence %d to hold the issue", got, park.Seq)
+		}
+	})
+	t.Run("a bound child's verified close and reopen precede the shown status", func(t *testing.T) {
+		t.Parallel()
+		const child, root = foldEffectsChild, foldEffectsRoot
+		ctx := t.Context()
+		rig := newFoldEffectsRig(t, 5, "needs_review", true, foldEffectsMove(5, "needs_review", nil))
+		if _, err := rig.pool.Exec(ctx, `update issues set phase = 'implementing', status = 'in_progress',
+			dispatch_status = 'in_progress', last_dispatch_seq = 1, closed_on_checks_at = closed_on_checks_at - interval '1 day' where key = $1`, child); err != nil {
+			t.Fatal(err)
+		}
+		w := rig.queue.work
+		w.taskIssues = rig.queue
+		w.admission = admit.New(w.records, w.engine, 1, w.dispatchProject, w.log)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		rig.queue.lifecycleHandlers = w.handlers
+		row := dispatch.Issue{Key: child, Project: "LEGION", Parent: new(root), LastSeq: 5,
+			Title: child, Status: "needs_review", HandedOver: true, LinksKnown: true, ResolvedRepo: "acme/widgets", Rank: "V"}
+		if err := w.reconcileReadTaskAdmission(ctx, []dispatch.IssueSummary{summaryOf(row)},
+			map[string]intake.DispatchIssue{child: intake.ObservedIssue(row)}, false, nil, w.wakeIssueReconcile); err != nil {
+			t.Fatal(err)
+		}
+		if got := readIssue(t, rig.pool, child); got == nil || got.Generation != 2 || got.ReadmittedSeq != 4 {
+			t.Fatalf("the standing read left the child %+v; want generation 2 from its reopen at sequence 4", got)
+		}
+		if !rig.applied(t, 2) || !rig.applied(t, 4) {
+			t.Fatal("the original verified close and reopen must both be applied")
 		}
 	})
 }
