@@ -823,6 +823,10 @@ function PaletteDialog({
     typed: query,
     words: searchText,
   });
+  const fileOffered =
+    newIssue?.row === undefined || newIssue.row.busy === true
+      ? newIssue?.row
+      : { ...newIssue.row, select: () => newIssue.file(changeBar.controls?.mode.sent) };
   const listed = changeBar.view === undefined;
   const listedBefore = useRef(listed);
   useLayoutEffect(() => {
@@ -833,15 +837,15 @@ function PaletteDialog({
   const hitsShown = showHits && results.length > 0;
   const stepsBelow = actionNamed || ((keyOrTitle || !changeBar.marked) && hitsShown);
   const lead: OfferRow | undefined = fileLeads
-    ? newIssue?.row
+    ? fileOffered
     : stepsBelow
       ? undefined
       : changeBar.lead;
   const leadMarked = lead !== undefined && (fileLeads || changeBar.marked);
   const doRow = changeBar.lead?.line === "do" ? changeBar.lead : changeBar.foot;
   const askRow = changeBar.lead?.line === "ask" ? changeBar.lead : changeBar.askBelow;
-  const fileBelow = answered?.fileSecond === true && !fileLeads ? newIssue?.row : undefined;
-  const fileRow = fileLeads ? undefined : newIssue?.row;
+  const fileBelow = answered?.fileSecond === true && !fileLeads ? fileOffered : undefined;
+  const fileRow = fileLeads ? undefined : fileOffered;
   const secondRows: readonly OfferRow[] = (
     !leadMarked
       ? []
@@ -954,7 +958,9 @@ function PaletteDialog({
     "New issue",
     fileLeads || fileAfterHit.length > 0 || secondRows.some((row) => row.id === NEW_ISSUE_OPTION_ID)
       ? undefined
-      : newIssue
+      : newIssue === undefined
+        ? undefined
+        : { row: fileOffered, said: newIssue.said }
   );
   const moreActions: CommandSection = {
     id: MORE_ACTIONS_GROUP_ID,

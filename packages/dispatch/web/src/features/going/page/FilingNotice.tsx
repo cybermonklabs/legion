@@ -1,17 +1,17 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
-
-import { newSendKey } from "../../../lib/send-key";
+import { refusedOutright } from "../../../api/client";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, surfaceBg, textMutedOnSurface } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import {
   filedIssue,
   filedTitle,
-  fileNewIssue,
   leftOut,
+  MAY_HAVE_BEEN_MADE,
   unfiledReason,
+  useFiling,
 } from "../../search/new-issue";
 import { keepAtSide } from "../panel/panel-store";
 import { Spinner } from "../plan-card/plan-parts";
@@ -39,6 +39,8 @@ function Notice({
   const navigate = useNavigate();
   const live = useRun(filing.run, filing.login);
   const [refused, setRefused] = useState<string | undefined>(undefined);
+  const [unanswered, setUnanswered] = useState(false);
+  const filingAgain = useFiling();
   const run = live.run;
   const issue = filedIssue(run);
   const waiting = run?.state === "waiting" && run.plan?.state === "waiting";
@@ -61,9 +63,11 @@ function Notice({
     : !ended
       ? ""
       : !filed
-        ? reason === undefined
-          ? "Dispatch filed no issue."
-          : `Dispatch filed no issue: ${reason}`
+        ? unanswered
+          ? MAY_HAVE_BEEN_MADE
+          : reason === undefined
+            ? "Dispatch filed no issue."
+            : `Dispatch filed no issue: ${reason}`
         : undone
           ? `Filed ${issue} and closed it again.`
           : [
@@ -118,20 +122,29 @@ function Notice({
         <span className="min-w-0 flex-1">{said}</span>
         <Button
           onClick={() => {
-            setRefused(undefined);
-            fileNewIssue({
+            const sent = filingAgain.send({
               context: filing.context,
-              key: newSendKey(),
               login: filing.login,
+              mode: filing.mode,
               words: filing.words,
-            }).then(
+            });
+            if (sent === undefined) return;
+            setRefused(undefined);
+            setUnanswered(false);
+            sent.then(
               (started) => keepFiling({ ...filing, run: started.id }),
-              (error: unknown) =>
+              (error: unknown) => {
+                if (!refusedOutright(error)) {
+                  setUnanswered(true);
+                  return;
+                }
                 setRefused(
                   error instanceof Error && error.message !== "" ? error.message : undefined
-                )
+                );
+              }
             );
           }}
+          pending={filingAgain.busy}
           variant="secondary-compact"
         >
           Try again

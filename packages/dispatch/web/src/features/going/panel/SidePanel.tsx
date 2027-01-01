@@ -13,13 +13,11 @@ import { Link } from "react-router-dom";
 import { whoAmIQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFitTextarea } from "../../../hooks/useFitTextarea";
-import { newSendKey } from "../../../lib/send-key";
 import { bgTransparent, focusWithinBorder, textPrimaryOnSurface } from "../../../theme/classes";
 import {
   borderDefault,
   borderStrong,
   card,
-  dangerText,
   secondaryButtonCompact,
   surfaceBg,
   surfaceMutedBg,
@@ -30,11 +28,9 @@ import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { askOpenRun } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
 import { QueuedWords } from "../plan-card/QueuedWords";
-import { startChangeRun } from "../plan-card/run-api";
-import { type KeptRun, keepRun } from "../plan-card/run-store";
+import { keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
-import { errorWords } from "../plan-card/useRun";
 import { RunControls } from "../RunControls";
 import { usePanelCovers } from "./panel-covers";
 import {
@@ -62,8 +58,6 @@ const ASK_PLACEHOLDER = "Ask a follow-up…";
 const FIRST_PLACEHOLDER = "Ask a question, or say what to change…";
 
 const FIRST_WORDS = "Ask a question, or say what to change.";
-
-const START_FAILED = "Dispatch could not start the question.";
 
 const PANEL = "z-[39] flex flex-col overflow-hidden border-l";
 
@@ -101,8 +95,6 @@ function PanelBody({
   const login = useQuery(whoAmIQuery()).data?.login;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const taken = useRef<string | undefined>(undefined);
-  const [failed, setFailed] = useState<string | undefined>(undefined);
-  const [retry, setRetry] = useState<(() => void) | undefined>(undefined);
   const [firstDraft, setFirstDraft] = useState("");
   const follow = useFollowInPlace();
   const runView = useRunView();
@@ -126,6 +118,7 @@ function PanelBody({
   const taking = state.taking;
   const setLevel = changeBar.controls?.setLevel;
   const setMode = changeBar.controls?.setMode;
+  const askInBar = changeBar.ask;
   const shownId = changeBar.turns?.id;
   const earlierKey = changeBar.turns?.earlier.join("\n") ?? "";
   const shownPlace = changeBar.place;
@@ -143,8 +136,6 @@ function PanelBody({
     if (taking === undefined || taken.current === taking.key) return;
     if (taking.kind === "ask" && login === undefined) return;
     taken.current = taking.key;
-    setFailed(undefined);
-    setRetry(undefined);
     if (taking.kind === "run") {
       keepRun(taking.run);
       askOpenRun(taking.run.id, "panel");
@@ -153,48 +144,20 @@ function PanelBody({
     if (login === undefined) return;
     setLevel?.(taking.level);
     setMode?.(taking.mode);
-    const ask = (key: string) => {
-      startChangeRun(
-        {
-          context: taking.place.context,
-          continues: undefined,
-          key,
-          level: taking.level,
-          line: taking.line,
-          mode: taking.mode,
-          words: taking.words,
-        },
-        login
-      ).then(
-        (made) => {
-          const kept: KeptRun = {
-            draft: "",
-            id: made.id,
-            login,
-            place: taking.place,
-            typed: taking.words,
-          };
-          keepRun(kept);
-          askOpenRun(made.id, "panel");
-        },
-        (error: unknown) => {
-          setFailed(errorWords(error, START_FAILED));
-          setRetry(() => () => {
-            setFailed(undefined);
-            setRetry(undefined);
-            ask(newSendKey());
-          });
-        }
-      );
-    };
-    ask(newSendKey());
-  }, [login, setLevel, setMode, taking]);
+    askInBar({
+      level: taking.level,
+      line: taking.line,
+      mode: taking.mode,
+      place: taking.place,
+      words: taking.words,
+    });
+  }, [askInBar, login, setLevel, setMode, taking]);
 
   const wide = state.width === "wide";
   const covers = usePanelCovers();
   const title = headOf(taking, changeBar.head?.first ?? changeBar.head?.title);
   const box = changeBar.box;
-  const starts = box === undefined && (taking === undefined || failed !== undefined);
+  const starts = box === undefined && taking === undefined;
   const boxValue = box?.value ?? firstDraft;
   useFitTextarea(inputRef, boxValue);
   const askFirst = () => {
@@ -277,7 +240,7 @@ function PanelBody({
       <div className={`flex min-h-0 w-full flex-1 flex-col ${wide ? "mx-auto max-w-3xl" : ""}`}>
         {changeBar.view === undefined || runView === undefined ? (
           <p className={`flex-1 p-3 text-sm ${textMutedOnSurface}`} role="status">
-            {failed ?? (taking === undefined ? FIRST_WORDS : "Asking…")}
+            {taking === undefined ? FIRST_WORDS : "Asking…"}
           </p>
         ) : (
           <div className="relative flex min-h-0 flex-1 flex-col">
@@ -286,16 +249,6 @@ function PanelBody({
           </div>
         )}
         <QueuedWords queued={changeBar.queued} />
-        {failed === undefined || retry === undefined ? null : (
-          <div className="flex items-center gap-2 px-3">
-            <p className={`min-w-0 flex-1 text-sm ${dangerText}`} role="alert">
-              {failed}
-            </p>
-            <Button onClick={retry} variant="secondary">
-              Try again
-            </Button>
-          </div>
-        )}
         <div className={`shrink-0 border-t p-3 ${borderDefault}`}>
           <div
             className={`flex min-w-0 items-start gap-1 rounded-lg border p-1 ${borderStrong} ${surfaceBg} ${focusWithinBorder}`}
