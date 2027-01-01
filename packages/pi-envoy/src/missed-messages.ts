@@ -8,9 +8,11 @@ import {
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import { UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import { storedFacts, stringField } from "@legion/pi-shared/read-once";
+import { decode } from "@toon-format/toon";
 
 export const ENVOY_MESSAGE = "envoy-message";
 
@@ -72,6 +74,66 @@ export function writtenNoticeId(entry: unknown): string | undefined {
   return details?.localNotice === true ? stringField(details.envoyIdentity, "eventId") : undefined;
 }
 
+const RESTORED_AUTOMATIC_DETAILS: ReadonlySet<string> = new Set([
+  "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
+  "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
+]);
+
+const KNOWN_CONNECTION_BASE_DETAILS: ReadonlySet<string> = new Set([
+  "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again at every heartbeat; what the stream stored meanwhile arrives once a registration is accepted.",
+  "This session's registration is not recorded for certain: the listener's message bus did not answer in time, so the listener may or may not have recorded it. Envoy messages may still reach the session, but nothing confirms it until a registration is accepted. Everything else works, and the session registers again at every heartbeat.",
+]);
+
+const UNREACHED_SHAPE_PREFIX =
+  "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works; ";
+const UNREACHED_SHAPE_SUFFIX =
+  "; what the stream stored meanwhile arrives once a registration is accepted.";
+const UNREACHED_RETRY_ONCE_PREFIX = "retrying once in ";
+const UNREACHED_RETRY_ONCE_SUFFIX = " s, then every heartbeat";
+
+function isKnownRetrying(retrying: string): boolean {
+  if (retrying === UNREACHED_RETRY_TEXT) return true;
+  if (
+    retrying.startsWith(UNREACHED_RETRY_ONCE_PREFIX) &&
+    retrying.endsWith(UNREACHED_RETRY_ONCE_SUFFIX)
+  ) {
+    const n = retrying.slice(
+      UNREACHED_RETRY_ONCE_PREFIX.length,
+      retrying.length - UNREACHED_RETRY_ONCE_SUFFIX.length
+    );
+    return n.length > 0 && /^\d+$/.test(n);
+  }
+  return false;
+}
+
+function isAutomaticUnavailableDetail(detail: string): boolean {
+  if (KNOWN_CONNECTION_BASE_DETAILS.has(detail)) return true;
+  if (!detail.startsWith(UNREACHED_SHAPE_PREFIX) || !detail.endsWith(UNREACHED_SHAPE_SUFFIX))
+    return false;
+  return isKnownRetrying(
+    detail.slice(UNREACHED_SHAPE_PREFIX.length, -UNREACHED_SHAPE_SUFFIX.length)
+  );
+}
+
+function isObsoleteConnectionNotice(content: string): boolean {
+  let decoded: unknown;
+  try {
+    decoded = decode(content);
+  } catch {
+    return false;
+  }
+  if (typeof decoded !== "object" || decoded === null) return false;
+  const envoy = Reflect.get(decoded, "envoy");
+  if (typeof envoy !== "object" || envoy === null) return false;
+  const notice = Reflect.get(envoy, "notice");
+  if (typeof notice !== "string") return false;
+  const detail = Reflect.get(envoy, "detail");
+  if (typeof detail !== "string") return false;
+  if (notice === "Envoy inbound restored") return RESTORED_AUTOMATIC_DETAILS.has(detail);
+  if (notice === "Envoy inbound unavailable") return isAutomaticUnavailableDetail(detail);
+  return false;
+}
+
 export function replayNotices(entries: readonly unknown[]): ReplayNotices {
   const held = new Map<string, HeldReplayNotice>();
   const handed = new Set<string>();
@@ -84,7 +146,7 @@ export function replayNotices(entries: readonly unknown[]): ReplayNotices {
       continue;
     }
     const content = stringField(data, "content");
-    if (content !== undefined && !held.has(id)) {
+    if (content !== undefined && !held.has(id) && !isObsoleteConnectionNotice(content)) {
       held.set(id, { id, content, once: Reflect.get(data, "once") === true });
     }
   }
