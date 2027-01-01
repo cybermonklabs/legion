@@ -85,6 +85,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v1/issues/{key}/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
+  "/api/v2/issues/{key}",
   "/api/v1/agents",
   "/api/v2/credential-requests",
 ];
@@ -686,6 +687,23 @@ function answerFor(
     }
     case "GET /api/v1/issues/{key}/coverage":
       return { body: coverageBody() };
+    case "GET /api/v2/issues/{key}":
+      return {
+        body: {
+          key: ISSUE,
+          status: "todo",
+          start_wait: "approval",
+          start_hold_reason: "design_gate",
+          legion: {
+            issue: ISSUE,
+            project: "DSP",
+            configured: true,
+            state: null,
+            read: null,
+            runs_revision: 0,
+          },
+        },
+      };
     case "GET /api/v1/agents":
       return { body: [HOLDER_AGENT] };
     case "GET /api/v2/credential-requests":
