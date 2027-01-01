@@ -119,7 +119,10 @@ export function inboxFilterFields({
 }: InboxFilterInputs): MenuField[] {
   const matchesOtherFields = (row: InboxListRow, field: Narrowing): boolean =>
     INBOX_FILTER_FIELDS.every(
-      (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
+      (other) =>
+        other === field ||
+        (field === "type" && other === "priority") ||
+        inFieldFilter(row, other, filters[other], viewer)
     ) &&
     (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
     (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));
