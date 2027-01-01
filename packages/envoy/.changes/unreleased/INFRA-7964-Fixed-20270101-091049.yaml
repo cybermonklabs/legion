@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `github-probe.py --profile legion` judges the rules of `required-set`'s profile `cutover`: `ci`, `merge-bot` from App 5341240 and `merge-window` from App 5341305, and no other check. It accepted only `merge-bot` alone, which is not the cutover's set, and refused a target with `ci` and `merge-window` beside it.
+time: 2027-01-01T09:10:49Z
+custom:
+  Issue: INFRA-7964
