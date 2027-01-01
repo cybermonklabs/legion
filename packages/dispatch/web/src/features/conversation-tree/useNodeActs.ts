@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useRef, useState } from "react";
+import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
 
 import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
@@ -23,7 +23,15 @@ import {
   storedFrom,
   storedRowId,
 } from "./tree-lines";
-import type { NodeActs, NodePlace, Opening, Press, PressAnswer, UndoStep } from "./tree-node-acts";
+import type {
+  NodeActs,
+  NodeMove,
+  NodePlace,
+  Opening,
+  Press,
+  PressAnswer,
+  UndoStep,
+} from "./tree-node-acts";
 import { useNodeTurns } from "./tree-node-turns";
 import type { MoveOperation } from "./tree-placing";
 import { applyAnswer, type NodePatch, patchRead, resultsOf, textsOf } from "./tree-read-patch";
@@ -218,28 +226,50 @@ export function useNodeActs({
   );
 
   const move = useCallback(
-    (row: TreeRow, address: string, to: NodePlace, back: NodePlace) => {
+    (rows: readonly string[], moves: readonly NodeMove[]) => {
       send({
         act: "move",
-        ops: placeOps(address, to),
-        rows: [row.id],
-        step: { addresses: [address], kind: "move", place: back, rows: [row.id] },
+        ops: moves.flatMap(({ address, to }) => placeOps(address, to)),
+        rows,
+        step: {
+          addresses: moves.map(({ address }) => address),
+          kind: "move",
+          places: moves.map(({ back }) => back),
+          rows,
+        },
       });
     },
     [placeOps, send]
   );
 
+  const dropNodes = useCallback(
+    (rows: readonly TreeRow[], group?: string) => {
+      const held = rows.flatMap((row) =>
+        row.address === undefined ? [] : [{ address: row.address, id: row.id }]
+      );
+      if (held.length === 0) return;
+      const addresses = held.map(({ address }) => address);
+      const ids = held.map(({ id }) => id);
+      send({
+        act: "reject",
+        landed: TREE_WORDS.reports.deleted,
+        ops: addresses.map((address) => withRevision({ node: address, op: "delete" })),
+        rows: ids,
+        step: { addresses, kind: "reject", rows: ids, ...(group === undefined ? {} : { group }) },
+      });
+    },
+    [send, withRevision]
+  );
+
   const drop = useCallback(
-    (row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined) => {
+    (
+      row: TreeRow,
+      gone: WriteRequest | undefined,
+      again: WriteRequest | undefined,
+      group?: string
+    ) => {
       if (gone === undefined) {
-        if (row.address === undefined) return;
-        send({
-          act: "reject",
-          landed: TREE_WORDS.reports.deleted,
-          ops: [withRevision({ node: row.address, op: "delete" })],
-          rows: [row.id],
-          step: { addresses: [row.address], kind: "reject", rows: [row.id] },
-        });
+        dropNodes([row], group);
         return;
       }
       send({
@@ -252,13 +282,14 @@ export function useNodeActs({
           addresses: [],
           kind: "reject",
           rows: [row.id],
+          ...(group === undefined ? {} : { group }),
           ...(again === undefined
             ? {}
             : { remakes: row.node.kind === "ask" ? "question" : "post", request: again }),
         },
       });
     },
-    [send, withRevision]
+    [dropNodes, send]
   );
 
   const reject = useCallback(
@@ -353,88 +384,112 @@ export function useNodeActs({
     [hold, login, note, readAgain]
   );
 
-  const undo = useCallback(() => {
-    const [step, ...rest] = undoSteps;
-    if (step === undefined) return;
-    const showsOther = step.rows.some((row, at) => {
-      const words = unsavedWords?.(row);
-      const then = step.shown?.[at];
-      return words !== undefined && (then === undefined || !sameWords(words, then));
-    });
-    if (showsOther) return;
-    setUndoSteps(rest);
-    if (step.back !== undefined) {
-      if (!step.back()) note(step.rows, TREE_WORDS.notes.undoChanged);
-      return;
-    }
-    const created = step.created;
-    if (step.kind === "create" && created !== undefined) {
-      forget(created.line);
-      if (created.kind === "comment" || created.kind === "ask") {
-        takeBack(step.rows, created);
+  const undoOne = useCallback(
+    (step: UndoStep) => {
+      if (step.back !== undefined) {
+        if (!step.back()) note(step.rows, TREE_WORDS.notes.undoChanged);
         return;
       }
-      send({
-        act: "undo",
-        ops: step.addresses.map((address) => withRevision({ node: address, op: "delete" })),
-        rows: step.rows,
-      });
-      return;
-    }
-    if (step.kind === "text") {
-      const [row] = step.rows;
-      const stands = row === undefined ? undefined : treeNow.current.rows.get(row)?.text.trim();
-      const isOurs = row !== undefined && stands === step.wrote;
-      if (!isOurs || writeBack?.(row, step.text ?? "") !== true) {
-        note(step.rows, TREE_WORDS.notes.undoChanged);
+      const created = step.created;
+      if (step.kind === "create" && created !== undefined) {
+        forget(created.line);
+        if (created.kind === "comment" || created.kind === "ask") {
+          takeBack(step.rows, created);
+          return;
+        }
+        send({
+          act: "undo",
+          ops: step.addresses.map((address) => withRevision({ node: address, op: "delete" })),
+          rows: step.rows,
+        });
+        return;
       }
-      return;
-    }
-    if (step.kind === "move" && step.place !== undefined) {
-      const address = step.addresses[0];
-      if (address === undefined) return;
-      send({ act: "undo", ops: placeOps(address, step.place), rows: step.rows, undone: step });
-      return;
-    }
-    if (step.request !== undefined) {
-      send({ act: "undo", ops: [], request: step.request, rows: step.rows, undone: step });
-      return;
-    }
-    if (step.addresses.length === 0) {
-      note(step.rows, TREE_WORDS.notes.keptDeleted);
-      return;
-    }
-    const ops: NodeOperation[] = step.addresses.map((address) =>
-      withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
+      if (step.kind === "text") {
+        const [row] = step.rows;
+        const stands = row === undefined ? undefined : treeNow.current.rows.get(row)?.text.trim();
+        const isOurs = row !== undefined && stands === step.wrote;
+        if (!isOurs || writeBack?.(row, step.text ?? "") !== true) {
+          note(step.rows, TREE_WORDS.notes.undoChanged);
+        }
+        return;
+      }
+      const { places } = step;
+      if (step.kind === "move" && places !== undefined) {
+        const ops = step.addresses.flatMap((address, at) => {
+          const place = places[at];
+          return place === undefined ? [] : placeOps(address, place);
+        });
+        if (ops.length > 0) send({ act: "undo", ops, rows: step.rows, undone: step });
+        return;
+      }
+      if (step.request !== undefined) {
+        send({ act: "undo", ops: [], request: step.request, rows: step.rows, undone: step });
+        return;
+      }
+      if (step.addresses.length === 0) {
+        note(step.rows, TREE_WORDS.notes.keptDeleted);
+        return;
+      }
+      const ops: NodeOperation[] = step.addresses.map((address) =>
+        withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
+      );
+      send({ act: "undo", ops, rows: step.rows, undone: step });
+    },
+    [forget, note, placeOps, send, takeBack, treeNow, withRevision, writeBack]
+  );
+
+  /** Takes back the last step, and with it every step of its group: the rows of one act. */
+  const undo = useCallback(() => {
+    const [step] = undoSteps;
+    if (step === undefined) return;
+    const taken =
+      step.group === undefined ? [step] : undoSteps.filter((each) => each.group === step.group);
+    const showsOther = taken.some((each) =>
+      each.rows.some((row, at) => {
+        const words = unsavedWords?.(row);
+        const then = each.shown?.[at];
+        return words !== undefined && (then === undefined || !sameWords(words, then));
+      })
     );
-    send({ act: "undo", ops, rows: step.rows, undone: step });
-  }, [
-    forget,
-    note,
-    placeOps,
-    send,
-    takeBack,
-    treeNow,
-    undoSteps,
-    unsavedWords,
-    withRevision,
-    writeBack,
-  ]);
+    if (showsOther) return;
+    setUndoSteps(undoSteps.filter((each) => !taken.includes(each)));
+    for (const each of taken) undoOne(each);
+  }, [undoOne, undoSteps, unsavedWords]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
-  return {
-    accept,
-    drop,
-    edited,
-    move,
-    notes,
-    pending,
-    reject,
-    remember,
-    reopen,
-    say,
-    undo,
-    undoSteps,
-  };
+  // One object while nothing in it changes: every row's hands hold it, so a new one would draw
+  // every row again.
+  return useMemo(
+    () => ({
+      accept,
+      drop,
+      dropNodes,
+      edited,
+      move,
+      notes,
+      pending,
+      reject,
+      remember,
+      reopen,
+      say,
+      undo,
+      undoSteps,
+    }),
+    [
+      accept,
+      drop,
+      dropNodes,
+      edited,
+      move,
+      notes,
+      pending,
+      reject,
+      remember,
+      reopen,
+      say,
+      undo,
+      undoSteps,
+    ]
+  );
 }

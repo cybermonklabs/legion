@@ -10,6 +10,13 @@ export interface NodePlace {
   readonly after?: string;
 }
 
+/** A move of one node, and the place it goes back to on an undo. */
+export interface NodeMove {
+  readonly address: string;
+  readonly to: NodePlace;
+  readonly back: NodePlace;
+}
+
 export interface UndoStep {
   readonly kind: Exclude<ActKind, "undo"> | "create" | "text";
   readonly rows: readonly string[];
@@ -18,7 +25,10 @@ export interface UndoStep {
   readonly wrote?: string;
   readonly opening?: Opening;
   readonly created?: StoredNode & { readonly line: string };
-  readonly place?: NodePlace;
+  /** Where each node of `addresses` goes back to, for a move. */
+  readonly places?: readonly NodePlace[];
+  /** The steps of one act on several rows, sent each on its own: one undo takes them all back. */
+  readonly group?: string;
   readonly request?: WriteRequest;
   readonly remakes?: LineKind;
   readonly shown?: readonly (LineWords | undefined)[];
@@ -50,9 +60,18 @@ export interface NodeActs {
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
-  drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
+  drop(
+    row: TreeRow,
+    gone: WriteRequest | undefined,
+    again: WriteRequest | undefined,
+    group?: string
+  ): void;
+  /** Deletes requirements and checks in one write: all of them, or none when the server refuses
+   *  one. */
+  dropNodes(rows: readonly TreeRow[], group?: string): void;
   edited(stored: StoredNode, edit: FrozenEdit, of: readonly Opening[], answer: unknown): void;
-  move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
+  /** Moves the rows in one write: all of them, or none when the server refuses one. */
+  move(rows: readonly string[], moves: readonly NodeMove[]): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
   say(row: string, words: string | undefined): void;

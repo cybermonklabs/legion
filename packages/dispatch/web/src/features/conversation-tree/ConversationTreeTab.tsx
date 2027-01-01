@@ -88,6 +88,7 @@ import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { type Opening, openingBefore } from "./tree-node-acts";
 import { placedNodes, useTreePlacing } from "./tree-placing";
 import { askAgain, commentAgain } from "./tree-remake";
+import { blockMoves, reachStep, rowsTaken, topRows } from "./tree-several";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
@@ -241,6 +242,15 @@ function ReadersTree({
   );
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const shown = useMemo(() => items.map((item) => item.id), [items]);
+  /** The other end of the rows taken in with the selected row, while that row stays selected. */
+  const [reach, setReach] = useState<{ readonly first: string; readonly end: string } | null>(null);
+  const reachEnd =
+    reach !== null && reach.first === selected && lines.live === null ? reach.end : null;
+  const taken = useMemo(() => rowsTaken(shown, selected, reachEnd), [reachEnd, selected, shown]);
+  const takenSet = useMemo(() => new Set(taken), [taken]);
+  useEffect(() => {
+    if (lines.live !== null) setReach(null);
+  }, [lines.live]);
   const lineOf = useMemo(() => new Map(lines.lines.map((line) => [line.key, line])), [lines.lines]);
   const rowEdits = useMemo(
     () =>
@@ -300,6 +310,7 @@ function ReadersTree({
   const select = useCallback(
     (id: string, scroll = true) => {
       setSelected(id);
+      setReach(null);
       focusRow(id, scroll);
     },
     [focusRow]
@@ -719,13 +730,13 @@ function ReadersTree({
   );
 
   const deleteRow = useCallback(
-    (id: string) => {
+    (id: string, group?: string) => {
       const row = treeNow.current.rows.get(id);
       if (row === undefined || !mayDelete(row)) return;
-      select(id, false);
+      if (group === undefined) select(id, false);
       const node = row.node;
       if (node.kind !== "comment" && node.kind !== "ask") {
-        acts.drop(row, undefined, undefined);
+        acts.drop(row, undefined, undefined, group);
         return;
       }
       const key = encodeURIComponent(issueKey);
@@ -758,7 +769,7 @@ function ReadersTree({
                   method: "POST",
                   path: `/api/v2/issues/${key}/${node.kind === "comment" ? "comments" : "asks"}`,
                 };
-          acts.drop(row, gone, again);
+          acts.drop(row, gone, again, group);
         });
     },
     [acts, client, issueKey, mayDelete, select, standingPlace]
@@ -776,12 +787,57 @@ function ReadersTree({
         return;
       }
       acts.say(id, undefined);
-      acts.move(row, places.address, places.to, places.back);
+      acts.move([row.id], [places]);
     },
     [acts, movePlaces, select, through]
   );
   const moveNow = useRef(moveRow);
   moveNow.current = moveRow;
+
+  /** Shift+ArrowDown (1) and Shift+ArrowUp (-1): the selected row takes in one more row. */
+  const takeIn = (by: 1 | -1) => {
+    if (selected === null) return;
+    const end = reachStep(shown, selected, reachEnd, by);
+    setReach(end === null ? null : { end, first: selected });
+  };
+
+  /** Tab, Shift+Tab and the move keys on the taken rows: all of them in one write, or none. */
+  const moveTaken = (way: MoveWay) => {
+    if (selected === null) return;
+    if (taken.length < 2) {
+      moveRow(selected, way);
+      return;
+    }
+    const now = treeNow.current;
+    const tops = topRows(now, taken);
+    const rows = tops.flatMap((id) => now.rows.get(id) ?? []);
+    if (rows.length !== tops.length) return;
+    const moves = blockMoves({ issueKey, mayWrite, reader, tree: now, zoom }, rows, way);
+    if (moves === undefined) return;
+    acts.say(selected, undefined);
+    acts.move(tops, moves);
+  };
+
+  /** Delete on the taken rows. Requirements and checks go in one write; each post and question
+   *  goes on its own, as their routes take one at a time. One undo brings all of them back. */
+  const deleteTaken = () => {
+    if (selected === null) return;
+    if (taken.length < 2) {
+      deleteRow(selected);
+      return;
+    }
+    const now = treeNow.current;
+    const rows = taken.flatMap((id) => now.rows.get(id) ?? []);
+    if (rows.length !== taken.length || !rows.every(mayDelete)) return;
+    const group = crypto.randomUUID();
+    const posted = (row: TreeRow) => row.node.kind === "comment" || row.node.kind === "ask";
+    acts.dropNodes(
+      rows.filter((row) => !posted(row)),
+      group
+    );
+    for (const row of rows) if (posted(row)) deleteRow(row.id, group);
+    setReach(null);
+  };
 
   const rowWords = useMemo<ReadonlyMap<string, string>>(() => {
     const words = new Map<string, string>();
@@ -1033,6 +1089,8 @@ function ReadersTree({
     edited: editingRow,
     mayMove,
     moveRow,
+    several: taken.length > 1,
+    taken: { delete: deleteTaken, drop: () => setReach(null), move: moveTaken, takeIn },
     zoom,
     zoomTo,
     editing:
@@ -1293,6 +1351,7 @@ function ReadersTree({
                   {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
                   <div
                     aria-label={TREE_WORDS.treeLabel}
+                    aria-multiselectable
                     onBlur={onBlur}
                     onClick={onClick}
                     onFocus={onFocus}
@@ -1329,7 +1388,7 @@ function ReadersTree({
                               parent={parentNode}
                               pickRows={pickRows}
                               position={position}
-                              selected={selected === item.id}
+                              selected={takenSet.has(item.id)}
                               siblings={siblings.length}
                               tabStop={tabStop === item.id}
                             />
@@ -1369,7 +1428,7 @@ function ReadersTree({
                             row={
                               kept && !editing ? { ...row, text: edit.text, tree: undefined } : row
                             }
-                            selected={selected === item.id}
+                            selected={takenSet.has(item.id)}
                             serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}

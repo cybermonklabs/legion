@@ -1,6 +1,6 @@
 import { type AssembledTree, isRemoved, type TreeRow, wroteBy } from "./assemble";
 import { kindsUnder, placeAmong, underAddress } from "./tree-lines";
-import type { NodePlace } from "./tree-node-acts";
+import type { NodeMove, NodePlace } from "./tree-node-acts";
 import { TREE_WORDS } from "./tree-words";
 
 /** The ways a row moves: in under the row above it, out to its parent's level, or one row up or
@@ -8,11 +8,7 @@ import { TREE_WORDS } from "./tree-words";
 export type MoveWay = "indent" | "outdent" | "up" | "down";
 
 /** Where a row goes when it moves, and where it stood, to take the move back. */
-export interface MovePlaces {
-  readonly address: string;
-  readonly to: NodePlace;
-  readonly back: NodePlace;
-}
+export type MovePlaces = NodeMove;
 
 /** What the tree lets a reader move, read when a row is to move. */
 export interface MoveGround {
@@ -23,14 +19,20 @@ export interface MoveGround {
   readonly zoom: string | null;
 }
 
-/** The places a row moves between when it goes in under the row above it, out to its parent's
- *  level, or past the row drawn above or below it, or the words that say why it may not move that
- *  way. */
-export function movePlaces(
-  { issueKey, mayWrite, reader, tree, zoom }: MoveGround,
-  row: TreeRow,
-  way: MoveWay
-): MovePlaces | string {
+/** The row a move places under: a question's answer row places under its question. */
+function nodeAbove(tree: AssembledTree, id: string | null): string | null {
+  const found = id === null ? null : tree.rows.get(id);
+  return found?.kind === "answer" ? found.parent : id;
+}
+
+/** A row the reader may move: its address, and whether it may stand under a row (undefined, the
+ *  issue). */
+interface Mover {
+  readonly address: string;
+  readonly takes: (parent: TreeRow | undefined) => boolean;
+}
+
+function moverOf({ issueKey, mayWrite, reader, tree }: MoveGround, row: TreeRow): Mover | string {
   const kind = row.kind;
   const writes = kind === "requirement" || kind === "check";
   if (!writes && kind !== "post" && kind !== "question") {
@@ -41,10 +43,6 @@ export function movePlaces(
     return TREE_WORDS.reports.notYours;
   }
   if (!writes && !wroteBy(row, reader)) return TREE_WORDS.reports.notYours;
-  const nodeAbove = (id: string | null): string | null => {
-    const found = id === null ? null : tree.rows.get(id);
-    return found?.kind === "answer" ? found.parent : id;
-  };
   const takes = (parent: TreeRow | undefined): boolean => {
     if (kind !== "post") return kindsUnder(parent).includes(kind);
     if (parent === undefined) return true;
@@ -54,11 +52,32 @@ export function movePlaces(
     }
     return parent.state !== "deleted";
   };
+  return { address, takes };
+}
+
+/** Whether the reader may move the row, and it may stand under the row `parent` (null, the
+ *  issue). */
+export function mayStandUnder(ground: MoveGround, row: TreeRow, parent: string | null): boolean {
+  const mover = moverOf(ground, row);
+  return (
+    typeof mover !== "string" &&
+    mover.takes(parent === null ? undefined : ground.tree.rows.get(parent))
+  );
+}
+
+/** The places a row moves between when it goes in under the row above it, out to its parent's
+ *  level, or past the row drawn above or below it, or the words that say why it may not move that
+ *  way. */
+export function movePlaces(ground: MoveGround, row: TreeRow, way: MoveWay): MovePlaces | string {
+  const { issueKey, tree, zoom } = ground;
+  const mover = moverOf(ground, row);
+  if (typeof mover === "string") return mover;
+  const { address, takes } = mover;
   const siblingsOf = (parent: string | null): readonly string[] =>
     parent === null ? tree.roots : (tree.rows.get(parent)?.children ?? []);
   const placeIn = (parent: string | null, above: string | null): NodePlace | undefined =>
     placeAmong(issueKey, tree, parent, above);
-  const standing = nodeAbove(row.parent);
+  const standing = nodeAbove(tree, row.parent);
   if (!takes(standing === null ? undefined : tree.rows.get(standing))) {
     return TREE_WORDS.reports.standsNowhere;
   }
@@ -80,10 +99,10 @@ export function movePlaces(
     return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
   }
   const held = standing;
-  if (held === null || held === nodeAbove(zoom)) return TREE_WORDS.reports.topLevel;
+  if (held === null || held === nodeAbove(tree, zoom)) return TREE_WORDS.reports.topLevel;
   const parent = tree.rows.get(held);
   if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
-  const out = nodeAbove(parent.parent);
+  const out = nodeAbove(tree, parent.parent);
   const over = out === null ? undefined : tree.rows.get(out);
   if (out !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
   if (!takes(over)) return TREE_WORDS.reports.standsNowhere;

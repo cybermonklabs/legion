@@ -97,7 +97,13 @@ export function useTreePlacing(hold: (row: string) => void): TreePlacing {
         op.after === undefined ? undefined : op.after === op.under ? null : addressRow(op.after);
       hold(row);
       setPlacing((before) => {
-        if (held) return new Map(before).set(row, { after, under });
+        if (held) {
+          // The newest placement goes last: a row placed after another one that moves in the same
+          // write must be placed after that one is.
+          const next = new Map(before);
+          next.delete(row);
+          return next.set(row, { after, under });
+        }
         const now = before.get(row);
         if (now === undefined || now.under !== under || now.after !== after) return before;
         const rest = new Map(before);

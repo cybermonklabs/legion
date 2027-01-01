@@ -41,6 +41,15 @@ export interface TreeKeys {
   readonly toggleFold: (id: string, open?: boolean) => void;
   readonly tree: AssembledTree;
   readonly moveRow: (id: string, way: MoveWay) => void;
+  /** More than one row is taken in with the selected row. */
+  readonly several: boolean;
+  /** The acts on the selected row and the rows taken in with it. */
+  readonly taken: {
+    readonly delete: () => void;
+    readonly drop: () => void;
+    readonly move: (way: MoveWay) => void;
+    readonly takeIn: (by: 1 | -1) => void;
+  };
   readonly zoom: string | null;
   readonly zoomTo: (id: string | null) => void;
 }
@@ -147,9 +156,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Put the row under the one above it",
       palette: false,
       run: () => {
-        const { moveRow, selected, tree } = keys();
+        const { selected, taken, tree } = keys();
         if (selected === null || !tree.rows.has(selected)) return;
-        moveRow(selected, "indent");
+        taken.move("indent");
       },
     },
     {
@@ -159,9 +168,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Put the row out, under its parent's parent",
       palette: false,
       run: () => {
-        const { moveRow, selected, tree } = keys();
+        const { selected, taken, tree } = keys();
         if (selected === null || !tree.rows.has(selected)) return;
-        moveRow(selected, "outdent");
+        taken.move("outdent");
       },
     },
     ...(["up", "down"] as const).map(
@@ -175,12 +184,45 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
             : "Move the row down past the row below it",
         palette: false,
         run: () => {
-          const { moveRow, selected, tree } = keys();
+          const { selected, taken, tree } = keys();
           if (selected === null || !tree.rows.has(selected)) return;
-          moveRow(selected, way);
+          taken.move(way);
         },
       })
     ),
+    ...([1, -1] as const).map(
+      (by): KeyBinding => ({
+        effect: "moves nothing",
+        id: by === 1 ? "tree-take-next" : "tree-take-above",
+        keys: by === 1 ? "Shift+ArrowDown" : "Shift+ArrowUp",
+        label: by === 1 ? "Take in the row below as well" : "Take in the row above as well",
+        palette: false,
+        run: () => keys().taken.takeIn(by),
+        when: () => keys().selected !== null,
+      })
+    ),
+    {
+      effect: "moves nothing",
+      id: "tree-drop-taken",
+      keys: "Escape",
+      label: "Keep only the first of the rows taken in",
+      palette: false,
+      run: () => keys().taken.drop(),
+      when: () => keys().several,
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-delete",
+      keys: ["Delete", "Backspace"],
+      label: "Delete the row, or all the rows taken in",
+      palette: false,
+      run: () => {
+        const { selected, taken, tree } = keys();
+        if (selected === null || !tree.rows.has(selected)) return;
+        taken.delete();
+      },
+      when: () => !onOwnControl(),
+    },
     {
       effect: "moves the reader",
       id: "tree-next-waiting",
