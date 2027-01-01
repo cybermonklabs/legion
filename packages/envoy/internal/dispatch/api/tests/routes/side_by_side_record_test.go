@@ -548,7 +548,7 @@ func (rec *sideBySideRecording) Callers(t *testing.T, w *callerWorld, mount call
 	build := w.builds(request(t, w, mount))
 	var built callerBuilt
 	untouched := false
-	for _, kind := range capturedCallers {
+	for _, kind := range capturedCallers() {
 		if kind.only != nil && !slices.Contains(kind.only, mount.Name()) {
 			continue
 		}

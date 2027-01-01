@@ -1,0 +1,10 @@
+//go:build testhooks
+
+package access_test
+
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+
+var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
+	"GET /api/v2/block-schema":            "the kinds of block a document may hold, no project's row",
+	"GET /api/v2/definitions/{id}/stream": "it says something only while a model looks up a word of the caller's own; its definitions stand in /me/definitions, which this walk reads",
+})
