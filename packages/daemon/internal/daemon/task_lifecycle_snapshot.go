@@ -17,16 +17,22 @@ import (
 
 func workflowReadmissionForIssue(snapshot dispatch.WorkflowSnapshot, local *record.Issue) dispatch.WorkflowSnapshot {
 	fact := intake.TaskReadmissionFact(snapshot)
-	if fact == nil || local != nil && local.Tree != "" && !claim.IsTreeRoot(local.Key, local.Tree) {
+	if fact == nil {
 		return snapshot
 	}
-	var closeSeq int64
-	if fact.Close != nil {
-		closeSeq = fact.Close.Seq
-	}
-	if local != nil && claim.IsTreeRoot(local.Key, local.Tree) && local.Parent == nil &&
-		snapshot.Parent == nil && fact.ParentChangeSeq <= closeSeq {
-		return snapshot
+	if local != nil && local.Tree != "" && !claim.IsTreeRoot(local.Key, local.Tree) {
+		if !snapshot.Open || fact.Todo != nil && fact.CloseClear != nil {
+			return snapshot
+		}
+	} else {
+		var closeSeq int64
+		if fact.Close != nil {
+			closeSeq = fact.Close.Seq
+		}
+		if local != nil && claim.IsTreeRoot(local.Key, local.Tree) && local.Parent == nil &&
+			snapshot.Parent == nil && fact.ParentChangeSeq <= closeSeq {
+			return snapshot
+		}
 	}
 	lifecycle := *snapshot.Lifecycle
 	lifecycle.Readmission = nil

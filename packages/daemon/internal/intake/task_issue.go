@@ -629,6 +629,9 @@ func ReadTaskReadmissionReceipts(ctx context.Context, read taskIssueEventReader,
 	return close, recovered, nil
 }
 
+// ErrTaskChildSnapshotNeedsHistory indicates that the receipts cannot decide the child fold.
+var ErrTaskChildSnapshotNeedsHistory = errors.New("the child close and Todo need the ordered history")
+
 // ReadTaskChildSnapshotFold uses the current close and the receipts it leaves for a bound child.
 func ReadTaskChildSnapshotFold(ctx context.Context, read taskIssueEventReader, snapshot dispatch.WorkflowSnapshot, local record.Issue) (*TaskChildFold, error) {
 	readmission := TaskReadmissionFact(snapshot)
@@ -640,7 +643,7 @@ func ReadTaskChildSnapshotFold(ctx context.Context, read taskIssueEventReader, s
 	parentChanged := readmission.ParentChangeSeq > readmission.Close.Seq
 	if snapshot.Lifecycle.CloseSeq > readmission.Close.Seq ||
 		parentChanged && (readmission.Todo == nil || readmission.Todo.Seq <= readmission.ParentChangeSeq) {
-		return &TaskChildFold{OwnershipChanged: true}, nil
+		return nil, ErrTaskChildSnapshotNeedsHistory
 	}
 	close, recovered, err := ReadTaskReadmissionReceipts(ctx, read, snapshot)
 	if err != nil {
@@ -649,17 +652,23 @@ func ReadTaskChildSnapshotFold(ctx context.Context, read taskIssueEventReader, s
 	closed := close.Fact.(DispatchIssue)
 	if closed.Parent != snapshot.Parent.Issue ||
 		local.ClosedOnChecksAt != nil && !local.ClosedOnChecksAt.Equal(recovered.ClosedAt) || local.LastDispatchSeq > closed.Seq && local.Status != record.DoneStatus {
-		return &TaskChildFold{OwnershipChanged: true}, nil
+		return nil, ErrTaskChildSnapshotNeedsHistory
 	}
-	if !snapshot.Open || recovered.Hint.Event == 0 || recovered.Hint.Revision <= local.LastDispatchSeq {
+	if !snapshot.Open || recovered.Hint.Event == 0 {
 		return &TaskChildFold{Close: close, Terminal: true}, nil
+	}
+	if recovered.Hint.Revision <= local.LastDispatchSeq {
+		return nil, ErrTaskChildSnapshotNeedsHistory
 	}
 	reopen := TaskChildReopen{Hint: recovered.Hint, Issue: recovered.Issue, Change: recovered.Change,
 		project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision}
 	closeHint := IssueHint{Issue: local.Key, Event: close.Event, Revision: closed.Seq, Kind: "issue.closed", Lifecycle: true}
 	fold := &TaskChildFold{Close: close, EarlierStops: []TaskMissedEvent{{Lifecycle: &TaskStopEvent{Hint: closeHint, Issue: closed}}}}
 	if last := snapshot.Lifecycle.Last; last != nil && last.Seq > recovered.Hint.Revision && last.By == local.Key {
-		return &TaskChildFold{Close: close, Terminal: true}, nil
+		if last.Cause == "backlog" && last.Status == snapshot.Status && TaskIssueParked(snapshot.Status) {
+			return &TaskChildFold{Close: close, Terminal: true}, nil
+		}
+		return nil, ErrTaskChildSnapshotNeedsHistory
 	}
 	for _, stop := range readmission.ReachedStops {
 		if stop.Seq <= recovered.Hint.Revision || stop.Seq > snapshot.Revision {

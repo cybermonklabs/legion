@@ -79,7 +79,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound
 		event.Actor = report.TaskLifecycleActor{Kind: actor.Kind, ID: actor.ID}
 		event.Status, event.Parent, event.WriterRole = payload.Status, payload.Parent, payload.WriterRole
 		event.Labeled = slices.ContainsFunc(payload.Labels, func(label string) bool { return strings.EqualFold(label, "legion") })
-		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops, bound && payload.Parent != "")
+		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops, payload.Parent != "")
 		if kind == "issue.updated" && slices.Contains(payload.Changed, "parent") {
 			parentChangeSeq = event.Seq
 		}

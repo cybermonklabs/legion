@@ -1582,16 +1582,13 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 		return false, err
 	}
 	snapshot = workflowReadmissionForIssue(snapshot, local)
-	if intake.TaskReadmissionFact(snapshot) != nil {
-		matched, _, err := q.readAndApplyTaskChildFold(ctx, snapshot, *local, true)
-		return matched, err
-	}
-	if local.ClosedOnChecksAt == nil && (todo == nil || !todo.Change.Resumed || todo.Change.ParentChanged ||
-		todo.Issue.Parent != snapshot.Parent.Issue || local.StoppedBy != "" && !todo.Change.Reopened) {
+	if intake.TaskReadmissionFact(snapshot) == nil && local.ClosedOnChecksAt == nil &&
+		(todo == nil || !todo.Change.Resumed || todo.Change.ParentChanged ||
+			todo.Issue.Parent != snapshot.Parent.Issue || local.StoppedBy != "" && !todo.Change.Reopened) {
 		return false, nil
 	}
-	_, resumed, err := q.readAndApplyTaskChildFold(ctx, snapshot, *local, true)
-	return resumed, err
+	matched, _, err := q.readAndApplyTaskChildFold(ctx, snapshot, *local, true)
+	return matched, err
 }
 
 func (q *taskIssueQueue) foldTaskChildTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot, checkHistory bool) (bool, bool, error) {
@@ -1605,13 +1602,17 @@ func (q *taskIssueQueue) foldTaskChildTodo(ctx context.Context, snapshot dispatc
 	return q.readAndApplyTaskChildFold(ctx, workflowReadmissionForIssue(snapshot, local), *local, false)
 }
 
-func (q *taskIssueQueue) readAndApplyTaskChildFold(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue, listing bool) (bool, bool, error) {
+func (q *taskIssueQueue) readAndApplyTaskChildFold(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue, listing bool) (matched, resumed bool, err error) {
 	var fold *intake.TaskChildFold
-	var err error
-	if intake.TaskReadmissionFact(snapshot) != nil {
+	withReceipts := intake.TaskReadmissionFact(snapshot) != nil
+	if withReceipts {
 		fold, err = intake.ReadTaskChildSnapshotFold(ctx, q.work.dispatch.IssueEvent, snapshot, local)
-	} else {
+	}
+	if !withReceipts || errors.Is(err, intake.ErrTaskChildSnapshotNeedsHistory) {
 		fold, err = intake.ReadTaskChildFold(ctx, q.work.dispatch.EventsPage, snapshot, local)
+		if listing {
+			defer func() { matched = resumed }()
+		}
 	}
 	if err != nil || fold == nil {
 		return false, false, err
@@ -1626,7 +1627,7 @@ func (q *taskIssueQueue) readAndApplyTaskChildFold(ctx context.Context, snapshot
 		// settle it against the original hold in event order.
 		return true, false, nil
 	}
-	resumed, err := q.applyTaskChildFold(ctx, snapshot, local, fold)
+	resumed, err = q.applyTaskChildFold(ctx, snapshot, local, fold)
 	if err != nil {
 		return false, false, err
 	}

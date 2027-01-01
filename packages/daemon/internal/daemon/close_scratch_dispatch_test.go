@@ -1088,12 +1088,14 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 
 type unavailableCloseHistory struct{ *dispatch.HTTPClient }
 
+var errCloseHistoryUnavailable = errors.New("issue event ranges are unavailable")
+
 func (unavailableCloseHistory) EventsPage(context.Context, string, int64) (dispatch.EventPage, error) {
-	return dispatch.EventPage{}, errors.New("issue event ranges are unavailable")
+	return dispatch.EventPage{}, errCloseHistoryUnavailable
 }
 
 func (unavailableCloseHistory) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
-	return nil, errors.New("issue event ranges are unavailable")
+	return nil, errCloseHistoryUnavailable
 }
 
 func TestScratchDispatchMissedRootCloseAndReadmission(t *testing.T) {
@@ -1311,9 +1313,15 @@ func TestScratchDispatchMissedBoundChildCloseAndReadmission(t *testing.T) {
 				t.Fatalf("Dispatch after the missed changes = %+v, %v", snapshot, err)
 			}
 			reload := intake.IssueHint{Issue: r.issue, Revision: snapshot.Revision, Reload: true}
+			if name == "worker" || name == "park" || name == "reparent" {
+				if err := r.queue.reconcile(r.ctx, reload); !errors.Is(err, errCloseHistoryUnavailable) {
+					t.Fatalf("incomplete or ambiguous child receipts must use the ordered history: %v", err)
+				}
+				w.dispatch = r.client
+			}
 			for range 2 {
 				if err := r.queue.reconcile(r.ctx, reload); err != nil {
-					t.Fatalf("reconcile missed child close and Todo with event ranges unavailable: %v", err)
+					t.Fatalf("reconcile the missed child close and Todo: %v", err)
 				}
 			}
 			current := recordOf(t, w.pool, w.records, r.issue)
