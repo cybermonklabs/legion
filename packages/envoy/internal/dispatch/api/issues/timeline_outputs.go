@@ -3,12 +3,14 @@ package issues
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/swaggest/jsonschema-go"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -100,14 +102,15 @@ const timelinePulls = `
 			and not exists (
 				select 1 from pull_request_reviews r where r.repo = any(array[w.repo, config.repo]) and r.number = w.number
 			), false),
-		coalesce(h.merged_at, d.merged_at), h.closed_at, w.credited
+		coalesce(h.merged_at, d.merged_at), h.closed_at, w.credited,
+		coalesce(d.issue_key, ''), coalesce(d.title, ''), coalesce(d.attribution_branch_keys, '{}')
 	from wanted w
 	left join lateral (
 		select repo, title, url, state, opened_at, merged_at, closed_at, head_sha from pull_request_heads h
 		where lower(h.repo) = w.repo and h.number = w.number order by h.repo limit 1
 	) h on true
 	left join lateral (
-		select repo, title, url, created_at, merged_at from delivery_pull_requests d
+		select repo, title, url, created_at, merged_at, issue_key, attribution_branch_keys from delivery_pull_requests d
 		where lower(d.repo) = w.repo and d.number = w.number order by d.repo limit 1
 	) d on true
 	left join lateral (
@@ -137,27 +140,44 @@ func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, vie
 	type heldPull struct {
 		timelinePullRequest
 		credited bool
+		archive  []string
 	}
 	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (heldPull, error) {
 		var pull heldPull
+		var holder, title string
+		var branchKeys []string
 		err := row.Scan(&pull.Repo, &pull.Number, &pull.Title, &pull.URL, &pull.State, &pull.Draft,
-			&pull.OpenedAt, &pull.FirstReviewAt, &pull.AwaitsFirstReview, &pull.MergedAt, &pull.ClosedAt, &pull.credited)
+			&pull.OpenedAt, &pull.FirstReviewAt, &pull.AwaitsFirstReview, &pull.MergedAt, &pull.ClosedAt, &pull.credited,
+			&holder, &title, &branchKeys)
+		pull.archive = append(attributiontext.Keys(title), branchKeys...)
+		if holder != "" {
+			pull.archive = append(pull.archive, holder)
+		}
 		return pull, err
 	})
 	if err != nil {
 		return nil, err
 	}
 	keys := make([]delivery.PullRequestKey, len(pulls))
+	var archived []string
 	for i, pull := range pulls {
 		keys[i] = delivery.PullRequestKey{Repo: pull.Repo, Number: pull.Number}
+		archived = append(archived, pull.archive...)
 	}
 	sights, err := core.PullRequestSights(ctx, q, viewer, keys)
 	if err != nil {
 		return nil, err
 	}
+	// PullRequestSights reads only stored heads and links. The timeline also shows pull requests that
+	// only the delivery record holds, so the issue that record ties and the issues its title or branch
+	// names hide it too.
+	seen, err := core.SeenIssues(ctx, q, archived)
+	if err != nil {
+		return nil, err
+	}
 	for i, pull := range pulls {
 		owners := tasks[delivery.PullRequestKey{Repo: strings.ToLower(pull.Repo), Number: pull.Number}]
-		visible := !sights[keys[i]].Hidden
+		visible := !sights[keys[i]].Hidden && !slices.ContainsFunc(pull.archive, func(key string) bool { return !seen[key] })
 		output := timelineOutput{Kind: "pull_request", timelinePullRequest: &pull.timelinePullRequest}
 		credited := pull.credited
 		for i, showAssociation := range owners {
