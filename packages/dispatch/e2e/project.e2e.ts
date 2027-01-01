@@ -579,7 +579,7 @@ test("after a gap the Finished page names its project by the key in its address 
     let held: Promise<void> | undefined;
     let withProject = true;
     await page.route(
-      (url) => url.pathname === "/api/v1/projects",
+      (url) => url.pathname === "/api/v2/projects",
       async (route) => {
         if (route.request().method() !== "GET") {
           await route.fallback();
@@ -587,11 +587,9 @@ test("after a gap the Finished page names its project by the key in its address 
         }
         await held;
         const response = await route.fetch();
-        const projects = (await response.json()) as readonly { readonly key: string }[];
-        await route.fulfill({
-          json: withProject ? projects : projects.filter(({ key }) => key !== "NAMED"),
-          response,
-        });
+        const page = (await response.json()) as { readonly items: readonly { key: string }[] };
+        const items = withProject ? page.items : page.items.filter(({ key }) => key !== "NAMED");
+        await route.fulfill({ json: { ...page, items, total: items.length }, response });
       }
     );
     const hold = () => {

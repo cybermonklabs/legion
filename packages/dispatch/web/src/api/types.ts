@@ -202,7 +202,6 @@ export type {
   OpenAskOwner,
   ParentStatusConflictIssue,
   ProgressCount,
-  Project,
   RecordResponse,
   ReferenceLink,
   ReferenceQuestion,

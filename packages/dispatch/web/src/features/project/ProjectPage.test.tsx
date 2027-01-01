@@ -37,7 +37,7 @@ import {
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { ArchitectureSource, IssueSummary, Project } from "../../api/types";
+import type { ArchitectureSource, IssueSummary, ProjectV2 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -2696,7 +2696,7 @@ function finishedPageOverGap(
       act(() => refreshQueries(client, accessSensitiveReads));
     },
     holdList: () => {
-      const list = Promise.withResolvers<Project[]>();
+      const list = Promise.withResolvers<ProjectV2[]>();
       page.listProjects.mockImplementation(() => list.promise);
       return list;
     },

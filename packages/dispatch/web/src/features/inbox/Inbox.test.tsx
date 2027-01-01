@@ -114,7 +114,7 @@ import type {
   IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
-  Project,
+  ProjectV2,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import type { DocumentRuntimeValue } from "../doc/runtime";
@@ -14323,7 +14323,7 @@ describe("the approval mark", () => {
       },
     };
     const issue = { ...issueFixture, artifacts: [spec] };
-    const projects: Project[] = [
+    const projects: ProjectV2[] = [
       {
         created_at: "2026-09-09T00:00:00Z",
         gated_steps: ["criteria", "spec"],

@@ -1417,10 +1417,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/credential-requests`,
     `${api}/issues`,
     `${api}/me/agents/state`,
-    `${api}/projects`,
     `${issue}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",
+    "/api/v2/projects",
   ]);
   const project = data.key.split("-")[0];
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;

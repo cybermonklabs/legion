@@ -1,5 +1,4 @@
-import type { Result } from "../../../web/src/api/paths";
-import type { AuthenticatedUser } from "../../../web/src/api/types";
+import type { AuthenticatedUser, ProjectV2 } from "../../../web/src/api/types";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import { myInbox, myReplies } from "./threads";
 
@@ -25,16 +24,25 @@ export const shellEndpoints: readonly Endpoint[] = [
     ["approver"]
   ),
   getEndpoint("/api/v1/me/agents/state", () => ({})),
-  getEndpoint("/api/v1/projects", (world) =>
-    world.projects.map(({ key, name }): Result<"/api/v1/projects", "get">[number] => ({
-      created_at: world.at,
-      gated_steps: [],
-      key,
-      name,
-      open_asks: 0,
-      proven_sessions: false,
-      rank_revision: 0,
-    }))
+  getEndpoint(
+    "/api/v2/projects",
+    (world, ask) => {
+      if (singleQuery(ask, "limit") !== "200" || singleQuery(ask, "offset") !== "0") {
+        throw new UnmodelledQuery("expected limit=200 and offset=0");
+      }
+      const items = world.projects.map(
+        ({ key, name }): ProjectV2 => ({
+          created_at: world.at,
+          gated_steps: [],
+          key,
+          name,
+          open_asks: 0,
+          proven_sessions: false,
+        })
+      );
+      return { items, limit: 200, offset: 0, total: items.length };
+    },
+    ["limit", "offset"]
   ),
   getEndpoint(
     "/api/v1/issues",

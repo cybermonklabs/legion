@@ -1240,6 +1240,9 @@ const coreProject = {
   proven_sessions: false,
 };
 
+const projectsPage = (...items: readonly (typeof coreProject)[]) =>
+  Response.json({ items, limit: 200, offset: 0, total: items.length });
+
 test("the New token dialog's Change settings starts unticked and cannot coexist with read only", async () => {
   const user = userEvent.setup();
   answerWhoami({ scopes: ["person", "approve", "p0", "settings"] });
@@ -1970,7 +1973,7 @@ test("a limited member must select projects and the dialog sends them with its e
       await identity.promise;
       return Response.json(meAnswer(["person", "approve"], "restricted"));
     }),
-    http.get("/api/v1/projects", () => Response.json([coreProject]))
+    http.get("/api/v2/projects", () => projectsPage(coreProject))
   );
   const restore = renderSection();
   try {
@@ -2018,7 +2021,7 @@ test("a press on a project in New token's list, drawn outside the dialog, picks 
   const user = userEvent.setup();
   answerRequests(
     http.get("/api/v2/me", () => Response.json(meAnswer(["person", "approve"], "restricted"))),
-    http.get("/api/v1/projects", () => Response.json([coreProject]))
+    http.get("/api/v2/projects", () => projectsPage(coreProject))
   );
   const restore = renderSection();
   try {
@@ -2670,7 +2673,7 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
   jest.useFakeTimers();
   const older = madeAt("older", "reviewer", -86_400_000);
   const lost = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
-  answerRequests(http.get("/api/v1/projects", () => Response.json([coreProject])));
+  answerRequests(http.get("/api/v2/projects", () => projectsPage(coreProject)));
   const page = await mintLostWith(userOnFakeClock(), [lost, older, token], [false, true]);
 
   try {
@@ -2722,12 +2725,12 @@ test("recovery does not offer a scoped revocation until a failed project read su
   const gate = Promise.withResolvers<void>();
   let reads = 0;
   answerRequests(
-    http.get("/api/v1/projects", async () => {
+    http.get("/api/v2/projects", async () => {
       if (++reads === 1) {
         await gate.promise;
         return Response.json({ code: "INTERNAL", error: "Unavailable" }, { status: 500 });
       }
-      return Response.json([coreProject]);
+      return projectsPage(coreProject);
     })
   );
   const user = userEvent.setup();
@@ -2756,7 +2759,9 @@ test("recovery does not offer a scoped revocation until a failed project read su
 test("recovery does not revoke a token when the fresh project list no longer names its project", async () => {
   const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
   let visible = true;
-  answerRequests(http.get("/api/v1/projects", () => Response.json(visible ? [coreProject] : [])));
+  answerRequests(
+    http.get("/api/v2/projects", () => (visible ? projectsPage(coreProject) : projectsPage()))
+  );
   const user = userEvent.setup();
   const page = await mintLostWith(user, [original, token], [true]);
   try {
@@ -2809,7 +2814,7 @@ test("leaving Settings during the replacement's project read starts neither writ
 
 test("leaving Settings during a scoped replacement revoke does not mint", async () => {
   const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
-  answerRequests(http.get("/api/v1/projects", () => Response.json([coreProject])));
+  answerRequests(http.get("/api/v2/projects", () => projectsPage(coreProject)));
   const user = userEvent.setup();
   const page = await mintLostWith(user, [original, token], [true]);
   const revoked = Promise.withResolvers<void>();

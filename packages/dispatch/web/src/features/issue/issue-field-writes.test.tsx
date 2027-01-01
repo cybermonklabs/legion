@@ -49,7 +49,7 @@ import type {
   IssuePriority,
   IssueSummary,
   IssueSummaryPage,
-  Project,
+  ProjectV2,
   UpdateIssueInput,
 } from "../../api/types";
 import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
@@ -2347,10 +2347,10 @@ test("a refused assignee pick restores the later Inbox assignment while recovery
   }
 });
 
-const projects: Project[] = [
+const projects: ProjectV2[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repo: "acme/widgets",
+    default_repository: "acme/widgets",
     gated_steps: [],
     key: "CORE",
     name: "Core",

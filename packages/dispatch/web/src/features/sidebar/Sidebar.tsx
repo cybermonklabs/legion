@@ -11,7 +11,7 @@ import {
   type SignedInUser,
   userAgentStateQuery,
 } from "../../api/queries";
-import type { Project } from "../../api/types";
+import type { ProjectV2 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
@@ -39,12 +39,12 @@ import { NAV_CORNER, NAV_ROWS } from "./nav-look";
 const PEEK =
   "absolute inset-y-0 right-0 flex items-center opacity-0 group-focus-within/peek:opacity-100 group-hover/peek:opacity-100 any-pointer-coarse:static any-pointer-coarse:opacity-100";
 
-function projectWords(projects: readonly Project[]) {
+function projectWords(projects: readonly ProjectV2[]) {
   const named = new Map<string, number>();
   const tidy = (words: string) => words.trim().replace(/\s+/gu, " ");
   const same = (words: string) => tidy(words).toLowerCase();
   for (const { name } of projects) named.set(same(name), (named.get(same(name)) ?? 0) + 1);
-  return ({ key, name }: Project) => {
+  return ({ key, name }: ProjectV2) => {
     const label = tidy(name);
     if (label === "") return { label: key };
     return {
