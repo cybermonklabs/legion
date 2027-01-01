@@ -357,7 +357,7 @@ type VersionBlocks struct {
 	// MostWrites is how many rows and links the plan may write (BlockIndexing.Writes) before it answers
 	// ErrTooManyBlockWrites. 0 is no limit.
 	MostWrites int
-	// MostMoves is the same limit for the blocks that only take another number.
+	// MostMoves is the same limit for the stored blocks that take another number.
 	MostMoves int
 }
 
@@ -615,7 +615,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	if err != nil {
 		return BlockIndexing{}, err
 	}
-	if version.MostMoves > 0 && indexing.moves(index) > version.MostMoves {
+	if version.MostMoves > 0 && indexing.renumbered(index) > version.MostMoves {
 		return BlockIndexing{}, ErrTooManyBlockWrites
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, parents...)
@@ -974,8 +974,8 @@ func (b BlockIndexing) Writes() int {
 	return len(b.ids) + len(b.respelledIDs) + len(b.deleted) + b.linkMoves
 }
 
-// moves is the number of blocks of index that the plan gives another number.
-func (b *BlockIndexing) moves(index BlockIndex) int {
+// renumbered counts the blocks of index that the plan gives another number.
+func (b *BlockIndexing) renumbered(index BlockIndex) int {
 	count := 0
 	for position, id := range b.placedIDs {
 		held, stored := index.blocks[id]

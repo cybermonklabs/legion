@@ -100,8 +100,8 @@ The command turns back by itself where it cannot read the place and the topics f
 
 | Alarm | What it says | What to do |
 | --- | --- | --- |
-| `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, or a record has not said which side serves its session. | The listener's log line `the record of a session's moves holds the session back` names the session. Run the same command again, and act on its reasons. |
-| `envoy_session_move_went_back` | In the last hour a session went back to the old path. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
+| `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, a record has not said which side serves its session, or a session that came back still owes the end of its list on the native path. | The listener's log names the session, in the line `the record of a session's moves holds the session back` or `a session came back, and the end of its list on the new path is still owed`. Run the same command again, and act on its reasons. |
+| `envoy_session_move_went_back` | In the last hour a move to the native path went back to the old path. A move to the old path that somebody ordered does not count. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
 | `envoy_session_move_scan_stopped` | A listener has not read all records for more than 10 minutes. | Open no move. Look at the listener's log for the cause: the hub, the listener's right to the records, or a record that the store does not return. |
 
 ## Reasons

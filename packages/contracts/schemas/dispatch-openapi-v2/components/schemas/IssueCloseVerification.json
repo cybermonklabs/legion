@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "deliveries": {
+      "items": {
+        "$ref": "#/components/schemas/IssueCloseVerificationDelivery"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "deliveries"
+  ],
+  "type": "object"
+}
