@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -131,6 +132,16 @@ func (z *zTrace) explainNamed(ctx context.Context, database *store.Store, name s
 
 // explained runs a held statement once under EXPLAIN, on a connection that ends after it.
 func (z *zTrace) explained(ctx context.Context, database *store.Store, kept zKept, explain string) (json.RawMessage, error) {
+	plans, err := z.explainedTimes(ctx, database, kept, explain, 1)
+	if err != nil {
+		return nil, err
+	}
+	return plans[0], nil
+}
+
+// explainedTimes runs it several times, one after another on one connection: what a new connection has to read of the
+// catalog first is then in the first plan alone.
+func (z *zTrace) explainedTimes(ctx context.Context, database *store.Store, kept zKept, explain string, times int) ([]json.RawMessage, error) {
 	config := database.Pool.Config().ConnConfig.Copy()
 	config.Tracer = nil
 	conn, err := pgx.ConnectConfig(ctx, config)
@@ -146,9 +157,94 @@ func (z *zTrace) explained(ctx context.Context, database *store.Store, kept zKep
 	if err := kept.zAs(ctx, tx); err != nil {
 		return nil, err
 	}
-	var plan []byte
-	err = tx.QueryRow(ctx, explain+kept.sql, kept.args...).Scan(&plan)
-	return plan, err
+	text, args, plans := kept.sql, kept.args, []json.RawMessage{}
+	for range times {
+		var plan []byte
+		err = pgx.BeginFunc(ctx, tx, func(own pgx.Tx) error {
+			return own.QueryRow(ctx, explain+text, args...).Scan(&plan)
+		})
+		var refused *pgconn.PgError
+		if errors.As(err, &refused) && refused.Code == "42P18" && args != nil {
+			if text, err = zInText(kept.sql, kept.args); err != nil {
+				return nil, err
+			}
+			args = nil
+			err = tx.QueryRow(ctx, explain+text).Scan(&plan)
+		}
+		if err != nil {
+			return nil, err
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
+}
+
+// holdPage keeps the last search by meaning under a name of its own.
+func (z *zTrace) holdPage(name string) bool {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	kept := z.page
+	z.page = zKept{}
+	if z.pages == nil {
+		z.pages = map[string]zKept{}
+	}
+	if kept.sql != "" {
+		z.pages[name] = kept
+	}
+	return kept.sql != ""
+}
+
+// explainPage explains a held search by meaning two times on one connection, each step timed by itself.
+func (z *zTrace) explainPage(ctx context.Context, database *store.Store, name string) ([]json.RawMessage, error) {
+	z.mu.Lock()
+	kept, ok := z.pages[name]
+	z.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("no search by meaning is held as %q", name)
+	}
+	return z.explainedTimes(ctx, database, kept, "explain (analyze, buffers, verbose, format json) ", 2)
+}
+
+var zNumber = regexp.MustCompile(`\$[0-9]+`)
+
+// zInText puts each argument into the text as a constant. So the server plans a statement before its last arguments
+// are known, and then an argument can stand where PostgreSQL cannot tell its type.
+func zInText(sql string, args []any) (string, error) {
+	constants := make([]string, len(args))
+	for at, arg := range args {
+		switch value := arg.(type) {
+		case nil:
+			constants[at] = "null"
+		case string:
+			constants[at] = store.QuoteLiteral(value)
+		case []byte:
+			constants[at] = store.QuoteLiteral(string(value))
+		case json.RawMessage:
+			constants[at] = store.QuoteLiteral(string(value))
+		case bool:
+			constants[at] = strconv.FormatBool(value)
+		case int:
+			constants[at] = "(" + strconv.Itoa(value) + ")"
+		case float64:
+			constants[at] = "(" + strconv.FormatFloat(value, 'g', -1, 64) + ")"
+		case *time.Time:
+			constants[at] = "null"
+			if value != nil {
+				constants[at] = store.QuoteLiteral(value.UTC().Format(time.RFC3339Nano))
+			}
+		case []string:
+			constants[at] = "array[" + store.QuoteLiterals(value) + "]::text[]"
+		default:
+			return "", fmt.Errorf("argument %d, a %T, has no constant", at+1, arg)
+		}
+	}
+	return zNumber.ReplaceAllStringFunc(sql, func(number string) string {
+		at, _ := strconv.Atoi(number[1:])
+		if at < 1 || at > len(constants) {
+			return number
+		}
+		return constants[at-1]
+	}), nil
 }
 
 var (
@@ -399,6 +495,7 @@ type zTrace struct {
 
 	words, page, alone zKept
 	ranked             map[string]zKept
+	pages              map[string]zKept
 	named              map[string]zKept
 	held               map[string]zKept
 	scan               []string
@@ -1015,6 +1112,17 @@ func TestTesterServe(t *testing.T) {
 			return
 		}
 		_, _ = w.Write(plan)
+	})
+	mux.HandleFunc("GET /_hold", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(trace.holdPage(r.URL.Query().Get("name")))
+	})
+	mux.HandleFunc("GET /_page", func(w http.ResponseWriter, r *http.Request) {
+		plans, err := trace.explainPage(r.Context(), database, r.URL.Query().Get("name"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(plans)
 	})
 	mux.HandleFunc("GET /_nearest", func(w http.ResponseWriter, r *http.Request) {
 		plans, err := trace.explainNearest(r.Context(), database)
