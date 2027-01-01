@@ -76,6 +76,7 @@ type comparedHead struct {
 	head        compareHead
 	differences []string
 	running     bool
+	byHand      int
 	unread      error
 }
 
@@ -149,8 +150,12 @@ func (r *ciCompareRun) run(ctx context.Context) int {
 			compared[i] = second[n]
 		}
 	}
-	var equal, running, different, unread int
+	var equal, running, different, unread, byHand int
 	for _, c := range compared {
+		if c.byHand > 0 {
+			byHand += c.byHand
+			fmt.Fprintf(r.out, "ci-backfill: not compared: %s: %d checks of runs started by hand\n", c.head, c.byHand)
+		}
 		switch {
 		case c.unread != nil:
 			unread++
@@ -171,8 +176,8 @@ func (r *ciCompareRun) run(ctx context.Context) int {
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: read what the receipts say was lost: %v\n", err)
 	}
-	fmt.Fprintf(r.out, "ci-backfill: compared: %d heads read, %d heads equal, %d of them with a suite running now, %d heads different, %d heads GitHub did not answer, %d GitHub calls\n",
-		equal+different, equal, running, different, unread, r.calls())
+	fmt.Fprintf(r.out, "ci-backfill: compared: %d heads read, %d heads equal, %d of them with a suite running now, %d heads different, %d heads GitHub did not answer, %d checks of runs started by hand not compared, %d GitHub calls\n",
+		equal+different, equal, running, different, unread, byHand, r.calls())
 	if different > 0 || unread > 0 || lost || err != nil {
 		return 1
 	}
@@ -219,7 +224,7 @@ func (r *ciCompareRun) compare(ctx context.Context, heads []compareHead) ([]comp
 				if err != nil {
 					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
 				}
-				c.differences, c.running = compareRecord(answer, record)
+				c.differences, c.running, c.byHand = compareRecord(answer, record)
 			}
 		}
 	}
@@ -495,7 +500,9 @@ func gapKey(gap cievents.Gap) (resultKey, string) {
 	return resultKey{}, gap.Reason
 }
 
-func compareRecord(answered headResults, record cievents.Head) (differences []string, running bool) {
+const startedByHand = "workflow_dispatch"
+
+func compareRecord(answered headResults, record cievents.Head) (differences []string, running bool, byHand int) {
 	github, checks := map[resultKey]string{}, 0
 	for _, suite := range answered.suites {
 		github[resultKey{scope: oneSuite, suite: suite.DatabaseID}] = strings.ToLower(suite.Status)
@@ -534,7 +541,15 @@ func compareRecord(answered headResults, record cievents.Head) (differences []st
 		for key := range newest {
 			differ[key] = !slices.Equal(stored[key], []string{github[key]})
 		}
+		suitesByHand := map[int64]bool{}
+		for _, suite := range record.Suites {
+			suitesByHand[suite.ID] = suite.Workflow != nil && suite.Workflow.Event == startedByHand
+		}
 		for key, value := range stored {
+			if suitesByHand[key.suite] {
+				byHand++
+				continue
+			}
 			differ[key] = !slices.Equal(value, []string{github[key]})
 		}
 	}
@@ -557,7 +572,7 @@ func compareRecord(answered headResults, record cievents.Head) (differences []st
 				cmp.Or(github[key], "nothing"), cmp.Or(strings.Join(stored[key], ", "), "nothing")))
 		}
 	}
-	return differences, running
+	return differences, running, byHand
 }
 
 func runValue(id int64, status, conclusion string) string {

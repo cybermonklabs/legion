@@ -169,6 +169,26 @@ func TestTheComparisonFailsOnlyWhereItNamesSomething(t *testing.T) {
 		values (301, 1, 31, $1, $2, '.github/workflows/ci.yaml', 'pull_request', 'waiting', now(), now(), now(), now(), 1, 1, 'seeded-run-301')`,
 		backfillRepo, waiting)
 
+	byHand, byHandUnresolved, ofPullRequest, noWorkflow := backfillSHA(4), backfillSHA(5), backfillSHA(6), backfillSHA(7)
+	for n, head := range []struct {
+		sha, event string
+		unresolved bool
+	}{{byHand, "workflow_dispatch", false}, {byHandUnresolved, "workflow_dispatch", true}, {ofPullRequest, "pull_request", false}, {noWorkflow, "", false}} {
+		first := int64(1000 * (n + 1))
+		rig.storeRun(head.sha, first+1, first+10, "build", false)
+		rig.storeRun(head.sha, first+2, first+20, "release", false)
+		rig.storeRun(head.sha, first+3, first+20, "publish", head.unresolved)
+		if head.event != "" {
+			rig.exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, conclusion, run_started_at,
+					updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+				values ($1, 1, $1, $2, $3, '.github/workflows/release.yaml', $4, 'completed', 'success', now(), now(), now(), now(), 1, 1, $5)`,
+				first+20, backfillRepo, head.sha, head.event, fmt.Sprintf("seeded-run-%d", first+20))
+		}
+	}
+	buildAlone := func(sha string, id int64, conclusion string) *fakeHead {
+		return &fakeHead{runs: []map[string]any{fakeCheckRun(id, id+9, sha, "build", "completed", conclusion)}}
+	}
+
 	build := fakeCheckRun(201, 21, built, "build", "completed", "success")
 	lint := fakeCheckRun(203, 21, built, "lint", "completed", "success")
 	var twoPages []map[string]any
@@ -223,6 +243,25 @@ func TestTheComparisonFailsOnlyWhereItNamesSomething(t *testing.T) {
 			"a suite that GitHub does not list", waiting, &fakeHead{}, atRest,
 			`difference: acme/widgets #2 ` + waiting + ` check suite 31: GitHub nothing, record suite_running`,
 		},
+		{"a run started by hand, which GitHub's rollup leaves out", byHand, buildAlone(byHand, 1001, "success"), atRest, ""},
+		{
+			"a real difference beside a run started by hand", byHand, buildAlone(byHand, 1001, "failure"), atRest,
+			`difference: acme/widgets #2 ` + byHand + ` check "build" of suite 1010: GitHub run 1001 completed/failure, record run 1001 completed/success`,
+		},
+		{
+			"a gap in a run started by hand", byHandUnresolved, buildAlone(byHandUnresolved, 2001, "success"), atRest,
+			`difference: acme/widgets #2 ` + byHandUnresolved + ` check "publish" of suite 2020: GitHub nothing, record run 2003 completed/success, unresolved`,
+		},
+		{
+			"a pull request's run that GitHub does not list", ofPullRequest, buildAlone(ofPullRequest, 3001, "success"), atRest,
+			`difference: acme/widgets #2 ` + ofPullRequest + ` check "publish" of suite 3020: GitHub nothing, record run 3003 completed/success
+difference: acme/widgets #2 ` + ofPullRequest + ` check "release" of suite 3020: GitHub nothing, record run 3002 completed/success`,
+		},
+		{
+			"a suite with no workflow run that GitHub does not list", noWorkflow, buildAlone(noWorkflow, 4001, "success"), atRest,
+			`difference: acme/widgets #2 ` + noWorkflow + ` check "publish" of suite 4020: GitHub nothing, record run 4003 completed/success
+difference: acme/widgets #2 ` + noWorkflow + ` check "release" of suite 4020: GitHub nothing, record run 4002 completed/success`,
+		},
 		{"a reader that keeps up and is never at rest", "", nil, position{quiet: "3 hours", acknowledged: "1 second", fetched: "1 second"}, ""},
 		{
 			"a reader that reads old receipts", "", nil, position{quiet: "4 hours", acknowledged: "1 second", fetched: "3 hours"},
@@ -266,6 +305,11 @@ func TestTheComparisonFailsOnlyWhereItNamesSomething(t *testing.T) {
 			}
 			if got := strings.Join(named, "\n"); code != wantCode || got != test.want {
 				t.Errorf("the comparison exited %d and named\n%.2000s\nwant %d and\n%s", code, got, wantCode, test.want)
+			}
+			left := map[string]int{byHand: 2, byHandUnresolved: 2}[test.sha]
+			ofHead := fmt.Sprintf("ci-backfill: not compared: acme/widgets #2 %s: %d checks of runs started by hand\n", test.sha, left)
+			if strings.Contains(out, ofHead) != (left > 0) || !strings.Contains(out, fmt.Sprintf(", %d checks of runs started by hand not compared, ", left)) {
+				t.Errorf("the comparison wrote\n%s\nwant %d checks of runs started by hand at the head and in its last line", out, left)
 			}
 		})
 	}
