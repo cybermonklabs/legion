@@ -158,6 +158,23 @@ describe("a claim by force without an epoch", () => {
     expect(bench.hears()).toEqual([`${LOST}nobody known`]);
   });
 
+  test("K4: a read gives an epoch while the soft claim after no_lease waits, and a hidden holder after that read keeps the role", async () => {
+    const bench = await idle();
+    bench.service.plan("read", { answer: { raw: NO_LEASE } });
+    bench.service.plan("claim", told(7));
+    bench.program.mail.take(REVIEWER);
+    await bench.run(1);
+    bench.service.give("reviewer", OTHER_SESSION);
+    free(bench);
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(1);
+    hiddenHolder(bench);
+    await bench.run(5 * MINUTE);
+    expect(new Set(bench.asked("claim"))).toEqual(new Set(["claim reviewer soft"]));
+    expect(holdOf(bench)?.session).toBe(THIRD_SESSION);
+    expect(bench.hears()).toEqual([`${LOST}nobody known`]);
+  });
+
   for (const seconds of [3, 8, 20]) {
     test(`K4, tenth run: after no_lease the claim is ${seconds} seconds on its way, B takes the role meanwhile and keeps it, and the host gets it by force once it names B's epoch`, async () => {
       const bench = await idle();

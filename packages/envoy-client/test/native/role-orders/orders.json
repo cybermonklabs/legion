@@ -3393,6 +3393,38 @@
         "hidden session holds",
         "claim served"
       ]
+    },
+    {
+      "name": "a read gives an epoch while the soft half of a claim by force waits, and a session that is not shown takes the role after it",
+      "events": [
+        "take blind",
+        "read served",
+        "claim told to wait",
+        "other takes",
+        "other releases",
+        "ask",
+        "read served",
+        "hidden session holds",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "an answer to a question from before a claim by force names a holder, and the wish stays one by force",
+      "events": [
+        "other takes",
+        "ask",
+        "take blind",
+        "read served",
+        "other releases",
+        "read served",
+        "claim lost",
+        "time",
+        "read served",
+        "claim lost",
+        "hidden session holds",
+        "ask"
+      ]
     }
   ],
   "endings": [

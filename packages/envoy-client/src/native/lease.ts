@@ -878,7 +878,7 @@ function heldBy(
     const decides = isBlind(lease) || (isWaiting && isBeyond);
     const isOfWord = isLook && by > Math.max(word.after, refusedBy) && !word.isAnswered;
     const isLeftToKnown = word.isLeftToKnown || (isOfWord && decides);
-    const isByForce = word.isByForce && known.session === undefined;
+    const isByForce = word.isByForce && (known.session === undefined || by <= word.after);
     const isForced = word.isForced && isByForce;
     const taken: Lease = { ...next, word: { ...word, isLeftToKnown, isByForce, isForced } };
     return concluded(taken, now, random, "drop", source);
@@ -1036,6 +1036,7 @@ export function readAnswered(
 
 function forcedAgain(lease: Lease, { known, epoch }: Answer): Lease {
   const { word } = lease;
+  if (known.kind === "nobody" && epoch !== undefined && word.isForced) return softly(lease);
   const isFree = known.kind === "nobody" && epoch === undefined && lease.known.kind !== "other";
   return isFree && word.isByForce && !word.isAnswered ? softly(lease, true) : lease;
 }
