@@ -1,15 +1,8 @@
 import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore } from "react";
 
 import { keyedListeners } from "../../lib/keyed-listeners";
-import { ownWords } from "../threads/quote-reply";
-import {
-  entryNames,
-  pageStorage,
-  readEntry,
-  removeEntry,
-  type Shape,
-  shape,
-} from "../writes/tab-storage";
+import { ownWords } from "../../lib/own-words";
+import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 
 export const EMPTY_DRAFT_REFUSAL = "Write something first.";
 
