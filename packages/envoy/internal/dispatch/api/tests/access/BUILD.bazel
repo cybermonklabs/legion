@@ -149,5 +149,8 @@ go_test(
 )
 
 test_parts(
-    long_parts = ["access_cases_test"],
+    long_parts = [
+        "access_cases_test",
+        "hidden_targets_test",
+    ],
 )
