@@ -181,12 +181,14 @@ async function expectLandedAt(page: Page, place: string, why: string): Promise<v
 async function focusOn(page: Page, rowId: string): Promise<void> {
   const row = threadsRow(page, rowId);
   await expect(row).toBeVisible();
-  for (let press = 0; press < 12; press += 1) {
-    if (await row.evaluate((element) => element === document.activeElement)) return;
-    await page.keyboard.press("j");
-    await nextFrames(page);
+  for (const step of ["j", "k"]) {
+    for (let press = 0; press < 12; press += 1) {
+      if (await row.evaluate((element) => element === document.activeElement)) return;
+      await page.keyboard.press(step);
+      await nextFrames(page);
+    }
   }
-  await expect(row, `j never reached the row ${rowId}`).toBeFocused();
+  await expect(row, `j and k never reached the row ${rowId}`).toBeFocused();
 }
 
 async function whereIs(target: Locator): Promise<string> {
@@ -241,6 +243,17 @@ async function expectStays(page: Page, rowId: string, shown: string | undefined,
   await expect(threadsRow(page, rowId), `o on ${why} moved the focus`).toBeFocused();
   if (shown === undefined) await expect(threadsPane(page)).toHaveCount(0);
   else await expect(threadsPane(page)).toContainText(shown);
+}
+
+async function helpOffersO(page: Page): Promise<boolean> {
+  await page.keyboard.press("Shift+Slash");
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(help).toBeVisible();
+  await expect(help.getByText("Next row", { exact: true }).first()).toBeVisible();
+  const offered = await help.getByText("Open its document at this item", { exact: true }).count();
+  await page.keyboard.press("Escape");
+  await expect(help).toHaveCount(0);
+  return offered > 0;
 }
 
 async function expectCommentLanded(page: Page, seeded: Seeded): Promise<void> {
@@ -360,6 +373,9 @@ for (const under of PAGES) {
     await focusOn(page, seeded.question);
     await expect(threadsPane(page)).toContainText(QUESTION);
     await expectStays(page, seeded.question, QUESTION, "a question in no document");
+    expect(await helpOffersO(page), "the help offers o on a question in no document").toBe(false);
+    await focusOn(page, seeded.far);
+    expect(await helpOffersO(page), "the help offers o on a decision of the spec").toBe(true);
     await focusOn(page, replyRowId(seeded.message));
     await expect(threadsPane(page)).toContainText(MESSAGE);
     await expectStays(page, replyRowId(seeded.message), MESSAGE, "a message");
