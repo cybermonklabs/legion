@@ -505,36 +505,29 @@ func TestGitHubReadinessOldDetailedAnswerDoesNotHideAPush(t *testing.T) {
 }
 
 type statementFailure struct {
-	sql     string
-	mu      sync.Mutex
-	running map[*pgx.Conn]bool
-	once    sync.Once
-	failed  chan struct{}
+	sql    string
+	once   sync.Once
+	failed chan struct{}
 }
 
-func (s *statementFailure) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (s *statementFailure) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	refused := ctx
 	if data.SQL == s.sql {
-		s.mu.Lock()
-		s.running[conn] = true
-		s.mu.Unlock()
+		s.once.Do(func() {
+			var cancel context.CancelFunc
+			refused, cancel = context.WithCancel(ctx)
+			cancel()
+			close(s.failed)
+		})
 	}
-	return ctx
+	return refused
 }
 
-func (s *statementFailure) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	s.mu.Lock()
-	ran := s.running[conn]
-	delete(s.running, conn)
-	s.mu.Unlock()
-	if ran && data.Err != nil {
-		s.once.Do(func() { close(s.failed) })
-	}
-}
+func (s *statementFailure) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // An opened delivery whose head write fails at the statement that wakes the readiness reader for a
 // new open row (attributionHeadOpenWake) is handed back, and its next delivery stores the head row
-// once the fault ends. The fault is the merge window's repository table moved away until that
-// statement has failed once.
+// once the fault ends. The fault cancels the first run of that statement, as failingCalls does.
 func TestGitHubReadinessAnOpenedDeliveryWhoseWakeFailsStoresItsHeadRowLater(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -551,7 +544,7 @@ func TestGitHubReadinessAnOpenedDeliveryWhoseWakeFailsStoresItsHeadRowLater(t *t
 			fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, req *http.Request) { mustEncode(t, w, []any{}) })
 			tuningFor(t).headWriteRedeliverAfter = 50 * time.Millisecond
 			tuningFor(t).headWriteMaxDeliveries = 1000
-			fault := &statementFailure{sql: attributionHeadOpenWake, running: map[*pgx.Conn]bool{}, failed: make(chan struct{})}
+			fault := &statementFailure{sql: attributionHeadOpenWake, failed: make(chan struct{})}
 			client := intakeTestClient(t)
 			in := newIntake(tuningFor(t), client, storetest.Traced(t, pool, fault, nil), deliveryTestLeases(t, pool), fake.newTestClient(),
 				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
@@ -561,17 +554,11 @@ func TestGitHubReadinessAnOpenedDeliveryWhoseWakeFailsStoresItsHeadRowLater(t *t
 			if row.credited {
 				title, ref = issue+title, ref+issue
 			}
-			if _, err := pool.Exec(ctx, `alter table merge_window_repositories rename to merge_window_repositories_away`); err != nil {
-				t.Fatal(err)
-			}
 			publishPullRequestEnvelope(t, client, "acme", "widgets", 185, map[string]string{"kind": "pr", "repo": "acme/widgets", "number": "185",
 				"action": "opened", "merged": "false", "title": title, "body": "The work, described at length.", "body_truncated": "true",
 				"head_ref": ref, "head_repo": "stranger/widgets", "head_sha": "8484848484848484848484848484848484848484", "base_ref": "main",
 				"url": "https://github.com/acme/widgets/pull/185", "updated_at": "2026-03-01T00:00:00Z"})
 			testwait.Receive(t, "the head write's wake for the new open row to fail", fault.failed)
-			if _, err := pool.Exec(ctx, `alter table merge_window_repositories_away rename to merge_window_repositories`); err != nil {
-				t.Fatal(err)
-			}
 			testwait.Until(t, "a later delivery of the opened event to store #185's head row", func() (int, bool) {
 				var rows int
 				if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 185`).Scan(&rows); err != nil {
