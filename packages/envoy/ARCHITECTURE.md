@@ -763,6 +763,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The lookup path writes a recipient row only for a destination whose send NATS confirmed.
   Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
+- `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch writes to the graph (`kinds.go`), and its writing functions take nothing else.
+  Code of another package can name a declaration but cannot make one: a Go string is no `LinkKind` and no `NodeType`, and a write that leaves the kind or the type empty is refused.
+  `DeclaredLink` and `DeclaredType` find the declaration of a text that a request or a row holds, and refuse every other text.
+  Text that no declaration names reaches a write in two cases alone.
+  `WithdrawnLink` names a stored link that the write withdraws, so a link whose declaration a build dropped can still be taken back.
+  `SchemaLink` names a link of a field of the installed block schema, because the store can hold a newer block schema than the build that serves it, and a save of a document that uses such a field must pass.
+  `TestEachUseOfAGraphKindFinderIsListed` (`checks/subject-order`) holds the files that may call these four functions, with the source of the text in each.
+  The attribute of a tuple that states a value stays text.
+
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
   Run retirement outside migrations, since a concurrent drop can wait for transactions and maintenance on the table; it cannot retire an index that backs a constraint or is on a partitioned table, which PostgreSQL does not drop concurrently.

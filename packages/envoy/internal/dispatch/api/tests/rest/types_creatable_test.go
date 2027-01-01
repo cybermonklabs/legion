@@ -50,8 +50,8 @@ func requireTypeSupertag(t *testing.T, database *store.Store, typ, address strin
 	switch {
 	case !held:
 		t.Errorf("the %s block %s has no node, want one of supertag %s", typ, address, typ)
-	case node.Supertag != typ:
-		t.Errorf("the %s block %s's node has supertag %s, want %s", typ, address, node.Supertag, typ)
+	case node.Type.Supertag() != typ:
+		t.Errorf("the %s block %s's node has supertag %s, want %s", typ, address, node.Type.Supertag(), typ)
 	}
 }
 

@@ -122,18 +122,18 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	for _, kept := range earlier {
 		if kept.ToKind != graphstore.KindPerson || kept.ToID != login {
 			tuples = append(tuples, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+				FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkKeptBy,
 				ToKind: kept.ToKind, ToID: kept.ToID, At: at, Who: actor, Asserted: false,
 			})
 		}
 	}
 	tuples = append(tuples,
 		graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+			FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkKeptBy,
 			ToKind: graphstore.KindPerson, ToID: login, At: at, Who: actor, Asserted: true,
 		},
 		graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.ValueKeptTextSum,
+			FromKind: refs.BlockNodeKind, FromID: address, Attribute: refs.ValueKeptTextSum,
 			ToKind: graphstore.KindValue, ToID: decision.TextSHA256, At: at, Who: actor, Asserted: true,
 		},
 	)

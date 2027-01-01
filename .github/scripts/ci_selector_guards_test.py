@@ -521,6 +521,18 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
                                  related({package}, {routes: '100644'}, set(), False))
 
+    def test_a_change_of_the_block_schema_or_the_graphs_kinds_selects_the_test_of_its_link_fields(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        dispatch = 'packages/envoy/internal/dispatch'
+        nodes = dispatch + '/pmdoc/schemanodes'
+        for package, expected in (
+            (dispatch + '/graphstore', True), (dispatch + '/pmdoc', True), (dispatch + '/pmdoc/pmdoctest', False),
+            (dispatch + '/refs', False),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual({f'//{nodes}:link_fields_test'} if expected else set(),
+                                 related({package}, {nodes: '100644'}, set(), False))
+
 
 class SelectionGuardTest(RequiredFixture):
     def test_medium_selects_every_admit_shard(self):

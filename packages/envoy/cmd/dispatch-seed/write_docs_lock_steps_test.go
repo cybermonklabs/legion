@@ -100,7 +100,7 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 func (f *seedLockFixture) holdBlockNode(t *testing.T, holder pgx.Tx, index int) {
 	t.Helper()
 	holdNewSeedLockNode(t, holder, graphstore.Node{
-		Kind: refs.BlockNodeKind, ID: f.documentRefKey(index) + "#" + firstParagraphBlock, Supertag: refs.BlockSupertag,
+		Type: graphstore.TypeBlock, ID: f.documentRefKey(index) + "#" + firstParagraphBlock,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 		MadeAt: baseTime, MadeBy: seedAuthor, SourceEvent: graphstore.NoEvent,
 	})

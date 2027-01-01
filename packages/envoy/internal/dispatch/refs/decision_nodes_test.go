@@ -233,10 +233,10 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 	}
 	typedStated := 0
 	for _, tuple := range document.tuplesAfter(t, database.Pool, before) {
-		if slices.Contains(typedKinds, tuple.Kind) {
+		if slices.Contains(typedKinds, tuple.Name()) {
 			typedStated++
 		}
-		if tuple.FromID == document.address("g1") && tuple.Kind == graphstore.TuplePartOf &&
+		if tuple.FromID == document.address("g1") && tuple.Name() == graphstore.TuplePartOf &&
 			(tuple.ToKind != graphstore.KindAsk || tuple.ToID != ask) {
 			t.Errorf("the reading in the answered ask states part_of %s/%s, want the ask's node %s", tuple.ToKind, tuple.ToID, ask)
 		}
@@ -255,7 +255,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		scope := facts.typedScope()
 		var full []blockPair
 		for _, pair := range facts.pairs(blockPairs(everyBlock(nodes), second.located, facts.withTies(second.pointers))) {
-			if slices.Contains(scope.kinds, pair.kind) && slices.Contains(scope.blocks, pair.blockID) {
+			if slices.Contains(scope.kinds, pair.kind.String()) && slices.Contains(scope.blocks, pair.blockID) {
 				full = append(full, pair)
 			}
 		}
@@ -272,10 +272,10 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		t.Fatalf("the reconciler moved the typed pass's rows:\n\tbefore %+v\n\tafter  %+v", typed, after)
 	}
 	for _, tuple := range document.tuplesAfter(t, database.Pool, before) {
-		if slices.Contains(typedKinds, tuple.Kind) {
-			t.Errorf("the reconciler stated %s %s -> %s/%s again (asserted %t), which the typed pass already stated", tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted)
+		if slices.Contains(typedKinds, tuple.Name()) {
+			t.Errorf("the reconciler stated %s %s -> %s/%s again (asserted %t), which the typed pass already stated", tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.Asserted)
 		}
-		if tuple.Kind == graphstore.TuplePartOf && slices.Contains([]string{document.address("d1"), document.address("g0"), document.address("g1")}, tuple.FromID) {
+		if tuple.Name() == graphstore.TuplePartOf && slices.Contains([]string{document.address("d1"), document.address("g0"), document.address("g1")}, tuple.FromID) {
 			t.Errorf("the reconciler stated %s part_of %s/%s again, which the typed pass already placed", tuple.FromID, tuple.ToKind, tuple.ToID)
 		}
 	}
@@ -401,7 +401,7 @@ func currentTies(t *testing.T, q store.Queryer, kind, id string, kinds ...string
 	}
 	var ties []string
 	for _, tuple := range held {
-		ties = append(ties, tuple.Kind+" -> "+tuple.ToKind+" "+tuple.ToID)
+		ties = append(ties, tuple.Name()+" -> "+tuple.ToKind+" "+tuple.ToID)
 	}
 	return ties
 }
@@ -629,7 +629,7 @@ func TestATypedIndexPlansAndCompletesAsTheWholeIndexDoes(t *testing.T) {
 	stated := func(planned DecisionIndexing) []graphstore.UncausedTuple {
 		tuples := slices.Clone(planned.Stated().Tuples)
 		slices.SortFunc(tuples, func(a, b graphstore.UncausedTuple) int {
-			return cmp.Or(cmp.Compare(a.FromID, b.FromID), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ToID, b.ToID))
+			return cmp.Or(cmp.Compare(a.FromID, b.FromID), cmp.Compare(a.Name(), b.Name()), cmp.Compare(a.ToID, b.ToID))
 		})
 		return tuples
 	}
@@ -735,8 +735,8 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 			}
 			got := map[string]string{}
 			for _, node := range plan.Stated().Nodes {
-				if node.Kind == BlockNodeKind {
-					got[node.ID] = node.State + " " + node.Supertag
+				if node.Type.Kind() == BlockNodeKind {
+					got[node.ID] = node.State + " " + node.Type.Supertag()
 				}
 			}
 			want := map[string]string{document.address("d1"): test.want, document.address("d3"): test.want, document.address("d4"): test.want}
@@ -780,8 +780,8 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 		found := typedRowsOf(t, database.Pool, document.artifact)
 		for _, tuple := range document.tuplesAfter(t, database.Pool, 0) {
 			for _, id := range []string{"d1", "d2", "d3"} {
-				if tuple.FromKind == BlockNodeKind && tuple.FromID == document.address(id) && slices.Contains(append([]string{graphstore.TuplePartOf}, typedKinds...), tuple.Kind) {
-					found = append(found, fmt.Sprintf("%s %s %s %s: %t", tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted))
+				if tuple.FromKind == BlockNodeKind && tuple.FromID == document.address(id) && slices.Contains(append([]string{graphstore.TuplePartOf}, typedKinds...), tuple.Name()) {
+					found = append(found, fmt.Sprintf("%s %s %s %s: %t", tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.Asserted))
 				}
 			}
 		}

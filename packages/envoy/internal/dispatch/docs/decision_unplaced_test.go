@@ -89,9 +89,9 @@ func (issue *restoreIssue) requireUnplacedDecision(decisions, heading, cause str
 	for _, tuple := range tuples {
 		switch {
 		case !tuple.Asserted:
-		case tuple.Kind == refs.TupleShaped:
+		case tuple.Name() == refs.TupleShaped:
 			gotShaped = append(gotShaped, tuple.ToID)
-		case tuple.Kind == refs.TupleFromAsk:
+		case tuple.Name() == refs.TupleFromAsk:
 			fromAsk = append(fromAsk, tuple.ToID)
 		}
 	}

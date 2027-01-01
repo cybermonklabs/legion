@@ -621,7 +621,7 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 	var claims []graphstore.Claim
 	moved := func(from, to string) {
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: from, Kind: graphstore.TupleMovedTo,
+			FromKind: refs.BlockNodeKind, FromID: from, Kind: graphstore.LinkMovedTo,
 			ToKind: refs.BlockNodeKind, ToID: to, At: r.at, Who: DecisionStepActor, SourceEvent: cause, Asserted: true,
 		})
 	}
@@ -635,7 +635,7 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 	for _, declined := range r.declined {
 		person(declined.person, declined.at, declined.event)
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindAsk, FromID: declined.ask, Kind: graphstore.TupleRemovedBy,
+			FromKind: graphstore.KindAsk, FromID: declined.ask, Kind: graphstore.LinkRemovedBy,
 			ToKind: graphstore.KindPerson, ToID: declined.person,
 			At: declined.at, Who: DecisionStepActor, SourceEvent: declined.event, Asserted: true,
 		})
@@ -676,13 +676,13 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 			keeper := converted.keep.keeper
 			person(login, r.at, cause)
 			tuples = append(tuples, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+				FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkKeptBy,
 				ToKind: graphstore.KindPerson, ToID: login, At: converted.keep.keptAt, Who: keeper, SourceEvent: cause, Asserted: true,
 			})
 			keptSum := converted.keep.sumOr(sum)
 			if converted.keep.matches {
 				tuples = append(tuples, graphstore.Tuple{
-					FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.ValueKeptTextSum,
+					FromKind: refs.BlockNodeKind, FromID: address, Attribute: refs.ValueKeptTextSum,
 					ToKind: graphstore.KindValue, ToID: sum, At: converted.keep.keptAt, Who: keeper, SourceEvent: cause, Asserted: true,
 				})
 			}
@@ -691,7 +691,7 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 			moved(heading, refs.BlockAddress(converted.askDocument.refKey, converted.askBlock))
 		case fateRemovedAsk:
 			tuples = append(tuples, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: heading, Kind: graphstore.TupleMovedTo,
+				FromKind: refs.BlockNodeKind, FromID: heading, Kind: graphstore.LinkMovedTo,
 				ToKind: graphstore.KindAsk, ToID: converted.ask, At: r.at, Who: DecisionStepActor, SourceEvent: cause, Asserted: true,
 			})
 		}

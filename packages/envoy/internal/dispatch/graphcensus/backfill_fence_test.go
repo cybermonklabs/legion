@@ -266,7 +266,7 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 		}
 	}
 	if err := graphstore.Write(ctx, holder, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: block, Kind: "mentions", ToKind: "issue", ToID: "CORE-1",
+		FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "CORE-1",
 		At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: false,
 	}}); err != nil {
 		t.Fatalf("the version write could not retract the mention it dropped: %v", err)

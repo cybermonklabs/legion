@@ -212,9 +212,9 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 
 	indexed := drainDecisionsForms(t, database, seeded.documents, spec.Id)
 	decision, reading := spec.Address("d2"), spec.Address("g2")
-	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, decision); err != nil || !held || node.Supertag != refs.DecisionSupertag {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, decision); err != nil || !held || node.Type.Supertag() != refs.DecisionSupertag {
 		t.Fatalf("the decision block %s that a build without the typed-node pass added is not a decision node after this build's drain: its supertag is %s (held %t, %v); the drain indexed %d document(s)",
-			decision, node.Supertag, held, err, indexed)
+			decision, node.Type.Supertag(), held, err, indexed)
 	}
 	apitest.RequireDecidedByNode(t, database, "d2 after this build's drain", decision, graphstore.KindSession, apitest.DecidingSession)
 	apitest.RequireValue(t, database, decision, refs.ValueUncertainty, "low")

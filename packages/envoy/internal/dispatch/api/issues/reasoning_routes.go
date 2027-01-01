@@ -101,10 +101,10 @@ func (lens *lensInvoked) shape(reader *texttrees.Reader) {
 func newFinding(lens, visibility, text string) issuekit.ReasoningNode {
 	id := graphstore.FindingID(lens, uuid.NewString())
 	return issuekit.ReasoningNode{
-		Kind: refs.BlockNodeKind, Id: id, Visibility: visibility,
+		Type: graphstore.TypeBlock, Id: id, Visibility: visibility,
 		ParentKind: graphstore.KindLens, ParentID: lens,
 		Tuples: []graphstore.Tuple{{
-			FromKind: refs.BlockNodeKind, FromID: id, Kind: graphstore.AttributeText,
+			FromKind: refs.BlockNodeKind, FromID: id, Attribute: graphstore.AttributeText,
 			ToKind: graphstore.KindValue, ToID: text,
 		}},
 	}
@@ -242,7 +242,7 @@ func ReadLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor
 			return lensInvocation{}, err
 		}
 		lens.Tuples = append(lens.Tuples, graphstore.Tuple{
-			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleTriggeredBy,
+			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.LinkTriggeredBy,
 			ToKind: triggerEnd.Kind, ToID: triggerEnd.Id,
 		})
 		invocation.triggeredBy = &trigger.Ref

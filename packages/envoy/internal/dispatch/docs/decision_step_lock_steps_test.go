@@ -250,7 +250,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				document: spec,
 				made:     graphstore.PersonNode(keeper, DecisionStepActor, at, graphstore.NoEvent),
 				block: graphstore.Node{
-					Kind: refs.BlockNodeKind, ID: specRefKey + "#" + heading, Supertag: refs.DecisionSupertag,
+					Type: graphstore.TypeDecision, ID: specRefKey + "#" + heading,
 					Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: project,
 					MadeAt: at, MadeBy: DecisionStepActor, SourceEvent: graphstore.NoEvent,
 				},

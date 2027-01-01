@@ -19,7 +19,7 @@ func SeedAuthorOnly(ctx context.Context, tx pgx.Tx, nodes ...graphstore.Node) er
 			if err != nil {
 				return err
 			}
-			b.Queue(fmt.Sprintf("seed %s %s reserved for its author", node.Kind, node.ID), `
+			b.Queue(fmt.Sprintf("seed %s %s reserved for its author", node.Type.Kind(), node.ID), `
 				with node as (
 					select $1::text as kind, $2::text as id, $3::text as supertag, $4::text as visibility, $5::text as state,
 					       $6::jsonb as attributes, $7::timestamptz as made_at, $8::jsonb as made_by, $9::bigint as source_event,
@@ -57,12 +57,12 @@ func authorOnlyParams(node graphstore.Node) ([]any, error) {
 	node.Visibility = graphstore.VisibilityAuthor
 	madeBy, err := json.Marshal(node.MadeBy.Recorded())
 	if err != nil {
-		return nil, fmt.Errorf("encode the writer of %s %s: %w", node.Kind, node.ID, err)
+		return nil, fmt.Errorf("encode the writer of %s %s: %w", node.Type.Kind(), node.ID, err)
 	}
 	attributes := []byte("{}")
 	if node.Attributes != nil {
 		if attributes, err = json.Marshal(node.Attributes); err != nil {
-			return nil, fmt.Errorf("encode the attributes of %s %s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("encode the attributes of %s %s: %w", node.Type.Kind(), node.ID, err)
 		}
 	}
 	var project, partiesValue *string
@@ -74,25 +74,25 @@ func authorOnlyParams(node graphstore.Node) ([]any, error) {
 		parties = node.Parties
 		value, err := graphstore.PartiesValue(node.Parties)
 		if err != nil {
-			return nil, fmt.Errorf("the parties of %s %s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("the parties of %s %s: %w", node.Type.Kind(), node.ID, err)
 		}
 		partiesValue = &value
 	}
-	return []any{node.Kind, node.ID, node.Supertag, node.Visibility, node.State, attributes, node.MadeAt, madeBy,
+	return []any{node.Type.Kind(), node.ID, node.Type.Supertag(), node.Visibility, node.State, attributes, node.MadeAt, madeBy,
 		node.SourceEvent, project, parties, partiesValue, graphstore.KindValue}, nil
 }
 
 func AuthoredFacts(node graphstore.Node, tuples []graphstore.Tuple) ([]graphstore.Node, []graphstore.Tuple, error) {
-	authors, facts, named := graphstore.AuthorFacts(node.Kind, node.ID, node.MadeBy, node.MadeAt, node.SourceEvent)
+	authors, facts, named := graphstore.AuthorFacts(node.Type.Kind(), node.ID, node.MadeBy, node.MadeAt, node.SourceEvent)
 	if !named {
-		return nil, nil, fmt.Errorf("the writer %+v of %s %s names nobody", node.MadeBy, node.Kind, node.ID)
+		return nil, nil, fmt.Errorf("the writer %+v of %s %s names nobody", node.MadeBy, node.Type.Kind(), node.ID)
 	}
 	for index := range authors {
 		authors[index].Restates = true
 	}
 	stated := make([]graphstore.Tuple, 0, len(tuples)+len(facts))
 	for _, tuple := range tuples {
-		tuple.FromKind, tuple.FromID = node.Kind, node.ID
+		tuple.FromKind, tuple.FromID = node.Type.Kind(), node.ID
 		tuple.At, tuple.Who, tuple.SourceEvent, tuple.Asserted = node.MadeAt, node.MadeBy, node.SourceEvent, true
 		stated = append(stated, tuple)
 	}

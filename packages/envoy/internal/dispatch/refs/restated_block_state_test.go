@@ -48,7 +48,7 @@ func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
 
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{{
-			Kind: BlockNodeKind, ID: document.address(requirement), Supertag: BlockSupertag,
+			Type: graphstore.TypeBlock, ID: document.address(requirement),
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateProposed,
 			MadeAt: first.at.Add(time.Second), MadeBy: writer, SourceEvent: graphstore.NoEvent,
 		}}, nil)

@@ -29,7 +29,7 @@ func TuplesText(tuples []graphstore.Tuple) string {
 	parts := make([]string, len(tuples))
 	for index, tuple := range tuples {
 		parts[index] = fmt.Sprintf("%s:%s %s %s:%s asserted=%t seq=%d source_event=%d",
-			tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted, tuple.Seq, tuple.SourceEvent)
+			tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.Asserted, tuple.Seq, tuple.SourceEvent)
 	}
 	return strings.Join(parts, "; ")
 }

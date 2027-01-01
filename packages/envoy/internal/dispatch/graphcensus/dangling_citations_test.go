@@ -99,7 +99,7 @@ func seedAnsweredAsk(t *testing.T, database *store.Store, document testDocument,
 	}
 	at := time.Now().UTC()
 	writeTestTuples(t, database, []graphstore.Node{graphstore.AskNode(id, "CORE", nil, censusWriter, at)}, []graphstore.Tuple{{
-		FromKind: graphstore.KindAsk, FromID: id, Kind: graphstore.TupleAnswerState,
+		FromKind: graphstore.KindAsk, FromID: id, Attribute: graphstore.TupleAnswerState,
 		ToKind: graphstore.KindValue, ToID: asks.StateAnswered,
 		At: at, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}})
@@ -252,7 +252,7 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	}
 	facts.ExecItems(t, database.Pool, `update asks set block_artifact_id = $1::uuid where id = $2::uuid`, fixture.spec.id, fixture.moving)
 	insertTestBlock(t, database, fixture.spec, "ask-b", "ask")
-	move := graphstore.Tuple{FromKind: refs.BlockNodeKind, FromID: oldAddress, Kind: graphstore.TupleMovedTo, ToKind: refs.BlockNodeKind, ToID: newAddress, Asserted: true}
+	move := graphstore.Tuple{FromKind: refs.BlockNodeKind, FromID: oldAddress, Kind: graphstore.LinkMovedTo, ToKind: refs.BlockNodeKind, ToID: newAddress, Asserted: true}
 	appendTuple(t, database, move)
 	if moved, _ = danglingOf(t, database, declining()); len(moved) != 0 {
 		t.Fatalf("the move with its moved_to reads the moved set %v, want none", moved)

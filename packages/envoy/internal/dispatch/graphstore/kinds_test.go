@@ -1,0 +1,64 @@
+package graphstore
+
+import (
+	"strings"
+	"testing"
+)
+
+func named(name string, tuple Tuple) Tuple {
+	tuple.Kind, tuple.Attribute = LinkKind{}, ""
+	if tuple.ToKind == KindValue {
+		tuple.Attribute = name
+	} else {
+		tuple.Kind = LinkKind{name: name}
+	}
+	return tuple
+}
+
+func TestAWriteNamesWhatItAssertsByADeclaration(t *testing.T) {
+	link := func(kind LinkKind, asserted bool) []Tuple {
+		return []Tuple{{FromKind: KindAsk, FromID: "ask", Kind: kind, ToKind: KindPerson, ToID: "alice", Asserted: asserted}}
+	}
+	for what, err := range map[string]error{
+		"node ask":                      armsError([]Node{{ID: "ask", Visibility: VisibilityProject, State: StateLive}}, nil, nil),
+		"link from ask/ask":             armsError(nil, link(LinkKind{}, true), nil),
+		"has no declared kind: \"old\"": armsError(nil, link(WithdrawnLink("old"), true), nil),
+		"value of ask/ask":              armsError(nil, []Tuple{{FromKind: KindAsk, FromID: "ask", ToKind: KindValue, ToID: "words", Asserted: true}}, nil),
+		"link from ask/claimed":         armsError(nil, nil, []Claim{{FromKind: KindAsk, FromID: "claimed", ToKind: KindPerson, ToID: "alice"}}),
+	} {
+		if err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("the write answers %v, want a refusal that names the %s", err, what)
+		}
+	}
+	for what, kind := range map[string]LinkKind{
+		"a stored link of an undeclared kind": WithdrawnLink("old"),
+		"a stored link of an empty kind":      WithdrawnLink(""),
+	} {
+		if err := armsError(nil, link(kind, false), nil); err != nil {
+			t.Errorf("the withdrawal of %s is refused: %v", what, err)
+		}
+	}
+	if err := armsError(nil, link(SchemaLink("newer"), true), nil); err != nil {
+		t.Errorf("the link of a field that only a newer block schema has is refused: %v", err)
+	}
+}
+
+func armsError(nodes []Node, tuples []Tuple, claims []Claim) error {
+	_, _, err := WriteArms(1, nodes, tuples, claims)
+	return err
+}
+
+func TestALookupAnswersADeclarationAlone(t *testing.T) {
+	if link, declared := DeclaredLink(TuplePartOf); !declared || link != LinkPartOf {
+		t.Errorf("DeclaredLink(%q) = %v, %t, want the declaration", TuplePartOf, link, declared)
+	}
+	if nodeType, declared := DeclaredType(KindArtifact, SupertagDocument); !declared || nodeType != TypeDocument {
+		t.Errorf("DeclaredType(%q, %q) = %v, %t, want the declaration", KindArtifact, SupertagDocument, nodeType, declared)
+	}
+	if link, declared := DeclaredLink("newer"); declared {
+		t.Errorf("the undeclared link %v answers as declared", link)
+	}
+	if nodeType, declared := DeclaredType(KindAsk, SupertagMessage); declared {
+		t.Errorf("the undeclared type %v answers as declared", nodeType)
+	}
+}

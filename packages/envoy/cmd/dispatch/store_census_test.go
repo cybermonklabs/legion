@@ -769,7 +769,7 @@ func projectionRowsAgainstTheirTuples(t *testing.T, ctx context.Context, databas
 		}
 		compared[want.kind]++
 		if slices.ContainsFunc(current, func(tuple graphstore.Tuple) bool {
-			return tuple.Kind == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
+			return tuple.Name() == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
 		}) {
 			continue
 		}

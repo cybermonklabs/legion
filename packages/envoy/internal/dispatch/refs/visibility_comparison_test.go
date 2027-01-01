@@ -221,7 +221,7 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	node := func(kind, id, visibility string, madeBy model.Actor) graphstore.Node {
 		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: visibility, State: graphstore.StateLive,
+			Type: graphseedtest.Type(kind, kind), ID: id, Visibility: visibility, State: graphstore.StateLive,
 			MadeAt: at, MadeBy: madeBy, SourceEvent: graphstore.NoEvent,
 		}
 	}
@@ -273,7 +273,7 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		// The store takes the two test kinds at author, which this binary admits; a comment it
 		// refuses (graphstore.ErrVisibilityNotAdmitted), so a comment's rows are seeded as such
 		// a write would have stored them.
-		if written.node.Kind == graphstore.KindComment {
+		if written.node.Type.Kind() == graphstore.KindComment {
 			if err := graphseedtest.SeedAuthorOnly(ctx, tx, written.node); err != nil {
 				t.Fatalf("seed %s: %v", written.name, err)
 			}
@@ -316,14 +316,14 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		}},
 	}
 	for _, written := range nodes {
-		kind := graphstore.AddressKind(written.node.Kind, written.node.ID)
+		kind := graphstore.AddressKind(written.node.Type.Kind(), written.node.ID)
 		for _, reader := range readers {
 			want := slices.Contains(written.readBy, reader.name)
 			for _, form := range forms {
-				if form.storeKinds && written.node.Kind == graphstore.KindComment {
+				if form.storeKinds && written.node.Type.Kind() == graphstore.KindComment {
 					continue
 				}
-				got := form.read(t, reader.who, kind, written.node.Kind, written.node.ID)
+				got := form.read(t, reader.who, kind, written.node.Type.Kind(), written.node.ID)
 				t.Logf("%s, read by %s through %s: found %t", written.name, reader.name, form.name, got)
 				if got != want {
 					t.Errorf("%s, read by %s through %s, answers found %t, want %t", written.name, reader.name, form.name, got, want)

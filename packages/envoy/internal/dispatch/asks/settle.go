@@ -179,17 +179,17 @@ func leftBy(held heldAnswer, ask Ask, tuples []graphstore.Tuple) heldAnswer {
 	for _, tuple := range tuples {
 		if tuple.ToKind == graphstore.KindValue {
 			if tuple.Asserted {
-				left.values[tuple.Kind] = tuple.ToID
+				left.values[tuple.Name()] = tuple.ToID
 			} else {
-				delete(left.values, tuple.Kind)
+				delete(left.values, tuple.Name())
 			}
 			continue
 		}
-		ends := slices.DeleteFunc(left.relations[tuple.Kind], func(end string) bool { return end == tuple.ToID })
+		ends := slices.DeleteFunc(left.relations[tuple.Name()], func(end string) bool { return end == tuple.ToID })
 		if tuple.Asserted {
 			ends = append(ends, tuple.ToID)
 		}
-		left.relations[tuple.Kind] = ends
+		left.relations[tuple.Name()] = ends
 	}
 	return left
 }
@@ -316,27 +316,27 @@ func AnswerFacts(askID, state string, answer *model.AskAnswer, resolution *model
 func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Node, []graphstore.Tuple, error) {
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
-	tuple := func(kind, toKind, toID string, asserted bool) {
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindAsk, FromID: askID, Kind: kind,
-			ToKind: toKind, ToID: toID,
-			At: change.At, Who: change.Who, SourceEvent: change.Event, Asserted: asserted,
-		})
+	add := func(tuple graphstore.Tuple, asserted bool) {
+		tuple.FromKind, tuple.FromID = graphstore.KindAsk, askID
+		tuple.At, tuple.Who, tuple.SourceEvent, tuple.Asserted = change.At, change.Who, change.Event, asserted
+		tuples = append(tuples, tuple)
 	}
-	value := func(kind, to string) { tuple(kind, graphstore.KindValue, to, true) }
-	retract := func(kind string) {
-		if current, holds := held.values[kind]; holds {
-			tuple(kind, graphstore.KindValue, current, false)
+	value := func(attribute, to string) {
+		add(graphstore.Tuple{Attribute: attribute, ToKind: graphstore.KindValue, ToID: to}, true)
+	}
+	retract := func(attribute string) {
+		if current, holds := held.values[attribute]; holds {
+			add(graphstore.Tuple{Attribute: attribute, ToKind: graphstore.KindValue, ToID: current}, false)
 		}
 	}
-	relate := func(kind, login string) {
-		for _, current := range held.relations[kind] {
+	relate := func(kind graphstore.LinkKind, login string) {
+		for _, current := range held.relations[kind.String()] {
 			if current != login {
-				tuple(kind, graphstore.KindPerson, current, false)
+				add(graphstore.Tuple{Kind: kind, ToKind: graphstore.KindPerson, ToID: current}, false)
 			}
 		}
 		if login != "" {
-			tuple(kind, graphstore.KindPerson, login, true)
+			add(graphstore.Tuple{Kind: kind, ToKind: graphstore.KindPerson, ToID: login}, true)
 		}
 	}
 	value(graphstore.TupleAnswerState, change.State)
@@ -362,15 +362,15 @@ func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Nod
 			if login != "" {
 				nodes = append(nodes, graphstore.PersonNode(login, change.Who, change.At, change.Event))
 			}
-			relate(graphstore.TupleAnsweredBy, login)
-			relate(graphstore.TupleDecidedBy, login)
+			relate(graphstore.LinkAnsweredBy, login)
+			relate(graphstore.LinkDecidedBy, login)
 		} else {
 			retract(graphstore.TupleAnswer)
 			retract(graphstore.TupleSelected)
 			retract(graphstore.TupleAnsweredAt)
 			retract(graphstore.TupleAnswerAct)
-			relate(graphstore.TupleAnsweredBy, "")
-			relate(graphstore.TupleDecidedBy, "")
+			relate(graphstore.LinkAnsweredBy, "")
+			relate(graphstore.LinkDecidedBy, "")
 		}
 	}
 	if !change.KeepResolution {

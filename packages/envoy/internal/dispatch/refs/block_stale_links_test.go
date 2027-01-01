@@ -72,11 +72,11 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{{
-			Kind: graphstore.KindConstraint, ID: constraint, Supertag: graphstore.KindConstraint,
+			Type: graphstore.TypeConstraint, ID: constraint,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: parentProject("STALE"),
 			MadeAt: at, MadeBy: writer, SourceEvent: graphstore.NoEvent,
 		}}, []graphstore.Tuple{{
-			FromKind: BlockNodeKind, FromID: r1, Kind: graphstore.TupleConstrainedBy,
+			FromKind: BlockNodeKind, FromID: r1, Kind: graphstore.LinkConstrainedBy,
 			ToKind: graphstore.KindConstraint, ToID: constraint,
 			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}})
@@ -107,10 +107,10 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 		t.Fatal("version 3 lost the revision fence")
 	}
 	for _, tuple := range stated {
-		t.Logf("version 3 stated %s %s %s %s/%s asserted %t", tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted)
-		if !tuple.Asserted && (tuple.Kind == graphstore.TupleConstrainedBy || tuple.Kind == graphstore.TupleChangedByRun) {
+		t.Logf("version 3 stated %s %s %s %s/%s asserted %t", tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.Asserted)
+		if !tuple.Asserted && (tuple.Name() == graphstore.TupleConstrainedBy || tuple.Name() == graphstore.TupleChangedByRun) {
 			t.Errorf("the stale pass over version 3 retracted %s's %s to %s/%s, which no version decides",
-				tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID)
+				tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID)
 		}
 	}
 	requireCurrentOut(t, database.Pool, p1, "mentions", nil, "after the stale pass over version 3")
@@ -325,7 +325,7 @@ func TestThousandsOfLinksAreWrittenInSeconds(t *testing.T) {
 	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2, namesSurvivingRows: true}
 	for i := 1; i <= links; i++ {
 		link := indexedLink{blockPair: blockPair{
-			blockID: fmt.Sprintf("block-%d", i), kind: "mentions", target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
+			blockID: fmt.Sprintf("block-%d", i), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
 		}, createdAt: time.Now(), sourceSeq: &position}
 		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
 	}

@@ -27,7 +27,7 @@ var (
 func reserveForAuthor(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
 	if err := graphseedtest.SeedAuthorOnly(context.Background(), tx, graphstore.Node{
-		Kind: kind, ID: id, Supertag: kind, State: graphstore.StateLive,
+		Type: graphseedtest.Type(kind, kind), ID: id, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: privateAuthor, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("write the private %s %s: %v", kind, id, err)

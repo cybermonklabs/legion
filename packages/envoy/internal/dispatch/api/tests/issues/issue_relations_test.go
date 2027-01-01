@@ -423,7 +423,7 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 			},
 			[]graphstore.Tuple{{
 				FromKind: graphstore.KindIssue, FromID: subject,
-				Kind:   staleNeedsKind,
+				Kind:   graphstore.LinkNeeds,
 				ToKind: graphstore.KindIssue, ToID: targets[0],
 				At: now, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
 			}},

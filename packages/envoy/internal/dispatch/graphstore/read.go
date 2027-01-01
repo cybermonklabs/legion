@@ -131,14 +131,14 @@ func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, er
 	var nodes []Node
 	taken := map[[2]string]bool{}
 	take := func(node Node) {
-		if key := [2]string{node.Kind, node.ID}; !taken[key] {
+		if key := [2]string{node.Type.Kind(), node.ID}; !taken[key] {
 			taken[key] = true
 			nodes = append(nodes, node)
 		}
 	}
 	for _, root := range roots {
 		take(root)
-		beneath, err := nodesBeneath(ctx, q, root.Kind, root.ID)
+		beneath, err := nodesBeneath(ctx, q, root.Type.Kind(), root.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -249,20 +249,20 @@ func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node
 	var node Node
 	var attributes, madeBy []byte
 	var project *string
-	if err := row.Scan(append([]any{&node.Kind, &node.ID, &node.Supertag, &node.Visibility, &node.State,
+	if err := row.Scan(append([]any{&node.Type.kind, &node.ID, &node.Type.supertag, &node.Visibility, &node.State,
 		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent, &project, &node.Parties}, more...)...); err != nil {
 		return Node{}, err
 	}
 	if project != nil {
 		node.Project = *project
 	}
-	decoded, err := decodeNodeAttributes(pick, node.Supertag, attributes, allowUnknown)
+	decoded, err := decodeNodeAttributes(pick, node.Type.Supertag(), attributes, allowUnknown)
 	if err != nil {
-		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Kind, node.ID, err)
+		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 	}
 	node.Attributes = decoded
 	if err := json.Unmarshal(madeBy, &node.MadeBy); err != nil {
-		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Kind, node.ID, err)
+		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 	}
 	return node, nil
 }
@@ -279,10 +279,16 @@ func scanTuples(rows pgx.Rows) ([]Tuple, error) {
 	var tuples []Tuple
 	for rows.Next() {
 		var tuple Tuple
+		var name string
 		var who []byte
-		if err := rows.Scan(&tuple.Seq, &tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind,
+		if err := rows.Scan(&tuple.Seq, &tuple.FromKind, &tuple.FromID, &name, &tuple.ToKind,
 			&tuple.ToID, &tuple.At, &who, &tuple.SourceEvent, &tuple.LegacySourceSeq, &tuple.Asserted); err != nil {
 			return nil, fmt.Errorf("read tuple: %w", err)
+		}
+		if tuple.ToKind == KindValue {
+			tuple.Attribute = name
+		} else {
+			tuple.Kind = WithdrawnLink(name)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {
 			return nil, fmt.Errorf("decode tuple writer: %w", err)

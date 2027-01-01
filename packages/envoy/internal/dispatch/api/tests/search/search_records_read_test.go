@@ -379,7 +379,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		t.Fatalf("name dan on HIDDEN's access list: %v", err)
 	}
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
+		Type: graphstore.TypeComment, ID: private.ID,
 		State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep alice's comment to herself: %v", err)

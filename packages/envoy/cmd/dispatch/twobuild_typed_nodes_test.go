@@ -69,7 +69,7 @@ func (r typedNodesReads) supertag(address string) string {
 	if !held {
 		return noDocumentNode
 	}
-	return node.Supertag
+	return node.Type.Supertag()
 }
 
 func (r typedNodesReads) ties(kind, id, tuple string) []string {

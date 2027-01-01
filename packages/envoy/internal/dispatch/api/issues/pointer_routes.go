@@ -72,12 +72,13 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
+	link, declared := graphstore.DeclaredLink(input.Kind)
 	switch {
 	case input.Kind == graphstore.TuplePartOf:
 		core.WriteError(w, r, apicode.PointerInput,
 			"this route writes no part_of tuple: a part_of tuple is a node's place under its parent, which moves through its parent route")
 		return
-	case !slices.Contains(pointerKinds, input.Kind):
+	case !declared || !slices.Contains(pointerKinds, input.Kind):
 		core.WriteError(w, r, apicode.PointerInput, fmt.Sprintf(
 			"kind %q is no pointer this route writes: one of %s", input.Kind, strings.Join(pointerKinds, ", ")))
 		return
@@ -132,7 +133,7 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	write := issuekit.ReasoningPointer{Issue: key, Action: input.Action, Pointer: graphstore.Tuple{
-		FromKind: refs.StoredKindOf(nodeEnd.Kind), FromID: nodeEnd.Id, Kind: input.Kind, ToKind: toEnd.Kind, ToID: toEnd.Id,
+		FromKind: refs.StoredKindOf(nodeEnd.Kind), FromID: nodeEnd.Id, Kind: link, ToKind: toEnd.Kind, ToID: toEnd.Id,
 		At: at, Who: caller.Recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}
 	if input.Kind == graphstore.TupleTriggeredBy || input.Kind == graphstore.TupleConstrainedBy {

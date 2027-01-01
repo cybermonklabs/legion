@@ -108,7 +108,7 @@ func TestTheStoreCensusAnswersADeclaredNewerSpecVersionAsUnknownContent(t *testi
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
 			if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.AskNode(ask, "CORE", nil, writer, at)}, []graphstore.Tuple{{
-				FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleAnswerState,
+				FromKind: graphstore.KindAsk, FromID: ask, Attribute: graphstore.TupleAnswerState,
 				ToKind: graphstore.KindValue, ToID: asks.StateAnswered,
 				At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
 			}}); err != nil {

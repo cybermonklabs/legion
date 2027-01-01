@@ -50,7 +50,7 @@ const (
 // carries the block of the same document that holds this one, which document_blocks's
 // parent_block_id projects and which is the document's own artifact address for a block no
 // block holds.
-const TupleInDocument = "in_document"
+const TupleInDocument = graphstore.TupleInDocument
 
 // BlockRefKindsSQL is a select of every tuple kind the block index writes into block_refs, one
 // row each, so of every kind of tuple out of a block that a block_refs row is the projection of: a
@@ -163,7 +163,7 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 			whole.blocks[id] = row
 		}
 	}
-	whole.links = slices.DeleteFunc(whole.links, func(link indexedLink) bool { return slices.Contains(typedKinds, link.kind) })
+	whole.links = slices.DeleteFunc(whole.links, func(link indexedLink) bool { return slices.Contains(typedKinds, link.kind.String()) })
 	whole.links = append(whole.links, i.links...)
 	whole.placed = i.placed
 	return whole, nil
@@ -182,11 +182,13 @@ func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds 
 	var links []indexedLink
 	for rows.Next() {
 		var link indexedLink
+		var field string
 		var nodeKind, nodeAddress *string
-		if err := rows.Scan(&link.blockID, &link.kind, &link.target.Kind, &link.target.ID, &link.toTypes,
+		if err := rows.Scan(&link.blockID, &field, &link.target.Kind, &link.target.ID, &link.toTypes,
 			&link.createdAt, &link.sourceSeq, &nodeKind, &nodeAddress); err != nil {
 			return nil, fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
 		}
+		link.kind = graphstore.SchemaLink(field)
 		link.named = nodeKind != nil && nodeAddress != nil
 		// A row marked with a node other than its block's - an ask block's shaped, on the ask's
 		// node - is stated out of that node, as its retraction is once the row goes.
@@ -1140,7 +1142,7 @@ func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, 
 	}
 	retracted, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
 		tuple := graphstore.Tuple{
-			Kind: graphstore.TuplePreventedBy, ToKind: BlockNodeKind,
+			Kind: graphstore.LinkPreventedBy, ToKind: BlockNodeKind,
 			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: false,
 		}
 		err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToID)
@@ -1193,7 +1195,7 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 		return nil, err
 	}
 	constrained, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
-		tuple := graphstore.Tuple{Kind: graphstore.TupleConstrainedBy, At: at, Who: writer, Asserted: false}
+		tuple := graphstore.Tuple{Kind: graphstore.LinkConstrainedBy, At: at, Who: writer, Asserted: false}
 		err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToKind, &tuple.ToID)
 		return tuple, err
 	})
@@ -1776,11 +1778,11 @@ func (i BlockIndex) NodeOf(blockID string) (string, bool) {
 	return block.node, held && block.node != ""
 }
 
-// heldSupertags is the supertag the store holds for each of ids, blocks of the document refKey
-// names, by id: a block a version deletes keeps the supertag its node carries, since no block of
+// heldBlockTypes is the type the store holds for each of ids, blocks of the document refKey
+// names, by id: a block a version deletes keeps the type its node carries, since no block of
 // that version is left to say its type. An id the store holds no node of is absent. The read is
 // the plan's, in its write's read phase.
-func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string]string, error) {
+func heldBlockTypes(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string]graphstore.NodeType, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -1793,15 +1795,25 @@ func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []st
 		return nil, fmt.Errorf("read the supertags of the blocks of %s a version deletes: %w", refKey, err)
 	}
 	defer rows.Close()
-	held := make(map[string]string, len(ids))
+	held := make(map[string]graphstore.NodeType, len(ids))
 	for rows.Next() {
 		var id, supertag string
 		if err := rows.Scan(&id, &supertag); err != nil {
 			return nil, fmt.Errorf("scan the supertag of a block of %s: %w", refKey, err)
 		}
-		held[id] = supertag
+		held[id] = storedBlockType(supertag)
 	}
 	return held, rows.Err()
+}
+
+// storedBlockType is the type of a block's node whose row holds supertag. A type that this build
+// does not declare reads as a plain block, as this build writes a block of such a type while its
+// document holds it.
+func storedBlockType(supertag string) graphstore.NodeType {
+	if declared, ok := graphstore.DeclaredType(BlockNodeKind, supertag); ok {
+		return declared
+	}
+	return graphstore.TypeBlock
 }
 
 // storedBlocks is each block the document's index holds, by id, and, by id, the version its text
@@ -1852,7 +1864,7 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 // marked ('ask', <ask id>) (TypedFacts.pairs).
 type blockPair struct {
 	blockID     string
-	kind        string
+	kind        graphstore.LinkKind
 	target      Target
 	toTypes     []string
 	nodeKind    string
@@ -1874,7 +1886,7 @@ func (p blockPair) from(refKey string) (kind, address string) {
 // insert writes and a pair that survives on another node moves (planBlockRefs).
 type blockPairKey struct {
 	blockID string
-	kind    string
+	kind    graphstore.LinkKind
 	target  Target
 }
 
@@ -1896,7 +1908,7 @@ func (s *pairScope) reaches(pair blockPair) bool {
 		return true
 	}
 	_, held := slices.BinarySearch(s.blocks, pair.blockID)
-	return held && slices.Contains(s.kinds, pair.kind)
+	return held && slices.Contains(s.kinds, pair.kind.String())
 }
 
 // heldTarget is a target as one block holds it.
@@ -1936,7 +1948,7 @@ func blockPairs(nodes versionNodes, located []text.Located, pointers []Pointer) 
 	}
 	for _, held := range mentions {
 		if counts[held] > pointed[held] {
-			pairs = append(pairs, blockPair{blockID: held.blockID, kind: "mentions", target: held.target})
+			pairs = append(pairs, blockPair{blockID: held.blockID, kind: graphstore.LinkMentions, target: held.target})
 		}
 	}
 	return pairs
@@ -1989,7 +2001,7 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 			continue
 		}
 		written[key] = struct{}{}
-		pairs = append(pairs, blockPair{blockID: pointer.Block, kind: pointer.Kind, target: target, toTypes: pointer.Targets})
+		pairs = append(pairs, blockPair{blockID: pointer.Block, kind: graphstore.SchemaLink(pointer.Kind), target: target, toTypes: pointer.Targets})
 	}
 	return pairs, pointed
 }

@@ -508,7 +508,7 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 	}
 	address := refs.BlockAddress(issue.refKey(issue.spec), decisionID)
 	if node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, issue.database.Pool, refs.BlockNodeKind, address); err != nil || !found ||
-		node.Supertag != refs.DecisionSupertag || node.State != graphstore.StateLive {
+		node.Type.Supertag() != refs.DecisionSupertag || node.State != graphstore.StateLive {
 		t.Errorf("the converted node at %s is %+v (%v), want a live decision", address, node, err)
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
@@ -646,9 +646,9 @@ func TestTheConversionMakesASectionUnderReplacedADecisionWhicheverAskItIsAbout(t
 			for _, tuple := range tuples {
 				switch {
 				case !tuple.Asserted:
-				case tuple.Kind == refs.TupleShaped:
+				case tuple.Name() == refs.TupleShaped:
 					gotShaped = append(gotShaped, tuple.ToID)
-				case tuple.Kind == refs.TupleFromAsk:
+				case tuple.Name() == refs.TupleFromAsk:
 					fromAsk = append(fromAsk, tuple.ToID)
 				}
 			}

@@ -233,13 +233,13 @@ var errPointerInArms = errors.New("a pointer tuple, a part_of at a kind that tak
 
 func refusePointersInArms(tuples []Tuple, claims []Claim) error {
 	for index := range tuples {
-		if tuple := &tuples[index]; readInWritePhase(tuple.Kind, tuple.FromKind, tuple.ToKind, tuple.ToID) {
-			return fmt.Errorf("%w: %s out of %s", errPointerInArms, tuple.Kind, tuple.FromKind)
+		if tuple := &tuples[index]; readInWritePhase(tuple.Name(), tuple.FromKind, tuple.ToKind, tuple.ToID) {
+			return fmt.Errorf("%w: %s out of %s", errPointerInArms, tuple.Name(), tuple.FromKind)
 		}
 	}
 	for index := range claims {
-		if claim := &claims[index]; readInWritePhase(claim.Kind, claim.FromKind, claim.ToKind, claim.ToID) {
-			return fmt.Errorf("%w: %s out of %s", errPointerInArms, claim.Kind, claim.FromKind)
+		if claim := &claims[index]; readInWritePhase(claim.Kind.String(), claim.FromKind, claim.ToKind, claim.ToID) {
+			return fmt.Errorf("%w: %s out of %s", errPointerInArms, claim.Kind.String(), claim.FromKind)
 		}
 	}
 	return nil
@@ -279,13 +279,13 @@ func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string
 }
 
 func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
-	if pointer.Kind == TuplePartOf {
+	if pointer.Name() == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
 	}
 	if err := store.ExecLockWait(ctx, tx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
-		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Kind, err)
+		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Name(), err)
 	}
-	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Kind})
+	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Name()})
 	if err != nil {
 		return nil, err
 	}
