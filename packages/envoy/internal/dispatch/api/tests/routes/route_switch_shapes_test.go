@@ -213,7 +213,7 @@ func TestTheServerStartsWithCasesAtEveryShapeOfAddress(t *testing.T) {
 			t.Errorf("%s: %s\nthe old address: %s\nwant %d", shape.name(), final, old, shape.status)
 		}
 	}
-	rig.referenceReadsAnswerAsTheAddress(t, switched)
+	rig.referenceReadsAnswerAsTheAddress(t, mux)
 }
 
 func (rig *switchRig) referenceReadsAnswerAsTheAddress(t *testing.T, handler http.Handler) {
