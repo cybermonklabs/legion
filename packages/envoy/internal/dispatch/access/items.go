@@ -142,6 +142,18 @@ func ConversationClause(alias, viewerParam string) string {
 		else `+ItemClause(alias, viewerParam)+` end)`)
 }
 
+// ConversationClauseAmongAsked is ConversationClause for a statement that holds AskedSessions, and answers the same. The sessions
+// among the parties of a direct conversation (ConversationPartiesSQL) are the one that it is addressed to and the one that wrote
+// its first post. The row of the first post names both, and an open viewer is held to nothing else, so the clause judges them
+// there: to build the parties of each of thousands of conversations takes longer than to read them.
+func ConversationClauseAmongAsked(alias, viewerParam string) string {
+	writer := writingSession(alias + ".author")
+	return clause("ConversationClauseAmongAsked", `(case when `+ViewerFlag(viewerParam, "open")+` and `+alias+`.direct_session_id is not null and `+alias+`.reply_to is null
+		then `+alias+`.direct_session_id = (`+viewerParam+`::jsonb->>'session') or (`+SessionClauseAmongAsked(alias+`.direct_session_id`, viewerParam)+`
+			and (`+writer+` is null or `+SessionClauseAmongAsked(writer, viewerParam)+`))
+		else `+ConversationClause(alias, viewerParam)+` end)`)
+}
+
 // DirectEventClause passes an event of a direct conversation as the post that it is of (CommentPartiesSQL). One that says what
 // became of the post has to pass by ConversationPartiesSQL too: an agent may read what it wrote to an agent that it may not see, and
 // a post by an agent that the viewer may not see can stand in a conversation of agents that they may. typeExpr is the event's type
