@@ -603,9 +603,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	var unready Member
 	var unreadyNamed []int
 	var readinessErr error
+	awaits := false
 	for _, m := range rest {
 		pr := prs[m.Number]
 		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+		if errors.Is(err, errLandingAwaitsStack) {
+			awaits = awaits || slices.ContainsFunc(unit, func(u Member) bool { return u.Number == m.Number })
+			err = nil
+		}
 		if errors.Is(err, errPeerReadPending) {
 			readinessErr = errPeerReadPending
 			continue
@@ -660,6 +665,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			}
 			return false, "", err
 		}
+	}
+	if awaits {
+		return false, "", nil
 	}
 	if l.s.Tester == TesterBuild {
 		ok, err := l.bindGroupTargets(ctx, targets, first)
@@ -913,7 +921,20 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		return false, "", l.revokeAfter(ctx, id, "the merge bot could not read a merged layer of the stack before the merge", err)
 	}
 	if reason != "" {
-		return false, "", l.revokeAfter(ctx, id, reason, nil)
+		merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+		if err != nil {
+			return false, "", l.revokeAfter(ctx, id, reason, err)
+		}
+		state, commit, _, err := l.landed(ctx, merges, unit, mainAt)
+		switch {
+		case err != nil:
+			return false, "", l.revokeAfter(ctx, id, reason, err)
+		case state == unitLanded:
+			return true, commit, nil
+		case state != unitStopped:
+			err = l.fail(ctx, reason)
+		}
+		return false, "", errors.Join(l.revokeAfter(ctx, id, reason, nil), err)
 	}
 	if err := guard(send); err != nil {
 		if errors.Is(err, errLandingWaits) {
@@ -1053,6 +1074,7 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 			}
 		}
 		head := ""
+		live := make([]Member, 0, len(chain))
 		for i, n := range chain {
 			pull, err := l.reads.PullRequest(ctx, l.s.Repo, n)
 			if err != nil {
@@ -1071,12 +1093,20 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 				break
 			}
 			head = pull.Head
+			live = append(live, Member{Number: n, Head: pull.Head})
 		}
 		switch {
 		case startsWith(open, chain) || !startsWith(chain, open):
 			return !windowReadStack(numbers, prs, stack.Number, trunk), nil
 		case stack.Number == 0 && len(chain) == 1:
 			return prs[chain[0]].Stack != nil, nil
+		}
+		recorded, readErr := l.store.StackConversions(ctx, l.s.Repo, live[0])
+		if readErr != nil {
+			return true, readErr
+		}
+		if unstackedChain(recorded, live, open) {
+			return true, l.fail(ctx, fmt.Sprintf("a person unstacked %v, which the bot made a GitHub stack of at these heads; the bot makes no stack of it again until a head of it changes", chain))
 		}
 		if err := l.store.LeaseStands(ctx); err != nil {
 			return true, err
