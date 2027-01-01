@@ -535,7 +535,7 @@ func (h *hub) completeLocked(reason acp.StopReason) {
 	}
 }
 
-func (h *hub) endUnseen() {
+func (h *hub) unseen(happens func()) {
 	h.mu.Lock()
 	h.away = true
 	for c := range h.clients {
@@ -543,11 +543,13 @@ func (h *hub) endUnseen() {
 		delete(h.clients, c)
 	}
 	h.mu.Unlock()
-	h.end(acp.StopReasonCancelled)
+	happens()
 	h.mu.Lock()
 	h.away = false
 	h.mu.Unlock()
 }
+
+func (h *hub) endUnseen() { h.unseen(func() { h.end(acp.StopReasonCancelled) }) }
 
 func (h *hub) breakOff(message, fate string) {
 	h.mu.Lock()

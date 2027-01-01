@@ -336,7 +336,7 @@ func (c *Conversation) joined(session string) bool {
 		return false
 	}
 	for _, e := range c.open {
-		e.state = toSend
+		e.state, e.freed = toSend, true
 	}
 	return true
 }
@@ -429,6 +429,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 
 // forATurn offers the message in the turn that runs, else in the next one. The launcher can say "dropped" seconds
 // after a stop. When a turn has ended well by then, the stop holds nothing any more, and the message goes at once.
+// After a new join nobody knows here which turns ended before it, so the message goes too, and the launcher answers.
 func (c *Conversation) forATurn(e *entry) {
 	e.state = held
 	if c.runs || e.freed {
