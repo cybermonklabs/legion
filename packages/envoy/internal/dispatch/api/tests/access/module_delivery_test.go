@@ -24,6 +24,8 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 })
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
+	"GET /api/internal/merge-bot/first-readiness",
+	"GET /api/internal/merge-bot/state",
 	"GET /api/v2/covered-repositories",
 	"GET /api/v2/merge-bot/groups",
 	"GET /api/v2/merge-bot/journal",

@@ -1,7 +1,8 @@
 -- Fill merge_bot_first_readiness from the proposals and stagings kept before this release.
 -- The history is read into a temporary table first: that read holds no lock that a read or a
--- save waits for, however long it takes. Only then a short lock on merge_bot_groups keeps new
--- proposals out while the rows go in. The triggers of 20270101170418 recorded the proposals and
+-- save waits for, however long it takes. Only then a short lock on merge_bot_groups and
+-- merge_bot_stagings keeps new proposals and stagings out while the rows go in, so the trigger of
+-- a staging that starts at that moment cannot deadlock with the fill on a row of the table. The triggers of 20270101170418 recorded the proposals and
 -- stagings of the meantime, and the fill keeps the earlier of each time, as
 -- merge_bot_record_first_readiness does. A proposal recorded since the history was read whose
 -- newer judgement displaced an older proposal could not repair the rows that the fill had not
@@ -12,7 +13,7 @@ select repo,id from merge_bot_groups;
 create temporary table merge_bot_fill_readiness on commit drop as
 select * from merge_bot_first_readiness_history(null,null);
 
-lock table merge_bot_groups in share row exclusive mode;
+lock table merge_bot_groups, merge_bot_stagings in share row exclusive mode;
 
 insert into merge_bot_first_readiness as stored
     (repo,number,first_ready_at,first_ready_group,rank,first_unknown_at,first_unknown_group,first_unknown_reason,

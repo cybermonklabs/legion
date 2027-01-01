@@ -179,7 +179,11 @@ func TestMergeBotFirstReadinessFillLetsReadsAndSavesRunAndRepairsADisplacedPropo
 		insert into pull_request_heads (repo,number,head_sha,state) values ('acme/widgets',7,'head-7','open');
 		insert into merge_bot_marks (repo,kind,judgement) values ('acme/widgets','judgement',10);
 		insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
-		values ('acme/widgets','00000000-0000-0000-0000-000000000001','2026-10-01 UTC',10,'base','[{"number":7}]',4,'[]','stage');`)
+		values ('acme/widgets','00000000-0000-0000-0000-000000000001','2026-10-01 UTC',10,'base','[{"number":7}]',4,'[]','stage');
+		-- An earlier proposal that no later judgement displaces: #10 is in it, and #11 cools down, which counts as ready.
+		insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
+		values ('acme/widgets','00000000-0000-0000-0000-000000000005','2026-09-30 UTC',10,'base','[{"number":10}]',4,
+			'[{"number":11,"head":"head-11","reason":"cooling_down"}]','stage');`)
 	if err := db.migrate(ctx, migrationsThrough(t, tables)); err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +242,10 @@ func TestMergeBotFirstReadinessFillLetsReadsAndSavesRunAndRepairsADisplacedPropo
 		`insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at)
 		 values ('acme/widgets','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001',
 			'base','[{"number":9}]','[]','2026-10-03 UTC')`,
+		// A later staging of #10 writes its row first; the fill keeps the earlier time of the history.
+		`insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at)
+		 values ('acme/widgets','00000000-0000-0000-0000-000000000006','00000000-0000-0000-0000-000000000005',
+			'base','[{"number":10}]','[]','2026-10-04 UTC')`,
 	} {
 		tx, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -261,7 +269,8 @@ func TestMergeBotFirstReadinessFillLetsReadsAndSavesRunAndRepairsADisplacedPropo
 	if err := testwait.Receive(t, "the fill to commit", migrated); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := db.Pool.Query(ctx, `select number, coalesce(first_ready_group::text,'') from merge_bot_first_readiness
+	rows, err := db.Pool.Query(ctx, `select number, coalesce(first_ready_group::text,''),
+		coalesce(to_char(first_ready_at at time zone 'UTC','YYYY-MM-DD'),'') from merge_bot_first_readiness
 		where repo='acme/widgets' order by number`)
 	if err != nil {
 		t.Fatal(err)
@@ -269,17 +278,24 @@ func TestMergeBotFirstReadinessFillLetsReadsAndSavesRunAndRepairsADisplacedPropo
 	var got []string
 	for rows.Next() {
 		var number int
-		var group string
-		if err := rows.Scan(&number, &group); err != nil {
+		var group, readyOn string
+		if err := rows.Scan(&number, &group, &readyOn); err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, fmt.Sprintf("#%d %s", number, group))
+		got = append(got, fmt.Sprintf("#%d %s %s", number, group, readyOn))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"#8 00000000-0000-0000-0000-000000000002", "#9 00000000-0000-0000-0000-000000000001"}
+	// #7's proposal was displaced before the fill wrote it, so #7 keeps no first readiness; #10
+	// keeps the history's time, earlier than its staging's; #11 was ready while it cooled down.
+	want := []string{
+		"#8 00000000-0000-0000-0000-000000000002 2026-10-02",
+		"#9 00000000-0000-0000-0000-000000000001 2026-10-03",
+		"#10 00000000-0000-0000-0000-000000000005 2026-09-30",
+		"#11 00000000-0000-0000-0000-000000000005 2026-09-30",
+	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("first readiness after the fill = %q, want %q: #7's proposal was displaced before the fill wrote it", got, want)
+		t.Fatalf("first readiness after the fill = %q, want %q", got, want)
 	}
 }
