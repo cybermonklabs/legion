@@ -71,6 +71,8 @@ func (*storeHooks) beforeRetirementCheck(context.Context, string) {}
 
 func (*storeHooks) afterRetirementDrop(context.Context, string) {}
 
+func (*storeHooks) beforeRetirementCommit(context.Context, string) {}
+
 func (*storeHooks) afterSearchIndexStatement(_ context.Context, _ string, failed error) error {
 	return failed
 }

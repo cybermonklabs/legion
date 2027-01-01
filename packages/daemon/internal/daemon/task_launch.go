@@ -171,13 +171,39 @@ func (w *workflowRuntime) bindTaskText(ctx context.Context, client dispatch.Task
 			binding.TaskText.PlanVersion = *snapshot.Plan.Version
 		}
 	}
+	saved := confirmed.TaskText
+	alreadyBound := saved != nil && saved.BoundAt != nil && saved.Text != ""
+	if alreadyBound {
+		binding.TaskText.Text = saved.Text
+	}
+	pool := w.bootStore.Pool()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `update task_agent_launches set prepared_task_brief =
+			case when $3 then $2::jsonb else coalesce(prepared_task_brief, $2::jsonb) end
+			where binding_id = $1::uuid returning prepared_task_brief`, launch.BindingID, binding.TaskText, alreadyBound).Scan(&binding.TaskText)
+	}); err != nil {
+		return report.Confirmation{}, fmt.Errorf("reserve task text for launch %s: %w", launch.BindingID, err)
+	}
 	bound, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 	if err != nil {
+		var refused *dispatch.Error
+		if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Code == "RUN_REPORT_CONFLICT" &&
+			refused.Message == report.TaskTextStale {
+			clearErr := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `update task_agent_launches set prepared_task_brief = null
+					where binding_id = $1::uuid and prepared_task_brief = $2::jsonb`, launch.BindingID, binding.TaskText)
+				return err
+			})
+			err = errors.Join(err, clearErr)
+		}
 		return report.Confirmation{}, err
 	}
 	if bound.TaskText == nil || bound.TaskText.BoundAt == nil {
 		return report.Confirmation{}, fmt.Errorf("Dispatch saved no task text for %s attempt %s launch %d, and its agent reads its task there",
 			launch.Issue, launch.Attempt, launch.Launch)
+	}
+	if bound.TaskText.Text == "" {
+		bound.TaskText.Text = binding.TaskText.Text
 	}
 	return bound, nil
 }
@@ -411,7 +437,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
 	}
-	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
+	moves := w.agentProgramRole != nil && w.agentProgramRole(role)
 	name = taskSlotName(agent)
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
@@ -729,13 +755,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
-		if why := w.awaitsReport(launch, byCommand); why != "" {
+		if why := w.awaitsReport(launch, moves); why != "" {
 			w.log.Info("an ended task launch stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
 				"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
 			if w.taskIssues != nil {
 				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 				// A state that the launcher told before the read was owed brought none.
-				if w.awaitsReport(launch, byCommand) == "" {
+				if w.awaitsReport(launch, moves) == "" {
 					w.taskIssues.retryNow(snapshot.Issue)
 				}
 			}
@@ -831,7 +857,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if adoptQueued {
 		serving.Pending = nil
 	}
-	byCommand = supervise.TaskByCommand(serving, byCommand, processByCommand)
+	way := nextAgentWay(w.agentProgramRole, sup.deps.Runtime, c.Token, role)
+	byCommand := supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	noDelivery := byCommand
 	if noDelivery && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
 		if err := m.DropAgentRelaunch(ctx, noDelivery); err != nil {
@@ -1141,8 +1168,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 		}
 	}
-	if attachToProcess || awaitingProcessSession {
+	switch {
+	case attachToProcess || awaitingProcessSession:
 		byCommand = processByCommand
+	case running:
+		serving.Locator = nil
+		byCommand = supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	}
 	noDelivery = byCommand
 	branch, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
@@ -1172,6 +1203,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return store.ErrTaskCustodyChanged
 		}
 		confirmed = bound
+		text = bound.TaskText.Text
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
@@ -1236,6 +1268,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		launch.SandboxWorktree = launchSpec.taskWorktree(issue).Name
 	}
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
+	if !byCommand {
+		way.program = ""
+	}
+	launchSpec.Way = &way
 	if replaceSession != "" || restartForPull {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
@@ -1346,6 +1382,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
+		return nil
+	}
+	if errors.Is(err, runtime.ErrProgramMissing) && w.taskIssues != nil {
+		w.log.Warn("the start of a task ordered a program that the launcher of its pod is too old to run; the task starts again the old way", "error", err)
+		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
 	var refusal taskLaunchRefusal

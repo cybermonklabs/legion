@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -422,6 +423,22 @@ func keyFillSteps() []string {
 		}
 	}
 	return steps
+}
+
+func keyFillStepsOver(tables []string) []string {
+	var steps []string
+	for _, fill := range rowSecurityKeyFills() {
+		if slices.Contains(tables, fill.table) {
+			steps = append(steps, cmp.Or(fill.progress, fill.table))
+		}
+	}
+	return steps
+}
+
+func endKeyFillStep(step string) string {
+	return `insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values (` + QuoteLiteral(step) + `, now(), now(), 0)
+		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
+			next_block = 0, stale = 0, unsourced = 0`
 }
 
 const fromKeyFillStepsLeft = `from unnest($1::text[]) with ordinality as named(step, place)
