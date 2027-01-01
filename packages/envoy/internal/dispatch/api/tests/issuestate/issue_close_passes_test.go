@@ -623,13 +623,13 @@ func clearIndexVersions(t *testing.T, database *store.Store, documents []string)
 	}
 }
 
-func statementsOnANewProcess(t *testing.T, database *store.Store, logged *apitest.LogBuffer, route closeRoute, issue, status string) int64 {
+func statementsOnANewProcess(t *testing.T, database *store.Store, route closeRoute, issue, status string) int64 {
 	t.Helper()
-	handler, documents := otherProcess(t, storetest.Reopened(t, database, func(*pgxpool.Config) {}), docs.Deps{Settle: time.Hour})
+	logged, logger := apitest.ServerLog()
+	handler, documents := otherProcess(t, storetest.Reopened(t, database, func(*pgxpool.Config) {}), docs.Deps{Settle: time.Hour, Logger: logger})
 	apitest.RunDocumentRoomSync(t, database, documents)
 	apitest.RequireTaken(t, "move "+issue+" to "+status, route.send(t, handler, issue, status), http.StatusOK)
-	lines := apitest.AccessLines(t, logged)
-	return accesslogtest.Timings(t, lines[len(lines)-1])[1]
+	return accesslogtest.Timings(t, apitest.OneAccessLogLine(t, logged, 0))[1]
 }
 
 func closeStatements(t *testing.T, route closeRoute) {
@@ -644,7 +644,6 @@ func closeStatements(t *testing.T, route closeRoute) {
 		kinds                                       = 5
 		createdEmpty, emptiedByAnEdit, indexCleared = 0, 1, 2
 	)
-	logged := apitest.CaptureLog(t)
 	var documents *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
 		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
@@ -713,7 +712,7 @@ func closeStatements(t *testing.T, route closeRoute) {
 			clearIndexVersions(t, database, cleared)
 			for _, move := range []struct{ name, status string }{{"the close with " + stage.name, "done"}, {"the reopen with " + stage.name, "in_progress"}} {
 				t.Run(fmt.Sprintf("%s of %d documents", move.name, size), func(t *testing.T) {
-					sent := statementsOnANewProcess(t, database, logged, route, issue.Key, move.status)
+					sent := statementsOnANewProcess(t, database, route, issue.Key, move.status)
 					t.Logf("statements: %d", sent)
 					if counted, compared := statements[move.name]; compared {
 						counted[size] = sent
@@ -732,12 +731,12 @@ func closeStatements(t *testing.T, route closeRoute) {
 	}
 }
 
-//nolint:paralleltest // CaptureLog swaps the process's default logger.
 func TestAClosesStatementsDoNotGrowWithTheIssuesDocuments(t *testing.T) {
+	t.Parallel()
 	closeStatements(t, patchRoute)
 }
 
-//nolint:paralleltest // CaptureLog swaps the process's default logger.
 func TestAClosesStatementsDoNotGrowWithTheIssuesDocumentsThroughTheStateRoute(t *testing.T) {
+	t.Parallel()
 	closeStatements(t, stateRoute)
 }

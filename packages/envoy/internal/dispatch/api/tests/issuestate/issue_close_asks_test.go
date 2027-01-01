@@ -524,6 +524,7 @@ func otherProcess(t *testing.T, second *store.Store, with docs.Deps) (http.Handl
 		Docs:            documentService,
 		Events:          broker,
 		CredentialCheck: time.Hour,
+		Logger:          with.Logger,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies for the other process: %v", err)
