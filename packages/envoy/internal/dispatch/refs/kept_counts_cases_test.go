@@ -701,12 +701,12 @@ func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 		{"a column or a kind the count does not read", func(w *keptWorld) {
 			p := w.ids.private
 			for _, set := range []string{
-				`supertag = 'note'`, `made_at = made_at - interval '1 day'`, `source_event = source_event + 1`, `project_key = 'KEPT'`,
+				`supertag = 'invented_note'`, `made_at = made_at - interval '1 day'`, `source_event = source_event + 1`, `project_key = 'KEPT'`,
 				`parties = array['alice']`, `attributes = '{"title": "kept"}'`,
 			} {
 				w.unchanged("the citing comment's "+set, func() { w.write(`update graph_nodes set `+set+` where kind = 'comment' and id = $1`, p) })
 			}
-			for _, set := range []string{`supertag = 'heading'`, `attributes = '{"level": 2}'`, `made_by = '{"kind":"user","id":"bob"}'`, `state = 'proposed'`} {
+			for _, set := range []string{`supertag = 'invented_heading'`, `attributes = '{"level": 2}'`, `made_by = '{"kind":"user","id":"bob"}'`, `state = 'proposed'`} {
 				w.unchanged("the pointing block's "+set, func() { w.write(`update graph_nodes set ` + set + ` where kind = 'block' and id = 'KEPT/doc#b2'`) })
 			}
 			w.unchanged("a person's node written", func() {

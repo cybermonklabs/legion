@@ -109,7 +109,7 @@ func plantCopies(t *testing.T, database *store.Store) plantedCopies {
 		{refs.BlockNodeKind, "COP-1/case-0#b"},
 		{refs.BlockNodeKind, "COP-1/case-00"},
 		{refs.BlockNodeKind, "0b0b7a52-6d3f-4c57-9d5b-0c6a3e6f7a10#b"},
-		{"finding", "COP-1/case-00#b/f"},
+		{"invented_finding", "COP-1/case-00#b/f"},
 		{graphstore.KindCheck, "COP-1/case-00#c"},
 	} {
 		node(other.kind, other.id)

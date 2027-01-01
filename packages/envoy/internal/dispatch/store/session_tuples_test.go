@@ -255,7 +255,7 @@ func TestSessionTuplesProof11AbsentSessionBelongsToNobody(t *testing.T) {
 	}
 	sessionTupleNode(t, database, "session", "before-use")
 	changeRow(t, database, `insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
-		values('session','before-use','part_of','invented_project','ALPHA',now(),'{"kind":"user","id":"carol"}',0)`)
+		values('session','before-use','part_of','project','ALPHA',now(),'{"kind":"user","id":"carol"}',0)`)
 	sessionTupleUse(t, database, "before-use", "ALPHA")
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from graph_tuples t where from_kind='session' and from_id='before-use'`),
 		`{"project_key":"ALPHA","target_project_keys":["ALPHA"],"target_owner_required":false}`)

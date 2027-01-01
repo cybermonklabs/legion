@@ -375,7 +375,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 	insertReference(t, tx, "artifact", specID, "block", notesBlock)
 	insertReference(t, tx, "message", rootMessage, "artifact", notesRef)
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
+	insertReference(t, tx, "invented_future", "x#y", "issue", "CORE-1")
 	for _, authored := range []struct{ fromKind, fromID, toKind, toID string }{
 		{"lens", backlinkLens, "person", "person-backlink@example.com"},
 		{"interaction", "22222222-2222-4222-8222-222222222222", "session", "session-backlink"},

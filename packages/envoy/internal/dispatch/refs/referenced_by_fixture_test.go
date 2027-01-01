@@ -50,7 +50,7 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	execFixture(t, seed.tx, "cite from a block no version holds", `
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
 		values ($1::uuid, 'b1', $2, 'issue', 'ACME-1', 'mentions', 1, $3)`, gone, goneRefKey+"#b1", seed.at(115))
-	seed.mention("future", "x#y", "ACME-1", seed.at(114))
+	seed.mention("invented_future", "x#y", "ACME-1", seed.at(114))
 
 	parted := seed.ask("ACME-2", seed.at(6))
 	seed.itemBlockLink(ItemAsk, parted, "b1", 0, "ACME-1", seed.at(110))

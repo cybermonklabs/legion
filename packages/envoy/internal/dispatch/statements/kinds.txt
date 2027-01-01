@@ -14,14 +14,15 @@
 # No two kinds mean the same thing, unless one of the two names the other in "replaces". The concepts:
 #   node         a thing that has a name and a state, such as an issue, a project or a document
 #   text         words that somebody wrote, or a version or a part of them
-#   link         one thing belongs to, names or follows another
+#   link         one thing belongs to, names or follows another, also where the server reads it out of a text and only the link
+#                says since when
 #   judgement    what somebody, or a rule, decided about a thing
 #   mark         what one person noted for themselves, such as read, pinned or dismissed
 #   actor        who acts and with which rights: a person, a session, a token or a server process
 #   event        what happened, and the answer that it got
 #   delivery     what is to be sent, or was sent, to an addressee
 #   observation  what a system outside Dispatch said, such as GitHub
-#   view         what the server works out from other kinds and can make again
+#   view         what the server works out from other kinds and can make again with no fact lost
 #   duty         work that the server owes, how far it is and who does it
 #   setting      what somebody set for a project or for the whole deployment
 #

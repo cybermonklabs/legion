@@ -367,7 +367,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 					when 2 then (select ref_key || '#b1' from artifacts where id = @open_spec::uuid) else md5('replaced-result')::uuid::text end, @base, @bob, 0, true
 			from generate_series(1, 8) n`},
 		{"the findings, risks and constraints", nodes + `
-			select 'block', ` + finding + `, 'finding', ` + visibility + `, ` + state + `, '{}', @base + n * interval '5 minutes', ` + author + `, 0, '` + replacedOpenProject + `'
+			select 'block', ` + finding + `, 'block', ` + visibility + `, ` + state + `, '{}', @base + n * interval '5 minutes', ` + author + `, 0, '` + replacedOpenProject + `'
 			from generate_series(1, 8) n
 			union all
 			select 'risk', ` + standing("risk") + `, 'risk', ` + visibility + `, ` + state + `, jsonb_build_object('heading', 'Risk ' || n), @base + n * interval '6 minutes', ` + author + `, 0, '` + replacedHiddenProject + `'

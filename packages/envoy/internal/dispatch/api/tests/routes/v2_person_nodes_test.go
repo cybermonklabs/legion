@@ -180,7 +180,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		}
 	}
 	node("lens", lens, "lens", "live", "dave")
-	node("block", finding, "finding", "live", "dave")
+	node("block", finding, "block", "live", "dave")
 	node("risk", risk, "risk", "live", "dave")
 	node("constraint", constraint, "constraint", "live", "dave")
 	node("constraint", onIssue, "constraint", "live", "dave")

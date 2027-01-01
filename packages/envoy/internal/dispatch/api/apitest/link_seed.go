@@ -211,7 +211,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, 'an answer', $3::uuid)
 	`, issue, author, cited)
 
-	mention("future", "x#y", "issue", issue)
+	mention("invented_future", "x#y", "issue", issue)
 
 	return linkSeed{
 		Author: model.Actor{Kind: "user", ID: "alice"},
