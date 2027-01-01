@@ -165,7 +165,7 @@ func (s *schedule) oweReady(now time.Time, session string, list native.FanoutLis
 
 func (s *schedule) passed(now time.Time, logSeq uint64, storedAt int64) {
 	s.place = logSeq
-	s.hasPassedBorder = s.hasPassedBorder || !s.border.IsZero() && storedAt >= s.border.UnixNano()
+	s.hasPassedBorder = s.hasPassedBorder || !s.border.IsZero() && !time.Unix(0, storedAt).Before(s.border)
 	s.release(now)
 }
 

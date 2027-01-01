@@ -14,6 +14,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
+func EncodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
+	if err := n.Validate(); err != nil {
+		return nil, err
+	}
+	return encodeTokenJSON(n, blocks)
+}
+
 type tokenTestDocument struct {
 	name, markdown string
 }
