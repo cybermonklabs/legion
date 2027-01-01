@@ -319,3 +319,20 @@ func TestIssueTimelineReadsDraftFromMixedCaseWindowFacts(t *testing.T) {
 		t.Errorf("pull #%d = %+v, want an open draft that is not awaiting review", pull, output)
 	}
 }
+
+func TestIssueTimelineStillAwaitsFirstReviewAfterCommentOnlyReview(t *testing.T) {
+	t.Parallel()
+	tour, issue, repos := timelineReviewTour(t)
+	const pull = 49
+	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: timelineReviewHeadRepo, Number: pull, State: "open", Issue: issue})
+	at := apitest.DatabaseClock(t, tour.Database).Add(-time.Minute)
+	payload := fmt.Sprintf(`{"kind":"review","action":"submitted","repo":"%s","number":"%d","state":"commented","author":"alice","review_id":"4901","submitted_at":"%s","head_sha":"%040d","commit_id":"%040d"}`,
+		timelineReviewHeadRepo, pull, at.Format(time.RFC3339Nano), pull, pull)
+	if wrote, err := delivery.RecordWindowEnvelope(t.Context(), tour.Database.Pool, repos, payload); err != nil || wrote {
+		t.Fatalf("a comment-only review should leave review facts unchanged: wrote %t, error %v", wrote, err)
+	}
+	output := timelineReviewOutputs(t, tour, issue)[pull]
+	if string(output.FirstReviewAt) != "null" || output.AwaitsReview == nil || !*output.AwaitsReview {
+		t.Errorf("pull #%d should still await a first review after a comment-only review, got %+v", pull, output)
+	}
+}

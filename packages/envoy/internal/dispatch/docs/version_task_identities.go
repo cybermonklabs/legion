@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -331,11 +332,7 @@ func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, arti
 // it, and it is admitted by the schema version it declares before it is parsed, as every read of a
 // stored version is (versions.Stored.Admit).
 func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
-	rows, err := q.Query(ctx, `
-		select number, `+versions.TextOf("")+`, coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
-		where artifact_id = $1 and number between $2 and $3
-		order by number desc
-	`, artifactID, lowest, highest)
+	rows, err := storedPlanVersionPage(ctx, q, artifactID, lowest, highest)
 	if err != nil {
 		return 0, err
 	}
@@ -369,34 +366,67 @@ func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID str
 	return reached, rows.Err()
 }
 
-// UnmarkedPlanTaskIDs returns candidate slugs that never named a plan task before the newest
-// version. It reads stored text because the block index can omit a version. Unreadable history
-// cannot prove that a candidate never had a block.
-func UnmarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, candidates map[string]bool) (map[string]bool, error) {
+func storedPlanVersionPage(ctx context.Context, q store.Queryer, artifactID string, lowest, highest int) (pgx.Rows, error) {
+	return q.Query(ctx, `
+		select number, `+versions.TextOf("")+`, coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
+		where artifact_id = $1 and number between $2 and $3
+		order by number desc
+	`, artifactID, lowest, highest)
+}
+
+// UnmarkedPlanTaskIDs returns candidate slugs that never named a plan task between the
+// selection and the newest document. For a plan without a chosen version, use the newest
+// revision that existed when it was selected. The caller has already checked the newest text.
+func UnmarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, selectedVersion int, selectedAt time.Time, candidates map[string]bool) (map[string]bool, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	var newest, first int
+	if err := tx.QueryRow(ctx, `
+		select coalesce((select number from artifact_versions where artifact_id = $1 order by number desc limit 1), 0),
+			coalesce(nullif($2::int, 0), (select number from artifact_versions
+				where artifact_id = $1 and created_at <= $3 order by number desc limit 1), 1)
+	`, artifactID, selectedVersion, selectedAt).Scan(&newest, &first); err != nil {
+		return nil, err
+	}
+
 	unmarked := maps.Clone(candidates)
-	var unreadable error
+	for highest, page := newest-1, firstHistoryPage; highest >= first && len(unmarked) != 0; highest, page = highest-page, page*2 {
+		lowest := max(highest-page+1, first)
+		version, err := removeMarkedPlanTaskIDs(ctx, tx, artifactID, lowest, highest, unmarked)
+		if err != nil {
+			if version == 0 {
+				return nil, err
+			}
+			slog.WarnContext(ctx, "dispatch: unreadable earlier plan version in timeline", "artifact", artifactID, "version", version, "error", err)
+			return nil, nil
+		}
+	}
+	return unmarked, nil
+}
+
+func removeMarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, lowest, highest int, unmarked map[string]bool) (int, error) {
+	var unreadable int
 	err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
-		rows, err := savepoint.Query(ctx, `
-			select v.number, `+versions.TextOf("v")+`, coalesce(`+versions.SchemaVersionOf("v")+`, 0)
-			from artifact_versions v where v.artifact_id = $1 and `+versions.IsDocument("v")+`
-			order by v.number desc offset 1
-		`, artifactID)
+		rows, err := storedPlanVersionPage(ctx, savepoint, artifactID, lowest, highest)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for len(unmarked) != 0 && rows.Next() {
 			var stored versions.Stored
-			if err := rows.Scan(&stored.Number, &stored.Text, &stored.SchemaVersion); err != nil {
+			var markdown *string
+			if err := rows.Scan(&stored.Number, &markdown, &stored.SchemaVersion); err != nil {
 				return err
 			}
+			if markdown == nil {
+				continue
+			}
+			stored.Text = *markdown
 			source, err := planTaskVersionSource(stored)
 			if err != nil {
-				unreadable = err
-				break
+				unreadable = stored.Number
+				return err
 			}
 			for _, block := range source {
 				if block.Type == planTaskBlockType {
@@ -407,17 +437,22 @@ func UnmarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, cand
 		rows.Close()
 		return rows.Err()
 	})
-	if store.ReadSQLState(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
-		unreadable, err = err, nil
+	if !store.ReadSQLState(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
+		return unreadable, err
 	}
-	if err != nil {
-		return nil, err
+	for number := highest; number >= lowest; number-- {
+		probeErr := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
+			_, err := versions.Text(ctx, savepoint, artifactID, number)
+			return err
+		})
+		if store.ReadSQLState(probeErr).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
+			return number, probeErr
+		}
+		if probeErr != nil && !errors.Is(probeErr, pgx.ErrNoRows) {
+			return 0, probeErr
+		}
 	}
-	if unreadable != nil {
-		slog.WarnContext(ctx, "dispatch: unreadable earlier plan version in timeline", "artifact", artifactID, "error", unreadable)
-		return nil, nil
-	}
-	return unmarked, nil
+	return 0, err
 }
 
 func planTaskVersionSource(stored versions.Stored) ([]pmdoc.SourceBlock, error) {

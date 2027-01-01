@@ -100,7 +100,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 			}
 		}
 	}
-	var selected workflowstore.Plan
+	var selected workflowstore.MadePlan
 	if facts.selectedPlan != nil {
 		selected = *facts.selectedPlan
 	}
@@ -112,7 +112,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 		answer.Tasks[i].DoneAt = facts.doneAt[answer.Tasks[i].Key]
 	}
 	pulls := make(map[delivery.PullRequestKey]map[int]bool)
-	for _, task := range selected.Tasks {
+	for _, task := range selected.Plan.Tasks {
 		if i, ok := index[task.ID]; ok {
 			addTimelinePull(pulls, i, task.Repository, task.PullRequest)
 		}
@@ -132,10 +132,12 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	return answer.readDocuments(ctx, q)
 }
 
-func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected workflowstore.Plan, labels map[string]string, title string) error {
+func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected workflowstore.MadePlan, labels map[string]string, title string) error {
 	var selectedID string
-	if selected.Document != nil {
-		selectedID = selected.Document.ArtifactID
+	var selectedVersion int
+	plan := selected.Plan
+	if plan.Document != nil {
+		selectedID, selectedVersion = plan.Document.ArtifactID, plan.Document.Version
 	}
 	doc, err := documentkit.ReadIssuePlanDocument(ctx, q, answer.IssueKey, selectedID)
 	if err != nil {
@@ -145,28 +147,28 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected wo
 	if doc != nil {
 		current := answer.addDocumentTasks(doc)
 		missing := make(map[string]bool)
-		for _, task := range selected.Tasks {
-			if !current[task.ID] {
+		for _, task := range plan.Tasks {
+			if task.BlockID == "" && !current[task.ID] {
 				missing[task.ID] = true
 			}
 		}
-		unmarked, err = docs.UnmarkedPlanTaskIDs(ctx, q, doc.ID, missing)
+		unmarked, err = docs.UnmarkedPlanTaskIDs(ctx, q, doc.ID, selectedVersion, selected.Made, missing)
 		if err != nil {
 			return err
 		}
 	} else {
 		unmarked = make(map[string]bool)
-		for _, task := range selected.Tasks {
+		for _, task := range plan.Tasks {
 			if task.BlockID == "" {
 				unmarked[task.ID] = true
 			}
 		}
 	}
-	keys := make(map[string]string, len(selected.Tasks))
-	for _, task := range selected.Tasks {
+	keys := make(map[string]string, len(plan.Tasks))
+	for _, task := range plan.Tasks {
 		keys[task.TaskKey()] = task.ID
 	}
-	for _, task := range selected.Tasks {
+	for _, task := range plan.Tasks {
 		if doc != nil && !unmarked[task.ID] {
 			continue
 		}

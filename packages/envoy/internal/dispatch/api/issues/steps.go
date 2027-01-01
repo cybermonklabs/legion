@@ -529,7 +529,7 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 type issueStepsFacts struct {
 	steps        model.IssueSteps
 	versions     []workflowstore.MadePlan
-	selectedPlan *workflowstore.Plan
+	selectedPlan *workflowstore.MadePlan
 	doneAt       map[string]*time.Time
 }
 
@@ -549,7 +549,7 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if includeDoneAt {
 		facts.selectedPlan = held.SelectedPlan()
 		if facts.selectedPlan != nil {
-			toRedact = append(toRedact, workflowstore.MadePlan{Plan: *facts.selectedPlan})
+			toRedact = append(toRedact, *facts.selectedPlan)
 		}
 	}
 	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
@@ -567,8 +567,8 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 				facts.doneAt[task.Task] = at
 			}
 		}
-		if selected := facts.selectedPlan; selected.TaskForm() {
-			for _, task := range selected.Tasks {
+		if selected := facts.selectedPlan; selected != nil && selected.Plan.TaskForm() {
+			for _, task := range selected.Plan.Tasks {
 				delete(facts.doneAt, task.ID)
 			}
 		}
