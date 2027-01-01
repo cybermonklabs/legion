@@ -62,105 +62,28 @@ func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
 	}
 }
 
-type hubAtClocks struct {
-	clocks   []time.Time
-	reads    int
-	consumer envoybustest.CIConsumerState
-	oldest   time.Time
-}
-
-func (h *hubAtClocks) NotificationStreamInfo(context.Context) (envoybustest.NotificationStreamState, error) {
-	now := h.clocks[min(h.reads, len(h.clocks)-1)]
-	h.reads++
-	return envoybustest.NotificationStreamState{FirstSeq: 1, LastSeq: 10, Epoch: 1, Now: now, MaxAge: time.Hour}, nil
-}
-
-func (h *hubAtClocks) CIConsumerInfo(context.Context, string) (envoybustest.CIConsumerState, error) {
-	return h.consumer, nil
-}
-
-func (h *hubAtClocks) FirstStoredAfter(context.Context, uint64, []string) (time.Time, bool, error) {
-	return h.oldest, !h.oldest.IsZero(), nil
-}
-
-func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 9, consumerCreated: 7,
-		lastAppliedPublishedAt: at.Add(-time.Minute), behindSince: at}
-	pending := envoybustest.CIConsumerState{Exists: true, Created: 7, NumPending: 2, AckFloorStreamSeq: 9}
-	for _, row := range []struct {
-		name     string
-		hub      hubAtClocks
-		quiet    bool
-		wantGaps int
-	}{
-		{"t expired; the oldest read finds a later message", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 2*time.Second), at.Add(time.Hour + time.Second)},
-			consumer: pending, oldest: at.Add(10 * time.Second)}, false, 1},
-		{"t expired; the durable reads nothing pending", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 2*time.Second), at.Add(time.Hour + time.Second)},
-			consumer: envoybustest.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}, true, 1},
-		{"t still pending at the second read", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 3*time.Second), at.Add(time.Hour - time.Second)},
-			consumer: pending, oldest: at}, false, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			reading, _, err := readCIStream(t.Context(), &row.hub, "dispatch-ci", func() bool { return row.quiet })
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := findCIGaps(stored, reading, time.Time{})
-			if len(got.gaps) != row.wantGaps {
-				t.Fatalf("gaps %+v (the time rule judged t at %s); want %d", got.gaps, reading.now, row.wantGaps)
-			}
-			if row.wantGaps == 1 && (!got.gaps[0].from.Equal(at) || got.gaps[0].from.After(got.gaps[0].to)) {
-				t.Errorf("gap %+v; want one from t, its from not after its to", got.gaps[0])
-			}
-			if row.wantGaps == 0 && !got.position.behindSince.Equal(at) {
-				t.Errorf("behind_since moved to %s; want it kept at t, still pending", got.position.behindSince)
-			}
-		})
-	}
-}
-
-func TestAQuietCheckStampsBehindSinceWithTheClockReadBeforeTheDurable(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10, consumerCreated: 7,
-		lastAppliedPublishedAt: at.Add(-time.Minute), behindSince: at.Add(-time.Minute)}
-	hub := hubAtClocks{clocks: []time.Time{at, at.Add(3 * time.Second)}, consumer: envoybustest.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}
-	reading, _, err := readCIStream(t.Context(), &hub, "dispatch-ci", func() bool { return true })
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := findCIGaps(stored, reading, time.Time{})
-	if len(got.gaps) != 0 || !got.position.behindSince.Equal(at) {
-		t.Fatalf("gaps %+v, behind_since %s; want none and the first clock read %s", got.gaps, got.position.behindSince, at)
-	}
-}
-
+// A replacement durable that does not deliver from the stream's first copy records a gap
+// of unknown extent. Only a publish time written by an apply of the same epoch bounds it.
 func TestCIGapWatchRecordsConsumerRecreation(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedPublishedAt: now.Add(-time.Minute), consumerCreated: 7, behindSince: now.Add(-5 * time.Minute)}
+	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedPublishedAt: now.Add(-time.Minute), consumerCreated: 7,
+		behindSince: now.Add(-5 * time.Minute), publishedKnown: true}
 	reading := ciStreamReading{epoch: 1, lastSeq: 20, consumerCreated: 8, now: now, maxAge: time.Hour}
 	got := findCIGaps(stored, reading, now)
-	if len(got.gaps) != 1 || got.gaps[0].firstSeq != 11 || got.gaps[0].count != 1 || got.position.consumerCreated != 8 {
-		t.Fatalf("finding = %+v, want one unknown-size gap from sequence 11 and the new consumer creation time", got)
+	if len(got.gaps) != 1 || got.gaps[0].firstSeq != 11 || got.gaps[0].lastSeq != 11 ||
+		got.gaps[0].storedReason() != cievents.CIGapConsumerRecreatedUnguarded || got.gaps[0].measured() || got.position.consumerCreated != 8 {
+		t.Fatalf("finding = %+v, want one unguarded gap of unknown extent at sequence 11 and the new consumer creation time", got)
 	}
-	if !got.gaps[0].from.Equal(stored.behindSince) {
-		t.Fatalf("gap from %s, want the oldest uncommitted message's time %s", got.gaps[0].from, stored.behindSince)
+	if !got.gaps[0].from.Equal(stored.behindSince) || got.gaps[0].boundUnknown {
+		t.Errorf("gap from %s (bound unknown %t), want the oldest uncommitted message's time %s", got.gaps[0].from,
+			got.gaps[0].boundUnknown, stored.behindSince)
 	}
-}
-
-func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGapUnit(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10,
-		consumerCreated: 7, behindSince: now.Add(-time.Minute)}
-	reading := ciStreamReading{epoch: 1, firstSeq: 100, lastSeq: 101, consumerCreated: 7,
-		now: now, maxAge: time.Hour, oldestFound: true, oldest: now.Add(-time.Second)}
-	got := findCIGaps(stored, reading, now)
-	if len(got.gaps) != 0 || got.position.fetchedSeq != stored.fetchedSeq {
-		t.Fatalf("finding = %+v, want no gap and unchanged fetch position", got)
+	stored.publishedKnown = false
+	got = findCIGaps(stored, reading, now)
+	if len(got.gaps) != 1 || !got.gaps[0].from.Equal(time.UnixMicro(stored.epoch)) || !got.gaps[0].boundUnknown {
+		t.Errorf("with a publish time no apply wrote, finding = %+v, want one gap from the epoch's creation time %s, bound unknown",
+			got, time.UnixMicro(stored.epoch))
 	}
 }
 
@@ -172,7 +95,7 @@ func TestCIGapEpisodesCloseOnlyAtQuietChecks(t *testing.T) {
 	check := func(at time.Time, quiet bool) []ciGap {
 		t.Helper()
 		reading.now, reading.quiet = at, quiet
-		_, fresh, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+		_, fresh, err := watchCIPosition(t.Context(), pool, ciRigPositionKey, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at)
 		if err != nil {
@@ -210,11 +133,13 @@ func TestCIGapEpisodesCloseOnlyAtQuietChecks(t *testing.T) {
 // clears it (ci_lane_gap_to): a consumer or a stream re-created under it, and the age alarm
 // (oldest_uncommitted), which knows only that a message waited past MaxAge and guesses the lost
 // sequence. Only a prefix the stream no longer holds past the applied position records a measured
-// row. Rows of the two kinds never merge: a measured loss joined to an unmeasured row would never
-// clear, and an unmeasured finding joined to a measured row would let that row clear a loss of
-// unknown extent.
+// row. Each observation is its own row and no row is extended (insert only, design r8 2.3, I1): a
+// measured loss joined to an unmeasured row would never clear, an unmeasured finding joined to a
+// measured row would let that row clear a loss of unknown extent, and a measured loss adjacent to
+// another stays a row of its own, whose copies the union counts once (2.4).
 // Mutants: a re-creation or an age alarm recorded measured (fails); a re-creation or an age alarm
-// merged into an open measured row (one row; fails).
+// merged into an open measured row (one row; fails); a measured loss extending an adjacent measured
+// row, the base's merge (5..9; fails).
 func TestAGapOfUnknownExtentIsRecordedUnmeasured(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -266,8 +191,8 @@ func TestAGapOfUnknownExtentIsRecordedUnmeasured(t *testing.T) {
 		t.Errorf("a re-created consumer beside the open measured row recorded %q, want its own unmeasured row", got)
 	}
 	store(ciGap{epoch: 1, firstSeq: 8, lastSeq: 9, reason: ciGapRetentionPrefix})
-	if got := rows(1); got != "5..9 6..6?" {
-		t.Errorf("a measured loss adjacent to both rows recorded %q, want the measured row extended", got)
+	if got := rows(1); got != "5..7 6..6? 8..9" {
+		t.Errorf("a measured loss adjacent to both rows recorded %q, want its own measured row", got)
 	}
 	store(ciGap{epoch: 2, firstSeq: 3, lastSeq: 3, reason: ciGapStreamRecreated})
 	store(ciGap{epoch: 2, firstSeq: 4, lastSeq: 6, reason: ciGapRetentionPrefix})
@@ -291,7 +216,7 @@ func TestACoveredRangeAtTheAgeAlarmsGuessedSequenceLeavesItsLaneGap(t *testing.T
 	check := func(at time.Time, quiet bool) {
 		t.Helper()
 		reading.now, reading.quiet = at, quiet
-		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, ciRigPositionKey, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at); err != nil {
 			t.Fatal(err)
@@ -343,86 +268,97 @@ func TestACoveredRangeAtTheAgeAlarmsGuessedSequenceLeavesItsLaneGap(t *testing.T
 	}
 }
 
-// The age alarm knows that the copy at the durable's first unacknowledged sequence waited past
-// MaxAge, not how far the loss reaches, so its row stays unmeasured and records that sequence as its
-// anchor. A measured prefix that holds the anchor proves the loss the alarm saw, and the alarm's row
-// resolves into it: once a covered loss range holds the prefix, the lane gap clears. A prefix that
-// does not hold the anchor, as after a copy handed back below the applied position, leaves the
-// alarm's row as it was.
-// Mutants: the alarm's row left unmeasured under a prefix that holds its anchor (the lane gap keeps
-// the alarm's end; fails); an alarm row resolved by any prefix of its stream (the row anchored at a
-// copy below the applied position clears too; fails).
-func TestAMeasuredPrefixHoldingTheAgeAlarmsAnchorResolvesItsRow(t *testing.T) {
+// The age alarm knows that the copy at the copy durable's first unacknowledged sequence waited past
+// MaxAge, not how far the loss reaches, so its row stays unmeasured, records that sequence as its
+// anchor, and counts no copy, only one unknown-extent event; a later row never changes it. It is
+// released only when covered work holds its anchor and a durable proof of its epoch names it
+// (design r8 4.6, item 7). The proof here is a fixture: a durable_proved row the test inserts, as a
+// later release's producer writes one, since no writer of this release proves loss. A proof past the
+// anchor, coverage alone, an operator row with no reason and a metadata prefix each leave the alarm
+// holding the lane at its end.
+// Mutants: an alarm located by any measured row (cases 5 and 6 release; fail); a metadata prefix
+// that locates, r7's rule (case 6 releases; fails); an anchored alarm never released (cases 1 and 2
+// hold; fail); the anchor counted as a lost copy (the alarm adds a copy; every case fails).
+func TestAnAgeAlarmIsReleasedOnlyByACoveredDurableProofOfItsAnchor(t *testing.T) {
 	t.Parallel()
+	type later struct {
+		kind        string
+		first, last uint64
+		copies      uint64
+	}
 	for _, tc := range []struct {
-		name     string
-		applied  uint64
-		resolves bool
+		name         string
+		rows         []later
+		cover        [2]uint64
+		proved, held bool
 	}{
-		{"a prefix from the anchor", 5, true},
-		{"a prefix past a copy handed back below the applied position", 7, false},
+		{"1 a proof from the anchor", []later{{"proof", 6, 8, 3}}, [2]uint64{6, 8}, true, false},
+		{"2 an operator row counted first, then the proof", []later{{"operator", 6, 8, 3}, {"proof", 6, 8, 0}}, [2]uint64{6, 8}, true, false},
+		{"3 a proof past the anchor", []later{{"proof", 8, 8, 1}}, [2]uint64{8, 8}, true, true},
+		{"4 control: coverage of 6..8 and no locating row", nil, [2]uint64{6, 8}, false, true},
+		{"5 conservative control: an operator row with no reason", []later{{"operator without reason", 6, 8, 3}}, [2]uint64{6, 8}, false, true},
+		{"6 negative control: a metadata prefix", []later{{"metadata", 6, 8, 3}}, [2]uint64{6, 8}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool := storetest.Open(t).Pool
-			ctx := t.Context()
-			cieventstest.ActivateLongAgo(t, pool)
 			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			reading := ciStreamReading{epoch: 1, firstSeq: 1, lastSeq: 9, ackFloor: 5, consumerCreated: 7, maxAge: time.Hour, metadataOnly: true}
-			check := func(at time.Time, quiet bool) {
-				t.Helper()
-				reading.now, reading.quiet = at, quiet
-				if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
-					return reading, nil
-				}, at); err != nil {
-					t.Fatal(err)
-				}
-			}
-			laneGapTo := func() *time.Time {
-				t.Helper()
-				var end *time.Time
-				if err := pool.QueryRow(ctx, `select ci_lane_gap_to()`).Scan(&end); err != nil {
-					t.Fatal(err)
-				}
-				return end
-			}
-			check(base, true)
-			if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = $2 where durable = $1 and worker = 0`,
-				envoybustest.DispatchCICopiesPosition, int64(tc.applied)); err != nil {
-				t.Fatal(err)
-			}
+			l := newLaneObservations(t, envoybustest.DispatchCICopiesPosition, ciStreamReading{epoch: 1, consumerCreated: 7, metadataOnly: true,
+				quiet: true, firstSeq: 1, lastSeq: 9, ackFloor: 5, maxAge: time.Hour})
+			l.watch(base, time.Time{})
+			l.reading.quiet = false
 			stall := base.Add(2 * time.Hour)
-			check(stall, false)
 			alarmEnd := stall.Add(-time.Hour)
-			if end := laneGapTo(); end == nil || !end.Equal(alarmEnd) {
-				t.Fatalf("control: after the age alarm the lane gap ends at %v, want the alarm's end %s", end, alarmEnd)
+			_, counted := l.watch(stall, time.Time{})
+			if copies, unknown := countedAdds(counted); copies != 0 || unknown != 1 {
+				t.Errorf("the age alarm added %d copies and %d unknown-extent events, want 0 and 1", copies, unknown)
 			}
-			reading.firstSeq = 9
-			prefixAt := stall.Add(time.Minute)
-			check(prefixAt, false)
-			if _, err := pool.Exec(ctx, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
-				receipt_covered_at, receipt_covered_epoch) values (1, $1, 8, 8, $2, $3, 'ready', $3, 2)
-				on conflict (stream_epoch, first_seq, last_seq) do update set phase = 'ready', earliest_at = $2, observed_at = $3,
-					receipt_covered_at = $3, receipt_covered_epoch = 2`,
-				int64(tc.applied)+1, base, prefixAt); err != nil {
+			alarm := l.alarm()
+			if end := l.hold(); alarm == "" || end == nil || !end.Equal(alarmEnd) {
+				t.Fatalf("control: after the age alarm %q the lane hold is %v, want the alarm's end %s", alarm, end, alarmEnd)
+			}
+			at := stall
+			for _, row := range tc.rows {
+				at = at.Add(time.Minute)
+				switch row.kind {
+				case "proof":
+					l.insertProof(1, row.first, row.last, base, at)
+				case "operator":
+					l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured, operator_purge, reason)
+						values (1, $1, $2, $3, $4, $4, false, true, 'operator_purge')`, int64(row.first), int64(row.last), base, at)
+				case "operator without reason":
+					l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured, operator_purge)
+						values (1, $1, $2, $3, $4, $4, false, true)`, int64(row.first), int64(row.last), base, at)
+				case "metadata":
+					l.reading.firstSeq = row.last + 1
+				}
+				_, counted := l.watch(at, time.Time{})
+				if copies, unknown := countedAdds(counted); copies != row.copies || unknown != 0 {
+					t.Errorf("the %s row %d..%d added %d copies and %d unknown-extent events, want %d and 0",
+						row.kind, row.first, row.last, copies, unknown, row.copies)
+				}
+			}
+			var proved bool
+			if err := l.pool.QueryRow(t.Context(), `select ci_loss_proved(1, $1, $2)`, int64(tc.cover[0]), int64(tc.cover[1])).Scan(&proved); err != nil {
 				t.Fatal(err)
 			}
-			var measured int
-			if err := pool.QueryRow(ctx, `select count(*) from ci_event_gaps where not unmeasured and first_seq = $1 and last_seq = 8`,
-				int64(tc.applied)+1).Scan(&measured); err != nil {
-				t.Fatal(err)
-			}
-			if measured != 1 {
-				t.Fatalf("control: the prefix from copy %d to copy 8 recorded %d measured rows, want one", tc.applied+1, measured)
-			}
-			end := laneGapTo()
 			switch {
-			case tc.resolves && end != nil:
-				t.Errorf("under a covered range holding the measured prefix %d..8, which holds the age alarm's anchor 6, the lane gap ends at %s; want none",
-					tc.applied+1, end)
-			case !tc.resolves && (end == nil || !end.Equal(alarmEnd)):
-				t.Errorf("under a covered range holding the measured prefix %d..8, which does not hold the age alarm's anchor 6, the lane gap ends at %v; want the alarm's end %s",
-					tc.applied+1, end, alarmEnd)
+			case tc.proved && !proved:
+				t.Fatalf("control: the fixture proof does not prove %d..%d (ci_loss_proved)", tc.cover[0], tc.cover[1])
+			case !tc.proved && proved:
+				t.Errorf("with no durable proof %d..%d reads as proved (ci_loss_proved)", tc.cover[0], tc.cover[1])
+			}
+			l.cover(1, tc.cover[0], tc.cover[1], base, at.Add(time.Minute))
+			end := l.hold()
+			switch {
+			case !tc.held && end != nil:
+				t.Errorf("under coverage of %d..%d, which a proof of the anchor 6 names, the lane hold is %s; want none",
+					tc.cover[0], tc.cover[1], end)
+			case tc.held && (end == nil || !end.Equal(alarmEnd)):
+				t.Errorf("under coverage of %d..%d, with no proof naming the anchor 6, the lane hold is %v; want the alarm's end %s",
+					tc.cover[0], tc.cover[1], end, alarmEnd)
+			}
+			if got := l.alarm(); got != alarm {
+				t.Errorf("a later row changed the alarm's row from %q to %q", alarm, got)
 			}
 		})
 	}
@@ -430,10 +366,13 @@ func TestAMeasuredPrefixHoldingTheAgeAlarmsAnchorResolvesItsRow(t *testing.T) {
 
 // Two measured losses with a copy the intake applied between them stay two rows: a loss range of
 // each covers only its own, so a merged row no covered range holds whole would keep every status
-// before its end marked. A loss adjacent to or inside an open row still extends it, also past the
-// 32-bit sequence boundary.
-// Mutants: measured losses merged across an applied copy (one row 101..110; fails); the row
-// lookup's sequence arithmetic typed as integer (a loss ending at 2147483647 overflows; fails).
+// before its end marked. A loss adjacent to or inside a stored row is a row of its own too (insert
+// only, design r8 2.3, I1); the epoch's possible loss is the union of the rows' copies (ci_lane_lost,
+// 2.4), which joins adjacent losses, also past the 32-bit sequence boundary, and never holds the
+// applied copy.
+// Mutants: measured losses merged across an applied copy (one row 101..110, and 106 in the union;
+// fails); a loss extending a stored row, the base's merge (fails); the union's sequence arithmetic
+// typed as integer (a loss ending at 2147483647 overflows; fails).
 func TestMeasuredLossesAcrossAnAppliedCopyStaySeparate(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -463,6 +402,15 @@ func TestMeasuredLossesAcrossAnAppliedCopyStaySeparate(t *testing.T) {
 		}
 		return got
 	}
+	lost := func(epoch int64) (string, int64) {
+		t.Helper()
+		var copies string
+		var count int64
+		if err := pool.QueryRow(ctx, `select ci_lane_lost($1)::text, ci_copy_count(ci_lane_lost($1))`, epoch).Scan(&copies, &count); err != nil {
+			t.Fatal(err)
+		}
+		return copies, count
+	}
 	store(7, 101, 105)
 	store(7, 107, 110)
 	if got := rows(7); got != "101..105 107..110" {
@@ -470,13 +418,20 @@ func TestMeasuredLossesAcrossAnAppliedCopyStaySeparate(t *testing.T) {
 	}
 	store(7, 111, 112)
 	store(7, 108, 109)
-	if got := rows(7); got != "101..105 107..112" {
-		t.Errorf("an adjacent loss 111..112 and one inside the open row are stored as %q, want the open row extended to 107..112", got)
+	if got := rows(7); got != "101..105 107..110 108..109 111..112" {
+		t.Errorf("an adjacent loss 111..112 and one inside a stored row are stored as %q, want a row each", got)
+	}
+	if copies, count := lost(7); copies != "{[101,106),[107,113)}" || count != 11 {
+		t.Errorf("the possible loss of epoch 7 is %s, %d copies; want {[101,106),[107,113)}, 11 copies, without the applied copy 106",
+			copies, count)
 	}
 	store(8, 2147483640, 2147483647)
 	store(8, 2147483648, 3000000000)
-	if got := rows(8); got != "2147483640..3000000000" {
-		t.Errorf("adjacent losses across the 32-bit sequence boundary are stored as %q, want one row 2147483640..3000000000", got)
+	if got := rows(8); got != "2147483640..2147483647 2147483648..3000000000" {
+		t.Errorf("adjacent losses across the 32-bit sequence boundary are stored as %q, want a row each", got)
+	}
+	if copies, count := lost(8); copies != "{[2147483640,3000000001)}" || count != 852516361 {
+		t.Errorf("the possible loss of epoch 8 is %s, %d copies; want one range 2147483640..3000000000, 852516361 copies", copies, count)
 	}
 }
 
@@ -503,7 +458,7 @@ func TestAReceiptFloorPastAnUncommittedReceiptIsUnproved(t *testing.T) {
 	reading := ciStreamReading{epoch: 900, consumerCreated: 41, firstSeq: 1, lastSeq: 20, ackFloor: 2, now: now, metadataOnly: true}
 	watch := func() {
 		t.Helper()
-		if _, _, err := watchCIPosition(ctx, pool, cievidence.ReceiptsDurable, func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, cievidence.ReceiptsDurable, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, now); err != nil {
 			t.Fatal(err)
@@ -692,6 +647,11 @@ func TestOpenMessagesBecomeQuietAfterLostHandbackIsRecorded(t *testing.T) {
 	}
 }
 
+// A gap row another writer stored, here the operator's purge of the known extent 3..5 as ci-purge
+// writes it (operator_purge, measured), is counted at the intake's next check, once: it adds its 3
+// copies, which no earlier counted row named, and no unknown-extent event (design r8 2.4, I2).
+// Mutants: one unit per counted row, the base's message count (1 copy; fails); every counted row
+// reported of unknown extent (fails).
 func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -700,7 +660,7 @@ func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 	check := func(at time.Time) []ciGap {
 		t.Helper()
 		reading.now = at
-		_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+		_, counted, err := watchCIPosition(t.Context(), pool, ciRigPositionKey, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at)
 		if err != nil {
@@ -711,13 +671,14 @@ func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 	if counted := check(base); len(counted) != 0 {
 		t.Fatalf("the first check counted %+v", counted)
 	}
-	if _, err := pool.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
-		values (1, 3, 5, $1, $2, $2)`, base, base.Add(time.Minute)); err != nil {
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
+		values (1, 3, 5, $1, $2, $2, true, false)`, base, base.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	counted := check(base.Add(2 * time.Minute))
-	if len(counted) != 1 || counted[0].reason != ciGapRecordedOutside || counted[0].firstSeq != 3 || counted[0].lastSeq != 5 || counted[0].count != 1 {
-		t.Fatalf("the check after the purge's row counted %+v, want that row once", counted)
+	if len(counted) != 1 || counted[0].reason != ciGapRecordedOutside || counted[0].firstSeq != 3 || counted[0].lastSeq != 5 ||
+		counted[0].count != 3 || counted[0].unknownExtent {
+		t.Fatalf("the check after the purge's row counted %+v, want that row once, 3 copies of known extent", counted)
 	}
 	if counted := check(base.Add(3 * time.Minute)); len(counted) != 0 {
 		t.Fatalf("a later check counted %+v again", counted)

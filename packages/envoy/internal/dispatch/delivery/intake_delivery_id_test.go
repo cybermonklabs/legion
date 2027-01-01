@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -174,8 +175,8 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		{"pull request rows", `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42`, nil},
 		{"head rows", `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 42`, nil},
 		{"run rows", `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78`, nil},
-		{"attribution events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, AttributionEventType}},
-		{"issue.deployed events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, DeployedEventType}},
+		{"attribution events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, model.IssuePullRequestAttributionChanged.Type()}},
+		{"issue.deployed events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, model.IssueDeployed.Type()}},
 		{"deploys of run 77", `select count(*) from deploys where run_id = 77`, nil},
 		{"deploys of run 78", `select count(*) from deploys where run_id = 78`, nil},
 	} {
@@ -192,6 +193,7 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	issue := seedHeadIssue(t, ctx, pool, 951)
 	fake := deliveryGitHub(t, issue, time.Date(2024, 1, 1, 7, 0, 0, 0, time.UTC))
 	intake := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.mergedHeadRecords = recordsOfOneSuccess()
 	payload, err := json.Marshal(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "42",
 		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
@@ -295,6 +297,56 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 	if gaps := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered`); gaps != 1 {
 		t.Fatalf("uncovered debts = %d; want only the originally unresolved receipt", gaps)
 	}
+}
+
+func TestCIReceiptPruneKeepsProofOfAnOwedReceiptInAnotherEpoch(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC()
+	received := now.Add(-contracts.GitHubCIReceiptTTL - time.Hour)
+	created := received.Truncate(time.Second)
+	for _, tc := range []struct {
+		delivery, proofContext string
+		proofAt                time.Time
+		proofID                *int64
+	}{
+		{"newer-second", "ci/rollover", created.Add(time.Second), nil},
+		{"sufficient-ID", "ci/rollover", created, new(int64(34))},
+		{"lower-ID", "ci/rollover", created, new(int64(32))},
+		{"absent-ID", "ci/rollover", created, nil},
+		{"older-second", "ci/rollover", created.Add(-time.Second), new(int64(100))},
+		{"other-context", "ci/other", created.Add(time.Second), nil},
+	} {
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, answered_through, status_created_at, status_id,
+				answered_status_created_at, answered_status_id, raw_stream)
+			values ($1,1,$2,'status',0,'ci/rollover',0,$3,1,1,$4,0,$5,33,null,null,'ENVOY_CI_COPIES'),
+			       ($1,1,$2,'status',0,$6,0,$3,2,1,$4,1,null,null,$7,$8,'ENVOY_CI_COPIES')`,
+			repairRepo, repairSHA(98), tc.delivery, received, created, tc.proofContext, tc.proofAt, tc.proofID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkPruned := func(want []string) {
+		t.Helper()
+		if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts where stream_epoch = 2 order by delivery_guid`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("retained answer proofs = %v, %v; want %v", got, err, want)
+		}
+	}
+	checkPruned([]string{"newer-second", "sufficient-ID"})
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at)
+		values ('newer-second','ci_status',$1), ('sufficient-ID','ci_status',$1)`, now); err != nil {
+		t.Fatal(err)
+	}
+	checkPruned(nil)
 }
 
 func TestAReconcilePassDiscardsTheReceiptsOfAppliedMessages(t *testing.T) {

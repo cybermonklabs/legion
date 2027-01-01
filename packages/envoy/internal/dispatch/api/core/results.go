@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 
 	"github.com/sjawhar/envoy/githubrate"
 
@@ -79,6 +80,8 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool   `json:"-" dispatch:"private"`
+	EveryResult   bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -127,7 +130,11 @@ func (s *Server) discoverIssueChecks(
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	recorded, err := LoadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID)
+	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
+	if narrowed {
+		selected = checkResultSelectWithoutObserved
+	}
+	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
@@ -148,14 +155,24 @@ func (s *Server) discoverIssueChecks(
 		checks[index].Results = results
 	}
 	var reader *ComparisonReader
+	compared := make([]comparison, len(checks))
 	if !atCut {
+		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
+				if err != nil {
+					return IssueCheckResults{}, nil, err
+				}
+				defer finishLearning()
+			}
 			if err := s.TakeResultsRead(ctx); err != nil {
 				return IssueCheckResults{}, nil, err
 			}
 			defer func() { <-s.ResultsReads }()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		reader.shareGitHubFacts(ctx)
 		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}
@@ -163,17 +180,23 @@ func (s *Server) discoverIssueChecks(
 			reader.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
 		}
 		reader.headCI = headCI
-	}
-	if !atCut {
 		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
+			if compared[index], err = reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
 			}
+		}
+	}
+	if !view.EveryResult {
+		for index := range checks {
+			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
 	}
 	if view.Check != "" {
@@ -186,19 +209,27 @@ func (s *Server) discoverIssueChecks(
 	}
 	for index := range checks {
 		check := &checks[index]
-		ciAtCut := atCut && ValidCICheck(*check, HasOrdinaryResult(check.Results))
-		if view.Standing && atCut {
-			keepResultsThatMayStand(check)
+		if atCut {
+			ci := ValidCICheck(*check, HasOrdinaryResult(check.Results))
+			if view.Standing {
+				keepResultsThatMayStand(check)
+			}
+			checkAtTheCut(ctx, check, index, ci)
 		} else if view.Standing {
 			keepStandingResults(check)
-		}
-		if atCut {
-			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.NoComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
 			check.PassStands.Subjects = nil
 		}
+	}
+	if narrowed {
+		if err := loadObserved(ctx, s.Deps.Store.Pool, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
+	}
+	for index := range checks {
+		check := &checks[index]
 		for i := range check.Results {
 			trees.Text(&check.Results[i].ObservedTree, check.Results[i].Observed)
 		}
@@ -474,12 +505,16 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 
 func (w LineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+	if !plainWord(word, w.punctuation) || w.holds(word) {
+		return true
+	}
+	normal := norm.NFKC.String(word)
+	return normal != word && w.holds(normal)
 }
 
 func (w LineWords) holds(word string) bool {
@@ -564,4 +599,23 @@ func SessionOf(actor model.Actor) string {
 		return actor.ID
 	}
 	return ""
+}
+
+func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{EveryResult: true})
+}
+
+func (s *Server) RequireIssueExists(ctx context.Context, key string) error {
+	err := s.RefuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Errorf(apicode.NotFound, "issue not found")
+	}
+	return err
+}
+
+func NonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }

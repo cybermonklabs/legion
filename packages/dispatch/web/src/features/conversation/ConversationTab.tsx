@@ -72,10 +72,10 @@ import {
   type Conversation,
   type ConversationFilter,
   focusConversation,
-  isUnread,
   listedReplies,
   matchesFilter,
 } from "./conversation-model";
+import { useFailedReadLine } from "./failed-read-line";
 import {
   redirectedReplyTarget,
   useHeldReplyTo,
@@ -85,7 +85,7 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
+import { isUnread, TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
@@ -120,11 +120,13 @@ export const ConversationTab = memo(function ConversationTab({
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  const asksKey = ["asks", issueKey, "thread"];
   const asks = useQuery({
-    queryKey: ["asks", issueKey, "thread"],
+    queryKey: asksKey,
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
-  const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
+  const commentsQuery = conversationCommentsQuery(issueKey);
+  const comments = useInfiniteQuery(commentsQuery);
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError)
@@ -132,12 +134,14 @@ export const ConversationTab = memo(function ConversationTab({
   });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
+  const messagesKey = ["issue-messages", issueKey];
   const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
+    queryKey: messagesKey,
     queryFn: () => api.listIssueMessages(issueKey),
   });
+  const handoffsKey = ["handoffs", issueKey];
   const handoffs = useQuery({
-    queryKey: ["handoffs", issueKey],
+    queryKey: handoffsKey,
     queryFn: () => api.listHandoffs(issueKey),
   });
   const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
@@ -225,17 +229,36 @@ export const ConversationTab = memo(function ConversationTab({
     if (loading) return;
     revealed.current = { issueKey, ids: new Set(reached.map((conversation) => conversation.id)) };
   }, [issueKey, loading, reached]);
+  const rereadComments = () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+  const commentActions = useCommentActionQueue({
+    comments: commentRows,
+    issue: issueKey,
+    onError: () => void rereadComments(),
+    onSuccess: ({ id, kind }) => {
+      const read = rereadComments();
+      if (
+        kind !== "reopen" &&
+        !anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })
+      ) {
+        setThreadOpen(id, false);
+        if (phone.id === id) phone.hide();
+      }
+      return read;
+    },
+  });
+  const { actionFailures } = commentActions;
   const shown = useMemo(
     () =>
       reached.filter(
         (conversation) =>
           matchesFilter(conversation, filter) ||
           (conversation.kind === "comment" &&
-            (openThreads.has(conversation.root.id) ||
+            ((filter === "open" && actionFailures.has(conversation.root.id)) ||
+              openThreads.has(conversation.root.id) ||
               phone.holds(conversation.root.id) ||
               heldCardReplies.some((held) => held.request.replyTo?.id === conversation.root.id)))
       ),
-    [filter, heldCardReplies, openThreads, phone.holds, reached]
+    [actionFailures, filter, heldCardReplies, openThreads, phone.holds, reached]
   );
   const [drawnFocus, setDrawnFocus] = useState<string>();
   const unreadCount = shown.filter((conversation) => isUnread(conversation.at, unreadFrom)).length;
@@ -271,20 +294,6 @@ export const ConversationTab = memo(function ConversationTab({
     if (back !== null && !back.disabled) return back;
     return phoneThreadList.current;
   }, threadComposerClosed);
-  const commentActions = useCommentActionQueue({
-    issue: issueKey,
-    onSuccess: ({ id, kind }) => {
-      const read = queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-      if (
-        kind !== "reopen" &&
-        !anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })
-      ) {
-        setThreadOpen(id, false);
-        if (phone.id === id) phone.hide();
-      }
-      return read;
-    },
-  });
   const [ownSendCount, setOwnSendCount] = useState(0);
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
   const beginReply = (target: ReplyTarget): boolean => {
@@ -325,12 +334,12 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
+  const commentsFailure = useFailedReadLine("comments", commentsQuery.queryKey, comments);
   const failures = [
-    comments.isError && !isFetchNextPageError ? "Could not load the comments." : undefined,
-    asks.isError ? "Could not load the questions." : undefined,
-    messages.isError ? "Could not load the messages." : undefined,
-    handoffs.isError ? "Could not load the handoffs." : undefined,
-  ].filter((failure) => failure !== undefined);
+    useFailedReadLine("questions", asksKey, asks),
+    useFailedReadLine("messages", messagesKey, messages),
+    useFailedReadLine("handoffs", handoffsKey, handoffs),
+  ].filter((failure) => failure !== null);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
   const turnScroller = useMemo<RefObject<HTMLElement | null>>(
@@ -489,10 +498,7 @@ export const ConversationTab = memo(function ConversationTab({
     const current = item.id === focus?.id;
     const comment = item.kind === "comment" ? item : undefined;
     return {
-      actionFailure:
-        comment !== undefined && commentActions.actionFailure?.id === comment.root.id
-          ? commentActions.actionFailure
-          : undefined,
+      actionFailure: comment === undefined ? undefined : actionFailures.get(comment.root.id),
       current,
       currentReplyId: current ? focus?.replyId : undefined,
       editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),
@@ -585,11 +591,8 @@ export const ConversationTab = memo(function ConversationTab({
             </button>
           ) : null}
           {}
-          {failures.map((failure) => (
-            <p className={`text-sm ${dangerText}`} key={failure} role="alert">
-              {failure}
-            </p>
-          ))}
+          {phoneThread === undefined ? commentsFailure : null}
+          {failures}
           <ol
             ref={setTurnList}
             aria-hidden={phoneThread === undefined ? undefined : true}
@@ -637,6 +640,9 @@ export const ConversationTab = memo(function ConversationTab({
                   Back
                 </button>
               </header>
+              {phoneThread === undefined || commentsFailure === null ? null : (
+                <div className="px-4 pt-4">{commentsFailure}</div>
+              )}
               {phoneThread === undefined ? null : (
                 <ol
                   className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
@@ -644,11 +650,7 @@ export const ConversationTab = memo(function ConversationTab({
                   tabIndex={-1}
                 >
                   <CommentTurn
-                    actionFailure={
-                      commentActions.actionFailure?.id === phoneThread.root.id
-                        ? commentActions.actionFailure
-                        : undefined
-                    }
+                    actionFailure={actionFailures.get(phoneThread.root.id)}
                     issueArtifacts={issueArtifacts}
                     composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                     current={phoneThread.id === focus?.id}
@@ -713,7 +715,10 @@ export const ConversationTab = memo(function ConversationTab({
             </section>
           )}
           {}
-          {shown.length === 0 && failures.length === 0 && !hasNextPage ? (
+          {shown.length === 0 &&
+          commentsFailure === null &&
+          failures.length === 0 &&
+          !hasNextPage ? (
             <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
               No conversations yet.
             </p>

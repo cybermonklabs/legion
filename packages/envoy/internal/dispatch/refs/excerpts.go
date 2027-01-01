@@ -128,23 +128,31 @@ func documentHoldsMention(id string) string {
 	return `(select 1 from refs m where m.from_kind = 'artifact' and m.from_id = ` + id + `::text limit 1) is not null`
 }
 
-const recordRuleWrites = `
-	cut as (
-		select r.to_kind, r.to_id, e.block_id, e.text,
+func excerptNeedsWrite(cut string) string {
+	return `(r.excerpt_version is null
+		       or (r.excerpt_version < $2 and (select unchecked from document)
+		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (` + cut + `.block_id, ` + cut + `.text)))`
+}
+
+var recordRuleWrites = `
+	cut as materialized (
+		select r.from_kind, r.from_id, r.to_kind, r.to_id, e.block_id, e.text,
 		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
 		       case when r.excerpt_version is not null and r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
-		from refs r left join e on e.kind = r.to_kind and e.id = r.to_id
-		where r.from_kind = 'artifact' and r.from_id = $1::text and (select recorded from document)
+		from (
+			select * from refs
+			where from_kind = 'artifact' and from_id = $1::text and (select recorded from document)
+		) r
+		full join e on e.kind = r.to_kind and e.id = r.to_id
+		where ` + excerptNeedsWrite("e") + `
 	),
 	written as (
 		update refs r
-		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
-		from cut c
-		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = c.to_kind and r.to_id = c.to_id
-		  and (r.excerpt_version is null
-		       or (r.excerpt_version < $2 and (select unchecked from document)
-		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)))
-		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
+		set excerpt_version = $2, excerpt_block_id = p.block_id, excerpt_text = p.text
+		from cut p
+		where ` + isNamedReference + `
+		  and ` + excerptNeedsWrite("p") + `
+		returning r.to_kind, r.to_id, p.served_block, p.served_text, r.excerpt_text as text_after,
 		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
 	),
 	checked as (
@@ -160,34 +168,32 @@ const recordRuleWrites = `
 	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
 	order by w.to_kind, w.to_id`
 
-const recordExcerptsStatement = `
+var recordExcerptsStatement = `
 	` + unnestedExcerpts + `,
 	document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) <= $2 as recorded,
 		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
-const queueRecordExcerptsStatement = `
+var queueRecordExcerptsStatement = `
 	` + unnestedExcerpts + `,
 	document as (
 		select true as recorded,
 		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
-const recordDifferingExcerptsStatement = `
-	with e(kind, id, block_id, text) as (
-		select s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
+var recordDifferingExcerptsStatement = `
+	with p(from_kind, from_id, to_kind, to_id, block_id, text) as materialized (
+		select 'artifact', $1::text, s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
 		from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bool[]) as s(kind, id, block_id, text, cleared)
 	),
 	document as (select ` + freshnessBelowVersion + ` as unchecked),
 	written as (
 		update refs r
-		set excerpt_version = $2, excerpt_block_id = e.block_id, excerpt_text = e.text
-		from e
-		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = e.kind and r.to_id = e.id
-		  and (r.excerpt_version is null
-		       or (r.excerpt_version < $2 and (select unchecked from document)
-		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (e.block_id, e.text)))
+		set excerpt_version = $2, excerpt_block_id = p.block_id, excerpt_text = p.text
+		from p
+		where ` + isNamedReference + `
+		  and ` + excerptNeedsWrite("p") + `
 	)
 	insert into reference_excerpt_freshness as f (artifact_id, version)
 	select $1::text::uuid, $2 from document where unchecked
@@ -293,22 +299,16 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 	return kinds, ids, blockIDs, texts
 }
 
-func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
-	rows, err := q.Query(ctx, `
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
-		  and r.excerpt_text is not null and r.excerpt_version is not null
-		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-		  and `+citingDocumentNotOwedWhole+`
-		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
-		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
-	`, toKind, toID, VisibilityArg(who))
+func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string, documents []string) (map[string]model.GraphExcerpt, error) {
+	if len(documents) == 0 {
+		return make(map[string]model.GraphExcerpt), nil
+	}
+	excerpts := make(map[string]model.GraphExcerpt)
+	rows, err := q.Query(ctx, storedExcerptsStatement(), toKind, toID, VisibilityArg(who), documents)
 	if err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	defer rows.Close()
-	excerpts := make(map[string]model.GraphExcerpt)
 	for rows.Next() {
 		var fromID string
 		var excerpt model.GraphExcerpt
@@ -321,6 +321,61 @@ func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKin
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	return excerpts, nil
+}
+
+func storedExcerptsStatement() string {
+	return `
+		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
+		join artifacts a on a.id = r.from_id::uuid
+		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
+		  and r.from_id = any($4)
+		  and r.excerpt_text is not null and r.excerpt_version is not null
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		  and ` + citingDocumentNotOwedWhole + `
+		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
+		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
+	`
+}
+
+func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query Query, edges []Edge) error {
+	documents := mentioningDocuments(edges)
+	if len(documents) == 0 {
+		return nil
+	}
+	stored, err := StoredExcerptsOf(ctx, q, who, query.Kind, query.ID, documents)
+	if err != nil {
+		return err
+	}
+	applyStoredExcerpts(edges, stored)
+	return nil
+}
+
+func mentioningDocuments(edges []Edge) []string {
+	var documents []string
+	held := map[string]bool{}
+	for _, edge := range edges {
+		if isDocumentMention(edge.GraphEdge) && !held[edge.Node.ID] {
+			held[edge.Node.ID] = true
+			documents = append(documents, edge.Node.ID)
+		}
+	}
+	return documents
+}
+
+func isDocumentMention(edge model.GraphEdge) bool {
+	return edge.Kind == "mentions" && edge.Node.Kind == "artifact"
+}
+
+func applyStoredExcerpts(edges []Edge, stored map[string]model.GraphExcerpt) {
+	for index := range edges {
+		edge := &edges[index]
+		if !isDocumentMention(edge.GraphEdge) {
+			continue
+		}
+		if excerpt, found := stored[edge.Node.ID]; found {
+			edge.ReplaceExcerpt(&excerpt, ExcerptSource{})
+		}
+	}
 }
 
 var citingDocumentNotOwedWhole = `not ` + documentOwedWhole("a.id")
@@ -477,14 +532,6 @@ const staleExcerptsBatch = 100
 
 const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"
 
-type staleExcerptsSeams struct {
-	batch   int
-	locked  func(tx pgx.Tx, documents []string)
-	between func(documents []string)
-}
-
-type staleExcerptsSeamsKey struct{}
-
 type StaleExcerptsReport struct {
 	Batches      int
 	LongestBatch time.Duration
@@ -496,22 +543,16 @@ func WithStaleExcerptsReport(ctx context.Context, report *StaleExcerptsReport) c
 	return context.WithValue(ctx, staleExcerptsReportKey{}, report)
 }
 
-func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) context.Context {
-	return context.WithValue(ctx, staleExcerptsSeamsKey{}, seams)
-}
-
 func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
-	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
+	seams := staleExcerptsSeamsOf(ctx)
 	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
 	size := staleExcerptsBatch
-	if seams.batch > 0 {
-		size = seams.batch
-	}
+	seams.runBeforeFirstBatch(&size)
 	var owed int64
 	after := staleExcerptsWalkStart
 	for {
 		started := time.Now()
-		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
+		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams)
 		if err != nil {
 			return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
 		}
@@ -522,9 +563,7 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 				report.LongestBatch = elapsed
 			}
 		}
-		if len(documents) > 0 && seams.between != nil {
-			seams.between(documents)
-		}
+		seams.runAfterBatch(documents)
 		if len(documents) < size {
 			return owed, nil
 		}
@@ -570,7 +609,7 @@ var markStaleDocumentStatement = `
 	)
 	select count(*) from owed`
 
-func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
+func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, seams staleExcerptsSeams) ([]string, int64, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, 0, err
@@ -601,9 +640,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, 0, err
 	}
-	if locked != nil {
-		locked(tx, documents)
-	}
+	seams.runAfterOwnersLocked(tx, documents)
 	var owed int64
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)

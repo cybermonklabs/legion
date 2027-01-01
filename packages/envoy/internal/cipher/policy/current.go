@@ -134,6 +134,7 @@ type valueOutcome struct {
 	err     error
 	refused bool
 	why     string
+	version string
 }
 
 // NewCurrent loads the policy once, failing when that load fails, reads and decodes the value of
@@ -568,7 +569,7 @@ func (c *Current) load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first)
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first, nil)
 	return nil
 }
 
@@ -705,18 +706,23 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		c.warnRedundantProxies()
 	}
 	if c.loader.Groups != nil {
-		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
+		names := c.loader.effective(c.base).GroupNames()
 		c.loader.Groups.Want(append(names, c.loader.Rosters...))
 	}
 	return reads, first, nil
 }
 
 // warnRedundantProxies writes ProxyKindRedundantMessage for each profile of the live set whose
-// proxy names a kind its source already holds.
+// proxy names a kind its source already holds. It skips a name the live set does not serve as a
+// profile, so a refusal that runs after the profiles are applied and leaves a name in the list
+// writes no line for it and reads no Profile it does not hold.
 func (c *Current) warnRedundantProxies() {
 	live := c.Get()
 	for _, name := range live.redundantProxy {
-		served := live.Secrets[name]
+		served, ok := live.Secrets[name]
+		if !ok || served.Profile == nil {
+			continue
+		}
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
 }
@@ -785,7 +791,7 @@ func (c *Current) CatchUp(ctx context.Context) error {
 	default:
 		return fmt.Errorf("%w: its catch-up load: %w", ErrPolicyStale, err)
 	}
-	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first)
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first, nil)
 	return nil
 }
 
@@ -905,6 +911,63 @@ func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 	return c.refresh(ctx, name, secretstore.ReadOptions{})
 }
 
+// VersionReadback reports whether the store identifies the version returned with a value.
+func (c *Current) VersionReadback() bool {
+	_, ok := c.loader.Store.(secretstore.VersionedReader)
+	return ok
+}
+
+// ConfirmedVersion returns the fresh version of a served secret when the caller may use it.
+func (c *Current) ConfirmedVersion(ctx context.Context, name string, lk Lookup, mayUse func(*Set, []string) (bool, error)) (string, error) {
+	reader, ok := c.loader.Store.(secretstore.VersionedReader)
+	if !ok || !lk.Served || lk.version == "" {
+		return "", nil
+	}
+	set := c.Get()
+	names := []string{name}
+	if _, served := set.Secrets[name]; !served {
+		names = set.ProfilesOf(name)
+	}
+	var candidates []string
+	for _, candidate := range names {
+		if served, ok := set.Secrets[candidate]; ok && served.Source == lk.Secret.Source && set.ValueVersion(candidate) == lk.version {
+			candidates = append(candidates, candidate)
+		}
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	allowed, err := mayUse(set, candidates)
+	if err != nil || !allowed {
+		return "", err
+	}
+	version := lk.readVersion
+	if version == "" {
+		_, source, _, err := ParseTypeSource(lk.Secret.Source)
+		if err != nil {
+			return "", err
+		}
+		c.loader.StoreReads.Inc(readValue)
+		_, version, err = reader.ReadVersion(ctx, source, lk.version, secretstore.ReadOptions{})
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := c.lock(ctx); err != nil {
+		return "", err
+	}
+	defer c.unlock()
+	if c.Get() != set {
+		return "", nil
+	}
+	stored, _ := rereadSource(set.profiles, name)
+	state := c.values[stored]
+	if state == nil || state.refused || state.decoded != state.listed || state.decoded.version != lk.version {
+		return "", nil
+	}
+	return version, nil
+}
+
 // RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not
 // serve, the requests miss path's reread: the same reread and merge, with the store let answer
 // its last List, whatever its age (secretstore.ReadOptions.FromLastList). Any session
@@ -941,6 +1004,9 @@ func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.
 	live := c.Get()
 	if profile {
 		if got := profileLookup(live, name); got.Served || got.Reason != "" {
+			if got.Secret.Source == lk.Secret.Source && got.version == lk.version {
+				got.readVersion = lk.readVersion
+			}
 			return got, nil
 		}
 		if refusal, refused := live.Refused[c.storeID(read)]; refused {
@@ -971,7 +1037,7 @@ func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretsto
 	if err != nil {
 		return Lookup{}, err
 	}
-	if err := c.readValues(ctx, ctx, reads, false); err != nil {
+	if err := c.readValues(ctx, ctx, reads, false, &lk); err != nil {
 		return Lookup{}, fmt.Errorf("%w: %w", ErrValueUnchecked, err)
 	}
 	return lk, nil
@@ -1334,7 +1400,7 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 //     ValueReadRecoveredMessage. A failure recorded after a read of the same key succeeded - a
 //     reload and a reread that read it at once - is stale and records nothing: that key is
 //     decoded, so no later read would come to end the failure it would start.
-func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool) error {
+func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool, reread *Lookup) error {
 	if len(reads) == 0 {
 		return nil
 	}
@@ -1342,12 +1408,12 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 	outcomes := make([]valueOutcome, 0, len(reads))
 	for _, read := range reads {
 		c.loader.StoreReads.Inc(readValue)
-		value, err := c.loader.Store.Read(ctx, read.source, secretstore.ReadOptions{})
+		value, version, err := c.readValue(ctx, read)
 		if err != nil && ctx.Err() != nil {
 			cut = ctx.Err()
 			break
 		}
-		outcome := valueOutcome{valueRead: read}
+		outcome := valueOutcome{valueRead: read, version: version}
 		switch {
 		case errors.Is(err, secretstore.ErrValueNotText):
 			outcome.refused, outcome.why = true, secretstore.ErrValueNotText.Error()
@@ -1395,11 +1461,24 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 			changed = true
 		}
 		state.refused, state.refusedAt, state.why = o.refused, o.key.version, o.why
+		if reread != nil && !o.refused && o.key.version == reread.version &&
+			TypeSource(o.key.secretType, o.source) == reread.Secret.Source {
+			reread.readVersion = o.version
+		}
 	}
 	if changed && !c.staged.Load() {
 		c.publish(c.withhold(), first)
 	}
 	return cut
+}
+
+func (c *Current) readValue(ctx context.Context, read valueRead) (value, version string, err error) {
+	opts := secretstore.ReadOptions{}
+	if reader, ok := c.loader.Store.(secretstore.VersionedReader); ok {
+		return reader.ReadVersion(ctx, read.source, read.key.version, opts)
+	}
+	value, err = c.loader.Store.Read(ctx, read.source, opts)
+	return value, "", err
 }
 
 // decode decodes value, read for read, under its type (DecodeValue), and checks a value that
@@ -1486,7 +1565,7 @@ func (c *Current) withhold() *Set {
 		withheld.Secrets, withheld.Refused = served, refused
 		set = setOf(c.loader.Profiles, &withheld)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff)
+	return c.loader.effective(set)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next

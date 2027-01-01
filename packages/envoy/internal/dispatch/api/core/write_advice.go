@@ -15,8 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -45,7 +45,7 @@ func (e *adviceQueryError) Unwrap() error {
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
 var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
 }
 
 var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
@@ -317,7 +317,7 @@ func ReadOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (r
 	readErr = read(tx)
 	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
 	_, err := tx.Exec(ctx, end)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
@@ -332,7 +332,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 			return &adviceQueryError{query: "statement_timeout", err: err}
 		}
 		err := read(tx)
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+		if store.ReadSQLState(err).PgError() != nil {
 			return err
 		}
 		if _, resetErr := tx.Exec(ctx, "set local statement_timeout = default"); resetErr != nil && err == nil {
@@ -393,13 +393,16 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
 	defer rows.Close()
+	seen := IssueKeySeen(ctx)
 	var gates []displaymodel.SupersededApprovalGate
 	for rows.Next() {
 		var gate displaymodel.SupersededApprovalGate
 		if err := rows.Scan(&gate.Issue, &gate.Step); err != nil {
 			return nil, err
 		}
-		gates = append(gates, gate)
+		if seen(gate.Issue) {
+			gates = append(gates, gate)
+		}
 	}
 	return gates, rows.Err()
 }
@@ -422,6 +425,29 @@ func supersededBy(review *model.ArtifactReview, version int) *displaymodel.Super
 		Version:         version,
 		ApprovedBy:      review.Actor.ID,
 	}
+}
+
+func (s *Server) answeredAsksRevertingAdvice(
+	ctx context.Context,
+	tx pgx.Tx,
+	route string,
+	issueKey string,
+	artifactID string,
+	edit docs.EditOutcome,
+) []displaymodel.AdviceAsk {
+	var reverting []displaymodel.AdviceAsk
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
+		reworded, err := edit.RewordedAnsweredAsks(ctx, adviceTx, artifactID)
+		for _, ask := range reworded {
+			reverting = append(reverting, displaymodel.AdviceAsk{ID: ask.ID, Question: ask.Question})
+		}
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
+		s.logAdviceError(route, issueKey, "answered_asks_reverting", err)
+		return nil
+	}
+	return reverting
 }
 
 func (s *Server) movedApprovalRequestAdvice(

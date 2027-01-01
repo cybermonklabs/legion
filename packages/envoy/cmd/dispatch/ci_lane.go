@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -14,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -52,10 +52,10 @@ const ciLaneWait = 2 * time.Minute
 const ciLanePoll = 200 * time.Millisecond
 
 func ciLane(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCILane(ctx, args, env, os.Stdin, out, errOut, nil)
+	return runCILane(ctx, args, env, os.Stdin, out, errOut, ciLaneHooks{})
 }
 
-func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func()) int {
+func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks) int {
 	if len(args) == 0 {
 		fmt.Fprint(errOut, ciLaneUsage)
 		return 2
@@ -64,7 +64,7 @@ func runCILane(ctx context.Context, args []string, env settingValues, stdin io.R
 	case "status":
 		return ciLaneStatus(ctx, args[1:], env, out, errOut)
 	case contracts.LaneSuspend, contracts.LaneActivate:
-		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, beforePublish)
+		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, hooks)
 	case "serve", "legacy":
 		return ciLaneServing(ctx, args[0], args[1:], env, out, errOut)
 	}
@@ -216,7 +216,7 @@ func (r laneReport) done(code int, format string, args ...any) int {
 	return code
 }
 
-func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func()) int {
+func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks) int {
 	flags := flag.NewFlagSet("ci-lane "+op, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
@@ -306,9 +306,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 		fmt.Fprintf(errOut, "ci-lane %s: %v\n", op, err)
 		return 1
 	}
-	if beforePublish != nil {
-		beforePublish()
-	}
+	hooks.runBeforePublish()
 	ack, err := natsClient.PublishStoredAck(ctx, envelope.Topic, envelope, control.MessageID())
 	if err != nil {
 		return report.done(3, "the stream did not acknowledge the publish, which it may still hold; run ci-lane status, then this command again: %v", err)
@@ -419,12 +417,8 @@ func readBackLaneControl(ctx context.Context, q store.Queryer, report laneReport
 		case !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil:
 			readErr = fmt.Errorf("read ci_lane_controls: %w", err)
 		}
-		timer := time.NewTimer(ciLanePoll)
-		select {
-		case <-timer.C:
+		if clock.Real().Sleep(ctx, ciLanePoll) == nil {
 			continue
-		case <-ctx.Done():
-			timer.Stop()
 		}
 		if other != nil {
 			return report.done(3, "not applied: %s holds another request, and the CI intake has not parked this one within %s", other, wait)

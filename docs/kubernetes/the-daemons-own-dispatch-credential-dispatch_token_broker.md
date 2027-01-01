@@ -51,8 +51,8 @@ A deployment that sets it also gives the daemon these:
 
 **The boot.**
 The daemon makes its first trade at boot, before it opens its store, for a token of the session `legion-daemon:<PROJECT>` (`tradeBrokerCredential` and `dispatchCredential`, `packages/daemon/internal/daemon/daemon_credentials.go`).
-Then it reads `GET /api/v1/whoami` with that token.
-After checking the identity in that answer, the daemon checks project access with `GET /api/v1/projects/{key}/legion/daemon`.
+Then it reads `GET /api/v2/me` with that token.
+After checking the identity in that answer, the daemon checks project access with `GET /api/v2/projects/{key}/legion/daemon`.
 Dispatch must return JSON `null` if the project has no daemon setting, or a daemon setting that names the requested project.
 It waits out a broker or a Dispatch that does not answer, and no boot budget bounds that wait.
 From then on every Dispatch call of the daemon carries `Authorization: DPoP <token>` and a proof of the call's URL.
@@ -70,10 +70,10 @@ The boot refuses, in words that name the cause:
 - a trade the broker refuses for good (`cipherclient.RefusedError.Permanent`), in the broker's words.
   The boot logs any other failed trade and tries it again, after a broker's `503` with `Retry-After` no sooner than that wait;
 
-- a `whoami` answer whose session is not `legion-daemon:<PROJECT>`, whose project is not the daemon's, or whose owner is `null`.
+- an answer of `GET /api/v2/me` whose `session` is not `legion-daemon:<PROJECT>`, whose `project` is not the daemon's, or whose `person` is `null`.
   The session refusal names the `403 ACTOR_SESSION_MISMATCH` that Dispatch would answer every write of the daemon's with.
   The project refusal says that the token's project is not the daemon's, which is a fault of the exchange entry.
-  The owner refusal says that an exchange entry that names a project names the person it acts for.
+  The person refusal says that an exchange entry that names a project names the person it acts for.
   Each refusal says to fix the daemon's `BROKER_EXCHANGE_ACCOUNTS` entry.
 
 - a `404 PROJECT_NOT_FOUND` on the project read.
@@ -101,7 +101,6 @@ A launch never replaces such a pod.
 A launch that needs the exchange identity waits, and its wait opens the pod's update round (`awaitsPodRound`).
 The drift breaks the pod (`exchange_identity`).
 An update limit or an unready cache the replacement needs can hold back the round's opening.
-When the round replaces the pod, ordinary workspace reads do not keep it.
 With the transition file named, and with `envoy_token_file` named too, the exchange identity's drift is of a kind that drains (`exchange_identity_served`): the pod's roles keep working under the drift, no update round opens for it, and the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 A launch that needs the pod's own identity, a Codex role's or an Oh My Pi role's under `capture_session_evidence`, is still refused there, and it waits.
 Its wait opens the pod's update round only where the pod also has a difference that breaks it, such as another enrollment (`movedEnrollment`), or one of a kind that a start waits on, such as a missing slot of the issue's plan ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
@@ -122,36 +121,30 @@ The round asks the claim nothing and waits on no answer of it, because no proces
 Where no claim records a process in the pod, the daemon replaces the pod through the waiting claim when the round ends (`podProcess`).
 The claim's next try, within a minute, starts in the new pod, which carries the exchange identity.
 
-A waiting claim's work may be on the pod's disk if one of its agents registered a session there, even if that process has since died or the claim has lost its session.
-It may also be there if an earlier pod mounted the same kept volume and the claim has a session or a pod in its set ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `workOnRoundPod`).
+A waiting claim's work may be on the pod's disk if one of its agents registered a session there, even if that process has since died or the claim has lost its session ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `roundRolePresent`).
 So where such a claim had not answered the round, the daemon names it as having lost what it did not push, with a session now or with none.
-A waiting claim whose work cannot be on the pod's disk is named nothing: a role that never ran an agent and is refused for the pod with no session, one that a project's pause stopped and that never ran an agent, and, where the store does not mark the pod's disk as holding work from before the pod, one whose session an agent registered in another pod only.
+A waiting claim whose work cannot be on the pod's disk is named nothing: a role that never ran an agent and is refused for the pod with no session, one that a project's pause stopped and that never ran an agent, and one whose session an agent registered in another pod only.
 The replacement's Info line, `supervise: the pod of this update round is replaced and the round is over`, names under `waitingOnThePodNotWaitedFor` each waiting claim that had not answered and whose work may be on the pod's disk, whether or not it records the round (`unwaitedOnThePod`).
-The architect's `workspace-taken` notice names such a claim only where it records the round, and who reads the workspace before the replacement turns on whether a process of another claim runs in the pod (`lostWaitingClaims`):
+What replaces the pod turns on whether a process of another claim runs in it:
 
 - Where no claim records a process in the pod, the sweep replaces the pod through the waiting claim, or the claim's own next try replaces it first where nothing holds the pod (`roundPodEndsAtLaunch`).
-  No role process runs in the pod, so the pod's launcher reads the workspace before either replacement (`readPodWorkspace`), and never the waiting claim.
-  Where the replacement is made over a read that found work or failed, the notice names each member of the round that had not answered and whose work may be on the pod's disk, such a claim among them (`lostClaims`).
-  That holds where a claim's own try replaced the pod, of that claim and of any other member: by the next sweep such a member can record a process in the new pod, and a session once its new agent registers there, and the notice names it only where its work may be on the disk of the pod that went.
-  Where no member is left to name, as where the sweep replaces the pod through a waiting claim with no session that is its issue's only claim, the notice names no role.
 
 - Where a process of another claim runs in the pod, the claim's next try cannot replace the pod, since a launch keeps a pod that a claim records a process in (`keepAtLaunch`).
-  The sweep replaces the pod through that process, which reads the workspace first.
-  Where the replacement is made over a read that found work or failed, the notice names that claim beside the claims the round did not wait for (`notAskedToPush`).
+  The sweep replaces the pod through that process.
 
-With no transition file named, the drift of a pod that carries no exchange identity breaks the pod (`awaitsPodRound`): every launch into it is refused, so a keep of the pod could leave a waiting claim that is its issue's only claim with no way to run again.
-Its round replaces the pod after the read of its workspace whatever the read finds, but for an unused disk that a project's pause holds ([Pausing a project](pausing-a-project.md#pausing-a-project)), and tells the issue's architect what the read found ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+With no transition file named, the drift of a pod that carries no exchange identity breaks the pod (`awaitsPodRound`), since every launch into it is refused.
+Its round replaces the pod, but for an unused disk that a project's pause holds ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
-Where the pod goes before its round is over, the daemon's comment on the issue that the pod went names such a claim by the same rule, with the other members that had not answered and whose work may be on the pod's disk (`lostClaims`).
+Where the pod goes before its round is over, the daemon's comment on the issue that the pod went names such a claim by the same rule, with the other members that had not answered and whose work may be on the pod's disk.
 That holds where the pod is recreated from the issue's Sandbox without the exchange identity, and the runtime refuses each claim's retry again for the pod in its place: a role that never ran an agent and is refused for the pod that went with no session is named for it nothing, whatever pod it waits on by then.
-Where the work of no member that had not answered may be on the pod's disk, the end logs `supervise: the pod of this issue's update round is gone, and each member of the round that had not answered ran no worker in that pod; nothing was lost and the round is over`, naming those members under `ranNoWorkerInPod`, and writes nothing on the issue.
+Where the work of no member that had not answered may be on the pod's disk, the daemon writes nothing on the issue.
 
 The set of pods each claim's agents registered in is in memory only ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 After a daemon restart, a claim's machine reads no pod of it from the stored claim.
 Where the stored claim shows a session it held, now or abandoned (`supervise.Claim.Abandoned`), the set is unknown, and the ends name the claim where it had not answered, as an earlier release named every member that had not answered: with a session or with none, also while it waits on the round's pod and also where it records a process in the pod in its place by then.
 A stored claim whose registered agent runs in a pod always shows the session that agent registered, so the ends name that claim for every pod where it had not answered.
 So after a restart the daemon errs towards naming a role, never towards hiding a loss.
-Where the stored claim shows no session, the machine knows the claim registered nowhere before the restart, and the ends name it for no pod it has not registered in since, unless that pod's disk holds work from before the pod and the claim has a session or a pod by the end.
+Where the stored claim shows no session, the machine knows the claim registered nowhere before the restart, and the ends name it for no pod it has not registered in since.
 
 The daemon keeps the waiting pod in memory only.
 After a daemon restart, the claim gets the pod back only at its next refused launch (`startWaitsForPodRound`).
@@ -196,4 +189,4 @@ So tick the two scopes only on a token that the controller alone holds, the `dis
 Complete the Dispatch rollout before deploying daemons that publish `status_session`.
 An older Dispatch server ignores `status_session` and does not grant P0 if `session` is null.
 After rolling out Dispatch, boot the publishing daemon to send a fresh revision before listing the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` or enabling another rule that uses the status binding.
-Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` as a person.
+Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v2/projects/<KEY>/controller` and `{"session":null}` as a person.

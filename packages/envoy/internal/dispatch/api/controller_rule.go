@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,22 +36,16 @@ func controllerRuleRefusal(scope, needer string) string {
 }
 
 func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, route *core.ApiRoute, caller model.Actor, path core.PathValues) (controllerAdmission, bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	resolve, addressed := s.resolverOf(route.ProjectOf)
 	if !addressed || !provesControllerSession(caller) {
 		return controllerAdmission{}, false, nil
-	}
-	if q == nil {
-		return controllerAdmission{}, false, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	project, _, err := resolve(ctx, q, path)
 	if err != nil || project == "" {
 		return controllerAdmission{}, false, err
 	}
-	listed := ""
-	if caller.Project != nil {
-		listed = *caller.Project
-	}
-	role, err := core.ControllerRole(ctx, q, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: listed}, project)
+	role, err := core.ControllerRole(ctx, q, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: core.TieOf(caller)}, project)
 	if err != nil || role == "" {
 		return controllerAdmission{}, false, err
 	}
@@ -69,11 +62,7 @@ func (s *server) gateControllerRule(route core.ApiRoute, handler http.HandlerFun
 		if !ok {
 			return
 		}
-		var q core.Queryer
-		if s.Deps.Store != nil {
-			q = s.Deps.Store.Pool
-		}
-		admission, err := s.controllerScopeRefusal(r.Context(), q, caller, &mounted, r)
+		admission, err := s.controllerScopeRefusal(r.Context(), s.Database(), caller, &mounted, r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -155,4 +144,9 @@ func controllerRuleFaults(routes []core.ApiRoute) []string {
 		}
 	}
 	return faults
+}
+
+func namesControllerRule(p core.Policy) bool {
+	return callerRuleAlternative(p.Caller) == core.ControllerRuleForAPI ||
+		slices.ContainsFunc(p.Authorities, func(rule core.AuthorityRuleForAPI) bool { return rule.Alternative == core.ControllerRuleForAPI })
 }

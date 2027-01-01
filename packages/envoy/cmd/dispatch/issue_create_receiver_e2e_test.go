@@ -26,8 +26,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/hosttool"
-	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -42,7 +42,7 @@ const receiverMigration = "20261211035406"
 //
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
-	for _, setting := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
+	for _, setting := range []string{storetest.DatabaseURLEnv, ciphertest.BrokerDatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
 		if os.Getenv(setting) == "" {
 			t.Fatalf("%s is required; a skipped run is not a receiver proof", setting)
 		}
@@ -115,7 +115,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	brokerProxy := httptest.NewServer(brokerFront)
 	t.Cleanup(brokerProxy.Close)
 	brokerURL := brokerProxy.URL
-	brokerDatabase := cipherstoretest.URL(t)
+	brokerDatabase := ciphertest.BrokerDatabaseURL(t)
 	logs := map[string]*cmdtest.Process{}
 	brokerEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private,
@@ -202,13 +202,14 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 			}
 		}
 	})
-	start := func(t *testing.T, binary, setting, name string) *dispatchProcess {
+	start := func(t *testing.T, build dispatchOptions, setting, name string) *dispatchProcess {
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
 		if setting == "unset" {
 			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
 		}
-		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Env: settings, Without: omit})
+		build.Env, build.Without = settings, omit
+		p := startDispatchProcessWith(t, databaseURL, build)
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {
@@ -224,7 +225,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	if config.ScopeCase != "" {
 		startBroker(t, "on")
-		start(t, head, "on", "on")
+		start(t, dispatchOptions{Binary: head}, "on", "on")
 		receiverClient(t, &config, "scope-seed")
 		if !t.Failed() {
 			receiverClient(t, &config, "scope-matrix")
@@ -232,7 +233,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		return
 	}
 	baseBroker := startBroker(t, "base")
-	old := start(t, base, "unset", "base")
+	old := start(t, dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "base")
 	if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied {
 		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
 	}
@@ -248,7 +249,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	for _, setting := range []string{"unset", "off", "on"} {
 		t.Run(setting, func(t *testing.T) {
 			broker := startBroker(t, setting)
-			p := start(t, head, setting, setting)
+			p := start(t, dispatchOptions{Binary: head}, setting, setting)
 			if setting == "unset" {
 				after := receiverTokenScopes(t, conn)
 				receiverEvidence(t, evidence, "token-scopes-after.json", after)

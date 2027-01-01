@@ -11,10 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,17 +41,8 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 		t.Errorf("send histogram has no bound at 50ms: %v", outboxSendBuckets)
 	}
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	ctx, cancel := context.WithCancel(t.Context())
-	registry := metrics.New()
-	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "histogram.example"}, met: registry,
-		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
-	closeStream, closeNATS := state.connectMessageBus()
-	t.Cleanup(func() {
-		cancel()
-		closeStream()
-		closeNATS()
-	})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	state, _ := startWithOutbox(t, url)
 	testwait.Until(t, "the outbox's reply path confirmed", func() (bool, bool) { return true, state.replyPath.Connected() })
 	item := contracts.Envelope{
 		EventID: "send-histogram-event", DedupeKey: "send-histogram-event", Source: "dispatch", SourceEventID: "1",
@@ -65,7 +54,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 	scrape := func() string {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), registry, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).
+		dispatchHandler(http.NewServeMux(), state.met, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).
 			ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /metrics = %d: %s", response.Code, response.Body.String())
@@ -77,7 +66,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 		t.Fatalf("startup's histogram did not observe the real acknowledgement:\n%s", body)
 	}
 	item.Topic = "notifications.dispatch.issue.invalid subject"
-	if err := testwait.Receive(t, "the invalid subject refused before a send", state.replyPath.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, bus.ErrRefused) {
+	if err := testwait.Receive(t, "the invalid subject refused before a send", state.replyPath.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, envoybustest.ErrRefused) {
 		t.Fatalf("invalid subject = %v, want ErrRefused", err)
 	}
 	if body := scrape(); !slices.Contains(strings.Split(body, "\n"), sample) {

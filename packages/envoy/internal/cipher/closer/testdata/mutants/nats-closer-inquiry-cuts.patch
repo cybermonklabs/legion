@@ -1,0 +1,19 @@
+# nats-closer-inquiry-cuts: a connection that shows to an inquiry is ended as that of a row is.
+# package: ./internal/cipher/closer/
+# must fail: TestSessionObservationNeverCuts/each-connection-of-the-session-shows
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -262,6 +262,13 @@
+ 		}
+ 	}
+ 	whole := len(a.Data.Connections) >= a.Data.Total
++	for _, each := range a.Data.Connections {
++		if slices.ContainsFunc(l.inquiries, func(inquiry Inquiry) bool { return inquiry.user() == each.User }) {
++			c.spawn(func() {
++				c.kick(conn, connectionID{a.Server.ID, each.ID}, Cut{Server: a.Server.Name, Connection: each.ID, User: each.User})
++			})
++		}
++	}
+ 	c.reply(l.inquiries, a.Server.Name, whole, a.Data.Connections)
+ 	l.take(a.Server.Name, whole, stays)
+ }

@@ -7,12 +7,13 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -24,9 +25,13 @@ import (
 // again. A bm25 index's holds searchBM25ConfigMarker where its text_config goes: the builder writes
 // there the literal of the configuration search_items_bm25_config() names when it builds the index,
 // and compares an index's text_config by the configuration it names (searchIndexCatalogSQL), since
-// pg_get_indexdef writes the option as it was given, english or 'pg_catalog.english'. Statement is
-// the concurrent build of Definition under Name (searchIndexOf), with the marker unreplaced, for a
-// harness that names what the builder builds (storetest's template).
+// pg_get_indexdef writes the option as it was given, english or 'pg_catalog.english'. The comparison
+// passes over one storage parameter, compaction, set or not and whatever its value: it says when a
+// bm25 index's segments are joined and nothing of what the index holds, so it makes no index a
+// stranger. An index that is built again for another difference follows Definition, and loses a
+// compaction that was set on it. Statement is the concurrent build of Definition under Name
+// (searchIndexOf), with the marker unreplaced, for a harness that names what the builder builds
+// (storetest's template).
 type SearchIndex struct {
 	Name       string
 	Definition string
@@ -45,8 +50,9 @@ func (index SearchIndex) bm25() bool {
 	return strings.Contains(index.Definition, searchBM25ConfigMarker)
 }
 
-var searchIndexes = []SearchIndex{
+var searchIndexesOfThePresent = []SearchIndex{
 	searchIndexOf("search_items_kind_written_at", `USING btree (kind, written_at DESC, id)`),
+	searchIndexOf(SearchAuthorIndex, `USING btree (((author ->> 'id'::text)))`),
 	searchIndexOf("search_items_name_bm25_issue", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'issue'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25_document", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'document'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25", `USING bm25 (((name || ''::text))) `+searchBM25ConfigOption+` WHERE (name <> ''::text)`),
@@ -59,8 +65,47 @@ var searchIndexes = []SearchIndex{
 	searchIndexOf("search_items_bm25", `USING bm25 (((text || ''::text))) `+searchBM25ConfigOption),
 }
 
+const (
+	searchIndexProjectKindAuthor    = "search_items_project_kind_author"
+	searchIndexProjectKindWrittenAt = "search_items_project_kind_written_at"
+	searchIndexProjectKindIssueKey  = "search_items_project_kind_issue_key"
+	issuesProjectStatusIndex        = "issues_project_status"
+)
+
+// FilteredPassAuthorIDSQL is the id of a row's author in search_items as the filtered count pass's
+// author index holds it and as the pass tests it, so that the pass finds an author's items there. It
+// is the text of author ->> 'id' in another form, and the index serves no test of author ->> 'id'.
+// Beside an index on the author alone (search_items_author), a word count of one author and one kind
+// reads that index and the words' index together. PostgreSQL ANDs no two bitmaps that share a
+// condition, and the words' index tests the kind, so a count that took this index for the author would
+// leave out one of the two.
+const FilteredPassAuthorIDSQL = `author #>> '{id}'::text[]`
+
+var searchFilteredPassIndexes = []SearchIndex{
+	searchIndexOf(searchIndexProjectKindAuthor, `USING btree (project_key, kind, ((`+FilteredPassAuthorIDSQL+`)))`),
+	searchIndexOf(searchIndexProjectKindWrittenAt, `USING btree (project_key, kind, written_at)`),
+	searchIndexOf(searchIndexProjectKindIssueKey, `USING btree (project_key, kind, issue_key)`),
+}
+
+var searchIndexes = slices.Concat(searchIndexesOfThePresent, searchFilteredPassIndexes)
+
+// FilteredPassIndexesCurrentSQL is a boolean SQL expression of the catalog alone: whether each of
+// the four indexes that the filtered count pass and the lists of a filter's items read is valid,
+// ready and live (searchIndexReadable). Each reads it in its own statement, so it proves no count and
+// no list while one is missing or building, and no search is marked indexes_building for one.
+const FilteredPassIndexesCurrentSQL = `((select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
+	where ` + searchIndexReadable + `
+	  and (i.indrelid = to_regclass('search_items') and c.relname in ('` + searchIndexProjectKindAuthor + `', '` + searchIndexProjectKindWrittenAt + `', '` + searchIndexProjectKindIssueKey + `')
+	    or i.indrelid = to_regclass('issues') and c.relname = '` + issuesProjectStatusIndex + `')) = 4)`
+
 func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
+}
+
+// PresentSearchIndexes is the twelve indexes a search of the present reads, each at the place of
+// its bit in a SearchIndexSet, for a test that takes an index's bit from its place.
+func PresentSearchIndexes() []SearchIndex {
+	return slices.Clone(searchIndexesOfThePresent)
 }
 
 const searchBM25ConfigMarker = "__dispatch_bm25_config__"
@@ -94,7 +139,7 @@ var ErrSearchIndexBuildHeld = errors.New("another session holds the search index
 
 const searchIndexKeyName = "the search index build's advisory lock"
 
-const searchIndexBuildOutlivedLine = "dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock"
+const searchIndexBuildOutlivedLine = "dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the advisory keys its session holds"
 
 const searchIndexOutlivedBuildFailedLine = "dispatch: the index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again"
 
@@ -137,8 +182,30 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResul
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
-func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held error) (*pgxpool.Conn, error) {
-	pooled, err := s.Pool.Acquire(ctx)
+// BuildSearchIndexesInStep builds small search indexes and drops none, since a concurrent drop
+// can wait behind a transaction. It leaves an INVALID leftover and each change of a definition,
+// whose swap ends in a drop, to the background pass and returns ErrIndexBuildDeferred.
+func (s *Store) BuildSearchIndexesInStep(ctx context.Context) ([]SearchIndexBuildResult, error) {
+	return s.buildSearchIndexesWith(ctx, searchIndexes, true)
+}
+
+type connAcquirer interface {
+	Acquire(context.Context) (*pgxpool.Conn, error)
+}
+
+func (s *Store) backgroundBuildConns() (connAcquirer, error) {
+	if !s.Pool.roles.Has(roles.Worker) {
+		return s.Pool, nil
+	}
+	pool, err := s.Pool.IndexBuilds()
+	if err != nil {
+		return nil, err
+	}
+	return pool, nil
+}
+
+func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer, key int64, held error) (*pgxpool.Conn, error) {
+	pooled, err := conns.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -155,35 +222,47 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
-	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
+	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`, pgx.QueryExecModeExec, IndexBuildApplication); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
 	return pooled, nil
 }
 
-func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error) error {
-	keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName)
+func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error, taken ...indexBuildKey) error {
+	errs := []error{err}
+	for _, other := range taken {
+		errs = append(errs, s.unlockKey(pooled.Conn(), other.key, other.name))
+	}
+	errs = append(errs, s.freeKeyThenClose(ctx, pooled, key, keyName))
 	pgmigrate.DiagnoseLockTimeout(ctx, err)
-	return errors.Join(err, keyErr)
-}
-
-func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]SearchIndexBuildResult, error) {
-	return s.onBounds(c, lockTimeout, statementTimeout).BuildSearchIndexes(ctx)
+	return errors.Join(errs...)
 }
 
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []SearchIndexBuildResult, err error) {
-	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
+	return s.buildSearchIndexesWith(ctx, indexes, false)
+}
+
+func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchIndex, deferLeftover bool) (built []SearchIndexBuildResult, err error) {
+	if err := s.searchFirstTries(ctx, indexes); err != nil {
+		return nil, err
+	}
+	conns, err := s.backgroundBuildConns()
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
 	conn := pooled.Conn()
 	var outlived bool
 	var failedIndex string
+	var taken []indexBuildKey
 	defer func() {
 		if outlived {
 			return
 		}
-		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err)
+		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err, taken...)
 		if failedIndex != "" {
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
@@ -193,19 +272,56 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		return nil, err
 	}
 	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking.WatchConn = s.indexBuildWatchConn(conns)
 	configured := searchBM25Configured{q: conn}
-	var heldRows, readRows bool
+	var keysTaken bool
 	for _, index := range ranking.needs(indexes) {
 		catalog, err := searchIndexCatalogOn(ctx, conn, index)
 		if err != nil {
 			return built, err
 		}
-		swap := catalog.current == searchIndexValid && !catalog.currentDefined
+		if catalog.settled() {
+			continue
+		}
+		if deferLeftover && catalog.swaps() {
+			return built, deferredIndexBuild{reasons: []error{fmt.Errorf("the background pass changes the definition of the search index %s", index.Name)}}
+		}
+		if catalog.replaced() && catalog.nextBuilt() && catalog.old == searchIndexMissing {
+			if err := s.swapSearchIndex(ctx, conn, locking, index.Name); err != nil {
+				failedIndex = index.Name
+				return built, err
+			}
+			built = append(built, SearchIndexBuildResult{Name: index.Name, Outcome: SearchIndexSwapFinished})
+			if catalog, err = searchIndexCatalogOn(ctx, conn, index); err != nil {
+				return built, err
+			}
+		}
+		if !keysTaken {
+			if taken, err = takeIndexBuildKeys(ctx, conn, meaningVectorsIndexBuildKey, indexRetirementKey); err != nil {
+				return built, err
+			}
+			keysTaken = true
+		}
+		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, deferredIndexBuildKey, meaningGraphBuildsKey); err != nil {
+			return built, err
+		}
+		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
+			return built, err
+		}
+		swap := catalog.replaced()
 		keepNext := swap && catalog.nextBuilt()
 		for _, leftover := range catalog.leftovers(index.Name, keepNext) {
 			if err := s.dropSearchIndex(ctx, conn, locking, leftover); err != nil {
 				failedIndex = index.Name
+				return built, err
+			}
+		}
+		if !swap {
+			if err := deleteFirstTry(ctx, conn, "public", searchIndexNext(index.Name)); err != nil {
+				return built, err
+			}
+		} else if !keepNext {
+			if err := recordSearchFirstTries(ctx, conn, searchIndexNext(index.Name)); err != nil {
 				return built, err
 			}
 		}
@@ -216,43 +332,68 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if swap {
 			target = searchIndexNext(index.Name)
 		}
-		bm25 := index.bm25()
-		if bm25 && !readRows {
-			if err := conn.QueryRow(ctx, `select exists (select from search_items)`).Scan(&heldRows); err != nil {
-				return built, fmt.Errorf("read whether search_items holds rows: %w", err)
-			}
-			readRows = true
-		}
+		outcome := SearchIndexSwapFinished
 		if !keepNext {
+			outcome = SearchIndexBuilt
 			definition, err := configured.definition(ctx, index)
 			if err != nil {
 				return built, err
+			}
+			var overRows bool
+			if index.bm25() {
+				if err := conn.QueryRow(ctx, `select exists (select from search_items)`).Scan(&overRows); err != nil {
+					return built, fmt.Errorf("read whether search_items holds rows: %w", err)
+				}
 			}
 			statement := searchIndexStatement(target, definition)
 			started := time.Now()
 			slog.Info("dispatch: building a search index", "index", target, "leftover", !swap && catalog.current == searchIndexLeftover)
 			migration := pgmigrate.Migration{Name: "search index " + target, SQL: statement, NonTransactional: true}
+			before := func(ctx context.Context, conn *pgx.Conn) error {
+				if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
+					return err
+				}
+				if !index.bm25() {
+					return nil
+				}
+				if err := setApplicationName(ctx, conn, SearchBM25BuildApplication); err != nil {
+					return err
+				}
+				return deferBM25ToMigration(ctx, conn)
+			}
 			var buildErr error
-			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, target, "search_items", func(sent func()) error {
-				return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+			var ran, refused bool
+			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, target, "search_items", nil, func(sent, answered func()) error {
+				err := locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{
+					Sent:          func() { ran = true; sent() },
+					Answered:      func(answer error) { refused = answer != nil; answered() },
+					Before:        before,
+					DeferLeftover: deferLeftover,
+				})
+				restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				defer cancel()
+				return errors.Join(err, setApplicationName(restore, conn, IndexBuildApplication))
 			})
+			buildErr = s.afterSearchIndexStatement(ctx, statement, buildErr)
 			if buildErr != nil {
+				if overRows && (outlived || ran && !refused) {
+					logBM25Repack(ranking.version, target)
+				}
 				if outlived {
-					if bm25 && heldRows {
-						logBM25Repack(ranking.version, target)
-					}
 					return built, fmt.Errorf("build the search index %s: %w", target, buildErr)
 				}
+				if errors.Is(buildErr, pgmigrate.ErrIndexBuildLeftover) {
+					return built, fmt.Errorf("%w: %w", ErrIndexBuildDeferred, buildErr)
+				}
+				if errors.Is(buildErr, ErrIndexBuildDeferred) {
+					return built, buildErr
+				}
 				failedIndex = target
-				return built, buildErr
+				return built, backgroundGiveWay(buildErr)
 			}
 			slog.Info("dispatch: built a search index", "index", target, "took", time.Since(started).String())
-			if bm25 && heldRows {
+			if overRows {
 				logBM25Repack(ranking.version, target)
-			}
-			if err := s.afterSearchIndexStatement(ctx, statement); err != nil {
-				failedIndex = target
-				return built, err
 			}
 		}
 		if swap {
@@ -261,13 +402,22 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				return built, err
 			}
 		}
-		outcome := SearchIndexBuilt
-		if keepNext {
-			outcome = SearchIndexSwapFinished
-		}
 		built = append(built, SearchIndexBuildResult{Name: index.Name, Outcome: outcome})
+		if swap {
+			if err := s.dropSearchIndex(ctx, conn, locking, searchIndexOld(index.Name)); err != nil {
+				failedIndex = index.Name
+				return built, err
+			}
+		} else if err := deleteFirstTry(ctx, conn, "public", index.Name); err != nil {
+			return built, err
+		}
 	}
 	return built, nil
+}
+
+func setApplicationName(ctx context.Context, conn *pgx.Conn, name string) error {
+	_, err := conn.Exec(ctx, `select set_config('application_name', $1, false)`, pgx.QueryExecModeExec, name)
+	return err
 }
 
 func searchIndexNext(name string) string { return name + "_next" }
@@ -295,31 +445,29 @@ func (s *Store) swapSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 		return fmt.Errorf("pin the swap of the search index %s: %w", name, err)
 	}
 	for _, statement := range searchIndexSwapStatements(name) {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+		_, err := tx.Exec(ctx, statement)
+		if err := s.afterSearchIndexStatement(ctx, statement, err); err != nil {
 			return fmt.Errorf("swap the search index %s: %s: %w", name, statement, err)
 		}
-		if err := s.afterSearchIndexStatement(ctx, statement); err != nil {
-			return err
-		}
+	}
+	if err := deleteFirstTry(ctx, tx, "public", searchIndexNext(name)); err != nil {
+		return fmt.Errorf("delete the first try of the search index %s's replacement: %w", name, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the swap of the search index %s: %w", name, err)
 	}
 	slog.Info(searchIndexSwappedLine, "index", name, "replaced", searchIndexOld(name))
-	if err := s.afterSearchIndexStatement(ctx, "commit"); err != nil {
-		return err
-	}
-	return s.dropSearchIndex(ctx, conn, locking, searchIndexOld(name))
+	return s.afterSearchIndexStatement(ctx, "commit", nil)
 }
 
 func (s *Store) dropSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, name string) error {
 	started := time.Now()
 	slog.Info(searchIndexDroppingLine, "index", name)
 	if err := locking.ExecIndexDrop(ctx, conn, pgmigrate.IndexDrop{Name: "search index " + name, Index: name}, nil); err != nil {
-		return err
+		return backgroundGiveWay(err)
 	}
 	slog.Info(searchIndexDroppedLine, "index", name, "took", time.Since(started).String())
-	return s.afterSearchIndexStatement(ctx, "drop index concurrently if exists "+name)
+	return s.afterSearchIndexStatement(ctx, "drop index concurrently if exists "+name, nil)
 }
 
 const (
@@ -328,23 +476,12 @@ const (
 	searchIndexDroppedLine  = "dispatch: dropped a search index a swap of definitions replaced or left"
 )
 
-type searchIndexHooks struct {
-	afterStatement func(ctx context.Context, statement string) error
-}
-
-func (s *Store) afterSearchIndexStatement(ctx context.Context, statement string) error {
-	if s.searchIndexHooks.afterStatement == nil {
-		return nil
-	}
-	return s.searchIndexHooks.afterStatement(ctx, statement)
-}
-
-func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, exec func(func()) error) (outlived bool, err error) {
+func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, reportFailure func(error) (reported bool), exec func(sent, answered func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()
-	sent := make(chan struct{})
+	sent, answered := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
-	go func() { done <- exec(func() { close(sent) }) }()
+	go func() { done <- exec(func() { close(sent) }, func() { close(answered) }) }()
 	select {
 	case err := <-done:
 		return false, err
@@ -358,6 +495,8 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 	select {
 	case err := <-done:
 		return false, err
+	case <-answered:
+		return false, <-done
 	default:
 	}
 	pooled.Hijack()
@@ -369,13 +508,19 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 		cancel()
 		if err != nil {
 			pgmigrate.DiagnoseLockTimeout(context.Background(), err)
-			s.logOutlivedBuildEnd(name, table, backend, err)
+			if reportFailure == nil || !reportFailure(err) {
+				s.logOutlivedBuildEnd(name, table, backend, err)
+			}
 		}
 	}()
 	return true, ctx.Err()
 }
 
 func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr error) {
+	if gaveWay := backgroundGiveWay(buildErr); errors.Is(gaveWay, ErrIndexBuildGaveWay) {
+		slog.Info("dispatch: the index build that ran on past this process's stop gave way to a migration; the next pass tries again", "index", name, "pid", backend, "error", gaveWay)
+		return
+	}
 	reading, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 	defer cancel()
 	var state searchIndexCondition
@@ -393,14 +538,16 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 	}
 }
 
-func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
-	waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
-	defer cancel()
-	pooled, err := s.Pool.Acquire(waiting)
-	if err != nil {
-		return nil, nil, fmt.Errorf("take a connection of the shared pool for the index build's lock watch: %w", err)
+func (s *Store) indexBuildWatchConn(conns connAcquirer) func(context.Context) (*pgx.Conn, func(), error) {
+	return func(ctx context.Context) (*pgx.Conn, func(), error) {
+		waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
+		defer cancel()
+		pooled, err := conns.Acquire(waiting)
+		if err != nil {
+			return nil, nil, fmt.Errorf("take a connection for the index build's lock watch: %w", err)
+		}
+		return pooled.Conn(), pooled.Release, nil
 	}
-	return pooled.Conn(), pooled.Release, nil
 }
 
 type searchIndexCondition int
@@ -434,6 +581,14 @@ type searchIndexCatalog struct {
 	currentDefined, nextDefined bool
 }
 
+func (c searchIndexCatalog) replaced() bool {
+	return c.current == searchIndexValid && !c.currentDefined
+}
+
+func (c searchIndexCatalog) swaps() bool {
+	return c.replaced() || c.next != searchIndexMissing || c.old != searchIndexMissing
+}
+
 func (c searchIndexCatalog) nextBuilt() bool {
 	return c.next == searchIndexValid && c.nextDefined
 }
@@ -453,8 +608,13 @@ func (c searchIndexCatalog) leftovers(name string, keepNext bool) []string {
 	return drops
 }
 
+const searchIndexOptionValueSQL = `(''[^'']*''|[^,) ]+)`
+
+const searchIndexCompactionOptionSQL = `, compaction=` + searchIndexOptionValueSQL + `|compaction=` + searchIndexOptionValueSQL + `, `
+
 const searchIndexCatalogSQL = `select c.relname::text, ` + searchIndexReadable + `,
-		regexp_replace(pg_get_indexdef(i.indexrelid), 'text_config=(''[^'']*''|[^,) ]+)', 'text_config=` + searchBM25ConfigMarker + `')
+		regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '` + searchIndexCompactionOptionSQL + `', ''),
+			'text_config=` + searchIndexOptionValueSQL + `', 'text_config=` + searchBM25ConfigMarker + `')
 			= format('CREATE INDEX %I ON public.search_items %s', c.relname, $2::text)
 		and coalesce((select o.option_value::regconfig = search_items_bm25_config()
 			from pg_options_to_table(c.reloptions) o where o.option_name = 'text_config'), true)
@@ -491,28 +651,31 @@ func searchIndexCatalogOn(ctx context.Context, q Queryer, index SearchIndex) (se
 	return catalog, nil
 }
 
-// SearchIndexSet is a set of searchIndexes, one bit for each, at its place in that list: the
-// indexes MissingSearchIndexes reads missing or not valid, which a search of the present reads
-// around, and the zero set where every one is built.
+// SearchIndexSet is a set of searchIndexesOfThePresent, one bit for each, at its place in that
+// list: the indexes MissingSearchIndexes reads missing or not valid, which a search of the present
+// reads around, and the zero set where every one is built.
 type SearchIndexSet uint32
 
 func searchIndexBit(name string) SearchIndexSet {
-	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
+	at := slices.IndexFunc(searchIndexesOfThePresent, func(index SearchIndex) bool { return index.Name == name })
 	if at < 0 {
 		return 0
 	}
 	return 1 << at
 }
 
-// Has is whether the set holds the index name, one of searchIndexes; no set holds another name.
+// Has is whether the set holds the index name, one of searchIndexesOfThePresent; no set holds
+// another name.
 func (set SearchIndexSet) Has(name string) bool {
 	return set&searchIndexBit(name) != 0
 }
 
-// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexes are not on
-// search_items valid, ready and live, which is when a search of the present can read them: none
-// where every one is built (the zero set), and every one where search_items is not there. A search
-// of the present reads the same set (SearchRead) and reads around its indexes.
+// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexesOfThePresent
+// are not on search_items valid, ready and live, which is when a search of the present can read
+// them: none where every one is built (the zero set), and every one where search_items is not
+// there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
+// leaves out the indexes of the filtered count pass and of a filter's lists, which test them for
+// themselves, so a missing one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
@@ -524,7 +687,7 @@ func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error
 func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking) (SearchIndexSet, error) {
 	var names []string
 	var missing SearchIndexSet
-	for _, index := range ranking.needs(searchIndexes) {
+	for _, index := range ranking.needs(searchIndexesOfThePresent) {
 		names = append(names, index.Name)
 		missing |= searchIndexBit(index.Name)
 	}
@@ -539,6 +702,56 @@ func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking)
 		missing &^= searchIndexBit(name)
 	}
 	return missing, nil
+}
+
+const missingIndexesOfSearchItemsSQL = `select coalesce(array_agg(w.name order by w.place), '{}')
+	from unnest($1::text[]) with ordinality w (name, place)
+	where not exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass('search_items') and c.relname = w.name and ` + searchIndexReadable + `)`
+
+type missingSearchIndex struct {
+	name string
+	age  time.Duration
+}
+
+type searchIndexesMissingSince struct {
+	mu    sync.Mutex
+	first map[string]time.Time
+}
+
+func (m *searchIndexesMissingSince) ages(names []string, now time.Time) []missingSearchIndex {
+	missing, first := make([]missingSearchIndex, len(names)), make(map[string]time.Time, len(names))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, name := range names {
+		seen, known := m.first[name]
+		if !known {
+			seen = now
+		}
+		first[name], missing[i] = seen, missingSearchIndex{name: name, age: now.Sub(seen)}
+	}
+	m.first = first
+	return missing
+}
+
+func (s *Store) missingSince() *searchIndexesMissingSince {
+	s.searchIndexesMissing.CompareAndSwap(nil, &searchIndexesMissingSince{})
+	return s.searchIndexesMissing.Load()
+}
+
+func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missingSearchIndex, error) {
+	ranking, err := s.SearchRanking(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, index := range ranking.needs(searchIndexes) {
+		names = append(names, index.Name)
+	}
+	if err := q.QueryRow(ctx, missingIndexesOfSearchItemsSQL, names).Scan(&names); err != nil {
+		return nil, fmt.Errorf("read which search indexes are missing: %w", err)
+	}
+	return s.missingSince().ages(names, s.clk().Now()), nil
 }
 
 // SearchIndexesReady is whether BuildSearchIndexes has nothing to do: each of searchIndexes is on

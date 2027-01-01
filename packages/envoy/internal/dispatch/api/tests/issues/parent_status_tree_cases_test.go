@@ -5,7 +5,6 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,11 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type treeRow struct {
@@ -139,8 +139,10 @@ func requireRepairAtBoot(t *testing.T, rig testserver.RuleRig, projects ...strin
 
 func TestTheTreeModelsWriteCases(t *testing.T) {
 	t.Parallel()
-	status := func(key, to string) apitest.RuleWrite { return patchOf(key, map[string]any{"status": to}) }
-	move := func(key, parent string) apitest.RuleWrite { return patchOf(key, map[string]any{"parent": parent}) }
+	status := func(key, to string) apitest.RuleWrite { return apitest.PatchOf(key, map[string]any{"status": to}) }
+	move := func(key, parent string) apitest.RuleWrite {
+		return apitest.PatchOf(key, map[string]any{"parent": parent})
+	}
 	create := func(project, parent string) apitest.RuleWrite {
 		return apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": project, "title": "Issue 30", "parent": parent, "force": true}}
 	}
@@ -180,7 +182,7 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 		{name: "move 5 under 12 is refused: Dispatch moves no closed issue",
 			writes: []apitest.RuleWrite{move("OTHR-5", "ACME-12")}, code: http.StatusConflict, refus: "ISSUE_CLOSED"},
 		{name: "move 1 under 2 is refused: a cycle",
-			writes: []apitest.RuleWrite{move("ACME-1", "ACME-2")}, code: http.StatusConflict, refus: "PARENT_INPUT"},
+			writes: []apitest.RuleWrite{move("ACME-1", "ACME-2")}, code: http.StatusConflict, refus: "ISSUE_CYCLE"},
 		{name: "move 2 under 99 is refused: no such parent",
 			writes: []apitest.RuleWrite{move("ACME-2", "ACME-99")}, code: http.StatusBadRequest, refus: "PARENT_INPUT"},
 		{name: "move 2 under 3 is taken",
@@ -231,9 +233,8 @@ func TestNoLinkNamesAMissingIssue(t *testing.T) {
 	t.Parallel()
 	rig := treeRig(t, treeGood)
 	_, err := rig.Database.Pool.Exec(context.Background(), `update issues set parent_key = 'ACME-77' where key = 'ACME-2'`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
-		t.Errorf("a link from ACME-2 to the missing ACME-77 written straight into the database answered %v, want a foreign-key violation (23503)", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Errorf("a link from ACME-2 to the missing ACME-77 written straight into the database answered %v, want a foreign-key violation (%s)", err, pgerrcode.ForeignKeyViolation)
 	}
 	created := rig.Send(t, apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": apitest.RuleProject, "title": "A new root", "force": true}})
 	if created.Code != http.StatusCreated {

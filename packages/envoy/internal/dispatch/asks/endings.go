@@ -2,13 +2,13 @@ package asks
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,7 +21,6 @@ import (
 type Ending struct {
 	from   string
 	change Change
-	event  string
 	follows
 	given  *Given
 	named  []string
@@ -52,7 +51,7 @@ type Given struct {
 // NowAnswered is the answer to an open ask. named is who the answer's text names.
 func NowAnswered(answer model.AskAnswer, who model.Actor, named []string) Ending {
 	return Ending{
-		from: StateOpen, change: by(Answered(answer), who, answer.At), event: "ask.answered", named: named,
+		from: StateOpen, change: by(Answered(answer), who, answer.At), named: named,
 		follows: follows{writesLinks: true, marksLinks: true, routeEvent: true},
 	}
 }
@@ -68,7 +67,7 @@ func NowReanswered(answer model.AskAnswer, who model.Actor, named []string, repl
 // document's new version.
 func NowCarried(answer model.AskAnswer, who model.Actor) Ending {
 	return Ending{
-		from: StateOpen, change: by(Answered(answer), who, answer.At), event: "ask.answered",
+		from: StateOpen, change: by(Answered(answer), who, answer.At),
 		follows: follows{writesLinks: true, marksLinks: true},
 	}
 }
@@ -98,14 +97,14 @@ func NowLeftResolved(resolution model.AskResolution) Ending {
 
 func closing(resolution model.AskResolution, with follows) Ending {
 	return Ending{
-		from: StateOpen, change: by(Resolved(resolution), resolution.Actor, resolution.At), event: "ask.resolved", follows: with,
+		from: StateOpen, change: by(Resolved(resolution), resolution.Actor, resolution.At), follows: with,
 	}
 }
 
 // NowReopened opens a withdrawn ask again because its issue opened again.
 func NowReopened(who model.Actor, at time.Time) Ending {
 	return Ending{
-		from: StateResolved, change: by(Reopened(), who, at), event: "ask.opened",
+		from: StateResolved, change: by(Reopened(), who, at),
 		follows: follows{writesLinks: true, marksLinks: true, routeEvent: true},
 	}
 }
@@ -163,8 +162,9 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 		}
 	}
 	var changes model.ReferenceChanges
+	var index writequeue.Step
 	if ending.writesLinks {
-		at := refs.AskPartsAt(next.ask)
+		at := refs.AskPartsAt(next.ask.Wire())
 		if next.ask.State == StateOpen && ending.routeEvent {
 			at = ending.change.At
 		}
@@ -172,66 +172,70 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 		if ending.bySettlement {
 			inBlock = next.ask.BlockID != nil
 		}
-		if changes, err = u.queueAnswer(ctx, next.ask, inBlock, at); err != nil {
+		if changes, index, err = u.planAnswer(ctx, next.ask, inBlock, at); err != nil {
 			return Ask{}, nil, err
 		}
+	}
+	var answerer []string
+	if answer := ending.change.Answer; answer != nil {
+		answerer = append(answerer, model.CanonicalLogin(answer.User))
 	}
 	u.change(next)
 	ask := next.bare()
 	if ending.routeEvent {
 		ask = next.whole()
 	}
-	return ask, u.handOut(ask, ending.event, ending.change.Who, ending.payload(ask, changes, current.scope, previous), Event{
-		logins: events.ThreadLoginsOf(id), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held},
+	payload := model.NewAskEventPayload(ask.Wire(), changes, current.scope)
+	payload.Restored = ending.restores
+	event := Event{
+		logins: events.ThreadLoginsOf(id, answerer...), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held}, index: index,
 		namesOpening: ending.routeEvent && opening,
-	}), nil
-}
-
-func (e Ending) payload(ask Ask, changes model.ReferenceChanges, scope string, previous *model.AskAnswer) any {
-	payload := model.NewAskEventPayload(ask, changes, scope)
-	payload.Restored = e.restores
-	if e.event != "ask.answered" || e.restores {
-		return payload
 	}
-	answered := model.AskAnsweredEventPayload{AskEventPayload: payload, NamedTargets: e.named}
-	if e.given != nil {
-		answered.PreviousAnswer = previous
+	switch ending.change.State {
+	case StateAnswered:
+		answered := model.AskAnsweredEventPayload{AskEventPayload: payload, NamedTargets: ending.named}
+		if ending.given != nil {
+			answered.PreviousAnswer = previous
+		}
+		return ask, handOut(u, ask, model.AskAnswered, ending.change.Who, answered, event), nil
+	case StateResolved:
+		return ask, handOut(u, ask, model.AskResolved, ending.change.Who, payload, event), nil
+	default:
+		return ask, handOut(u, ask, model.AskOpened, ending.change.Who, payload, event), nil
 	}
-	return answered
 }
 
 func (u *Unsent) restoring(ctx context.Context, id string, ending Ending) (Ending, error) {
-	prior, err := BeforeRemovalUnchecked(ctx, u.writes.Tx(), id)
+	state, answer, err := BeforeRemovalUnchecked(ctx, u.writes.Tx(), id)
 	if err != nil {
 		return Ending{}, err
 	}
-	ending.change = by(restored(prior.State, prior.Answer), ending.change.Who, ending.change.At)
-	ending.event, ending.marksLinks = "ask.opened", true
-	if prior.State == StateAnswered {
-		ending.event, ending.marksLinks = "ask.answered", false
-	}
+	ending.change = by(restored(state, answer), ending.change.Who, ending.change.At)
+	ending.marksLinks = state == StateOpen
 	return ending, nil
 }
 
-// BeforeRemovalUnchecked reads the ask as its last event before a removal of its block left it: open or
-// answered.
-func BeforeRemovalUnchecked(ctx context.Context, q store.Queryer, id string) (Ask, error) {
+// BeforeRemovalUnchecked reads the state and the answer that the ask had before a removal of its block,
+// from its last event before it: open or answered.
+func BeforeRemovalUnchecked(ctx context.Context, q store.Queryer, id string) (string, *model.AskAnswer, error) {
+	var event model.Event
 	var payload []byte
 	if err := q.QueryRow(ctx, `
-		select payload from events
+		select id, type, payload from events
 		where type in ('ask.opened', 'ask.edited', 'ask.answered') and payload->>'id' = $1
 		order by id desc limit 1
-	`, id).Scan(&payload); err != nil {
-		return Ask{}, fmt.Errorf("load ask state before retraction: %w", err)
+	`, id).Scan(&event.ID, &event.Type, &payload); err != nil {
+		return "", nil, fmt.Errorf("load ask state before retraction: %w", err)
 	}
-	var prior Ask
-	if err := json.Unmarshal(payload, &prior); err != nil {
-		return Ask{}, fmt.Errorf("decode ask state before retraction: %w", err)
+	var err error
+	if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
+		return "", nil, fmt.Errorf("decode the state of ask %s before its retraction, event %d (%s): %w", id, event.ID, event.Type, err)
 	}
+	prior, _ := model.AskOf(event)
 	if prior.State != StateOpen && prior.State != StateAnswered {
-		return Ask{}, fmt.Errorf("ask %q state before retraction is %q", id, prior.State)
+		return "", nil, fmt.Errorf("ask %q state before retraction is %q", id, prior.State)
 	}
-	return prior, nil
+	return prior.State, prior.Answer, nil
 }
 
 // SettlementRetractionReason begins the reason of a retraction that a document's settlement writes,

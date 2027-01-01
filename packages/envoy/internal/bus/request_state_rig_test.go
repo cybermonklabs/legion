@@ -14,6 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const (
+	stateBucket      = "envoy_state_table"
+	stateKey         = "key"
+	stateValue       = "the stored value"
+	stateSubject     = "$JS.API.DIRECT.GET.KV_" + stateBucket + ".$KV." + stateBucket + "." + stateKey
+	roomStateSubject = RoomSubjectPrefix + "state-table.query"
+)
+
 type stateRig struct {
 	client *Client
 	hold   *testnats.ReplyHold
@@ -140,6 +148,15 @@ func (c *stateCell) waitingForItsReply(t *testing.T, ctx context.Context) <-chan
 	return answers
 }
 
+func (c *stateCell) waitingForItsFlush(t *testing.T, ctx context.Context) <-chan stateAnswer {
+	t.Helper()
+	c.rig.hold.Hold(c.subject())
+	flush := c.rig.hold.HoldFlush(c.subject())
+	answers := c.ask(ctx, c.rig.at)
+	awaitBefore(t, answers, flush.Withheld(), "the hold to withhold the PONG of the request's flush")
+	return answers
+}
+
 func awaitBefore(t *testing.T, answers <-chan stateAnswer, event <-chan struct{}, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -210,4 +227,14 @@ func (c *stateCell) heldAttempts(t *testing.T) {
 	t.Helper()
 	testnats.OwnConnectTimeout(t, c.rig.at.conn)
 	c.rig.proxy.Freeze()
+}
+
+type requestForm struct {
+	name     string
+	flush    flushes
+	onHandle bool
+	unowned  bool
+	rooms    bool
+	ask      func(ctx context.Context, client *Client, on stateHandle) ([]byte, error)
+	call     func(ctx context.Context, client *Client, subject string) (*nats.Msg, error)
 }

@@ -162,8 +162,8 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	if got := launches(); got != 1 {
 		t.Fatalf("the runtime was asked for %d launches by look 2's start, want the one attempt", got)
 	}
-	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateFailed || c.Budgets.LaunchFailures != 2 {
-		t.Fatalf("the implementer after its one attempt failed = %s with budgets %+v, want it failed again at its launch limit of 2", c.State, c.Budgets)
+	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateExhausted || c.Budgets.LaunchFailures != 2 {
+		t.Fatalf("the implementer after its one attempt failed = %s with budgets %+v, want it exhausted at its launch limit of 2", c.State, c.Budgets)
 	}
 	ended := readProductionCheck(t, r.pool, r.records, root.Key)
 	if !ended.Open() || ended.LookOpen || ended.Looks != 2 || ended.FailedLooks != 2 || ended.WakeAt == nil ||
@@ -178,8 +178,8 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	if got := launches(); got != 1 {
 		t.Fatalf("the runtime was asked for %d launches after look 2's start ran again, want still the one attempt", got)
 	}
-	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateFailed {
-		t.Fatalf("the implementer after look 2's start ran again = %s, want it still failed", c.State)
+	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateExhausted {
+		t.Fatalf("the implementer after look 2's start ran again = %s, want it still exhausted", c.State)
 	}
 }
 
@@ -340,7 +340,7 @@ func productionLookHoldsAfterTreeCleanup(t *testing.T, retired bool) {
 		t.Fatalf("the unavailable tester left check open=%t, look open=%t, wake=%v; want the check held at its bound",
 			got.Open(), got.LookOpen, got.WakeAt)
 	}
-	wantOneHeldNotice(t, r, check)
+	wantNoHeldNotice(t, r, check)
 	bound := mustOutboxRow(t, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt)
 	bound.ID = 102
 	if err := r.runner.execute(r.ctx, bound); err != nil {
@@ -353,7 +353,7 @@ func productionLookHoldsAfterTreeCleanup(t *testing.T, retired bool) {
 	if got := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); got != 0 {
 		t.Fatalf("the closed tree got %d launches; want none", got)
 	}
-	wantOneHeldNotice(t, r, check)
+	wantNoHeldNotice(t, r, check)
 }
 
 func closeProductionLookTree(t *testing.T, r *builderRig, key string) {
@@ -369,13 +369,10 @@ func closeProductionLookTree(t *testing.T, r *builderRig, key string) {
 	}
 }
 
-func wantOneHeldNotice(t *testing.T, r *builderRig, check record.ProductionCheck) {
+func wantNoHeldNotice(t *testing.T, r *builderRig, check record.ProductionCheck) {
 	t.Helper()
-	var notices int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
-		and payload->>'kind' = 'production-check-held' and payload->>'role' = $2`,
-		check.Issue, string(check.Role)).Scan(&notices); err != nil || notices != 1 {
-		t.Fatalf("the held check queued %d held notices for %s (%v); want one", notices, check.Role, err)
+	if notices := queuedControllerNoticeKinds(t, r.runner, check.Issue); len(notices) != 0 {
+		t.Fatalf("the held check of %s queued controller notices %q; want none", check.Role, notices)
 	}
 }
 
@@ -595,7 +592,7 @@ func TestAHeldProductionLookRechecksWhenItsTreeReopens(t *testing.T) {
 	if err := r.runner.execute(r.ctx, initial); err != nil {
 		t.Fatalf("hold the first look: %v", err)
 	}
-	wantOneHeldNotice(t, r, check)
+	wantNoHeldNotice(t, r, check)
 
 	runDue := func() int {
 		t.Helper()
@@ -626,10 +623,7 @@ func TestAHeldProductionLookRechecksWhenItsTreeReopens(t *testing.T) {
 			t.Fatalf("the check changed its look while the hold stood: open=%t, look open=%t, look=%d, failed=%d, same id=%t",
 				got.Open(), got.LookOpen, got.Looks, got.FailedLooks, got.LookID == check.LookID)
 		}
-		wantOneHeldNotice(t, r, check)
-		if notices := queuedControllerNoticeKinds(t, r.runner, issue.Key); len(notices) != 1 || notices[0] != "production-check-held" {
-			t.Fatalf("the recheck queued controller notices %q, want only the tree's hold notice", notices)
-		}
+		wantNoHeldNotice(t, r, check)
 	}
 	if starts := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); starts != 0 {
 		t.Fatalf("the checker started %d times while the hold stood", starts)
@@ -652,5 +646,5 @@ func TestAHeldProductionLookRechecksWhenItsTreeReopens(t *testing.T) {
 	if held.Pending == nil || held.Pending.CheckLook.Look != got.Looks || len(r.delivered(issue.Key, claim.RoleTester)) != 1 {
 		t.Fatal("the recorded tester did not receive the look after the hold cleared")
 	}
-	wantOneHeldNotice(t, r, check)
+	wantNoHeldNotice(t, r, check)
 }

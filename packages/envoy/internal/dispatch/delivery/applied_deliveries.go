@@ -65,17 +65,25 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
+		on conflict (delivery_id, effect) do nothing`
+
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`, delivery, effect)
+	tag, err := tx.Exec(ctx, claimEffectQuery, delivery, effect)
 	if err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+func queueAttributionEffect(ctx context.Context, batch *store.WriteBatch) {
+	if delivery := deliveryIDOf(ctx); delivery != "" {
+		batch.Queue("", claimEffectQuery, delivery, effectAttribution)
+	}
 }
 
 func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error) {
@@ -144,6 +152,16 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 				select 1 from ci_receipt_uncovered u where
 					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
+				-- A rolling upgrade can still need this answer to settle its sibling.
+				and (d.answered_status_created_at is null or not exists (
+					select 1 from ci_receipt_debts sibling
+					join ci_receipt_uncovered u using (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid)
+					where sibling.delivery_guid = d.delivery_guid and sibling.stream_epoch <> d.stream_epoch
+						and sibling.kind = 'status'
+						and (sibling.repo, sibling.head_sha, sibling.kind, sibling.object_id, sibling.context, sibling.attempt) =
+							(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
+						and (d.answered_status_created_at, d.answered_status_id) >=
+							(sibling.status_created_at, coalesce(sibling.status_id, 0))))
 		), forget as (
 			delete from ci_receipt_settlements s where s.settled_at < $2 and not exists (
 				select 1 from ci_receipt_debts d where

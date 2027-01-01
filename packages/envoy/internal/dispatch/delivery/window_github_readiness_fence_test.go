@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,8 +21,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
@@ -29,10 +30,50 @@ import (
 
 func readinessDismissal(t *testing.T) *contracts.Envelope {
 	t.Helper()
-	body := windowReviewBody(7, 701, "alice", "dismissed", "head-7", "head-7", "2026-09-03T12:00:00Z")
+	return readinessDismissalAt(t, "head-7", "head-7")
+}
+
+func readinessDismissalAt(t *testing.T, commit, head string) *contracts.Envelope {
+	t.Helper()
+	body := windowReviewBody(7, 701, "alice", "dismissed", commit, head, "2026-09-03T12:00:00Z")
 	body["action"] = "dismissed"
 	body["review"].(map[string]any)["node_id"] = "review-701"
 	return windowBodyEnvelope(t, "dismissed-701", "pr.7.review", "pull_request_review", body)
+}
+
+func readinessIntake(t *testing.T, r *WindowReconcile) *Intake {
+	t.Helper()
+	return &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+}
+
+func earlierApprovalReadiness(t *testing.T) (r *WindowReconcile, fake *windowTestGitHub, pull, alice map[string]any) {
+	t.Helper()
+	r, fake = newReadinessTestReconcile(t)
+	pull = readinessTestPull("MERGEABLE", "base")
+	alice = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
+		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "approved-7"}}
+	pull["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{alice}
+	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
+		"parameters": map[string]any{"required_approving_review_count": 1}}}
+	fake.pulls = []map[string]any{pull}
+	fake.readinessReviewNode = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED",
+		"commit": map[string]any{"oid": "approved-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7", "reviewDecision": "APPROVED",
+			"repository": map[string]any{"nameWithOwner": "acme/widgets"}}}
+	primeReadiness(t, r)
+	if got := readGitHubReadinessTest(t, r)["head_approvals"]; got != 1.0 {
+		t.Fatalf("control: the earlier approval counted %v before its dismissal, want 1", got)
+	}
+	return r, fake, pull, alice
+}
+
+func readinessFenceDismissals(t *testing.T, r *WindowReconcile) []windowReadinessReviewRef {
+	t.Helper()
+	var fence windowReadinessFence
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(github_readiness_fence, '{}') from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&fence); err != nil {
+		t.Fatal(err)
+	}
+	return fence.Dismissals
 }
 
 func readinessPolicy(t *testing.T, context string) *contracts.Envelope {
@@ -63,9 +104,9 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
 	p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-		map[string]any{"databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
+		map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
 			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "head-7"}},
-		map[string]any{"databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:01:00Z",
+		map[string]any{"id": "review-702", "databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:01:00Z",
 			"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
 	}
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
@@ -85,6 +126,33 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	fake.readinessReviewNode["state"] = "DISMISSED"
 	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
 		t.Fatalf("an applied dismissal hid Bob's remaining approval and blocked coverage: %v", err)
+	}
+}
+
+// GitHub keeps an approval at an earlier commit across pushes, so its dismissal matters whichever
+// head the event names: a later head the record has not seen yet, or an earlier head when the
+// event arrives after a later push. The fence holds it as it holds one that names the head.
+func TestADismissalWhoseEventNamesAnotherHeadIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, head string }{
+		{"control: the event names the recorded head", "head-7"},
+		{"the event names a later head", "head-8"},
+		{"the event names an earlier head", "head-6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, _, _, _ := earlierApprovalReadiness(t)
+			if _, err := readinessIntake(t, r).route(ctx, nil, readinessDismissalAt(t, "approved-7", tc.head)); err != nil {
+				t.Fatal(err)
+			}
+			if held := readinessFenceDismissals(t, r); !slices.Contains(held, windowReadinessReviewRef{Node: "review-701", Commit: "approved-7"}) {
+				t.Fatalf("the fence holds dismissals %v, want Alice's", held)
+			}
+			if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the held dismissal did not hold the aggregate: %v", err)
+			}
+		})
 	}
 }
 
@@ -544,8 +612,8 @@ type readinessWebhookSink struct {
 }
 
 func (sink *readinessWebhookSink) PublishEachWithin(ctx context.Context, e contracts.Envelope, published func(string, bool, bool)) error {
-	if _, err := sink.in.route(ctx, nil, &e); err != nil {
-		return err
+	if _, failures := sink.in.route(ctx, nil, &e); failures != nil {
+		return joined(failures)
 	}
 	if published != nil {
 		published(e.Topic, false, false)
@@ -568,31 +636,35 @@ func (sink *readinessWebhookSink) PublishStoredOnceWithin(ctx context.Context, e
 	return sink.PublishStoredEachWithin(ctx, e, stream, "", nil)
 }
 
-// CIStreamInfo answers epoch 1, the copy stream identity WithCICopies gives the handler below.
-func (readinessWebhookSink) CIStreamInfo(context.Context, string) (envoybustest.NotificationStreamState, error) {
+func (sink *readinessWebhookSink) PublishCICopyWithin(ctx context.Context, e contracts.Envelope, key string, _ int64, published func(string, bool, bool, int)) (uint64, error) {
+	return sink.PublishStoredEachWithin(ctx, e, cievidence.CopiesStream, key, published)
+}
+
+// CIStreamInfoWithin answers epoch 1, the copy stream identity WithCICopies gives the handler below.
+func (readinessWebhookSink) CIStreamInfoWithin(context.Context, string) (envoybustest.NotificationStreamState, error) {
 	return envoybustest.NotificationStreamState{Epoch: 1}, nil
 }
 
 func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
-func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
+func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, nil
 }
-func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
+func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, nil
 }
-func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]cirecord.HeldRecord, error) {
 	return nil, nil
 }
 
-func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cirecord.Decision, error) {
 	return "", errors.New("unexpected suite event in a check-run delivery")
 }
 
-func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cirecord.HeldRecord, error) {
 	return nil, errors.New("unexpected held suite event in a check-run delivery")
 }
 
-func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cirecord.HeldRecord, error) {
 	return nil, errors.New("unexpected status in a check-run delivery")
 }
 
@@ -671,8 +743,8 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}
-			if sink.sequence != 2 {
-				t.Fatalf("stored %d envelopes, want the raw check run and its receipt", sink.sequence)
+			if sink.sequence != 3 {
+				t.Fatalf("stored %d envelopes, want the raw check run between its two receipts", sink.sequence)
 			}
 			if got := readGitHubReadinessTest(t, r)[tc.field]; (got == nil) != tc.mask {
 				t.Fatalf("before any settlement and with the census held, %s = %v, want masked=%t", tc.field, got, tc.mask)

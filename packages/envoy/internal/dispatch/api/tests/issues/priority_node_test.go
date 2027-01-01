@@ -12,13 +12,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
@@ -272,6 +274,7 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": "ship-the-daemon", "title": "Ship the daemon"}, "alice")
 	once("a create", model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityCreated})
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"priority.updated-writer.json", map[string]any{"id": "ship-the-daemon"})
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": "fix-the-rail", "title": "Fix the rail"}, "alice")
 	once("a second create", model.PriorityEventPayload{ID: "fix-the-rail", Change: model.PriorityCreated})
 
@@ -375,18 +378,18 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 		t.Fatalf("the refused rename left a title of %d characters, want the %d it had", len(got.Title), contracts.IssueTitleMax)
 	}
 
-	if atBound := strings.Repeat("b", api.PriorityIDMaxForTest); apitest.CreateTestPriority(t, handler,
+	if atBound := strings.Repeat("b", issues.PriorityIDMaxForTest); apitest.CreateTestPriority(t, handler,
 		map[string]any{"id": atBound, "title": "At the bound"}, "alice").ID != atBound {
-		t.Fatalf("the id of %d characters was not written as it was sent", api.PriorityIDMaxForTest)
+		t.Fatalf("the id of %d characters was not written as it was sent", issues.PriorityIDMaxForTest)
 	}
 	refuse("a create whose id is one past the bound", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
-		map[string]any{"id": strings.Repeat("c", api.PriorityIDMaxForTest+1), "title": "One past"}, "alice"))
+		map[string]any{"id": strings.Repeat("c", issues.PriorityIDMaxForTest+1), "title": "One past"}, "alice"))
 	refuse("a create whose id is past the btree's bound", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": strings.Repeat("d", 3000), "title": "Far past"}, "alice"))
-	pastBound := strings.Repeat("e", api.PriorityIDMaxForTest+1)
-	cut := strings.Repeat("e", api.PriorityIDMaxForTest)
+	pastBound := strings.Repeat("e", issues.PriorityIDMaxForTest+1)
+	cut := strings.Repeat("e", issues.PriorityIDMaxForTest)
 	if derived := apitest.CreateTestPriority(t, handler, map[string]any{"title": pastBound}, "alice"); derived.ID != cut {
-		t.Fatalf("a title of %d letters derives an id of %d characters, want its first %d", len(pastBound), len(derived.ID), api.PriorityIDMaxForTest)
+		t.Fatalf("a title of %d letters derives an id of %d characters, want its first %d", len(pastBound), len(derived.ID), issues.PriorityIDMaxForTest)
 	}
 	if got := apitest.ReadTestPriority(t, handler, cut); got.Title != pastBound {
 		t.Fatalf("the priority under the cut id has a title of %d characters, want the %d it was sent", len(got.Title), len(pastBound))
@@ -410,7 +413,7 @@ func refuseScopedCredentials(t *testing.T) {
 
 	const scoped = "a-token-held-to-one-project"
 	rig.Broker.Says(scoped, apitest.LiveNamedToken(caller.Jkt))
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project the credential covers: status=%d body=%s", created.Code, created.Body.String())

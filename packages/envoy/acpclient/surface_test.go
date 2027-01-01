@@ -312,6 +312,7 @@ func TestSteerIgnoresACallersIdleBehavior(t *testing.T) {
 // holds the wire, and not the package's own servers function, which changes nothing on it.
 func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 	t.Parallel()
+	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock("the role")}}
 	for _, tc := range []struct {
 		name, method string
 		want         []string
@@ -319,11 +320,11 @@ func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 		call         func(*Conn) error
 	}{
 		{"Resume", acp.AgentMethodSessionResume, nil, `"mcpServers"`, func(c *Conn) error {
-			_, err := c.Resume(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir", Meta: map[string]any{"vendor.example/k": "v"}})
+			_, err := c.Resume(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir", SystemPrompt: role, Meta: map[string]any{"vendor.example/k": "v"}})
 			return err
 		}},
 		{"Load", acp.AgentMethodSessionLoad, []string{`"mcpServers":[]`}, `"mcpServers":null`, func(c *Conn) error {
-			_, err := c.Load(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir", Meta: map[string]any{"vendor.example/k": "v"}})
+			_, err := c.Load(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir", SystemPrompt: role, Meta: map[string]any{"vendor.example/k": "v"}})
 			return err
 		}},
 	} {
@@ -333,7 +334,8 @@ func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- tc.call(c) }()
 			m := a.next(tc.method)
-			for _, want := range append([]string{`"sessionId":"ses-7"`, `"cwd":"/w/dir"`, `"vendor.example/k":"v"`}, tc.want...) {
+			for _, want := range append([]string{`"sessionId":"ses-7"`, `"cwd":"/w/dir"`, `"vendor.example/k":"v"`,
+				`"systemPrompt":{"content":[{"text":"the role","type":"text"}],"mode":"append"}`}, tc.want...) {
 				if !strings.Contains(string(m.Params), want) {
 					t.Errorf("%s carried %s, want %s in it", tc.method, m.Params, want)
 				}
@@ -344,6 +346,44 @@ func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, string(*m.ID)))
 			if err := <-done; err != nil {
 				t.Fatalf("%s = %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestASessionHasTheSettingsOfTheAnswerThatOpenedIt(t *testing.T) {
+	t.Parallel()
+	for method, open := range map[string]func(*Conn) (*Session, error){
+		acp.AgentMethodSessionNew: func(c *Conn) (*Session, error) {
+			return c.New(t.Context(), acp.NewSessionRequest{Cwd: "/w/dir"})
+		},
+		acp.AgentMethodSessionResume: func(c *Conn) (*Session, error) {
+			return c.Resume(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir"})
+		},
+		acp.AgentMethodSessionLoad: func(c *Conn) (*Session, error) {
+			return c.Load(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir"})
+		},
+	} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			c, a := connect(t, resumeAndLoad, nil, newRecorder())
+			type answer struct {
+				session *Session
+				err     error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				session, err := open(c)
+				done <- answer{session, err}
+			}()
+			m := a.next(method)
+			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-7","configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"fast","options":[{"name":"Fast","value":"fast"}]}]}}`, string(*m.ID)))
+			got := <-done
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if options := got.session.ConfigOptions(); len(options) != 1 || options[0].Select == nil || options[0].Select.CurrentValue != "fast" {
+				t.Errorf("the session has the settings %+v, want the model fast", options)
 			}
 		})
 	}
@@ -442,6 +482,33 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, string(*m.ID)))
 	if err := <-done; err != nil {
 		t.Fatalf("SetOption = %v", err)
+	}
+}
+
+// Attach goes out under ACP's own name for it, which the SDK would refuse, and gives the whole answer.
+func TestAttachJoinsASession(t *testing.T) {
+	t.Parallel()
+	c, a := connect(t, resumeAndLoad, nil, newRecorder())
+	type answer struct {
+		joined legionacp.AttachResult
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		joined, err := c.Attach(t.Context(), legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly})
+		done <- answer{joined, err}
+	}()
+	m := a.next("session/attach")
+	if string(m.Params) != `{"historyPolicy":"pending_only"}` {
+		t.Errorf("session/attach carried %s", m.Params)
+	}
+	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"vendor.example/last":7}}}`, string(*m.ID)))
+	got := <-done
+	if got.err != nil {
+		t.Fatalf("Attach = %v", got.err)
+	}
+	if got.joined.SessionID != "ses-1" || string(got.joined.Meta["vendor.example/last"]) != "7" {
+		t.Errorf("Attach = %+v", got.joined)
 	}
 }
 
@@ -824,7 +891,7 @@ func TestARefusedReopenSendsNothingElse(t *testing.T) {
 	refusals := []struct {
 		code int
 		want error
-	}{{-32002, ErrNoSession}, {-32601, ErrNotOffered}, {-32603, nil}}
+	}{{-32002, ErrNoSession}, {-32601, ErrNotOffered}, {-32603, nil}, {legionacp.CodeNotAuthorized, nil}}
 	for _, tc := range calls {
 		for _, refusal := range refusals {
 			t.Run(fmt.Sprintf("%s %d", tc.name, refusal.code), func(t *testing.T) {

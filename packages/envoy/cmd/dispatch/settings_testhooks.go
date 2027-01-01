@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -14,6 +15,11 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -26,23 +32,47 @@ import (
 const testSettingsTaken = true
 
 type bootTestSettings struct {
-	ExtraLeaseCaller         string
-	MigrateTestRetryBudget   time.Duration
-	DeliveryShortHolds       bool
-	DeliveryStandbyReports   bool
-	SafeDeleteHooks          *safedeletehooks.Switches
-	CoverageStatementTimeout time.Duration
-	OIDCGiveUp               clock.Deadline
-	CreateStaged             bool
-	DeliveryCommit           string
+	BlockIndexTestWake        bool
+	ApplicationName           *string
+	ExtraLeaseCaller          string
+	MigrateTestRetryBudget    time.Duration
+	DeliveryShortHolds        bool
+	DeliveryStandbyReports    bool
+	SafeDeleteHooks           *safedeletehooks.Switches
+	CoverageStatementTimeout  time.Duration
+	OIDCGiveUp                clock.Deadline
+	BrokerTokenGiveUp         clock.Deadline
+	CreateStaged              bool
+	DeliveryCommit            string
+	GoingFrozenSearch         *core.GoingFrozenSearch
+	RoomFaults                roombus.FaultSettings
+	EmbedderOff               bool
+	PoolBudget                int
+	PoolIdle                  time.Duration
+	MigrateWaitOnce           bool
+	SearchIndexBackground     bool
+	ReconcileAtStart          bool
+	CIReconcileAtStart        bool
+	ArchitectureImportAtStart bool
+	MergeBotFast              bool
+	SearchFillShortHold       bool
+	ListenerRosterUncached    bool
+	IndexBuildJobOff          bool
+	RoomOutageRenewalOff      bool
+	LargeTableBytes           int64
+	SmallIndexBuildBudget     time.Duration
+	ExtraMigrations           string
+	RetiredIndexes            []string
 }
 
 var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
-		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for a build from before that tag, which mounted the hooks and took those settings only with it. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +
+		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for an older build, which mounts the hooks and takes those settings only with it, also where it has that tag. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +
 			" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 			"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
-			"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
+			"path, then prefix `/api/v2/_test`."},
+	{Name: "DISPATCH_TEST_APPLICATION_NAME", Default: "the supplied DSN, service and PostgreSQL environment", Required: "no",
+		Description: "Root PostgreSQL application name for a test process, selected after connection settings expand without rewriting `DATABASE_URL` or `options`. A present empty value clears the root name; unset preserves the supplied configuration. Each separate pool puts the root name before its own (`<name>/dispatch-rooms`), and goes by its own name alone when the root name is empty; direct connections and transactions that name themselves keep their names, and a server's sessions end each name with its process identity. Never set it in a deployment."},
 	{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
 		Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller."},
 	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
@@ -56,7 +86,13 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_UNRECORDED_MARK_TTL", Default: "`1m0s`", Required: "no",
 		Description: "How long a mark no comment, ask or suggestion records is kept before the settlement sweep expires it, for an end-to-end test process; a positive Go duration."},
 	{Name: "DISPATCH_TEST_ROOM_QUERY_DEADLINE", Default: "the room queries' `500ms` budget from each query's start", Required: "no",
-		Description: "When each document room query a test process asks ends, and each flush of another process's it answers, instead of 500 ms after its start. The send of an answer and the check of a published write for a lost edit also run until then, where that is later than their own 2 s and 10 s. Accepts an RFC 3339 moment or `none` for no end. A test that checks what an answer holds sets its own give-up moment, so a loaded machine does not run out the latency budget a deployment keeps. For an end-to-end test only and never a real deployment."},
+		Description: "When each document room query a test process asks ends, instead of 500 ms after its start. The check of a published write for a lost edit keeps its own deadline. Accepts an RFC 3339 moment or `none` for no end. A test that checks what an answer holds sets its own give-up moment, so a loaded machine does not run out the latency budget a deployment keeps. For an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_ROOM_REREAD", Default: "`on`", Required: "no",
+		Description: "`off` stops a test process's periodic check of its live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the check repairs. `on` or `off`; any other value refuses startup."},
+	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", Default: "`on`", Required: "no",
+		Description: "`off` stops periodic awareness outage marks in a test process. Initial disconnect announcements, direct awareness queries and reconnect announcements stay active. `on` or `off`; any other value refuses startup."},
+	{Name: "DISPATCH_TEST_ROOM_DROP_LEGACY", Required: "no",
+		Description: "Set to `dispatch_doc_awareness`, the one PostgreSQL channel of the document rooms, so a test process ignores its notifications from its start and a test can show what the room bus carries. It serves a process without the `api` role, which has no route to set this. Any other name refuses startup."},
 	{Name: "DISPATCH_TEST_STORE_DELIVERY_LIMIT", Default: "`10s`", Required: "no",
 		Description: "How long a test process's document room waits for the store to hold an edit before the room fails and closes its connections; a positive Go duration. A test that checks something else sets the time it has left, so a slow save does not close its connections."},
 	{Name: "DISPATCH_TEST_ROUTE_ROSTER_TTL", Default: "`5s`", Required: "no",
@@ -112,7 +148,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_DB_SIZE_RETRY", Default: "`1m`", Required: "no",
 		Description: "How long a test process waits after a failed or incomplete table/index size read. A positive Go duration of at most `1m`, capped at the normal read interval. It shortens a lock-recovery test without changing the daily interval after a complete read. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
-		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change."},
+		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the delivery intake in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change."},
 	{Name: "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", Required: "no",
 		Description: "Set to `1` to report each standby decision of a test process's delivery intake without changing its lease or timers."},
 	{Name: "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", Default: "5 seconds after each try's start", Required: "no",
@@ -154,13 +190,15 @@ var testSettingRows = []setting{
 		Description: "What a test process does inside the transaction of every write that makes a delivery - a comment with a mention, the edit that adds one, a message to a target, a broadcast, either Retry - after its write batch and before its commit: `hold` logs one line `test hold: delivery write held before commit` naming the post and blocks until the request ends, so an end-to-end run can kill the process between its delivery intents and its commit; `rollback` fails there, so the write rolls back. Unset, every such write commits. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_POOL_BUDGET", Required: "no",
 		Integer:     &integerRule{Min: int64(store.MinBudget()), Max: math.MaxInt, Expected: fmt.Sprintf("a whole number of connections, at least store.MinBudget's %d", store.MinBudget())},
-		Description: fmt.Sprintf("How many connections a test process may open to Postgres in all, the test hooks' own listener among them: its pools are scaled to fit, each scaled down toward, never below, the smallest size that still serves its callers, so the processes a test suite starts fit a test server too small for production's pool sizes. A whole number, at least %d, the budget with every pool at its smallest; unset keeps production's sizes, which a deployment never changes.", store.MinBudget())},
+		Description: fmt.Sprintf("How many connections a test process may open to Postgres in all, the test hooks' own listener among them: its pools are scaled to fit, each scaled down toward, never below, its minimum (the smallest size that still serves its callers, and one connection more for the lease pool), so the processes a test suite starts fit a test server too small for production's pool sizes. A whole number, at least %d, the budget with every pool at its smallest; unset keeps production's sizes, which a deployment never changes.", store.MinBudget())},
 	{Name: "DISPATCH_TEST_POOL_IDLE", Default: "`DATABASE_URL`'s, else pgxpool's `30m` idle and `1m` health check", Required: "no",
 		Description: "How long a test process keeps an idle Postgres connection open before its pool closes it, applied to the shared pool and every separate pool copied from its configuration (`MaxConnIdleTime`), with `HealthCheckPeriod` set to the larger of a fifth of it and `1s`. A positive Go duration, for an end-to-end test process only and never a real deployment; unset keeps `DATABASE_URL`'s idle time and health-check period, else pgxpool's `30m` and `1m`."},
 	{Name: "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", Default: "`2s`", Required: "no",
 		Description: "How long each health probe a test process's shutdown runs to learn whether its database has stopped answering may take, in place of the two seconds a deployment's probe takes at most, with an eighth of it between two probes (a deployment's 250 ms at `2s`); a positive Go duration of at most `2s`, the store's own bound on a health probe, which bounds every probe whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits three failed probes out before the process exits."},
-	{Name: "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", Default: "`5s`", Required: "no",
-		Description: "How long a test process's keyword fill may take to release its hold as the process stops, in place of the five seconds (the hold's renewal interval) a deployment allows; a positive Go duration of at most `5s`, the renewal interval, which bounds every release whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits the release out."},
+	{Name: "DISPATCH_TEST_BOOT_PROBE_TIMEOUT", Default: "`30s`", Required: "no",
+		Description: "How long the first probe of the database at a test process's start may take before the process says that it retries, in place of the thirty seconds a deployment allows; a positive Go duration of at most `30s`, so a longer one is refused at boot; for an end-to-end test whose database does not answer that probe."},
+	{Name: "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", Default: "`5s` for the keyword fill, `2s` for search upkeep and the embedding queue", Required: "no",
+		Description: "How long a test process's search holds may each take to be released as the process stops: the keyword fill's, in place of the five seconds (the hold's renewal interval) a deployment allows, and search upkeep's and the embedding queue's, in place of the two seconds a deployment allows each, a longer value being cut to two seconds for them; a positive Go duration of at most `5s`, the keyword fill's renewal interval, which bounds every release of its hold whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits the releases out."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_AT_START", Required: "no",
 		Description: "Set to `1` to run the first legacy CI reconcile pass at startup."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", Default: "`10s`", Required: "no",
@@ -171,6 +209,22 @@ var testSettingRows = []setting{
 		Description: "Set to `1` to have a test process's step-off boot and `envoy-dispatch migrate` read `search_items` as larger than the size up to which they build the search indexes, whatever the table's size, so they build none and the serving process builds them in the background once it serves, as on a deployment's large table. For an end-to-end test only, and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_INDEX_RETRY", Default: "`1m0s`", Required: "no",
 		Description: "How long a test process's background build of the search indexes waits before it tries again after a try another session's advisory lock held off or that failed, in place of the minute a deployment waits; a positive Go duration of at most `1m0s`, so a test shortens the retry and never lengthens it."},
+	{Name: "DISPATCH_TEST_LARGE_TABLE_BYTES", Default: fmt.Sprintf("`%d`", store.LargeTableBytes), Required: "no", Integer: positiveInteger,
+		Description: "The size in bytes of the largest table on which a test process builds an index in the release path, in place of a deployment's bound: its migration runner records a marked index build of a larger table as owed instead of building it, and its boot leaves the search indexes of a larger `search_items` to the background. A positive integer, so a test's table of a few rows reads as large, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET", Default: "`" + store.SmallIndexBuildBudget.String() + "`", Required: "no",
+		Description: fmt.Sprintf("The wall time one migration run of a test process's server start or `envoy-dispatch migrate` gives all its marked index builds of tables at or below the large-table bound, in place of the `%s` a deployment gives them; the operator's commands keep `%s`. A small build still running at its end is cancelled and recorded as owed, and each later small build of the run is recorded as owed at once. A positive Go duration of at most `%s`, so a test shortens the budget and never lengthens it, for an end-to-end test whose stalled small build spends it in seconds.", store.SmallIndexBuildBudget, store.SmallIndexBuildBudget, store.SmallIndexBuildBudget)},
+	{Name: "DISPATCH_TEST_MIGRATIONS", Required: "no",
+		Description: "A directory of migrations a test process applies beside the ones its binary embeds, each named as theirs are (`<version>_<name>.up.sql`, and a `.down.sql` beside it where it has one) with a version none of theirs carries, so a test process applies, and owes, marked index builds of its own. A directory, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_INDEX_BUILD_JOB_OFF", Required: "no",
+		Description: "Set to `1` so a test process starts no background job that builds the indexes its migration runner recorded as owed, for an end-to-end test that holds an index owed while the process serves."},
+	{Name: "DISPATCH_TEST_INDEX_BUILD_RETRY", Default: "`" + platform.OwedIndexBuildRetry.String() + "`", Required: "no",
+		Description: fmt.Sprintf("How long a test process's background job that builds the indexes its migration runner recorded as owed waits after a round before its next one, in place of the minute a deployment waits; a positive Go duration of at most `%s`, so a test shortens the wait and never lengthens it, for an end-to-end test whose held key or lock keeps a round off.", platform.OwedIndexBuildRetry)},
+	{Name: "DISPATCH_TEST_INDEX_BUILD_OVERDUE", Default: "`" + platform.IndexBuildOverdueAfter.String() + "`", Required: "no",
+		Description: fmt.Sprintf("How long an index may be owed before a test process's overdue check writes `dispatch: an index build is overdue` for it at each read, in place of the six hours a deployment allows; a positive Go duration of at most `%s`, so a test shortens the age and never lengthens it, for an end-to-end test whose index is owed for seconds.", platform.IndexBuildOverdueAfter)},
+	{Name: "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", Default: "`" + platform.IndexBuildOverdueEvery.String() + "`", Required: "no",
+		Description: fmt.Sprintf("How often a test process's overdue check reads the owed index builds, in place of a deployment's interval, whose default is 1 hour; a positive Go duration of at most `%s`, so a test shortens the interval and never lengthens it, for an end-to-end test that waits for several reads.", platform.IndexBuildOverdueEvery)},
+	{Name: "DISPATCH_TEST_RETIRED_INDEXES", Required: "no",
+		Description: "Indexes a test process retires beside the ones its binary retires, comma-separated `schema.table.index` entries such as `public.my_table.my_index`: the process neither builds nor reports such an index, and once it serves it drops the index and deletes its declaration, as it does for a retired index. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_RATE_READING_BEFORE_RESET", Default: "`45s`", Required: "no",
 		Description: "How long before a counter's reset a test process's GitHub rate reading takes its before-reset pass, in place of the forty-five seconds a deployment leads by; a positive Go duration of at most `60s`, the last minute before a reset, since a pass due earlier than that marks no reset tried and the process would read GitHub again at once, for an end-to-end test that waits for the before-reset reading."},
 	{Name: "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD", Default: "`1m`", Required: "no",
@@ -179,6 +233,8 @@ var testSettingRows = []setting{
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait."},
 	{Name: "DISPATCH_TEST_OIDC_GIVE_UP", Default: "each read's own bound: `10s` after it starts; a lapsed sign-in's membership refresh: `15s` after it starts", Required: "no",
 		Description: "When each read a test process makes of an OIDC issuer ends, instead of 10 seconds after it starts: each discovery attempt of the sign-in issuer and of the service-account token issuers, each read of their key sets and of Identity-Aware Proxy's, and each code exchange, refresh and revocation at the sign-in issuer. The same moment bounds each refresh of a lapsed sign-in's membership instead of its 15 seconds. Accepts an RFC 3339 moment or `none` for no end. A test whose own stand-in issuer a loaded machine makes slow sets its own give-up moment, so the process waits for the issuer's answer rather than ending the read first. An OIDC read whose own context ends sooner still ends then; a shared membership refresh does not inherit a single request's cancellation or deadline."},
+	{Name: "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", Default: "each wait's own bound: `5s` for the broker's introspection, `2s` for the proof's spend", Required: "no",
+		Description: "When each wait of a test process's broker-token check ends: the introspection the broker answers, instead of 5 seconds after it starts, and the spend of the token's DPoP proof in its database, instead of 2 seconds after it starts. Accepts an RFC 3339 moment, or `none` for no end of its own: PostgreSQL's 30-second role statement timeout still ends the spend. A test whose loaded machine makes its own stand-in broker or database slow sets its own give-up moment, so the process checks the token rather than answering `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE` first. A wait whose own context ends sooner still ends then. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
 		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported: Dispatch then sends the batches to this origin instead of Datadog, and the browser still posts them to Dispatch's `/api/v2/rum/forward` and never receives the override. Ordinary cookie mode, OIDC included, refuses the setting at boot."},
 	{Name: "DISPATCH_TEST_MODEL_URL", Required: "no",
@@ -212,6 +268,9 @@ const searchFillTableLockTimeoutFloor = time.Millisecond
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot.SafeDeleteHooks = &safedeletehooks.Switches{}
 	boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER")
+	if application, set := env.lookup("DISPATCH_TEST_APPLICATION_NAME"); set {
+		boot.ApplicationName = &application
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -251,8 +310,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_BOOT_REPAIR_RETRY", &boot.BootRepairRetry},
 		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
 		{"DISPATCH_TEST_SEARCH_INDEX_RETRY", &boot.SearchIndexRetry},
+		{"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET", &boot.SmallIndexBuildBudget},
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", &boot.IndexBuildRetry},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", &boot.IndexBuildOverdue},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", &boot.IndexBuildOverdueEvery},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
+		{"DISPATCH_TEST_BOOT_PROBE_TIMEOUT", &boot.BootProbe},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD", &boot.GitHubRatePublishPeriod},
@@ -276,8 +340,14 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", &boot.CIReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_INTAKE_TAKE_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", &boot.IntakeTakeDeadline))
 	problems.invalid("DISPATCH_TEST_ROOM_QUERY_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", &boot.RoomQueryDeadline))
+	boot.RoomFaults.RereadOff, err = fillOff(env, "DISPATCH_TEST_ROOM_REREAD")
+	problems.invalid("DISPATCH_TEST_ROOM_REREAD", err)
+	boot.RoomOutageRenewalOff, err = fillOff(env, "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL")
+	problems.invalid("DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", err)
+	problems.invalid("DISPATCH_TEST_ROOM_DROP_LEGACY", testHookLegacyRoomChannels(env, &boot.RoomFaults.DropLegacy))
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", &boot.EnvoyCallDeadline))
 	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", &boot.OIDCGiveUp))
+	problems.invalid("DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", &boot.BrokerTokenGiveUp))
 	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, &boot.DeliveryCommit))
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
@@ -295,21 +365,62 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound))
 	}
-	if boot.SearchIndexRetry > api.SearchIndexBuildRetry {
+	if boot.SearchIndexRetry > apiMoveSearch.SearchIndexBuildRetry {
 		problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), api.SearchIndexBuildRetry))
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apiMoveSearch.SearchIndexBuildRetry))
+	}
+	for _, bound := range []struct {
+		name        string
+		value, most time.Duration
+		what        string
+	}{
+		{"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET", boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget, "a deployment's budget for the small index builds of one migration run"},
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, platform.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
+	} {
+		if bound.value > bound.most {
+			problems.invalid(bound.name, fmt.Errorf("%s=%q (expected at most %s, %s: a test shortens it, never lengthens it)",
+				bound.name, strings.TrimSpace(env.get(bound.name)), bound.most, bound.what))
+		}
+	}
+	boot.LargeTableBytes, _, err = integerSetting(env, "DISPATCH_TEST_LARGE_TABLE_BYTES")
+	problems.invalid("DISPATCH_TEST_LARGE_TABLE_BYTES", err)
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_MIGRATIONS")); raw != "" {
+		if info, err := os.Stat(raw); err != nil {
+			problems.invalid("DISPATCH_TEST_MIGRATIONS", fmt.Errorf("DISPATCH_TEST_MIGRATIONS=%q (expected a directory of migrations): %w", raw, err))
+		} else if !info.IsDir() {
+			problems.invalid("DISPATCH_TEST_MIGRATIONS", fmt.Errorf("DISPATCH_TEST_MIGRATIONS=%q (expected a directory of migrations): not a directory", raw))
+		} else {
+			boot.ExtraMigrations = raw
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_RETIRED_INDEXES")); raw != "" {
+		entries := strings.Split(raw, ",")
+		for i, entry := range entries {
+			entries[i] = strings.TrimSpace(entry)
+		}
+		if err := store.CheckRetiredIndexes(entries...); err != nil {
+			problems.invalid("DISPATCH_TEST_RETIRED_INDEXES", fmt.Errorf("DISPATCH_TEST_RETIRED_INDEXES=%q (expected schema.table.index): %w", raw, err))
+		} else {
+			boot.RetiredIndexes = entries
+		}
 	}
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
 	}
-	if boot.DefineBound > api.DefineBound {
+	if boot.DefineBound > core.DefineBound {
 		problems.invalid("DISPATCH_TEST_DEFINE_BOUND", fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), api.DefineBound))
+			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), core.DefineBound))
 	}
 	if boot.ShutdownProbe > store.HealthProbeTimeout {
 		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT")), store.HealthProbeTimeout))
+	}
+	if boot.BootProbe > bootProbeTimeout {
+		problems.invalid("DISPATCH_TEST_BOOT_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_BOOT_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: a test shortens it, never lengthens it)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_BOOT_PROBE_TIMEOUT")), bootProbeTimeout))
 	}
 	if boot.SearchFillReleaseTimeout > textversions.MaxReleaseTimeout {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=%q (expected at most %s, a deployment's release: the keyword fill's hold renewal interval, which bounds every release whatever the setting)",
@@ -355,6 +466,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", &boot.DeliveryStandbyReports},
 		{"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD", &boot.SearchFillShortHold},
 		{"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", &boot.SearchIndexBackground},
+		{"DISPATCH_TEST_INDEX_BUILD_JOB_OFF", &boot.IndexBuildJobOff},
 		{blockIndexWakeSetting, &boot.BlockIndexTestWake},
 	} {
 		testHookBool(env, setting.name, setting.target)
@@ -417,6 +529,23 @@ func testHookDeadline(env settingValues, name string, target *clock.Deadline) er
 		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
 	}
 	*target = deadline
+	return nil
+}
+
+func testHookLegacyRoomChannels(env settingValues, target *[]string) error {
+	const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	var channels []string
+	for channel := range strings.SplitSeq(raw, ",") {
+		channels = append(channels, strings.TrimSpace(channel))
+	}
+	if err := docs.CheckLegacyRoomChannels(channels); err != nil {
+		return fmt.Errorf("%s=%q: %w", name, raw, err)
+	}
+	*target = channels
 	return nil
 }
 

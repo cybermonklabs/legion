@@ -48,6 +48,7 @@ case "$control" in
   parent-approval|access-bypass) control_case=subset ;;
   live-manager) control_case=unplanned-takeover ;;
   management-fence) control_case=handover ;;
+  omit-shutdown|accept-late-report) control_case=outside-backlog ;;
 esac
 if [[ -n "$control_case" ]]; then
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
@@ -75,7 +76,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -85,8 +86,8 @@ else
     declared_cases+="$item,"
   done
   if [[ -n "$upgrade_case" ]]; then
-    [[ "$cases" == upgrade && -z "$control$history_input$archives" && "$seed" == writers ]] ||
-      refuse_input 'upgrade runs alone with its two pinned writers'
+    [[ ("$cases" == upgrade || "$cases" == readers,upgrade) && -z "$control$history_input$archives" && "$seed" == writers ]] ||
+      refuse_input 'upgrade runs alone or after readers, with its two pinned writers'
   fi
 fi
 if [[ -n "$history_input" && -z "$capture_early" ]]; then
@@ -101,7 +102,10 @@ if [[ -n "$archives" ]]; then
   command -v gzip >/dev/null || refuse_input 'gzip is required for staged archives'
 fi
 tools=(bun git jj jq tar awk python3)
-[[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" && -z "$writer" ]] || tools+=(go)
+prebuilt=${LEGION_E2E_COMPOSED_BUILD:-}
+[[ -z "$upgrade_case" ]] || prebuilt=${LEGION_E2E_UPGRADE_CLIENT:-}
+[[ -n "$prebuilt" && -z "$writer" ]] || tools+=(go)
+[[ -z "$upgrade_case" || -n "$prebuilt" ]] || tools+=(flock)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
@@ -109,6 +113,8 @@ if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_du
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
 . "$root/scripts/e2e/lib/target-go.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
@@ -118,19 +124,85 @@ require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-builds.XXXXXXXX")
 target_go_dir=$scratch/target-go
 trap 'rm -rf -- "$scratch"' EXIT
-if [[ -z "$evidence" ]]; then evidence=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-evidence.XXXXXXXX"); fi
+if [[ -z "$evidence" ]]; then
+  evidence=$(mktemp -d "${TEST_UNDECLARED_OUTPUTS_DIR:-${TMPDIR:-/tmp}}/composed-workflows-evidence.XXXXXXXX")
+fi
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
 [[ -z "$(find "$evidence" -mindepth 1 -maxdepth 1 ! -name output.log -print -quit)" ]] ||
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
+if [[ -n "$readers_case" && -n "$upgrade_case" ]]; then
+  combined_status=0
+  for combined in readers upgrade; do
+    bash "$0" --cases "$combined" --seed writers --evidence-dir "$evidence/$combined" || combined_status=$?
+  done
+  exit "$combined_status"
+fi
+
+upgrade_runfile() {
+  case $1 in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$TEST_SRCDIR/$1" ;;
+  esac
+}
+
+upgrade_built_client() {
+  local proof_evidence=$1 release=$2 built identity client_root files commit tree
+  built=$(dirname "$(upgrade_runfile "$LEGION_E2E_UPGRADE_CLIENT")")
+  identity=$built/identity.json
+  client_root=$scratch/$release-client
+  git clone -q "$built/client.bundle" "$client_root"
+  commit=$(jq -er .commit "$identity")
+  tree=$(jq -er .tree "$identity")
+  export TWO_TREE_EXPECT_CLIENT_COMMIT=$commit TWO_TREE_EXPECT_CLIENT_TREE=$tree
+  two_tree_expect "$client_root" client "$(git -C "$client_root" rev-parse HEAD)" "$commit" "$tree"
+  files=$scratch/$release-client-files
+  mkdir -p "$files"
+  git -C "$client_root" ls-tree -r --name-only HEAD packages/daemon/internal/api >"$files/source-api-paths.txt"
+  printf 'null\n' >"$files/seed-sources.json"
+  client_stamp=$(jq -er .stamp "$identity")
+  two_tree_identity HEAD "$commit" "$tree" "$client_stamp" "$(jq -er .mainBasis "$identity")" \
+    "$(bash "$client_root/scripts/daemon-contract.sh")" "$built/legion" "$files" >&2
+  export LEGION_TEST_CHAIN_PLUGINS=$LEGION_E2E_UPGRADE_PLUGINS
+  two_tree_record HEAD "$commit" "$tree" "$client_stamp" "$client_root" "$built/legion" '' '' "$files" \
+    "$proof_evidence/build-identities/client" "$(upgrade_runfile "$LEGION_TEST_CHAIN_PLUGINS")"
+  client_json=$proof_evidence/build-identities/client/build.json
+  printf 'null\n' >"$scratch/$release-old.json"
+}
+
+upgrade_built_writer() {
+  local release=$1 proof_evidence=$2 path writer='' built
+  for path in $LEGION_E2E_UPGRADE_WRITERS; do
+    path=$(upgrade_runfile "$path")
+    [[ "$(jq -er .ref "$path/writer.json")" != "$release" ]] || writer=$path
+  done
+  [[ -n "$writer" ]] || refuse_input "LEGION_E2E_UPGRADE_WRITERS names no build of $release"
+  built=$writer/writer.json
+  [[ "$(jq -er .commit "$built")" == "$TWO_TREE_EXPECT_SERVER_COMMIT" && "$(jq -er .tree "$built")" == "$TWO_TREE_EXPECT_SERVER_TREE" ]] ||
+    refuse_input "the build of $release is $(jq -c '{commit,tree}' "$built"), not the pinned writer"
+  two_tree_record "$release" "$TWO_TREE_EXPECT_SERVER_COMMIT" "$TWO_TREE_EXPECT_SERVER_TREE" "$(jq -er .stamp "$built")" \
+    "$writer/root" "$writer/legion" "$writer/seed" "$(jq -er .seedSource "$built")" "$writer" \
+    "$proof_evidence/build-identities/server" "$writer/plugins"
+  two_tree_input "$proof_evidence/build-identities/server/build.json" "$client_json" "$scratch/$release-old.json" \
+    "server-ref:$release:omp" omp false "$proof_evidence"
+  export LEGION_E2E_TWO_TREE_INPUT=$proof_evidence/two-tree-input.json
+  export LEGION_E2E_PREBUILT_ENVOY=$writer
+  LEGION_E2E_TASK_UPGRADE_DISPATCH=$(upgrade_runfile "$LEGION_TEST_BUILD_DISPATCH")
+  export LEGION_E2E_TASK_UPGRADE_DISPATCH LEGION_OMP_PATH=${LEGION_OMP_PATH:-${LEGION_TEST_OMP:-}}
+  unset LEGION_TEST_BUILD_BAZEL LEGION_TEST_BUILD_DISPATCH
+  sha256sum "$writer/dispatch" "$LEGION_E2E_TASK_UPGRADE_DISPATCH" >"$proof_evidence/dispatch-binaries.sha256"
+}
+
 if [[ -n "$upgrade_case" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/two-tree-completion.sh
   . "$root/scripts/e2e/lib/two-tree-completion.sh"
   upgrade_status=0
   set +e
-  for release in legion-v34.1.0 legion-v35.2.2; do
+  releases=(legion-v34.1.0 legion-v35.2.2)
+  pids=()
+  for release in "${releases[@]}"; do
     (
       set -e
       case "$release" in
@@ -144,17 +216,26 @@ if [[ -n "$upgrade_case" ]]; then
       proof_evidence=$evidence/$release
       mkdir -p "$proof_evidence"
       export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_TASK_UPGRADE=1
-      LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
-      export LEGION_E2E_TWO_TREE_INPUT
-      stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
-      writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
-      writer_bin=$scratch/$release-writer
-      candidate_bin=$scratch/$release-candidate
-      mkdir -p "$writer_bin" "$candidate_bin"
-      go -C "$writer_root/packages/envoy" build -tags testhooks -o "$writer_bin/dispatch" ./cmd/dispatch
-      go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatch
-      sha256sum "$writer_bin/dispatch" "$candidate_bin/dispatch" >"$proof_evidence/dispatch-binaries.sha256"
-      export LEGION_E2E_PREBUILT_ENVOY="$writer_bin" LEGION_E2E_TASK_UPGRADE_DISPATCH="$candidate_bin/dispatch"
+      if [[ -n "${LEGION_E2E_UPGRADE_CLIENT:-}" ]]; then
+        upgrade_built_client "$proof_evidence" "$release"
+        upgrade_built_writer "$release" "$proof_evidence"
+        stamp=$client_stamp
+      else
+        {
+          flock 9
+          LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
+        } 9>"$scratch/two-tree-prepare.lock"
+        export LEGION_E2E_TWO_TREE_INPUT
+        stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
+        writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
+        writer_bin=$scratch/$release-writer
+        candidate_bin=$scratch/$release-candidate
+        mkdir -p "$writer_bin" "$candidate_bin"
+        go -C "$writer_root/packages/envoy" build -tags testhooks -o "$writer_bin/dispatch" ./cmd/dispatch
+        go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatch
+        sha256sum "$writer_bin/dispatch" "$candidate_bin/dispatch" >"$proof_evidence/dispatch-binaries.sha256"
+        export LEGION_E2E_PREBUILT_ENVOY="$writer_bin" LEGION_E2E_TASK_UPGRADE_DISPATCH="$candidate_bin/dispatch"
+      fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
       live_daemon_proof "$release task workflow upgrade" upgrade \
@@ -162,9 +243,13 @@ if [[ -n "$upgrade_case" ]]; then
       grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$proof_evidence/proof.log" ||
         refuse_input "$release did not supply the fixture through its released writer"
       jq -e '.complete == true' "$proof_evidence/task-import-complete.json" >/dev/null
-    )
+    ) &
+    pids+=("$!")
+  done
+  for i in "${!releases[@]}"; do
+    wait "${pids[$i]}"
     release_status=$?
-    printf '%s\t%d\n' "$release" "$release_status" >>"$evidence/upgrade-exit.tsv"
+    printf '%s\t%d\n' "${releases[$i]}" "$release_status" >>"$evidence/upgrade-exit.tsv" || release_status=1
     if (( release_status != 0 )); then
       upgrade_status=1
     fi
@@ -181,11 +266,12 @@ install_holds_overlay() {
 }
 
 build_holds_driver() {
-  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=() daemon_package
+  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=() stamp=() daemon_package
   [[ "${LEGION_E2E_RACE:-}" != 1 ]] || race=(-race)
   daemon_package=$(go -C "$checkout/packages/daemon" list -f '{{.ImportPath}}' ./internal/daemon) || return 1
-  go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" \
-    -ldflags "-X $daemon_package.obsoleteHoldsLoadedRevision=$revision" \
+  mapfile -t stamp < <(nats_server_stamp "$checkout/packages/envoy" \
+    "-X $daemon_package.obsoleteHoldsLoadedRevision=$revision")
+  go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" "${stamp[@]}" \
     -o "$output" ./internal/daemon
 }
 
@@ -329,6 +415,8 @@ if [[ -n "$control" ]]; then
     parent-approval|access-bypass) assertion="$control"; operation=$control ;;
     live-manager) assertion='live-manager'; operation=live-manager ;;
     management-fence) assertion='management-fence'; operation=management-management-fence ;;
+    omit-shutdown) assertion='omit-shutdown: the original process stayed alive without a recorded execution end' ;;
+    accept-late-report) assertion='accept-late-report: the late report changed the current result' ;;
     *) refuse_input "unknown control $control" ;;
   esac
   mkdir "$scratch/control"
@@ -450,7 +538,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

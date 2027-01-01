@@ -21,10 +21,11 @@
 // last step failed. A process that is killed during a save leaves the state before the change or the
 // state after it.
 //
-// The journal holds IDs, times, the model, the cost and the error of a turn, and the titles of the tool
-// calls that an interrupted turn left without an answer. Such a title can be a whole command line,
-// with all that it holds, as in the conversation's own file. The journal holds no text of a message,
-// a prompt or a task.
+// The journal holds IDs, times, the model, the cost and the error of a turn, the titles of the tool
+// calls that an interrupted turn left without an answer, and the names of the background jobs whose end
+// the conversation does not show yet. Such a title or name can be a whole command line, with all that it
+// holds, as in the conversation's own file. The journal holds no text of a message, a prompt or a task,
+// and no result of a job.
 package journal
 
 import (
@@ -32,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,6 +70,21 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
+// forAPerson says what a person has to do when a start is refused because of what lies at a path of
+// the journal or of the saved requests.
+const forAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
+
+// Refusal adds forAPerson to err when what lies at the path is the cause: a wrong kind of file, or
+// content that cannot be read as what it should be. Any other error of the system, such as a full
+// disk, stays as it is, because the file at the path can be good.
+func Refusal(err error) error {
+	var system syscall.Errno
+	if errors.As(err, &system) && system != syscall.ENOTDIR && system != syscall.EISDIR {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, forAPerson)
+}
+
 // Conversation is the conversation of the agent, and the directory that it works in.
 type Conversation struct {
 	ID        string `json:"id"`
@@ -90,6 +107,8 @@ type Kind string
 const (
 	// KindWork is a turn that the launcher started with a prompt.
 	KindWork Kind = "work"
+	// KindCompact is a compaction of the conversation. The launcher does not try it again.
+	KindCompact Kind = "compact"
 	// KindProgram is a turn that the agent program started itself.
 	KindProgram Kind = "program"
 )
@@ -118,15 +137,31 @@ type TurnError struct {
 	RetryAt   time.Time `json:"retry_at,omitzero"`
 }
 
+// Retryable says whether the same request can succeed later, when the model's API answered it with this
+// HTTP status. It is nil for a refused login, which a person can repair at any time.
+func Retryable(status int) *bool {
+	switch {
+	case status == http.StatusRequestTimeout, status == http.StatusConflict, status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
+		return new(true)
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return nil
+	default:
+		return new(false)
+	}
+}
+
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
-// and is zero when it does not. It counts only for a turn that ends as failed.
+// and is zero when it does not. LastTry says that the failure used up the new tries after a model
+// error, so the launcher does not try again by itself. NextTry and LastTry count only for a turn that
+// ends as failed.
 type Ending struct {
 	Reason  launcherwire.EndReason `json:"reason"`
 	Model   string                 `json:"model,omitempty"`
 	CostUSD float64                `json:"cost_usd,omitempty"`
 	Error   TurnError              `json:"error,omitzero"`
 	NextTry time.Time              `json:"next_try,omitzero"`
+	LastTry bool                   `json:"last_try,omitempty"`
 }
 
 // Call is a tool call of the agent program, by its ID and its title. A title can be a whole command
@@ -156,12 +191,42 @@ func cut(calls []Call) []Call {
 	}
 	calls = slices.Clone(calls[max(0, len(calls)-keptCalls):])
 	for i := range calls {
-		if title := []rune(calls[i].Title); len(title) > keptTitle {
-			calls[i].Title = string(title[:keptTitle])
-		}
+		calls[i].Title = short(calls[i].Title)
 	}
 	return calls
 }
+
+func short(title string) string {
+	if title := []rune(title); len(title) > keptTitle {
+		return string(title[:keptTitle])
+	}
+	return title
+}
+
+// Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
+// result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
+// characters.
+type Held struct {
+	ID    string    `json:"id"`
+	Name  string    `json:"name"`
+	State HeldState `json:"state"`
+}
+
+// HeldState is where a held job stands.
+type HeldState string
+
+const (
+	// HeldRuns is a job that runs on after its turn.
+	HeldRuns HeldState = "runs"
+	// HeldCut is a job that ran when the agent program died.
+	HeldCut HeldState = "cut"
+	// HeldEnded is a job that ended, and the launcher has its result.
+	HeldEnded HeldState = "ended"
+	// HeldUntold is a job that ended, and only the memory of the agent program has its result.
+	HeldUntold HeldState = "untold"
+	// HeldStopped is a job that a person's stop ended, so that it has no result.
+	HeldStopped HeldState = "stopped"
+)
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
 // agent has another conversation or run now. Number counts the ends of that conversation from 1.
@@ -183,7 +248,8 @@ type End struct {
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
 // failed since one completed or was stopped. Due is when the next try is due, and is zero when the
 // launcher does not try again. A turn that the program started itself and that completed counts only
-// while the launcher owes nothing.
+// while the launcher owes nothing. So does a compaction that completed, and any other compaction
+// counts for nothing.
 type Retry struct {
 	Failures int       `json:"failures"`
 	Due      time.Time `json:"due,omitzero"`
@@ -215,9 +281,10 @@ type Message struct {
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
-// turn before it, and before Until, the start of the turn after it. Since is zero for the first turn of
-// the conversation. When the journal has dropped the end of the turn before, Since is the start of the
-// turn itself. Until is zero while no later turn has started, and the prompt can still come.
+// turn before it, and before Until, the start of the turn after it. When the journal does not know the
+// end of the turn before, Since is a millisecond before the start of the turn itself, because a
+// conversation keeps no smaller time. Until is zero while no later turn has started, and the prompt can
+// still come.
 type Window struct {
 	Conversation string    `json:"conversation"`
 	Since        time.Time `json:"since,omitzero"`
@@ -228,6 +295,7 @@ type Window struct {
 // changes the journal in one step.
 type Journal struct {
 	path string
+	dir  *os.File
 	now  func() time.Time
 	disk disk
 
@@ -237,6 +305,7 @@ type Journal struct {
 	state  state
 	data   []byte
 	saved  bool
+	asked  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -256,10 +325,14 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 	j := &Journal{
 		path: filepath.Join(dir, fileName),
 		now:  now,
-		disk: disk{create: createPrivate, sync: fsync, rename: os.Rename},
+		disk: disk{create: createPrivate, sync: fsync, rename: renameIn},
 	}
 	if err := j.load(dir, flock); err != nil {
-		return nil, fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		err = fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		if errors.Is(err, ErrInUse) || errors.Is(err, errOtherVersion) {
+			return nil, err
+		}
+		return nil, Refusal(err)
 	}
 	return j, nil
 }
@@ -270,12 +343,16 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 func (j *Journal) Close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	held := j.lock
-	j.lock, j.closed = nil, true
-	if held == nil {
-		return nil
+	held, dir := j.lock, j.dir
+	j.lock, j.dir, j.closed = nil, nil, true
+	var err error
+	if dir != nil {
+		err = dir.Close()
 	}
-	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close())
+	if held == nil {
+		return err
+	}
+	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close(), err)
 }
 
 // Locked says whether the journal holds its lock. An open journal without one lies on a file system
@@ -287,6 +364,13 @@ func (j *Journal) Locked() bool {
 	return j.lock != nil
 }
 
+// Run returns the key of the run that the journal is in, or of the last one.
+func (j *Journal) Run() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Run
+}
+
 // Conversation gives the recorded conversation, or false when there is none.
 func (j *Journal) Conversation() (Conversation, bool) {
 	j.mu.Lock()
@@ -295,12 +379,66 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in.
+// conversation that it started in. Another conversation drops what Hold recorded.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
+		if conversation.ID != s.Conversation.ID {
+			s.Held = nil
+		}
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Hold records these jobs, each in the place of one with the same ID.
+func (j *Journal) Hold(jobs ...Held) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.hold(jobs)
+		return nil
+	})
+}
+
+// Runs records that these jobs run on, and that no other one does. A job whose end Hold recorded does not
+// run, also when the caller's list is older than that end.
+func (j *Journal) Runs(jobs []Held) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool {
+			return held.State == HeldRuns && !slices.ContainsFunc(jobs, held.is)
+		})
+		s.hold(slices.DeleteFunc(slices.Clone(jobs), func(job Held) bool {
+			i := slices.IndexFunc(s.Held, job.is)
+			return i >= 0 && s.Held[i].State != HeldRuns
+		}))
+		return nil
+	})
+}
+
+func (h Held) is(other Held) bool { return h.ID == other.ID }
+
+func (s *state) hold(jobs []Held) {
+	for _, job := range jobs {
+		job.Name = short(job.Name)
+		if i := slices.IndexFunc(s.Held, job.is); i >= 0 {
+			s.Held[i] = job
+		} else {
+			s.Held = append(s.Held, job)
+		}
+	}
+}
+
+// Release drops the jobs with these IDs.
+func (j *Journal) Release(ids ...string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return slices.Contains(ids, held.ID) })
+		return nil
+	})
+}
+
+// Held gives the jobs that Hold and Runs recorded and Release did not drop, the oldest first.
+func (j *Journal) Held() []Held {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Held)
 }
 
 // Launch gives the launch that the agent has, or false when it has none.
@@ -310,17 +448,44 @@ func (j *Journal) Launch() (Launch, bool) {
 	return j.state.Launch, j.state.Launch != Launch{}
 }
 
-// SetLaunch records the launch of the agent's last may-start.
+// SetLaunch records the launch of the agent's last may-start. The agent then wants no task any more.
 func (j *Journal) SetLaunch(launch Launch) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Launch = launch
+		s.Launch, s.WantsTask = launch, false
 		return nil
 	})
 }
 
+// WantsTask says whether the agent's last question that went to the daemon has no may-start.
+func (j *Journal) WantsTask() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.WantsTask
+}
+
+// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
+// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
+// so no end of a turn is recorded without the question that the agent asked before it.
+func (j *Journal) SetWantsTask() error {
+	return j.change(func(s *state, _ time.Time) error {
+		j.asked, s.WantsTask = true, true
+		return nil
+	})
+}
+
+// Save writes what the disk did not take yet. It does nothing when the last save succeeded.
+func (j *Journal) Save() error {
+	return j.change(func(*state, time.Time) error { return nil })
+}
+
 // ClearLaunch records that the agent has no launch. NewRun does not do this: the caller knows
 // whether the program starts again for the launch that the agent has.
-func (j *Journal) ClearLaunch() error { return j.SetLaunch(Launch{}) }
+func (j *Journal) ClearLaunch() error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Launch = Launch{}
+		return nil
+	})
+}
 
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
@@ -340,7 +505,7 @@ func (j *Journal) NewRun(run string) error {
 			}
 			return end.Conversation != s.Conversation.ID || end.Number != newest
 		})
-		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return m.old(now) })
+		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return !m.Own && m.old(now) })
 		return nil
 	})
 }
@@ -386,7 +551,7 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Own: m.Own, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -455,6 +620,17 @@ func (j *Journal) Busy(message string) (string, error) {
 	return open, err
 }
 
+// Owe records a message of the launcher's own, which waits for a turn however long that takes. A message
+// that the journal knows stays as it is.
+func (j *Journal) Owe(message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if _, known := s.Messages[message]; !known {
+			s.Messages[message] = entry{Deferred: true, Own: true, Since: now, At: now}
+		}
+		return nil
+	})
+}
+
 // Stop records that a person stopped the open turn, before the launcher sends the stop to the
 // program. It holds back the message that the turn was started for, and each one that the launcher
 // answered busy for or that an earlier stop held back, also when a turn of its own was interrupted
@@ -489,8 +665,12 @@ func (j *Journal) Stop(turn string) error {
 // A turn that the program started itself settles nothing otherwise: the debt outlasts its end, and
 // when it fails too, only the time of the new try changes.
 //
-// Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
-// because the line to the daemon refuses them there.
+// None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
+// settles a debt only with the key of a report or a wait. It clears the count when it completed and
+// nothing is owed, and otherwise leaves the count and the time of the new try as they were.
+//
+// Only an end that failed carries the error, the new try and the last try: EndTurn drops them from
+// each other end, because the line to the daemon refuses them there.
 //
 // keys are the keys of all reports and waits whose files are there now. The end gets those that no
 // earlier end got, and in the same save the journal keeps keys as the ones that it has given. So a key
@@ -498,7 +678,8 @@ func (j *Journal) Stop(turn string) error {
 // turns is in the next end. The journal forgets a key that is not in keys. So a caller that cannot list
 // the files does not end the turn.
 //
-// After a turn whose end has such a key there is no new try. When ending asks for one, EndTurn records
+// After a turn whose end has such a key there is no new try, and it is no last try either: the
+// answer to that report or wait decides what follows. When ending asks for a new try, EndTurn records
 // the end without it, and returns that end with ErrNoNewTry.
 func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Call) (End, error) {
 	var end End
@@ -512,7 +693,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			ending.Reason = launcherwire.EndReasonStopped
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
-			ending.Error, ending.NextTry = TurnError{}, time.Time{}
+			ending.Error, ending.NextTry, ending.LastTry = TurnError{}, time.Time{}, false
 		}
 		var saved []string
 		for _, key := range keys {
@@ -521,6 +702,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			}
 		}
 		s.Given = slices.Clone(keys)
+		if len(saved) > 0 {
+			ending.LastTry = false
+		}
 		if !ending.NextTry.IsZero() && len(saved) > 0 {
 			ending.NextTry = time.Time{}
 			refused = ErrNoNewTry

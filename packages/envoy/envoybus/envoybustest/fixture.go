@@ -6,7 +6,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus/addressedtest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -18,6 +20,7 @@ type (
 )
 
 const (
+	LastRead     = bustest.LastRead
 	NextRead     = bustest.NextRead
 	SequenceRead = bustest.SequenceRead
 )
@@ -53,6 +56,11 @@ func Answered(t testing.TB, options ...ConnectOption) []ConnectOption {
 	return bustest.Answered(t, options...)
 }
 
+func Held(t testing.TB, options ...ConnectOption) []ConnectOption {
+	t.Helper()
+	return bustest.Held(t, options...)
+}
+
 func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOption {
 	t.Helper()
 	return bustest.AnsweredOnTheWallClock(t, options...)
@@ -65,8 +73,8 @@ func Close(t testing.TB, client *Client) {
 	bustest.Close(t, client)
 }
 
-// ConnectFixture is internal/bus/bustest.Connect: a connection marked as a fixture's, on which the
-// bus creates the buckets a listener copies.
+// ConnectFixture wraps internal/bus/bustest.Connect, which marks the connection so the bus can
+// create a missing operator-managed bucket when it opens it.
 func ConnectFixture(t testing.TB, uri string) *natsgo.Conn {
 	t.Helper()
 	return bustest.Connect(t, uri)
@@ -74,6 +82,10 @@ func ConnectFixture(t testing.TB, uri string) *natsgo.Conn {
 
 func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 	return bustest.Fixture(conn)
+}
+
+func Provision(conn *natsgo.Conn, replicas int) error {
+	return bustest.Provision(conn, replicas)
 }
 
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...ConnectOption) {
@@ -132,4 +144,30 @@ func OpenTestBucket(t testing.TB, client *Client, config natsgo.KeyValueConfig) 
 func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {
 	t.Helper()
 	bustest.RemoveBucket(t, js, name)
+}
+
+// AddressedReader is internal/bus/addressedtest.Reader: it proves what a reader with a delivery
+// address of its own does with stored messages.
+func AddressedReader(t *testing.T, grant natsgrant.Permissions, consumer string, start func(*Client, natsgo.MsgHandler) (stop func(), err error)) {
+	t.Helper()
+	addressedtest.Reader(t, grant, consumer, start)
+}
+
+func StartUnreadableCopies(t testing.TB, target, bucket string) *UnreadableReads {
+	t.Helper()
+	return bustest.StartUnreadableCopies(t, target, bucket)
+}
+
+func FanOutBatch(n int, outcome <-chan BatchOutcome) BatchSends {
+	return bustest.FanOutBatch(n, outcome)
+}
+
+func SetStreamAllowsBatches(t testing.TB, conn *natsgo.Conn, allowed bool) {
+	t.Helper()
+	bustest.SetStreamAllowsBatches(t, conn, allowed)
+}
+
+func SetStreamMaxMsgSize(t testing.TB, conn *natsgo.Conn, size int32) {
+	t.Helper()
+	bustest.SetStreamMaxMsgSize(t, conn, size)
 }

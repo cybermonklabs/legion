@@ -35,13 +35,9 @@ func CreateReferenceAPIProject(t *testing.T, handler http.Handler, key string) {
 
 func CreateReferenceAPIIssue(t *testing.T, handler http.Handler, project string) model.Issue {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	return CreateIssue(t, handler, map[string]string{
 		"project": project, "title": "Reference issue",
 	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create reference issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
 }
 
 func CreateReferenceAPIComment(t *testing.T, handler http.Handler, issueKey, body string) model.Comment {
@@ -134,8 +130,16 @@ func WholeSinceRead(
 func UnderTheSharedWait(t *testing.T, what string, handler http.Handler) http.Handler {
 	ctx := testwait.Context(t)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(ctx))
-		if ctx.Err() != nil {
+		requestContext := ctx
+		if counted := r.Context().Value(CountedRead{}); counted != nil {
+			requestContext = context.WithValue(requestContext, CountedRead{}, counted)
+		}
+		over := ctx.Err()
+		handler.ServeHTTP(w, r.WithContext(requestContext))
+		switch {
+		case over != nil:
+			t.Errorf("%s: the shared wait had given up before the read began (%v), so the read could not wait for the horizon", what, over)
+		case ctx.Err() != nil:
 			t.Errorf("%s: the read still waited for the horizon at the shared wait's give-up (%v)", what, ctx.Err())
 		}
 	})

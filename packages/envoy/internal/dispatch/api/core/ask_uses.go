@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -27,8 +29,6 @@ func (s *Server) AskUses() *asking.Asks {
 type askServer struct {
 	*Server `dispatch:"private"`
 }
-
-func (s askServer) Begin(ctx context.Context) (pgx.Tx, error) { return s.Server.Begin(ctx) }
 
 func (s askServer) HoldOwner(ctx context.Context, tx pgx.Tx, owner asking.Owner) (store.OwnerLock, *string, error) {
 	return HoldOwnerForWrite(ctx, tx, OwnerOf(owner.IssueKey, owner.ArtifactID), RefusedWhenClosed)
@@ -57,6 +57,36 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	return lock, err
 }
 
+func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
+	return placeAskUnder(ctx, tx, issue, under, askID, at)
+}
+
+func placeAskUnder(ctx context.Context, q store.Queryer, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
+	responds, err := readRespondsTo(ctx, q, under.Reader, issue, under.RespondsTo, "the ask")
+	if err != nil {
+		return nil, err
+	}
+	address := under.Address
+	if responds != nil && under.Address == "" {
+		address = responds.parentAddress
+	} else if err := responds.refuseUnder(address); err != nil {
+		return nil, err
+	}
+	place, err := askUnderPlace(ctx, q, under.Reader, issue, &address)
+	if err != nil || place == nil {
+		return nil, err
+	}
+	rank, err := treePlaceKey(ctx, q, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
+	if err != nil {
+		return nil, err
+	}
+	placed := &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref, Rank: rank}
+	if responds != nil {
+		placed.RespondsKind, placed.RespondsID = responds.kind, responds.id
+	}
+	return placed, nil
+}
+
 func (s askServer) RefuseDeleted(document *asks.Document) error {
 	switch {
 	case document == nil:
@@ -73,18 +103,26 @@ func (s askServer) RefuseDeleted(document *asks.Document) error {
 }
 
 func (s askServer) RefuseDeletedScope(ctx context.Context, tx pgx.Tx, ask asks.Ask) error {
-	return RefuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, ""))
+	return RefuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask.Wire(), ""))
 }
 
 func (s askServer) Quote(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner asking.Owner, quote *model.AnchorInput, askID string, who model.Actor,
 ) (asking.Quoted, error) {
 	quoting := OwnerOf(owner.IssueKey, owner.ArtifactID)
-	anchor, name, written, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	before, name, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	if err != nil || before == nil {
+		return asking.Quoted{}, err
+	}
+	ledger.RegisterPendingAnchor(docs.PendingAnchor{
+		ID: askID, Kind: docs.MarkAsk, Anchor: *before, Open: true, Writes: docs.RefreshWritesNothing,
+	})
+	written, err := s.snapshotAnchor(ctx, before, who)
 	if err != nil {
 		return asking.Quoted{}, err
 	}
-	quoted := asking.Quoted{Anchor: anchor}
+	anchor := AnchorTheWriteLeft(ledger, askID, before)
+	quoted := asking.Quoted{Anchor: anchor, AnchorBefore: before}
 	if written != nil {
 		quoted.VersionEvent = func() (*model.Event, error) {
 			return s.CommitArtifactVersionEvent(ledger, quoting, who, anchor.ArtifactID, name, *written, nil)
@@ -97,6 +135,33 @@ func (s askServer) Mention(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, 
 	return queuePersonMentions(ctx, tx, ledger, write, people, nil, named)
 }
 
+// AskRecovery is what the answer to the opening of an ask holds beside the ask's row, kept for a
+// repeat of the request. It names the ask's issue or document, so that the key takes its project.
+type AskRecovery struct {
+	AskID      string                    `json:"ask_id"`
+	Issue      *PointIssue               `json:"issue,omitempty"`
+	ArtifactID *string                   `json:"artifact_id,omitempty"`
+	Under      string                    `json:"under,omitempty"`
+	People     []string                  `json:"people,omitempty"`
+	Advice     *displaymodel.WriteAdvice `json:"advice,omitempty"`
+	Actor      *model.Actor              `json:"actor,omitempty"`
+}
+
+// Opened is the ask that the point keeps, with what its first answer held beside it.
+func (p AskRecovery) Opened() asking.Written {
+	return asking.Written{Ask: asks.Ask{ID: p.AskID}, People: p.People, Advice: p.Advice, Under: p.Under, Sent: p.Actor}
+}
+
+func (s askServer) KeepOpened(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
+	point := AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Actor: opened.Sent}
+	if key := opened.Ask.IssueKey; key != nil {
+		point.Issue = &PointIssue{Key: *key}
+	} else {
+		point.ArtifactID = opened.Ask.ArtifactID
+	}
+	return QueueRequestKeyRecovery(ctx, b, point)
+}
+
 func (s askServer) ReviewRequested(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor,
 ) ([]*model.Event, error) {
@@ -104,20 +169,30 @@ func (s askServer) ReviewRequested(
 	if err != nil {
 		return nil, err
 	}
-	artifact, err := s.LoadArtifact(ctx, tx, request.Approval.ArtifactID)
+	artifact, lead, err := s.RequestedDocument(ctx, tx, request)
 	if err != nil {
 		return nil, err
 	}
-	lead := request.Approval.Document(artifact.ID)
-	if lead == nil {
-		return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", request.ID, artifact.ID)
-	}
-	_, reviews, err := s.QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, *lead, state, who, reason, &request.ID)
+	_, reviews, err := s.QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, lead, state, who, reason, &request.ID)
 	return reviews, err
 }
 
+// RequestedDocument is the document that an approval request was opened on, and the request's entry
+// for it.
+func (s *Server) RequestedDocument(ctx context.Context, q Queryer, request asks.Ask) (model.Artifact, model.AskApprovalDocument, error) {
+	artifact, err := s.LoadArtifact(ctx, q, request.Approval.ArtifactID)
+	if err != nil {
+		return model.Artifact{}, model.AskApprovalDocument{}, err
+	}
+	entry := request.Approval.Document(artifact.ID)
+	if entry == nil {
+		return model.Artifact{}, model.AskApprovalDocument{}, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", request.ID, artifact.ID)
+	}
+	return artifact, *entry, nil
+}
+
 func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, documents []model.AskApprovalDocument) (string, error) {
-	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, documents, specform.ActRestore)
+	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, TermsUnheld(), documents, specform.ActRestore)
 	if err != nil {
 		return "", err
 	}

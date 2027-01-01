@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +20,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -287,11 +289,11 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	t.Run("unlink recalculates inheriting descendants without reason events", func(t *testing.T) {
 		rig := newStatusChangeRig(t, true)
 		named := rig.File(t, "A priority root", "in_progress", "")
-		apitest.RequireTaken(t, "set the inherited priority", rig.Send(t, patchOf(named, map[string]any{"priority": 1})), http.StatusOK)
+		apitest.RequireTaken(t, "set the inherited priority", rig.Send(t, apitest.PatchOf(named, map[string]any{"priority": 1})), http.StatusOK)
 		child := rig.File(t, "An inheriting child", "todo", named)
 		leaf := rig.File(t, "An inheriting grandchild", "todo", child)
 		for _, key := range []string{child, leaf} {
-			read := apitest.ReadResolved(t, rig.Handler, key)
+			read := apitest.ReadIssue(t, rig.Handler, key, "alice")
 			if read.ResolvedPriority == nil || *read.ResolvedPriority != 1 {
 				t.Fatalf("fixture %s did not inherit priority 1: %+v", key, read)
 			}
@@ -306,7 +308,7 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 		rig.RequireIssue(t, child, "todo", "")
 		rig.RequireIssue(t, leaf, "todo", child)
 		for _, key := range []string{child, leaf} {
-			read := apitest.ReadResolved(t, rig.Handler, key)
+			read := apitest.ReadIssue(t, rig.Handler, key, "alice")
 			if read.ResolvedPriority != nil || read.PriorityFrom != nil {
 				t.Errorf("detached %s still inherits priority: %+v", key, read)
 			}
@@ -496,6 +498,9 @@ func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) 
 					if reasoned != sees || caused != sees || !sees && strings.Contains(string(event.Payload), named) {
 						t.Errorf("%s reads %s with the reason %t and its issue %t, want both %t: %s", reader, event.Type, reasoned, caused, sees, event.Payload)
 					}
+					if _, drawn := event.Trees["payload.reason"]; drawn != sees {
+						t.Errorf("%s reads %s with the tree of the reason %t, want %t: %s", reader, event.Type, drawn, sees, event.Trees)
+					}
 				}
 			}
 			var live []apitest.FeedEvent
@@ -518,8 +523,10 @@ func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) 
 					}
 					return slices.DeleteFunc(rows, func(event apitest.FeedEvent) bool { return !moved(event) })
 				}
-				check("a reader of both issues on "+version, read(rig.AsPerson(t, http.MethodGet, path, nil)), true)
-				check("a reader of the relative on "+version, read(rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)), visible)
+				check("a reader of both issues on "+version, read(apitest.TreesRequest(t, rig.Handler, path, true)), true)
+				scoped := rig.Caller.Presenting(t, http.MethodGet, path, apitest.ScopedToken, nil)
+				scoped.Header.Set("Dispatch-Trees", "1")
+				check("a reader of the relative on "+version, read(rig.Serve(scoped)), visible)
 			}
 		})
 	}
@@ -528,7 +535,7 @@ func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) 
 func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing.T) {
 	t.Parallel()
 	const free = "FREE"
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	apitest.CreateTestProject(t, rig.Handler, free)
 	closed := rig.File(t, "Closed parent", "in_progress", "")
 	reopened := rig.File(t, "Closed child", "todo", closed)
@@ -609,7 +616,7 @@ func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
 				t.Fatal(err)
 			}
 			testcleanup.Add(t, func() { _ = setting.Rollback(context.Background()) })
-			if err := api.LockProvenSessionsForTest(t.Context(), setting, apitest.BrokerTestProject); err != nil {
+			if err := access.LockProvenSessionsForTest(t.Context(), setting, apitest.BrokerTestProject); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := setting.Exec(t.Context(), `update projects set proven_sessions = true where key = $1`, apitest.BrokerTestProject); err != nil {
@@ -651,7 +658,7 @@ func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
 		if taken := statements.Containing(since, "dispatch-issue-dependencies-deployment"); taken != 1 {
-			t.Errorf("%s took the lock that closes of every project wait on %d times, want once", put.name, taken)
+			t.Errorf("%s took the deployment's dependency lock %d times, want once", put.name, taken)
 		}
 	}
 }
@@ -853,6 +860,152 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	}
 }
 
+type readMoveKey struct{}
+
+type readMove struct {
+	armed         atomic.Bool
+	sql           string
+	before, after func(subject any)
+}
+
+func (m *readMove) Arm(sql string, before, after func(subject any)) {
+	m.sql, m.before, m.after = sql, before, after
+	m.armed.Store(true)
+}
+
+func (m *readMove) Move(move func(any), subject any) {
+	if move == nil || !m.armed.CompareAndSwap(true, false) {
+		return
+	}
+	defer m.armed.Store(true)
+	move(subject)
+}
+
+func (m *readMove) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !m.armed.Load() || conn.PgConn().TxStatus() != 'I' || !strings.HasPrefix(strings.TrimSpace(data.SQL), m.sql) {
+		return ctx
+	}
+	m.Move(m.before, data.Args[0])
+	return context.WithValue(ctx, readMoveKey{}, data.Args[0])
+}
+
+func (m *readMove) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if subject := ctx.Value(readMoveKey{}); subject != nil {
+		m.Move(m.after, subject)
+	}
+}
+
+func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
+	t.Parallel()
+	moveTo := func(t *testing.T, rig *testserver.LegionStatusRig, issue, status string) {
+		t.Helper()
+		apitest.RequireTaken(t, "move "+issue+" to "+status, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": status}), http.StatusOK)
+	}
+	t.Run("an issue joins the close during each lookup", func(t *testing.T) {
+		t.Parallel()
+		reads := &readMove{}
+		rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{Tracer: reads})
+		parent := rig.Issue(t, nil, "", "in_progress")
+		children := []string{rig.Issue(t, nil, parent, "todo")}
+		for range core.CloseCheckAttempts {
+			children = append(children, rig.Issue(t, nil, parent, "done"))
+		}
+		var held map[string]int
+		joined := 0
+		reads.Arm(core.IssueStatusReadForTest, func(issue any) {
+			if joined < core.CloseCheckAttempts && issue == children[joined] {
+				joined++
+				moveTo(t, rig, children[joined], "todo")
+				held = issueLastSeqs(t, rig.Database, append(children, parent)...)
+			}
+		}, nil)
+		requireMovingCloseRefused(t, rig, reads, parent, children, &held, http.StatusConflict, "PARENT_CONTENDED")
+		if joined != core.CloseCheckAttempts {
+			t.Errorf("%d issues joined the refused close, want one in each of its %d lookups", joined, core.CloseCheckAttempts)
+		}
+	})
+	t.Run("an issue is closed only while each lookup reads it", func(t *testing.T) {
+		t.Parallel()
+		reads := &readMove{}
+		rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{Tracer: reads})
+		parent := rig.Issue(t, nil, "", "in_progress")
+		child := rig.Issue(t, nil, parent, "todo")
+		var held map[string]int
+		lookups := 0
+		reads.Arm(core.IssueStatusReadForTest, func(issue any) {
+			if issue == child {
+				lookups++
+				moveTo(t, rig, child, "done")
+			}
+		}, func(issue any) {
+			if issue == child {
+				moveTo(t, rig, child, "todo")
+				held = issueLastSeqs(t, rig.Database, parent, child)
+			}
+		})
+		requireMovingCloseRefused(t, rig, reads, parent, []string{child}, &held, http.StatusConflict, "PARENT_CONTENDED")
+		if lookups != core.CloseCheckAttempts {
+			t.Errorf("the refused close looked the issue up %d times, want %d", lookups, core.CloseCheckAttempts)
+		}
+	})
+	t.Run("a result is recorded during each lookup", func(t *testing.T) {
+		t.Parallel()
+		reads := &readMove{}
+		options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+			func(string, string) (int, string) { return http.StatusOK, "diverged" })
+		options.Tracer = reads
+		rig := testserver.NewLegionStatusRigOn(t, options)
+		issue := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+		apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+		head := apitest.CloseCheckStoredMerge(t, rig.Database, issue)
+		testserver.CloseCheckResult(t, rig.Handler, issue, "k1", "pass", head)
+		apitest.SettleIssue(t, rig.Deps.Docs.(*docs.Service), issue)
+		var held map[string]int
+		lookups := 0
+		reads.Arm("select case when $2 then coalesce(", nil, func(any) {
+			lookups++
+			testserver.CloseCheckResult(t, rig.Handler, issue, "k1", "pass", head)
+			held = issueLastSeqs(t, rig.Database, issue)
+		})
+		requireMovingCloseRefused(t, rig, reads, issue, nil, &held, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED")
+		if lookups != core.CloseCheckAttempts {
+			t.Errorf("the refused close read its check inputs %d times, want %d", lookups, core.CloseCheckAttempts)
+		}
+	})
+}
+
+func requireMovingCloseRefused(
+	t *testing.T, rig *testserver.LegionStatusRig, reads *readMove, named string, children []string, held *map[string]int, status int, code string,
+) {
+	t.Helper()
+	const reason = "Everything below is finished."
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), map[string]any{
+			"state": "done", "include_children": true, "reason": reason,
+		}, "alice", "close-what-keeps-moving")
+	}
+	refused := send()
+	reads.armed.Store(false)
+	apitest.CloseCheckRefusal(t, refused, status, code, named)
+	for issue, seq := range *held {
+		if now := apitest.IssueLastSeq(t, rig.Database, issue); now != seq {
+			t.Errorf("the refused close moved the last event of %s from %d to %d", issue, seq, now)
+		}
+	}
+	apitest.CloseCheckStatus(t, rig.Database, named, "in_progress", false)
+	for _, child := range children {
+		apitest.CloseCheckStatus(t, rig.Database, child, "todo", false)
+	}
+	if messages := apitest.CountRows(t, rig.Database, `select count(*) from messages where issue_key = $1`, named); messages != 0 {
+		t.Errorf("the refused close stored %d reason messages, want none", messages)
+	}
+	requireIssueStateAnswer(t, send(), named, "done")
+	for _, issue := range append(children, named) {
+		apitest.CloseCheckStatus(t, rig.Database, issue, "done", true)
+	}
+	requireIssueStateReason(t, rig.Database, named, reason, "alice")
+}
+
 func TestIssueStateReasonedCloseRemainsTheHistoricalFinalSnapshot(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
@@ -977,8 +1130,17 @@ func TestIssueStateCloseRepairsRepeatedBlockIDsBeforeWithdrawal(t *testing.T) {
 		t.Errorf("pasted ask has %d openings/%d resolutions, want 1/1", opens, resolutions)
 	}
 	live := apitest.LiveTree(t, documents, issue.PrimaryArtifactID)
-	if strings.Count(live, `state="resolved"`) != 2 || strings.Contains(live, `state="open"`) {
-		t.Fatalf("closed repeated blocks read:\n%s", live)
+	_, version := testserver.DocumentTexts(t, handler, issue.PrimaryArtifactID)
+	for where, text := range map[string]string{"live tree": live, "newest version": version} {
+		if got := strings.Count(text, ":::ask{"); got != 2 {
+			t.Errorf("the %s of the closed document holds %d ask blocks, want the original and the pasted one:\n%s", where, got, text)
+		}
+	}
+	for _, block := range []string{"close-decision", *copied.BlockID} {
+		apitest.AskDirective(t, version, block)
+		if line := apitest.AskDirective(t, live, block); !strings.Contains(line, `state="resolved"`) {
+			t.Errorf("block %s in the live tree of the closed document reads %s, want it resolved", block, line)
+		}
 	}
 }
 
@@ -1036,6 +1198,21 @@ func TestIssueStateCloseSettlesTypedBlocksThatHaveNoIDYet(t *testing.T) {
 			t.Errorf("the author of %s's typed decision = %+v, want the browser's alice", key, ask.Author)
 		}
 		testserver.RequireWithdrawn(t, handler, key, id, model.Actor{Kind: "user", ID: "bob", Proven: true})
+		requireAskEventsNameDocument(t, database, id, document)
+	}
+}
+
+func requireAskEventsNameDocument(t *testing.T, database *store.Store, ask, document string) {
+	t.Helper()
+	var resolved, unnamed int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where type = 'ask.resolved'),
+			count(*) filter (where payload->'block_artifact'->>'id' is distinct from $2)
+		from events where type like 'ask.%' and payload->>'id' = $1`, ask, document).Scan(&resolved, &unnamed); err != nil {
+		t.Fatalf("read the events of ask %s: %v", ask, err)
+	}
+	if resolved != 1 || unnamed != 0 {
+		t.Errorf("ask %s has %d ask.resolved events, and %d of its events do not name its document %s", ask, resolved, unnamed, document)
 	}
 }
 
@@ -1115,6 +1292,7 @@ func TestIssueStateCloseMergesRewordingAndRetractionBeforeWithdrawal(t *testing.
 		t.Errorf("withdrawn reword = %+v, want the reworded original ask by %+v", ask, originalAuthor)
 	}
 	testserver.RequireWithdrawn(t, handler, issue.Key, keptID, model.Actor{Kind: "user", ID: "bob", Proven: true})
+	requireAskEventsNameDocument(t, database, keptID, issue.PrimaryArtifactID)
 	if actor := apitest.LatestAskEventActor(t, database, keptID, "ask.edited"); actor.Kind != "user" || actor.ID != "alice" {
 		t.Errorf("pending reword credited %+v, want the browser editor", actor)
 	}
@@ -1204,14 +1382,16 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 	requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
 		map[string]any{"state": "done", "reason": "Keep the answered copies within their document limits."}, "bob"), issue.Key, "done")
 	for _, document := range copies {
-		live := apitest.LiveTree(t, documents, document)
-		line := apitest.AskDirective(t, live, "close-decision")
-		if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) ||
-			strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
-			t.Errorf("the copy on %s reads %.300s after the close, want who answered and when, without words or choices", document, line)
-		}
-		if len(live) > pmdoc.MaxDocumentBytes {
-			t.Errorf("the closed copy on %s has %d bytes, past the %d document bound", document, len(live), pmdoc.MaxDocumentBytes)
+		_, version := testserver.DocumentTexts(t, handler, document)
+		for where, text := range map[string]string{"live tree": apitest.LiveTree(t, documents, document), "newest version": version} {
+			line := apitest.AskDirective(t, text, "close-decision")
+			if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) ||
+				strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
+				t.Errorf("the %s of the copy on %s reads %.300s after the close, want who answered and when, without words or choices", where, document, line)
+			}
+			if len(text) > pmdoc.MaxDocumentBytes {
+				t.Errorf("the %s of the closed copy on %s has %d bytes, past the %d document bound", where, document, len(text), pmdoc.MaxDocumentBytes)
+			}
 		}
 	}
 	if ask := testserver.ReadBlockAsk(t, handler, source); ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != words {
@@ -1227,21 +1407,22 @@ func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T)
 	wrapper := &peerInsertDocs{}
 	var documents *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: 20 * time.Millisecond})
+		documents = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: apitest.PastTheRun})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		wrapper.API = documents
 		return wrapper
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "LATE", "A browser writes after the private fork", apitest.CloseDecision)
-	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
-	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	original := apitest.RequireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
 	author := testserver.ReadBlockAsk(t, handler, original).Author
 	peer := apitest.ConnectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 	testcleanup.Add(t, peer.Close)
 	wrapper.insert = func() {
-		peer.AppendParagraph(t, ":::ask{#late-state urgency=\"low\" multiple=\"false\"}\nWritten during the atomic close?\n:::\n")
-		apitest.WaitForLiveText(t, documents, issue.PrimaryArtifactID, "Written during the atomic close?")
+		peer.AppendParagraph(t, ":::ask{#late-state urgency=\"low\" multiple=\"false\" state=\"open\"}\nWritten during the atomic close?\n:::\n")
+		apitest.WaitForLiveText(t, documents, issue.PrimaryArtifactID, `#late-state urgency="low" multiple="false" state="open"}`)
 	}
 	requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
 		map[string]any{"state": "done", "reason": "The browser's later block belongs to the close sweep."}, "bob"), issue.Key, "done")
@@ -1249,7 +1430,12 @@ func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T)
 	if ask := testserver.ReadBlockAsk(t, handler, original); !ask.Author.SameAs(author) {
 		t.Errorf("close replaced original author %+v with %+v", author, ask.Author)
 	}
+	requireLiveTree(t, documents, issue.PrimaryArtifactID,
+		`#close-decision urgency="med" multiple="false" state="resolved"`, `#late-state urgency="low" multiple="false"}`)
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`, `#late-state state="resolved"`)
+	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "late-state"); id != "" {
 		t.Fatalf("the browser's after-fork block opened ask %s on a closed issue", id)
@@ -1278,7 +1464,7 @@ func TestIssueStateLocksInheritedDescendantsAndReopenedAncestorsBeforeWriting(t 
 				target, held = leaf, root
 				body = map[string]any{"state": "todo", "reason": "Reopen with every ancestor event owner held."}
 			} else {
-				apitest.RequireTaken(t, "set inherited priority", rig.Send(t, patchOf(root, map[string]any{"priority": 1})), http.StatusOK)
+				apitest.RequireTaken(t, "set inherited priority", rig.Send(t, apitest.PatchOf(root, map[string]any{"priority": 1})), http.StatusOK)
 			}
 			rig.Quiet(t)
 			handler, pid := testserver.OneConnectionHandler(t, rig.Deps)

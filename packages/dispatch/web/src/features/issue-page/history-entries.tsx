@@ -32,7 +32,7 @@ import { buildReferencePath, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { Identifier, Time } from "../steps/StepsTab";
+import { Identifier, RunAgent, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
@@ -44,7 +44,7 @@ import type {
   NamedBlock,
 } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -95,6 +95,7 @@ export function Entry({
   item,
   onPin,
   pinned,
+  readableConversations,
 }: {
   addressed: string | undefined;
   bodies: HandoffBodyReads;
@@ -105,6 +106,7 @@ export function Entry({
   item: string | undefined;
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
+  readableConversations: ReadonlySet<string>;
 }): ReactNode {
   if (entry.kind === "unread") {
     return (
@@ -146,6 +148,7 @@ export function Entry({
               handoff={entry.handoff}
               onPin={onPin}
               pinned={pinned}
+              readableConversations={readableConversations}
               recorded={entry.recorded}
             />
           </div>
@@ -167,6 +170,7 @@ export function Entry({
           handoff={entry.handoff}
           onPin={onPin}
           pinned={pinned}
+          readableConversations={readableConversations}
           recorded={entry.recorded}
         />
       </li>
@@ -301,6 +305,7 @@ function HandoffParts({
   handoff,
   onPin,
   pinned,
+  readableConversations,
   recorded,
 }: {
   bodies: HandoffBodyReads;
@@ -308,6 +313,7 @@ function HandoffParts({
   handoff: HandoffSummary;
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
+  readableConversations: ReadonlySet<string>;
   recorded: number | undefined;
 }): ReactNode {
   const isPinned = recorded !== undefined && pinned(recorded);
@@ -322,7 +328,12 @@ function HandoffParts({
           <span data-handoff-step-session={handoff.step_session}>
             {CONTROL_LABELS.handoff_for_step}{" "}
             <span className={AUTHOR}>
-              <AgentName inline sessionId={handoff.step_session} storedTitle={undefined} />
+              <RunAgent
+                agent=""
+                conversationAvailable={readableConversations.has(handoff.step_session)}
+                inline
+                session={handoff.step_session}
+              />
             </span>{" "}
           </span>
         )}
@@ -424,7 +435,13 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
         {row.type === "" ? <NoValue /> : <span {...authorText}>{row.type}</span>}
       </RunField>
       <RunField field="agent" label={STEP_FIELDS.agent}>
-        <IdentifierValue value={row.agent} />
+        {row.agent === "" && row.session === "" ? (
+          <NoValue />
+        ) : (
+          <span className="font-mono" {...authorText}>
+            <RunAgent {...row} />
+          </span>
+        )}
       </RunField>
       <RunField field="model" label={STEP_FIELDS.model}>
         <IdentifierValue value={row.model} />
@@ -466,9 +483,8 @@ function DocumentLine({
   const linked = description.findIndex((part) => typeof part === "string" && part.includes(name));
   return (
     <span>
-      <SentenceParts
-        parts={description}
-        text={(part, index) => {
+      <SentenceParts parts={description}>
+        {(part, index) => {
           if (index !== linked) return part;
           const at = part.lastIndexOf(name);
           return (
@@ -484,7 +500,7 @@ function DocumentLine({
             </>
           );
         }}
-      />
+      </SentenceParts>
     </span>
   );
 }
@@ -499,6 +515,7 @@ function MentionDeliveryLine({
   return (
     <span>
       {description.map((part, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
         <Fragment key={index}>
           {typeof part === "object" && "sessionId" in part ? (
             <DeliveryRecipient reached={reached} recipient={part} />
@@ -520,30 +537,29 @@ function BlockLine({
 }): ReactNode {
   return (
     <span>
-      <SentenceParts
-        parts={description}
-        text={(part, index) => (index === block.part ? <BlockName block={block.block} /> : part)}
-      />
+      <SentenceParts parts={description}>
+        {(part, index) => (index === block.part ? <BlockName block={block.block} /> : part)}
+      </SentenceParts>
     </span>
   );
 }
 
 function BlockName({ block }: { block: HistoryBlock }): ReactNode {
-  const { line, reads } = useNodeLine(block.node, { surface: "issue-page-history-block" });
-  const marks = line === "" ? pageChrome : authorText;
-  const words = lineOrKindWord(line, block.node.type);
+  const title = useNodeLine(block.node, { surface: "issue-page-history-block" });
+  const marks = title.line === "" ? pageChrome : authorText;
+  const name = renderNodeLineName(title, block.node.type);
   return (
     <>
-      {reads}
+      {title.reads}
       {block.path === undefined ? (
-        <span {...marks}>{words}</span>
+        <span {...marks}>{name}</span>
       ) : (
         <Link
           className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
           to={block.path}
           {...marks}
         >
-          {words}
+          {name}
         </Link>
       )}
     </>
@@ -591,7 +607,13 @@ function Turn({
           <MarkdownBody
             taskComments={WHOLE_TEXT}
             markdown={turn.body}
-            source={textSourceOf(turn.kind, turn.id, issueKey, turn.questionDocument)}
+            source={textSourceOf(
+              turn.kind,
+              turn.id,
+              issueKey,
+              turn.questionDocument,
+              turn.author.kind
+            )}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
             wholeText

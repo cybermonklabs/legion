@@ -20,7 +20,7 @@ import {
   useAddressTarget,
 } from "../address-target";
 import { useCurrentPoint } from "../current-point";
-import { useOutlineEditing } from "../IssuePresetPanels";
+import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
@@ -106,7 +106,7 @@ export function BodySlot({
     <NoTooltips>
       {}
       <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto"
         data-issue-body=""
         ref={box}
       >
@@ -150,7 +150,7 @@ export function BodySlot({
           />
         )}
       </div>
-      {panels}
+      <IssuePresetPanels {...panels} />
     </NoTooltips>
   );
 }

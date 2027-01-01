@@ -8,14 +8,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -34,17 +35,26 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "GATED", "The root", "A spec\n")
-	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "UNGATED", "name": "Ungated project",
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create the ungated project: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	if answer := apitest.PublishGatedSteps(t, handler, "GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
+	publish := func(project string, steps []string) access.ProjectGatedStepsForTest {
+		t.Helper()
+		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
+			map[string]any{"steps": steps, "actor": apitest.SessionActor()}, "agent-token")
+		if response.Code != http.StatusOK {
+			t.Fatalf("publish %v on %s: status=%d body=%s", steps, project, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[access.ProjectGatedStepsForTest](t, response)
+	}
+	if answer := publish("GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
 		!slices.Equal(answer.Steps, []string{"criteria", "spec"}) {
 		t.Fatalf("publish answered %#v, want GATED gating criteria then spec", answer)
 	}
-	apitest.PublishGatedSteps(t, handler, "UNGATED", []string{})
+	publish("UNGATED", []string{})
 	if listed := apitest.ListedGatedSteps(t, handler, "GATED"); !slices.Equal(listed, []string{"criteria", "spec"}) {
 		t.Fatalf("GATED gates %v, want criteria then spec", listed)
 	}
@@ -61,8 +71,8 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		{why: "a list naming the spec twice", body: map[string]any{"steps": []string{"spec", "criteria", "spec"}, "actor": apitest.SessionActor()}},
 	} {
 		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/GATED/gated-steps", refused.body, "agent-token")
-		code, _ := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
+		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_PROJECT" {
 			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_PROJECT", refused.why, response.Code, response.Body.String())
 		}
 	}
@@ -74,12 +84,12 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if published != 1 {
 		t.Fatalf("the first publish appended %d project events, want one", published)
 	}
-	apitest.PublishGatedSteps(t, handler, "GATED", []string{"criteria", "spec"})
+	publish("GATED", []string{"criteria", "spec"})
 	if again := apitest.ProjectUpdates(t, database, "GATED"); again != published {
 		t.Fatalf("republishing the same list appended %d project events, want the %d already there", again, published)
 	}
 	gated := []string{"spec", "criteria"}
-	apitest.PublishGatedSteps(t, handler, "GATED", gated)
+	publish("GATED", gated)
 	if changed := apitest.ProjectUpdates(t, database, "GATED"); changed != published+1 {
 		t.Fatalf("a changed list appended %d project events, want %d", changed, published+1)
 	}
@@ -103,6 +113,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if event.Key != "GATED" || !slices.Equal(event.GatedSteps, gated) {
 		t.Fatalf("the project event carries %#v, want GATED gating %v", event, gated)
 	}
+	apitest.RequireProjectUpdateRecorded(t, database, "GATED")
 
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 	approved := apitest.SessionRequest(t, handler, http.MethodPost,
@@ -110,12 +121,11 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("request approval of the spec: status=%d body=%s", approved.Code, approved.Body.String())
 	}
-	askID := apitest.DecodeBody[struct {
-		Ask struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}](t, approved).Ask.ID
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
+	approvalAsk := apitest.DecodeBody[apiMoveDocuments.ApprovalRequestResponseForTest](t, approved).Ask
+	if approvalAsk == nil {
+		t.Fatalf("the approval request of the spec answered no ask: %s", approved.Body.String())
+	}
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approvalAsk.ID+"/answer",
 		map[string]any{"selected": []string{"Approve"}}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("approve the spec: status=%d body=%s", answered.Code, answered.Body.String())
 	}
@@ -132,10 +142,8 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", read.Code, read.Body.String())
 	}
-	documents := apitest.DecodeBody[struct {
-		Artifacts []model.Artifact `json:"artifacts"`
-	}](t, read).Artifacts
-	stepDocument := func(step string) (model.Artifact, bool) {
+	documents := apitest.DecodeBody[core.IssueDetailForTest](t, read).Artifacts
+	stepDocument := func(step string) (core.ArtifactReadForTest, bool) {
 		for _, document := range documents {
 			switch step {
 			case model.GatedStepSpec:
@@ -148,7 +156,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 				}
 			}
 		}
-		return model.Artifact{}, false
+		return core.ArtifactReadForTest{}, false
 	}
 	state := map[string]string{}
 	for _, step := range apitest.ListedGatedSteps(t, handler, "GATED") {
@@ -156,11 +164,15 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		if !found {
 			t.Fatalf("the %s step names no document of %s: %#v", step, issue.Key, documents)
 		}
-		approval := apitest.ReadApproval(t, handler, document.ID)
-		if approval.Approval == nil {
+		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice")
+		if answered.Code != http.StatusOK {
+			t.Fatalf("read the %s step's document %s: status=%d body=%s", step, document.Name, answered.Code, answered.Body.String())
+		}
+		approval := apitest.DecodeBody[core.ArtifactReadForTest](t, answered).Approval
+		if approval == nil {
 			t.Fatalf("the %s step's document %s carries no approval", step, document.Name)
 		}
-		state[step] = approval.Approval.State
+		state[step] = approval.State
 	}
 	if state[model.GatedStepSpec] != "approved" || state[model.GatedStepCriteria] != "changes_requested" {
 		t.Fatalf("the steps stand at %#v, want spec approved and criteria changes_requested", state)
@@ -208,10 +220,10 @@ func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *tes
 
 // A stored list that holds the retired `decisions` step stays on the row until the decisions step
 // rewrites it, and this build answers the row without that step wherever it answers it: the
-// project list does (above), and so do the writes that read the row to answer it or to carry it as
-// project.updated's payload - PUT and DELETE /api/v1/projects/{key}/proven-sessions, and PUT
-// /api/v1/projects/{key}/default-repository. A list of that step alone reads as [spec], never as
-// none, which would gate nothing. Each write changes the row, so each appends one event.
+// project list does (above), and so do the patches of proven_sessions and default_repository, which
+// answer the row and carry it as project.updated's payload. A list of that step alone reads as
+// [spec], never as none, which would gate nothing. Each write changes the row, so each appends one
+// event.
 func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -226,31 +238,21 @@ func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *tes
 		if _, err := database.Pool.Exec(context.Background(), `update projects set gated_steps = $1 where key = $2`, held.stored, held.project); err != nil {
 			t.Fatalf("store %v on %s as the release before published it: %v", held.stored, held.project, err)
 		}
-		base := "/api/v1/projects/" + held.project
 		for _, write := range []struct {
-			what    string
-			send    func() *httptest.ResponseRecorder
-			answers bool
+			what string
+			body map[string]any
 		}{
-			{"PUT proven-sessions", func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPut, base+"/proven-sessions", nil, "alice")
-			}, true},
-			{"DELETE proven-sessions", func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodDelete, base+"/proven-sessions", nil, "alice")
-			}, true},
-			{"PUT default-repository", func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPut, base+"/default-repository", map[string]any{"repo": "acme/widgets"}, "alice")
-			}, false},
+			{"proven_sessions true", map[string]any{"proven_sessions": true}},
+			{"proven_sessions false", map[string]any{"proven_sessions": false}},
+			{"default_repository", map[string]any{"default_repository": "acme/widgets"}},
 		} {
 			updates := apitest.ProjectUpdates(t, database, held.project)
-			response := write.send()
+			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+held.project, write.body, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s on %s: status=%d body=%s", write.what, held.project, response.Code, response.Body.String())
 			}
-			if write.answers {
-				if answered := apitest.DecodeBody[model.Project](t, response).GatedSteps; !slices.Equal(answered, held.read) {
-					t.Errorf("%s on %s holding %v answers the gated steps %v, want %v", write.what, held.project, held.stored, answered, held.read)
-				}
+			if answered := apitest.DecodeBody[model.Project](t, response).GatedSteps; !slices.Equal(answered, held.read) {
+				t.Errorf("%s on %s holding %v answers the gated steps %v, want %v", write.what, held.project, held.stored, answered, held.read)
 			}
 			if after := apitest.ProjectUpdates(t, database, held.project); after != updates+1 {
 				t.Fatalf("%s on %s left %d project.updated events, want %d: the write changes the row", write.what, held.project, after, updates+1)
@@ -298,11 +300,11 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	broker, err := bus.ConnectOwningStream([]string{uri})
+	broker, err := envoybustest.ConnectOwningStream([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the project event publisher: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, broker) })
+	t.Cleanup(func() { envoybustest.Close(t, broker) })
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Relay: true, OutboxPublisher: broker})
 	for _, row := range []struct{ path, key string }{
 		{"/api/v1/projects", "RANK"},
@@ -389,19 +391,26 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	`).Scan(&updatedID, &at); err != nil {
 		t.Fatal(err)
 	}
-	const logPath = "/api/v1/events/log?limit=100"
-	for _, path := range []string{logPath, testserver.WithAsOfValue(t, logPath, at.UTC().Format(time.RFC3339Nano))} {
+	type loggedEvent struct {
+		ID      int64           `json:"id"`
+		Project string          `json:"project"`
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	const eventsPath = "/api/v2/events?limit=100"
+	for _, path := range []string{eventsPath, testserver.WithAsOfValue(t, "/api/v1/events/log?limit=100", at.UTC().Format(time.RFC3339Nano))} {
 		logged := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 		if logged.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, logged.Code, logged.Body.String())
 		}
+		var rows []loggedEvent
+		if path == eventsPath {
+			rows = apitest.DecodeBody[core.LogPageForTest[loggedEvent]](t, logged).Items
+		} else {
+			rows = apitest.DecodeBody[[]loggedEvent](t, logged)
+		}
 		found := false
-		for _, row := range apitest.DecodeBody[[]struct {
-			ID      int64           `json:"id"`
-			Project string          `json:"project"`
-			Type    string          `json:"type"`
-			Payload json.RawMessage `json:"payload"`
-		}](t, logged) {
+		for _, row := range rows {
 			if row.Project == "RANK" {
 				requireNoRankOrder(t, fmt.Sprintf("GET %s event %d", path, row.ID), row.Payload)
 				found = found || row.ID == updatedID && row.Type == "project.updated"

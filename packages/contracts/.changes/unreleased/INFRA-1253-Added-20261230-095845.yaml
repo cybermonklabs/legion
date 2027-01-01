@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `AuthenticatedUser` takes `conversation_tree_off?: true`, which `/auth/whoami` answers while the
+  server's `DISPATCH_CONVERSATION_TREE` is `off`.
+time: 2026-12-30T09:58:45Z
+custom:
+  Issue: INFRA-1253

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // A verified service-account token is held to the routes of the list that names it whenever any
@@ -94,7 +95,7 @@ var walkAccessAnswerRoutes = []string{
 // access account's and the overlapping subject's answer reads are 401; name
 // serviceListAccessAccounts on another caller kind, and the walk finds a route it does not list
 // taking the access account's token. With both settings unset, a verified service-account token
-// keeps today's answers, GET /api/v1/whoami naming its service and the live socket admitting it
+// keeps today's answers, GET /api/v2/me naming its service and the live socket admitting it
 // past its credential check.
 func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Parallel()
@@ -153,7 +154,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					continue
 				}
 				refused++
-				if want, _, _ := core.CodePairForTest(route.Version, apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
+				if want, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
 					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, apitest.FirstLine(response.Body.String()), want)
 				}
 			}
@@ -170,9 +171,9 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Run("the control: no subject listed", func(t *testing.T) {
 		unset, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 		token := issuer.MintMethod(t, apitest.ServiceTokenAudience)
-		whoami := apitest.AgentRequest(t, unset, http.MethodGet, "/api/v1/whoami", nil, token)
-		if answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, whoami); whoami.Code != http.StatusOK || answer.Service == nil || *answer.Service != apitest.ServiceTokenSubject {
-			t.Errorf("GET /api/v1/whoami answered %d %s, want 200 naming its service %s", whoami.Code, whoami.Body.String(), apitest.ServiceTokenSubject)
+		me := apitest.AgentRequest(t, unset, http.MethodGet, "/api/v2/me", nil, token)
+		if answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, me); me.Code != http.StatusOK || answer.Service == nil || *answer.Service != apitest.ServiceTokenSubject {
+			t.Errorf("GET /api/v2/me answered %d %s, want 200 naming its service %s", me.Code, me.Body.String(), apitest.ServiceTokenSubject)
 		}
 		if live := apitest.AgentRequest(t, unset, http.MethodGet, "/ws/live", nil, token); live.Code == http.StatusUnauthorized {
 			t.Errorf("GET /ws/live answered %d %s, want the token past its credential check", live.Code, apitest.FirstLine(live.Body.String()))

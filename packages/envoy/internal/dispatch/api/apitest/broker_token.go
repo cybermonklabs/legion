@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -30,6 +32,8 @@ const (
 	BrokerTestAddress = "203.0.113.9:40001"
 )
 
+func longestValidFor() *int64 { return new(int64(oauthwire.MaxValidFor / time.Second)) }
+
 func LiveNamedToken(jkt string) ciphertoken.Introspection {
 	return LiveNamedTokenAt(jkt, time.Now())
 }
@@ -43,7 +47,7 @@ func LiveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 		Projects:     []string{BrokerTestProject},
 		Scope:        "dispatch.write",
 		ExpiresAt:    now.Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -71,7 +75,7 @@ func ServiceOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -85,7 +89,7 @@ func LiveJobNamedToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{BrokerTestProject},
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -113,7 +117,7 @@ func ReadOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -130,7 +134,7 @@ func MachineLoginToken(jkt string) ciphertoken.Introspection {
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
-		ValidFor:   new(int64(8)),
+		ValidFor:   longestValidFor(),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
@@ -160,18 +164,45 @@ func BrokerRequest(t *testing.T, method, path string, body any, authorization, d
 	return request
 }
 
+type stubBrokerDeadlineExceeded struct{}
+
+func (stubBrokerDeadlineExceeded) Error() string {
+	return "the test binary is out of time for broker introspection"
+}
+
+func (stubBrokerDeadlineExceeded) Timeout() bool { return true }
+
+func (stubBrokerDeadlineExceeded) Unwrap() error { return context.DeadlineExceeded }
+
+func stubBrokerArm(t testing.TB) ciphertoken.WaitArm {
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		deadline, bounded := testwait.GiveUpAt(t)
+		if !bounded {
+			return context.WithCancel(ctx)
+		}
+		if own := time.Now().Add(bound); own.After(deadline) {
+			deadline = own
+		}
+		return context.WithDeadlineCause(ctx, deadline, stubBrokerDeadlineExceeded{})
+	}
+}
+
 func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+	return StubBrokerTokensAt(t, broker.Server.URL, options...)
+}
+
+func StubBrokerTokensAt(t *testing.T, brokerURL string, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
-			BrokerURL:         broker.Server.URL,
+			BrokerURL:         brokerURL,
 			Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", AccountTokenFile(t, CredentialTestAccountToken)),
 			Origins:           []string{TestServerURL},
-			Replay:            dpopreplay.NewDPoPProofs(database.Pool),
+			Replay:            dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
 			Address:           auth.ForwardedAddress,
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
-			WaitArm:           testwait.BoundArm(t),
+			WaitArm:           stubBrokerArm(t),
 			ServesDeploys:     true,
 		}
 		for _, option := range options {
@@ -189,6 +220,17 @@ type WhoamiAnswer struct {
 	Kind           string   `json:"kind"`
 	Login          string   `json:"login"`
 	Owner          *string  `json:"owner"`
+	Service        *string  `json:"service"`
+	Session        *string  `json:"session"`
+	Project        *string  `json:"project"`
+	Scopes         []string `json:"scopes"`
+	ProjectScope   *string  `json:"project_scope"`
+	SignInRequired *bool    `json:"sign_in_required"`
+}
+
+type MeAnswer struct {
+	Kind           string   `json:"kind"`
+	Person         *string  `json:"person"`
 	Service        *string  `json:"service"`
 	Session        *string  `json:"session"`
 	Project        *string  `json:"project"`

@@ -35,6 +35,8 @@ var madeLines = []string{
 	"made stream KV_envoy_merge_state",
 	"made stream KV_envoy_webhook_redelivery",
 	"made stream KV_envoy_presence",
+	"made stream KV_envoy_session_records",
+	"made stream KV_envoy_waiting_items",
 	"made stream ENVOY_CI_COPIES",
 	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 	"made stream ENVOY_CI_RECEIPTS",
@@ -50,6 +52,18 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment(), nil)
 	version.want(t, 0, "nats-server: v2.15.4")
+	for _, cut := range []struct {
+		name         string
+		operatorMade bool
+	}{
+		{"step_10_operator_made_topology_updates_and_a_listener_cannot", true},
+		{"control_10_without_operator_made_a_listener_updates", false},
+	} {
+		t.Run(cut.name, func(t *testing.T) {
+			t.Parallel()
+			stepOperatorMade(t, bin, cut.operatorMade)
+		})
+	}
 
 	t.Run("steps_01_to_07", func(t *testing.T) {
 		t.Parallel()
@@ -190,6 +204,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Zero(t, got.MaxAge, "age")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
 		}},
 		{"KV_envoy_privacy_answer", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_privacy_answer.>"}, got.Subjects, "subjects")
@@ -223,6 +238,30 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.False(t, got.AllowRollup, "rollup headers")
 			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_session_records", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_session_records.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.EqualValues(t, 64<<30, got.MaxBytes, "byte limit")
+			require.EqualValues(t, 393_216, got.MaxMsgSize, "message size")
+			require.True(t, got.DenyDelete, "deletes")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.False(t, got.AllowDirect, "direct reads")
+			require.False(t, got.AllowMsgTTL, "message ages")
+		}},
+		{"KV_envoy_waiting_items", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_waiting_items.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+			require.Equal(t, int64(4<<30), got.MaxBytes, "byte limit")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.True(t, got.DiscardNewPerSubject, "refusal of a second message under a key")
+			require.False(t, got.DenyDelete, "refusal of a delete")
+			require.True(t, got.DenyPurge, "refusal of a purge")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.False(t, got.AllowDirect, "direct gets")
 		}},
 		{intakeStream, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)
@@ -261,7 +300,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, nats.FileStorage, got.Storage)
 			require.Equal(t, 72*time.Hour, got.MaxAge)
 			require.Equal(t, 72*time.Hour, got.Duplicates)
-			require.EqualValues(t, 303_000_000_000, got.MaxBytes)
+			require.EqualValues(t, 627_000_000_000, got.MaxBytes)
 			require.True(t, got.DenyDelete)
 			require.False(t, got.AllowMsgTTL)
 		}},
@@ -359,6 +398,51 @@ func stepDrift(t *testing.T, h *hub) {
 	require.Equal(t, int64(2<<20), h.open(t, service("jsread")).stream(t, topology.MeasureStream).Config.MaxBytes)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 1 << 20 })
 	h.topology(t, "check", service("topology")).want(t, 0)
+}
+
+func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
+	h := newHub(t, bin, false)
+	var flags []string
+	if operatorMade {
+		h.reloadOperatorMade(t)
+		flags = append(flags, "-streams-operator-made")
+	}
+	h.startCallout(t, false, flags...)
+	h.initialApply(t)
+	reader := h.open(t, service("jsread"))
+	measure := reader.stream(t, topology.MeasureStream).Config
+	measure.MaxBytes = 512 << 10
+	h.open(t, service("topology")).api(t, jsAPI+"STREAM.UPDATE."+topology.MeasureStream, measure, nil)
+	h.topology(t, "check", service("topology")).want(t, 1, "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576")
+	h.topology(t, "apply", service("topology")).want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
+	require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+	const listenerState = "KV_" + topology.ListenerStateBucket
+	config := reader.stream(t, listenerState).Config
+	calls := []struct {
+		verb string
+		body any
+	}{
+		{"CREATE", config},
+		{"UPDATE", config},
+		{"DELETE", nil},
+		{"RESTORE", map[string]any{"config": config, "state": nats.StreamState{}}},
+	}
+	for _, login := range []struct {
+		identity
+		kept int
+	}{{service("listener"), 2}, {user("topology"), 2}, {user("admin"), 4}} {
+		client := h.open(t, login.identity)
+		for i, call := range calls {
+			if subject := jsAPI + "STREAM." + call.verb + "." + listenerState; operatorMade || i >= login.kept {
+				client.refused(t, subject, call.body)
+			} else {
+				client.api(t, subject, call.body, nil)
+			}
+		}
+	}
+	if operatorMade {
+		require.Equal(t, config, reader.stream(t, listenerState).Config, "a refused call changed the stream")
+	}
 }
 
 func stepIsolation(t *testing.T, h *hub) {

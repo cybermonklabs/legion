@@ -11,17 +11,21 @@ A startup failure or disconnected NATS alone does not pass the refusal check.
 bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 ```
 
-This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
-It loads its images inside its own time, so Dispatch runs from `//packages/envoy:dispatch_proof_image`: the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
+This small, short test uses declared binaries and one loaded image; it builds or pulls nothing at test runtime.
+It loads its one image inside its own time: Dispatch, its fixtures and the staging helper all run from `//packages/envoy:dispatch_proof_image`, the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
 Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
 The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range.
 The test gives the broker an empty database and clones Dispatch's prepared database from the `postgres_dispatch_client` service.
 The template already holds the checkout's migrations and search indexes, so the admitted start can use that schema directly.
 Both database commands use the declared `psql` and pass the password in `PGPASSWORD`.
-It starts its own real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
+It starts its own real identity issuer, real broker and NATS auth-callout hub, and starts the production Compose Dispatch twice against that same hub.
+Two chains run side by side: `Dispatch inputs` creates the Dispatch volumes and databases, starts the issuer, stages the tokens and starts the unset-directory Dispatch; `NATS store` provisions the hub's stream and buckets on a bootstrap hub.
+When one chain fails, the other stops before its next Docker call or at its next wait step, and the failure names the chain that failed.
+The callout hub and then the broker start when both chains have ended.
+Each start has its own Compose project, loopback address, data volume and database, each database cloned from the same template.
 The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network, where the broker and Dispatch reach that PostgreSQL server on the loopback.
 The test uses the production entrypoint, image user and read-only token-directory bind.
-A staging helper copies the token onto the Docker daemon's host, since the sandbox's file paths are not paths on that host.
+A staging helper, root in the Dispatch image, copies the token onto the Docker daemon's host, since the sandbox's file paths are not paths on that host.
 The token directory holds only `token`, mode 0644, with mode 0755 on the directory and mode 0700 on its parent.
 The listener-identity token is staged outside that directory.
 
@@ -32,9 +36,21 @@ Each wait ends by the test's timeout less 13 seconds, and teardown ends by 55 se
 Both limits count from the start of the test's process, and the test's timeout (`TEST_TIMEOUT`) is what is left of Bazel's after PostgreSQL's start.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
-The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.
-Between the two starts, the driver stops the admitted container by its immutable identifier and requires Docker to remove it without force before starting the unset-directory service.
-Teardown removes only the run's Compose service, helper containers, volumes and staged path.
+A wait reads Docker's process state of its containers when one of them has no log stream or its stream ends, and once more when the wait ends, so a container that stops or restarts fails the wait.
+Without a NATS connection, Dispatch waits 5 seconds for NATS and 5 seconds for its list of private projects before it serves.
+So the unset-directory start begins as soon as its database and the staged listener-identity token exist, before the hub starts, and those waits run while the hub, the broker and the admitted start come up.
+The test chooses the hub's loopback address before either starts, as it does for each Dispatch; until the hub listens, Dispatch's NATS client tries again each second.
+The hub starts only after the unset-directory Dispatch: a first try that reaches the hub before the broker answers waits for the hub's authorization timeout, which delayed that start's serving by about 2 seconds.
+The broker starts after the unset-directory Dispatch, and the admitted container's log must hold no NATS authorization violation from its start until it stops, so a broker `no_credential` refusal is the unset-directory start's.
+That start's own log must also hold NATS's `Authorization Violation` answer, as in `envoy nats reconnect attempt failed` with `"error":"nats: Authorization Violation"`.
+A hub that does not listen yet gives `"error":"nats: no servers available for connection"` or `"error":"connection refused"` instead, which passes neither check.
+While the admitted start comes up, the driver checks the unset-directory start's runtime (process environment, network, mounts, user, entrypoint and limits), once that Dispatch has written its first log record and so runs as the container's main process.
+The last check reads that this container still runs and never restarted; it does not read those values again.
+After the admitted checks, the driver stops the admitted container by its immutable identifier and requires Docker to remove it without force.
+Then the unset-directory start must serve HTTP, and its refusal must be in both logs.
+The driver then reads the hub's connection list until the stopped admitted start's connections are gone; any other authenticated Dispatch connection in any read fails the proof.
+The unset-directory container runs until teardown.
+Teardown removes only the run's Compose services, helper containers, volumes and staged path.
 Cleanup retains confirmed immutable container IDs when a later inspection fails, and reconciles uncertain acquisitions only when it can read their ownership labels.
 Containers are removed by ID; volumes require fresh ownership validation because their names are not immutable IDs.
 When time permits, the batch of container removals can use more than two seconds.
@@ -82,8 +98,8 @@ Before clients, builds or directory creation, the proof clears `PGHOSTADDR`, `PG
 A `service` key is refused even when empty, and these psql-backed paths also refuse any `sslpassword` key.
 Refusals identify the input and reason without printing connection-string values.
 
-`psql_env` moves the password forms that `pg-url.sh`'s splitter recognizes into `PGPASSWORD`.
-A libpq-accepted spelling such as the raw query key `password ` is not recognized by that splitter and remains in psql's URL argument.
+`psql_env` moves the URL's password into `PGPASSWORD` with `pg-url.sh`'s splitter.
+The splitter reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
 Python receives the DSN in its environment for the database URL rewrite.
 The manual proof serializes libpq's validated settings back into a PostgreSQL URI, replacing only the database and application-name marker, and checks the result with libpq.
 The proof writes Dispatch's URL into a private Compose env file, protecting literal dollars from Compose interpolation.
@@ -127,5 +143,6 @@ It also executes the manual entry through URI construction to check that unrelat
 `compose_nats_token_test` checks the production directory bind, `/dev/null` fallback and executed entrypoint on both Compose versions.
 The ownership label exercises the live driver's acquisition and cleanup methods through a controlled Docker transport, with actual staging-directory operations on private scratch storage.
 It checks collisions, partial starts, post-acquisition inspection failures, staging-helper state, marker and symlink refusal, name replacement, the `psql` call that creates the databases, the refusal of a remote database host, and the message kept when Docker cannot run a command in Dispatch's container.
+It also checks that each Dispatch start has its own project, volume, database and address.
 It does not prove live credential admission or real Docker collision behavior.
 None of these smaller labels substitutes for the live admitted/unset pair.

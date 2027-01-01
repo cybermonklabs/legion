@@ -78,7 +78,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	}
 	var after []row
 	for _, store := range listed.Stores {
-		if slices.Contains([]string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"}, store.Name) {
+		if slices.Contains([]string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence", "KV_envoy_waiting_items"}, store.Name) {
 			after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
 		}
 	}
@@ -86,6 +86,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		{"KV_envoy_merge_state", "bucket", "dispatch://INFRA-8494", "0s", -1, 3, []string{}},
 		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
 		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
+		{"KV_envoy_waiting_items", "stream", "dispatch://INFRA-10021", "0s", 4 << 30, 3, []string{}},
 	}, after)
 	copies := listed.Stores[len(listed.Stores)-2]
 	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
@@ -98,7 +99,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
 	require.Equal(t, "72h0m0s", receipts.MaxAge)
 	require.Equal(t, 3, receipts.Replicas)
-	require.Equal(t, int64(303_000_000_000), receipts.MaxBytes)
+	require.Equal(t, int64(627_000_000_000), receipts.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
 	require.Equal(t, "bucket", listed.Stores[0].Kind)
 }

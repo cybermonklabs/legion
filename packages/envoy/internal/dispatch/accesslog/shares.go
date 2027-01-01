@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -39,22 +38,22 @@ var chargeKindNames = [chargeKinds]string{"person", "session", "token", "address
 
 func (k chargeKind) String() string { return chargeKindNames[k] }
 
-func (c callerFacts) chargeKey(address string) (chargeKind, string) {
+func (c callerFacts) charged(address string) (chargeKind, string) {
 	if c.actingSession != "" {
-		return chargeSession, Clip(c.actingSession)
+		return chargeSession, c.actingSession
 	}
 	switch c.kind {
 	case KindUser:
-		return chargePerson, Clip(c.id)
+		return chargePerson, c.id
 	case KindSession:
-		return chargeSession, Clip(c.id)
+		return chargeSession, c.id
 	case KindToken, KindService:
 		if c.tokenID != "" {
-			return chargeToken, Clip(c.tokenID)
+			return chargeToken, c.tokenID
 		}
-		return chargeAddress, Clip(address)
+		return chargeAddress, address
 	default:
-		return chargeAddress, Clip(address)
+		return chargeAddress, address
 	}
 }
 
@@ -68,19 +67,18 @@ func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 //
 // It holds the current minute and the one before, no more, and a minute's map from caller to time
 // only until Run reports the minute, so its size is at most the callers of two minutes, at most
-// one entry for each request, and it needs no cap of its own. A charge allocates nothing for a
+// one entry for each request, and it needs no cap of its own. A charge keeps nothing more for a
 // caller already charged in its minute. Each server builds its own (cmd/dispatch, on the
 // process's registry and clock.Real()), so the tests of a package whose servers run beside each
 // other keep their own. A nil *Shares charges nothing and runs no loop, for a server a test
 // builds that reads no charge.
 type Shares struct {
-	clock    clock.Clock
-	seconds  [chargeKinds]*metrics.SecondsSeries
-	observed atomic.Bool
+	clock   clock.Clock
+	seconds [chargeKinds]*metrics.SecondsSeries
+	hooks   sharesHooks
 
 	mu      sync.Mutex
 	minutes []*heldMinute
-	observe func(kind, key string, spent time.Duration)
 }
 
 type chargedCaller struct {
@@ -88,9 +86,14 @@ type chargedCaller struct {
 	key  string
 }
 
+type callerTime struct {
+	shown string
+	spent time.Duration
+}
+
 type heldMinute struct {
 	start    time.Time
-	callers  map[chargedCaller]*time.Duration
+	callers  map[chargedCaller]*callerTime
 	total    time.Duration
 	reported bool
 }
@@ -106,30 +109,18 @@ func NewShares(registry *metrics.Registry, clk clock.Clock) *Shares {
 	return s
 }
 
-// OnChargeForTest hands observe each charge the ledger makes from now on, a charge of 0 included,
-// with its kind, key and time, for a test that holds every line a server writes to its charge
-// where the line's db_ms, cut to the millisecond and often 0, cannot show it. observe runs under
-// the ledger's lock, so it must not call the ledger.
-func (s *Shares) OnChargeForTest(observe func(kind, key string, spent time.Duration)) {
-	s.mu.Lock()
-	s.observe = observe
-	s.observed.Store(observe != nil)
-	s.mu.Unlock()
-}
-
-func (s *Shares) charge(kind chargeKind, key string, spent time.Duration) {
+func (s *Shares) charge(kind chargeKind, id string, spent time.Duration) {
 	if s == nil {
 		return
 	}
 	s.seconds[kind].Add(spent)
-	if spent <= 0 && !s.observed.Load() {
+	if spent <= 0 && !s.hooks.observed() {
 		return
 	}
+	key, shown := ClipID(id), shownID(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.observe != nil {
-		s.observe(kind.String(), key, spent)
-	}
+	s.hooks.chargedLocked(kind, key, spent)
 	if spent <= 0 {
 		return
 	}
@@ -141,10 +132,10 @@ func (s *Shares) charge(kind chargeKind, key string, spent time.Duration) {
 	charged, ok := held.callers[caller]
 	if !ok {
 		caller.key = strings.Clone(key)
-		charged = new(time.Duration)
+		charged = &callerTime{shown: shown}
 		held.callers[caller] = charged
 	}
-	*charged += spent
+	charged.spent += spent
 	held.total += spent
 }
 
@@ -154,7 +145,7 @@ func (s *Shares) minuteLocked(start time.Time) *heldMinute {
 			return held
 		}
 	}
-	held := &heldMinute{start: start, callers: map[chargedCaller]*time.Duration{}}
+	held := &heldMinute{start: start, callers: map[chargedCaller]*callerTime{}}
 	s.minutes = append(s.minutes, held)
 	slices.SortFunc(s.minutes, func(a, b *heldMinute) int { return a.start.Compare(b.start) })
 	if len(s.minutes) > 2 {
@@ -196,8 +187,8 @@ func (s *Shares) Run(ctx context.Context) {
 type callerShare struct {
 	minute time.Time
 	caller chargedCaller
-	spent  time.Duration
-	total  time.Duration
+	callerTime
+	total time.Duration
 }
 
 func (s *Shares) report() (next time.Time) {
@@ -219,8 +210,8 @@ func (s *Shares) report() (next time.Time) {
 	for _, held := range ended {
 		first := len(lines)
 		for caller, charged := range held.callers {
-			if spent := *charged; spent*10 > held.total {
-				lines = append(lines, callerShare{minute: held.start, caller: caller, spent: spent, total: held.total})
+			if charged.spent*10 > held.total {
+				lines = append(lines, callerShare{minute: held.start, caller: caller, callerTime: *charged, total: held.total})
 			}
 		}
 		slices.SortFunc(lines[first:], func(a, b callerShare) int {
@@ -231,7 +222,7 @@ func (s *Shares) report() (next time.Time) {
 		slog.Info(ShareMessage,
 			"minute", line.minute.Format(time.RFC3339),
 			"caller_kind", line.caller.kind.String(),
-			"caller", line.caller.key,
+			"caller", line.shown,
 			"db_ms", line.spent.Milliseconds(),
 			"share", strconv.FormatFloat(float64(line.spent)/float64(line.total), 'f', 3, 64),
 			"process_db_ms", line.total.Milliseconds(),

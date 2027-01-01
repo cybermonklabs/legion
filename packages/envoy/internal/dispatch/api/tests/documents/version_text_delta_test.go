@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -269,14 +271,14 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 		return added
 	}
 	read := func(id string) model.Artifact {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+id, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the artifact %s: status=%d body=%s", id, response.Code, response.Body.String())
 		}
 		return apitest.DecodeBody[model.Artifact](t, response)
 	}
 	named := func(id, summary string) {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/versions", map[string]any{"summary": summary}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/versions", map[string]any{"summary": summary}, "alice")
 	}
 	upload := func(target, name, contentType string, content []byte) model.Artifact {
 		response := apitest.MultipartRequest(t, handler, target, map[string]string{"name": name}, name, contentType, content, "alice")
@@ -326,7 +328,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, w.issue, "plan.md", "file", "text/plain; charset=utf-8",
 		[]byte("The plan, typed in an editor and saved as plan.txt.\n"))
-	if converted := apitest.DispatchRequest(t, handler, http.MethodPost, issueArtifacts, map[string]string{
+	if converted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+w.issue+"/artifacts", map[string]string{
 		"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n",
 	}, "alice"); converted.Code != http.StatusCreated {
 		t.Fatalf("a Markdown upload under plan.md onto the plan stored as a file: status=%d body=%s", converted.Code, converted.Body.String())
@@ -334,11 +336,11 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	apitest.AsOfUpload(t, handler, owner, "plan.md", "# Plan\n\nThe plan as Markdown, then revised.\n")
 	add("a former file version of a document artifact", read(plan), issueArtifacts, 2)
 
-	upload(issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
-	diagram := upload(issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
+	upload("/api/v2/issues/"+w.issue+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
+	diagram := upload("/api/v2/issues/"+w.issue+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
 	add("a real file", diagram, issueArtifacts)
 	agentArtifacts := "/api/v1/agents/" + w.session + "/artifacts"
-	w.brief = add("a file in an agent session's conversation", upload(agentArtifacts, "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
+	w.brief = add("a file in an agent session's conversation", upload("/api/v2/agents/"+w.session+"/artifacts", "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
 
 	var chain model.Artifact
 	for k := 1; k <= deltaChainAtTheCut; k++ {
@@ -356,7 +358,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	w.chain = add("a chain of 15 deltas, whose versions are chains of 15 down to 1 and its newest a chain of 0", chain, issueArtifacts, chainDeltas...)
 
 	w.chainRef = "dispatch://" + w.issue + "/artifact/" + chain.Slug
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "- [ ] A task written after the cut, which reads " + w.chainRef + ".\n"}},
 		"summary": "The spec after the cut",
 	}, "alice")
@@ -391,6 +393,8 @@ type deltaRead struct {
 	version string
 	want    int
 }
+
+const deltaListText = "/artifacts?include=text"
 
 func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
@@ -427,8 +431,11 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
 	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
-	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+"/artifacts?include=text", false, "")
-	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+"/artifacts?include=text", false, "")
+	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
+	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+deltaListText, false, "")
+	add("the issue's documents with their blocks", "/api/v2/issues/"+w.issue+"/artifacts?include=blocks", false, "")
+	add("the project's documents with their blocks", "/api/v2/projects/"+deltaProject+"/artifacts?include=blocks", false, "")
+	add(chain.row, "/api/v2/artifacts/"+chain.id+"?include=text,blocks", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text?blocks=true", false, "")
 	add(chain.row, issue+"/artifacts/"+chain.slug+"/text", false, "")
@@ -439,6 +446,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add(w.multibyte.row, "/api/v1/artifacts/"+w.multibyte.id+"/changes?from=1&to=2", false, "")
 	add(chain.row, "/api/v2/artifacts/"+chain.id+"/changes?version_from=3&version_to=9", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/spec-form?version=5", false, "")
+	add(chain.row, "/api/v2/artifacts/"+chain.id+"/spec-form?version=5", false, "")
 	add("the issue's spec", "/api/v1/artifacts/"+w.spec+"/spec-form?version=1", false, "")
 	add("the issue", issue+"/decisions", false, "")
 	add("the issue", "/api/v2/issues/"+w.issue+"/decisions", false, "")
@@ -490,8 +498,11 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		case answers[route].AsOf == core.AsOfAnswersForTest:
 			atCut := read
 			atCut.atCut = true
-			if later[read.version] {
+			switch {
+			case later[read.version]:
 				atCut.want = http.StatusNotFound
+			case strings.HasSuffix(read.target, deltaListText):
+				atCut.want = http.StatusBadRequest
 			}
 			reads = append(reads, atCut)
 		case !refused[route]:
@@ -703,7 +714,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			goingHits = append(goingHits, going.Hit{Kind: "document", ID: artifact.id, Block: goingBlocks[artifact.id]})
 		}
 	}
-	goingWhole, _, goingWholeErr := api.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+	goingWhole, _, goingWholeErr := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 
 	for _, artifact := range world.artifacts {
 		if len(artifact.deltas) > 0 {
@@ -713,7 +724,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 
 	for _, artifact := range world.artifacts {
 		for _, number := range artifact.deltas {
-			target := "/api/v1/artifacts/" + artifact.id + "/versions/" + strconv.Itoa(number)
+			target := "/api/v2/artifacts/" + artifact.id + "/versions/" + strconv.Itoa(number)
 			answer := rig.get(t, target, false)
 			want := artifact.version(t, number).text
 			if markdown, ok := deltaVersionMarkdown(answer); !ok || want == nil || markdown != *want {
@@ -788,7 +799,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 
 	t.Run("each version list lists each version with its whole size and no sha256 for a document", func(t *testing.T) {
 		for _, artifact := range world.artifacts {
-			target := "/api/v1/artifacts/" + artifact.id
+			target := "/api/v2/artifacts/" + artifact.id + "/versions?limit=100"
 			answer := rig.get(t, target, false)
 			doc, err := apitest.DecodeAsOfBody(answer.Body)
 			if answer.Status != http.StatusOK || err != nil {
@@ -900,7 +911,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		if _, held := goingWhole[going.Hit{Kind: "issue", ID: world.issue}.Key()]; !held {
 			t.Errorf("the going items' text holds no text of the issue %s while every row was whole: %v", world.issue, goingWhole)
 		}
-		after, _, err := api.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+		after, _, err := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 		if err != nil {
 			t.Fatalf("goingItemText after the change: %v", err)
 		}
@@ -1042,31 +1053,31 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 	}
 	database := rig.database
 	rows := []corruption{
-		{"one inserted byte changed at the same length", "quokka", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"one inserted byte changed at the same length", "quokka", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
 			changed := []byte(insert)
 			changed[0] ^= 0x01
 			ops[index] = string(changed)
 			rewriteDelta(t, database, id, 1, ops)
 		}},
-		{"a delta that builds the wrong length", "narwhal", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"a delta that builds the wrong length", "narwhal", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
 			ops[index] = insert + "x"
 			rewriteDelta(t, database, id, 1, ops)
 		}},
-		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			apitest.SeedExec(t, database, "change a text_sha256", `
 				update artifact_version_forms f set text_sha256 = set_byte(f.text_sha256, 0, get_byte(f.text_sha256, 0) # 255)
 				  from artifact_versions v
 				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`, id)
 		}},
-		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, "XX001", "", nil},
-		{"a missing successor", "okapi", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, pgerrcode.DataCorrupted, "", nil},
+		{"a missing successor", "okapi", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			apitest.SeedExec(t, database, "delete a delta's successor", `
 				with gone as (delete from artifact_versions where artifact_id = $1::uuid and number = 2 returning id)
 				delete from artifact_version_forms f using gone where f.version_id = gone.id`, id)
 		}},
-		{"a successor that is a file row", "tapir", 3, []int{1}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"a successor that is a file row", "tapir", 3, []int{1}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			content := []byte("The tapir's second version, stored as a file.")
 			sum := sha256.Sum256(content)
 			apitest.SeedExec(t, database, "make a delta's successor a file row", `
@@ -1079,7 +1090,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				update artifact_version_forms f set schema_version = null from file where f.version_id = file.id`,
 				id, content, len(content), hex.EncodeToString(sum[:]))
 		}},
-		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, "22021", "", func(t *testing.T, id string, texts map[int]string) {
+		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, pgerrcode.CharacterNotInRepertoire, "", func(t *testing.T, id string, texts map[int]string) {
 			offset := strings.Index(texts[2], "é")
 			built := []byte{texts[2][offset]}
 			sum := sha256.Sum256(built)
@@ -1089,7 +1100,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`,
 				id, fmt.Sprintf("[[%d, 1]]", offset), sum[:], len(built))
 		}},
-		{"a delta whose copies repeat far past its recorded length", "wombat", 3, []int{1, 2}, "XX001", "builds more than its recorded length", func(t *testing.T, id string, texts map[int]string) {
+		{"a delta whose copies repeat far past its recorded length", "wombat", 3, []int{1, 2}, pgerrcode.DataCorrupted, "builds more than its recorded length", func(t *testing.T, id string, texts map[int]string) {
 			rewriteDelta(t, database, id, 1, slices.Repeat([]any{[2]int{0, len(texts[2])}}, deltaCorruptCopies))
 		}},
 	}
@@ -1144,7 +1155,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				return true
 			}
 
-			first := "/api/v1/artifacts/" + doc.id + "/versions/1"
+			first := "/api/v2/artifacts/" + doc.id + "/versions/1"
 			if !requireNoText(first, rig.get(t, first, false)) {
 				t.FailNow()
 			}
@@ -1168,9 +1179,9 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				target string
 				trees  bool
 			}{
-				{"/api/v1/artifacts/" + doc.id + "/versions/1?download=true", false},
+				{"/api/v2/artifacts/" + doc.id + "/versions/1?download=true", false},
 				{"/api/v1/artifacts/" + doc.id + "/versions/1?blocks=true", false},
-				{"/api/v1/artifacts/" + doc.id + "/versions/1", true},
+				{"/api/v2/artifacts/" + doc.id + "/versions/1", true},
 				{twin + "/versions/1", false},
 				{twin + "/versions/1?download=true", false},
 				{"/api/v2/artifacts/" + doc.id + "/versions/1", false},
@@ -1178,6 +1189,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				{"/api/v1/artifacts/" + doc.id + "/changes?from=1&to=" + newest, false},
 				{"/api/v2/artifacts/" + doc.id + "/changes?version_from=1&version_to=" + newest, false},
 				{"/api/v1/artifacts/" + doc.id + "/spec-form?version=1", false},
+				{"/api/v2/artifacts/" + doc.id + "/spec-form?version=1", false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/versions/1", doc.cut), false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text", doc.cut), false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text?blocks=true", doc.cut), false},
@@ -1266,7 +1278,7 @@ func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 	stored := wholeRows(t, database, ledger.ID)
 	turnIntoDeltas(t, database, ledger.ID, 1)
 
-	first := "/api/v1/artifacts/" + ledger.ID + "/versions/1"
+	first := "/api/v2/artifacts/" + ledger.ID + "/versions/1"
 	if answer := rig.get(t, first, false); stored[0].text == nil {
 		t.Fatalf("the ledger's version 1 holds no text")
 	} else if markdown, ok := deltaVersionMarkdown(answer); !ok || markdown != *stored[0].text {

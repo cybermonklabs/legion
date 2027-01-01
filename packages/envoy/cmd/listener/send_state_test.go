@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"maps"
@@ -84,7 +83,7 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 	}
 	t.Cleanup(client.Close)
 	rig := newKnownSessionRigWith(t, client, url, deliveryOptions)
-	held := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
+	held := kvwatch.WithStreamProbeEvery(backgroundReadsHeld)
 	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.registry, "roleWatcher", "role claims", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV, held)
@@ -270,6 +269,16 @@ func secondListenerBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "envoy-listener",
 		Flags: []string{"-ldflags", "-X main.storeRequestWaitBuild=" + processStoreRequestWait.String()},
+	})
+}
+
+func heldSessionWaitsListenerBinary(t *testing.T) string {
+	t.Helper()
+	wait := processStoreRequestWait.String()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.sessionAckWaitBuild=" + wait + " -X main.sessionPullStallBuild=" + wait +
+			" -X main.relayReceiptWaitBuild=" + wait + " -X main.storeRequestWaitBuild=" + wait},
 	})
 }
 
@@ -595,7 +604,8 @@ func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 
 func awaitNoWakeInFlight(t *testing.T, reporter *wakeReporter) {
 	t.Helper()
-	testwait.Until(t, "the wake reporter to hold no report in flight", func() (int, bool) {
+	awaitNothingUnsent(t, reporter.keeper)
+	testwait.Until(t, "the wake reporter to run no first try", func() (int, bool) {
 		inFlight := len(reporter.slots)
 		return inFlight, inFlight == 0
 	})
@@ -686,17 +696,17 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
-	held := heldToTheGiveUp(t)
-	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithPublishAcknowledgementClock(held))
+	return newWakeReporter(newTestReportKeeper(t, heldToTheGiveUp(t)), rigWakeClient(t, url))
+}
+
+func rigWakeClient(t *testing.T, url string) *bus.Client {
+	t.Helper()
+	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the wake reporter's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	lifetime, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	reporter := newWakeReporter(lifetime, client)
-	reporter.clock = held
-	return reporter
+	return client
 }
 
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
@@ -741,7 +751,10 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
 	recordKnown(t, rig.known, session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"})
 	horizonRecord := rig.record(t, pastHorizon)
-	horizonEntry := rig.entry(t, pastHorizon)
+	horizonEntry, err := rig.harness.sessions.Refresh(testwait.Context(t), pastHorizon)
+	if err != nil {
+		t.Fatalf("read the session entry of %s: %v", pastHorizon, err)
+	}
 	gone := rig.send(t, pastHorizon, nil)
 	gone.requireAnswer(t, "a send to an entry past the gone horizon with a record", sessionStateStopped, session.Gone)
 	if gone.LastSeen != horizonEntry.UpdatedAt {

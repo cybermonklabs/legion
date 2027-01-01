@@ -60,12 +60,17 @@ $$;
 create trigger ci_receipt_version_rule before update of answered_through, claimed_through on ci_receipt_debts
     for each row execute function ci_receipt_version_rule();
 
+-- A read's start is on Dispatch's clock and counts as it is; known_at holds it only where it is after
+-- the status's GitHub creation time. A GitHub creation time counts 5 seconds early
+-- (mergewindow.GitHubClockSkew), since the lane gap's end is on Dispatch's clock and GitHub's clock
+-- can run ahead of it. cievents' statusRow.knownAt computes the same.
 create function ci_status_known_at(s ci_commit_statuses) returns timestamptz language sql immutable as $$
     select case
         when s.known_at is not null and s.known_status_created_at is not distinct from s.created_at
             and coalesce(s.known_status_id, 0) = coalesce(s.status_id, 0)
-        then greatest(s.known_at, coalesce(s.created_at, '-infinity'))
-        else s.created_at end
+            and (s.created_at is null or s.known_at > s.created_at)
+        then s.known_at
+        else s.created_at - interval '5 seconds' end
 $$;
 
 create function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$

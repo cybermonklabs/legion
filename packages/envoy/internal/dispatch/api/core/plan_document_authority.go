@@ -2,57 +2,48 @@ package core
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/http"
-	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// planHolderIssueLockWait bounds how long a write to a plan document waits for the owner lock of
-// the plan holder's issue, which another request holds for a moment, as the daemon's launch
-// confirmation of the holder's planner does. The write already holds the lock of the document's
-// issue, and a request that locks both issues in one call (taskTakeOwners) takes them in
-// owner_lock's hash order, which can put the holder's issue first. The bound is below Postgres's
-// one-second deadlock_timeout, so in that cycle this write gives up first, with a refusal that a
-// retry answers, and the other request goes on.
-const planHolderIssueLockWait = 500 * time.Millisecond
-
-// boundPlanHolderLockWait sets the transaction's lock_timeout to $1 milliseconds, unless the bound
-// in force is shorter, and answers the bound in force before, in milliseconds.
-const boundPlanHolderLockWait = `select setting, pg_catalog.set_config('lock_timeout',
-		case when setting::bigint = 0 or setting::bigint > $1::bigint then $1::bigint::text else setting end, true)
-	from pg_catalog.pg_settings where name = 'lock_timeout'`
-
-const restorePlanHolderLockWait = `select pg_catalog.set_config('lock_timeout', $1, true)`
-
-// lockPlanHolderIssue takes the owner lock of the plan holder's issue, waiting up to
-// planHolderIssueLockWait, and answers false where the wait reached that bound. Postgres has then
-// ended the transaction, so the caller refuses the write. Otherwise the transaction's own
-// lock_timeout holds again.
-func lockPlanHolderIssue(ctx context.Context, tx pgx.Tx, teamIssue string) (bool, error) {
-	var before, bounded string
-	if err := tx.QueryRow(ctx, boundPlanHolderLockWait, planHolderIssueLockWait.Milliseconds()).Scan(&before, &bounded); err != nil {
-		return false, fmt.Errorf("bound the wait for the plan holder's issue: %w", err)
+func lockPlanHolder(ctx context.Context, tx pgx.Tx, issue string) (elsewhere bool, err error) {
+	for locked := issue; ; elsewhere = true {
+		held, err := ReadTaskPlanHolder(ctx, tx, issue)
+		if err != nil || !held.Recorded || held.TeamIssue == locked {
+			return elsewhere, err
+		}
+		if err := store.LockOwners(ctx, tx, store.IssueOwner(issue), store.IssueOwner(held.TeamIssue)); err != nil {
+			return false, err
+		}
+		locked = held.TeamIssue
 	}
-	err := store.LockOwners(ctx, tx, store.IssueOwner(teamIssue))
-	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return false, nil
+}
+
+// LockSuggestionPlanHolder takes the owner lock of the issue whose team holds the plan that
+// comment's suggestion changes. A write that decides or deletes the suggestion takes it in the
+// opening of its transaction, because RequirePlanDocumentWrite asks for it after that.
+func LockSuggestionPlanHolder(ctx context.Context, tx pgx.Tx, comment model.Comment) error {
+	if comment.Suggestion == nil || comment.Anchor == nil {
+		return nil
+	}
+	artifact, err := LoadArtifactRowByID(ctx, tx, comment.Anchor.ArtifactID)
+	if IsArtifactNotFound(err) {
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	if _, err := tx.Exec(ctx, restorePlanHolderLockWait, before); err != nil {
-		return false, fmt.Errorf("restore lock_timeout after the wait for the plan holder's issue: %w", err)
+	managed, err := ManagedPlanDocument(ctx, tx, artifact)
+	if err != nil || !managed {
+		return err
 	}
-	return true, nil
+	_, err = lockPlanHolder(ctx, tx, *artifact.IssueKey)
+	return err
 }
 
 func ManagedPlanDocument(ctx context.Context, q store.Queryer, artifact model.Artifact) (bool, error) {
@@ -87,40 +78,18 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
-	project, _, err := s.CallerProject(r)
+	writer, err := s.issueWriterAs(r, caller, author)
 	if err != nil {
 		return err
 	}
-	writer := IssueWriter{Actor: author, Caller: caller, Credential: caller.Credential, CallerProject: project}
 	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
-	if !managed {
+	if err != nil || !managed {
 		return err
 	}
 	issue := *artifact.IssueKey
-	if err == nil {
-		held, readErr := ReadTaskPlanHolder(ctx, tx, issue)
-		if readErr != nil {
-			return readErr
-		}
-		if held.TeamIssue != issue {
-			locked, lockErr := lockPlanHolderIssue(ctx, tx, held.TeamIssue)
-			if lockErr != nil {
-				return lockErr
-			}
-			if !locked {
-				return Errorf(apicode.StateStale, "the plan holder's issue is changing")
-			}
-			err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
-		}
+	elsewhere, err := lockPlanHolder(ctx, tx, issue)
+	if err != nil || !elsewhere {
+		return err
 	}
-	var refusal *apicode.Refused
-	if RequestAPIVersion(r) == ApiV1 && errors.As(err, &refusal) {
-		switch refusal.Code {
-		case apicode.RunReportForbidden:
-			return Errorf(apicode.RoleHolderForbidden, "%s", refusal.Message)
-		case apicode.RunReportConflict:
-			return Errorf(apicode.StateStale, "%s", refusal.Message)
-		}
-	}
-	return err
+	return requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 }

@@ -15,9 +15,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -188,7 +191,7 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 	for _, form := range []struct {
 		thread bool
 		limit  int
-	}{{false, fallback}, {true, core.IncludedPageDefaultForTest(core.V2AskListForTest)}} {
+	}{{false, fallback}, {true, core.IncludedPageDefault(core.V2AskListForTest)}} {
 		call.route = apitest.V2IssueAsksRoute
 		if form.thread {
 			call.route += "?include=thread"
@@ -336,7 +339,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 			filter.WaitsOn = &call.who.ID
 		}
 		b.Stage(call, "asks.SnapshotTime", asks.SnapshotTime)
-		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: core.IncludedPageDefaultForTest(core.V2AskListForTest)}))
+		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: core.IncludedPageDefault(core.V2AskListForTest)}))
 		b.askDetails(call, ids)
 		b.askThreads(call, ids, true)
 	}
@@ -345,16 +348,16 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 func (b *readSize) commentThread(call askSizeCall) {
 	id := call.subject
 	b.Stage(call, "commentRowQuery", core.CommentRowQueryForTest, id)
-	b.Stage(call, "commentThreadRepliesQuery", api.CommentThreadRepliesQueryForTest, id)
+	b.Stage(call, "commentThreadRepliesQuery", conversations.CommentThreadRepliesQueryForTest, id)
 	root, err := core.ScanCommentForTest(b.conn.QueryRow(b.t.Context(), core.CommentRowQueryForTest, id))
 	if err != nil {
 		b.t.Fatalf("read comment %s: %v", id, err)
 	}
-	b.replySides(call, append([]model.Comment{root}, b.replyRows(api.CommentThreadRepliesQueryForTest, false, id)...))
+	b.replySides(call, append([]model.Comment{root}, b.replyRows(conversations.CommentThreadRepliesQueryForTest, false, id)...))
 
 	call.route = apitest.V2CommentRoute + "?include=blocks"
 	kind := refs.ItemComment
-	b.Stage(call, "itemBlockRowsQueries(comment)", api.ItemBlockRowsQueriesForTest[kind], id)
+	b.Stage(call, "itemBlockRowsQueries(comment)", conversations.ItemBlockRowsQueriesForTest[kind], id)
 	who := call.who
 	who.Credential = &model.Credential{}
 	viewer, err := access.Resolve(b.t.Context(), b.conn, who)
@@ -377,7 +380,7 @@ func (b *readSize) commentThread(call askSizeCall) {
 func (b *readSize) personalReplies(call askSizeCall) {
 	s := &api.ServerForTest{Server: &core.Server{}}
 	ctx := b.t.Context()
-	b.Stage(call, "clock", api.SelectNowQueryForTest)
+	b.Stage(call, "clock", apiMoveAccess.SelectNowQueryForTest)
 	who := call.who
 	who.Credential = &model.Credential{}
 	viewer, err := access.Resolve(ctx, b.conn, who)
@@ -385,13 +388,13 @@ func (b *readSize) personalReplies(call askSizeCall) {
 		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
 	}
 	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(viewer)}
-	b.Stage(call, "myRepliesCountQuery", api.MyRepliesCountQueryForTest, countArgs...)
-	b.Stage(call, "myRepliesPageQuery", api.MyRepliesPageQueryForTest, append(api.MyRepliesPageArgsForTest(countArgs, nil, nil), refs.VisibilityArg(call.who))...)
+	b.Stage(call, "myRepliesCountQuery", inbox.MyRepliesCountQueryForTest, countArgs...)
+	b.Stage(call, "myRepliesPageQuery", inbox.MyRepliesPageQueryForTest, append(inbox.MyRepliesPageArgsForTest(countArgs, nil, nil), refs.VisibilityArg(call.who))...)
 	reach := 50
 	call.route += "?kind=reply,agent&limit=50"
-	replyArgs := append(api.MyRepliesPageArgsForTest(countArgs, &reach, nil), refs.VisibilityArg(call.who))
-	b.Stage(call, "myRepliesPageQuery", api.MyRepliesPageQueryForTest, replyArgs...)
-	replyRows, err := b.conn.Query(ctx, api.MyRepliesPageQueryForTest, replyArgs...)
+	replyArgs := append(inbox.MyRepliesPageArgsForTest(countArgs, &reach, nil), refs.VisibilityArg(call.who))
+	b.Stage(call, "myRepliesPageQuery", inbox.MyRepliesPageQueryForTest, replyArgs...)
+	replyRows, err := b.conn.Query(ctx, inbox.MyRepliesPageQueryForTest, replyArgs...)
 	if err != nil {
 		b.t.Fatalf("query personal replies for %s: %v", call.reader, err)
 	}
@@ -400,8 +403,8 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	if err != nil {
 		b.t.Fatalf("read personal replies for %s: %v", call.reader, err)
 	}
-	args := api.MyRepliesPageArgsForTest(core.UnreadDirectRepliesArgsForTest(call.who.ID, nil), &reach, nil)
-	agentQuery := api.MyAgentPageQueryForTest(api.MyRepliesStateUnreadForTest, nil, true)
+	args := inbox.MyRepliesPageArgsForTest(core.UnreadDirectRepliesArgsForTest(call.who.ID, nil), &reach, nil)
+	agentQuery := inbox.MyAgentPageQueryForTest(inbox.MyRepliesStateUnreadForTest, nil, true)
 	b.Stage(call, "myAgentPageQuery", agentQuery, args...)
 	agentRows, err := b.conn.Query(ctx, agentQuery, args...)
 	if err != nil {
@@ -418,7 +421,7 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	})
 	page := rows[:min(reach, len(rows))]
 	var batch pgx.Batch
-	api.QueueMyReplyPageDetailsForTest(ctx, &batch, page, answered, false, api.ServerDepsForTest(s).Origins)
+	inbox.QueueMyReplyPageDetailsForTest(ctx, &batch, page, answered, false, api.ServerDepsForTest(s).Origins)
 	for _, q := range batch.QueuedQueries {
 		if len(q.Arguments[0].([]string)) == 0 {
 			continue

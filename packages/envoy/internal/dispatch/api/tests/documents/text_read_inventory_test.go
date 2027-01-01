@@ -143,10 +143,10 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 	case "search", "search/results", "search-results",
 		"references", "issues/{key}/references", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
-	case "asks", "asks/{id}", "issues/{key}/asks", "artifacts/{id}/asks",
-		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
+	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
+		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
-	case "comments/{id}", "issues/{key}/comments", "artifacts/{id}/comments",
+	case "comments/{id}", "issues/{key}/comments", "issues/{key}/comment-threads", "artifacts/{id}/comments",
 		"issues/{key}/events", "artifacts/{id}/events":
 		return scopedReadGroupCommentsAndEvents, true
 	default:
@@ -186,6 +186,8 @@ var (
 		{path: "blocks.item"}, {path: "blocks.item.parent"}}
 	scopedCommentPage = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"},
 		{path: "threads[].comment.reply_block", id: scopedReadHolder}, {path: "threads[].replies[].reply_block", id: scopedReadHolder}}
+	scopedCommentThreadItems = []scopedTextAt{{path: "items[]", kind: "comment"}, {path: "items[].replies[]", kind: "comment"},
+		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedAskRows = []scopedTextAt{{path: "[]", kind: "ask"}, {path: "[].thread.replies[]", kind: "comment"},
 		{path: "[].thread.replies[].reply_block", id: scopedReadHolder}}
 	scopedAskPage = []scopedTextAt{{path: "threads[]", kind: "ask"}, {path: "threads[].thread.replies[]", kind: "comment"},
@@ -353,6 +355,15 @@ func scopedReadInventory() []scopedRead {
 				return "/api/v2/issues/" + f.issue + "/comments?artifact=" + f.notes
 			},
 			texts: scopedItemsOfComments, expect: scopedNames("cD2"), kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", kinds: comment, target: issueV2("/comment-threads"),
+			texts: scopedCommentThreadItems, expect: commentThreads, kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", form: "of people", kinds: comment, target: issueV2("/comment-threads?person=in"),
+			texts: scopedCommentThreadItems, expect: scopedNames("cS", "cSr", "cD3", "cD3r"), kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", form: "of one document", kinds: comment,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.issue + "/comment-threads?artifact=" + f.notes
+			},
+			texts: scopedCommentThreadItems, expect: scopedNames("cD2", "cD2r"), kept: true},
 		{route: "/api/v2/comments/{id}", form: "a thread on the spec", kinds: comment,
 			target: item("/api/v2/comments/", "cS", ""), texts: scopedCommentThreadV2, expect: scopedNames("cS", "cSr")},
 		{route: "/api/v2/comments/{id}", form: "a thread on the reserved document", kinds: comment,
@@ -438,6 +449,8 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedAskItems, expect: append(slices.Clone(openAsks), "bq2")},
 		{route: "/api/v2/issues/{key}/asks", form: "with threads", kinds: askAndComment,
 			target: issueV2("/asks?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
+		{route: "/api/v2/issues/{key}/ask-threads", form: "with threads", kinds: askAndComment,
+			target: issueV2("/ask-threads?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
 		{route: "/api/v2/asks/{id}", form: "an ask on the spec", kinds: ask,
 			target: item("/api/v2/asks/", "aS", ""), texts: scopedAskThreadV2, expect: scopedNames("aS")},
 		{route: "/api/v2/asks/{id}", form: "an ask on the spec with its thread", kinds: askAndComment,
@@ -492,6 +505,12 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
 		{route: "/api/v2/issues/{key}/messages", form: "an issue whose spec is reserved", kinds: message,
 			target: reserved("/api/v2/issues/", "/messages"), texts: scopedMessageItems, expect: scopedNames("mR", "mRr")},
+		{route: "/api/v2/issues/{key}/message-threads", kinds: message, target: issueV2("/message-threads"),
+			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
+		{route: "/api/v2/issues/{key}/message-threads", form: "of people", kinds: message, target: issueV2("/message-threads?person=in"),
+			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
+		{route: "/api/v2/issues/{key}/message-threads", form: "of agents", kinds: message, target: issueV2("/message-threads?person=none"),
+			texts: scopedMessageItems, expect: scopedNames("mN", "mNr")},
 		{route: "/api/v2/messages/{id}", form: "a thread on the spec", kinds: message,
 			target: item("/api/v2/messages/", "mS", ""), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
 		{route: "/api/v2/messages/{id}", form: "a thread on a reserved spec", kinds: message,
@@ -576,15 +595,17 @@ func scopedReadInventory() []scopedRead {
 
 		{route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
 			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
-				{path: "decisions[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
+				{path: "entries[].shaped[].to", id: scopedReadHolder}, {path: "decisions[]", id: scopedReadHolder},
+				{path: "decisions[].links[].to", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
-		{route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
-			target: issueV2("/decisions?include=open_questions"),
-			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "items[]", id: scopedReadHolder},
-				{path: "open_questions[].thread.replies[]", kind: "comment"},
+		{route: "/api/v2/issues/{key}/decisions", form: "open questions and entries", kinds: ask,
+			target: issueV2("/decisions?include=open_questions,entries"),
+			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
+				{path: "entries[].shaped[].to", id: scopedReadHolder}, {path: "items[]", id: scopedReadHolder},
+				{path: "items[].links[].to", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
-			expect: scopedNames("bq1", "bq2")},
+			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: agentConversations},
@@ -668,6 +689,11 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/issues/{key}/references", form: "linked from", kinds: every(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v2/issues/{key}/references", form: "three lists", kinds: every(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.target + "/references?relation=members,links,linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
 
@@ -809,9 +835,12 @@ var scopedOwnTexts = map[string]string{
 		"against that document itself (ApprovalSteps.tsx and ApprovalChip.tsx: documentSourceOf)",
 	"BroadcastRead.body_tree": "a broadcast's own body, which is no record: BroadcastPage.tsx draws it with no text " +
 		"source (the reading surface broadcast-sent-body)",
+	"DecisionReading.text_tree": "a reading block's own text, which the document that holds it names (artifact_id)",
 	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
 		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
 	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
+	"SuggestionWithTrees.replace_with_tree": "the replacement a comment suggests, which ThreadCard.tsx draws with no " +
+		"text source (margin-suggestion-diff)",
 	"TextAsk.answer_tree": "an answer embedded in the enclosing artifact (artifacts[].asks[] or " +
 		"items[].artifact.asks[]); AskBlockCard displays its plain answer, not this tree",
 	"TextAsk.selected_trees": "selected labels embedded in the enclosing artifact, like TextAsk.answer_tree; " +
@@ -977,7 +1006,7 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 
 	onProject := func(name, kind, collection, login string, input map[string]any) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/"+collection, input, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/"+collection, input, login)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write %s on the project document: status=%d body=%s", name, response.Code, response.Body.String())
 		}

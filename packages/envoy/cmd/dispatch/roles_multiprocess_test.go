@@ -18,6 +18,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -28,33 +29,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -63,14 +68,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const roleBootLog = "dispatch: roles"
@@ -84,6 +93,11 @@ func roleProcessID(t *testing.T, p *dispatchProcess) string {
 		t.Fatal("the roles line has no process id")
 	}
 	return id
+}
+
+func sessionName(t *testing.T, p *dispatchProcess, name string) string {
+	t.Helper()
+	return store.SessionName(name, uuid.MustParse(roleProcessID(t, p)))
 }
 
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
@@ -115,6 +129,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		p := processes[i]
 		p.waitHealthy(t)
 		instances[i] = roleRegistryInstance(t, database, p)
+		if !upkeepSQLBool(t, database, `select exists (select from server_process_search_upkeep where instance::text = $1)`, instances[i]) {
+			t.Errorf("DISPATCH_ROLES=%q registered no knowledge of the search upkeep, which keeps it from activating", setting.value)
+		}
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
 		}
@@ -145,11 +162,14 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 		id := roleProcessID(t, p)
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
-			allowed[name] = true
+			allowed[sessionName(t, p, name)] = true
 		}
-		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", docs.ListenerApplicationPrefix+id)
+		needed := []string{tags[i], tags[i] + "/dispatch-health", tags[i] + "/dispatch-registry", tags[i] + "/dispatch-event-wakes", store.ListenerApplicationPrefix + id}
 		if setting.set&workerRole != 0 {
-			required = append(required, tags[i]+"/dispatch-relay")
+			needed = append(needed, tags[i]+"/dispatch-relay")
+		}
+		for _, name := range needed {
+			required = append(required, sessionName(t, p, name))
 		}
 		delete(fields, "process")
 		switch setting.value {
@@ -181,10 +201,10 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		if settings[i].set == roomsRole {
 			fault = logLineStarting("").at("ERROR")
 		}
+		stopRepairBoot(t, p)
 		if faults := p.linesMatching(fault); len(faults) != 0 {
 			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, rawLines(faults))
 		}
-		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
 		}
@@ -203,7 +223,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -236,14 +256,18 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-registry"
 		case "event horizon":
 			name = "dispatch-horizon"
+		case "event wakes":
+			name = "dispatch-event-wakes"
 		case "rooms":
 			name = "dispatch-rooms"
+		case "document checks":
+			name = "dispatch-document-checks"
 		case "room appends":
 			name = "dispatch-room-appends"
 		case "compaction":
 			name = "dispatch-compaction"
 		case "lease":
-			if set == roomsRole {
+			if store.LeaseCallersFor(set) == 0 {
 				continue
 			}
 			name = "dispatch-leases"
@@ -253,20 +277,16 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-relay"
 		case "display tree fill":
 			name = "dispatch-text-trees"
+		case "background index builds":
+			name = "dispatch-background-builds"
 		case "HNSW freeze":
 			names = append(names, hnswfreeze.ApplicationName)
 			continue
-		case "listener: hub", "listener: room-sync sender":
-			prefix := docs.ListenerApplicationPrefix
-			if row.Name == "listener: room-sync sender" {
-				prefix = store.RoomSyncSenderApplicationPrefix
-			}
-			names = append(names, prefix+id)
+		case "listener: hub":
+			names = append(names, store.ListenerApplicationPrefix+id)
 			continue
 		case "listener: event relay":
 			name = store.RelayListenerApplicationName
-		case "listener: delivery hub":
-			name = store.DeliveryHubListenerApplicationName
 		case "listener: outbox LISTEN":
 			name = store.OutboxListenerApplicationName
 		default:
@@ -318,7 +338,7 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			server, natsURL := multiprocessNATS(t)
 			const tag = "role-extra-caller"
 			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
-				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
+				"DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
 			}})
 			p.WaitExit(t, "the undeclared caller")
 			requireRoleBootRefused(t, p, database)
@@ -390,7 +410,7 @@ func TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase(t *testing.T) {
 					requireRepairBootIssues(t, database, repairBootLoaded())
 				}
 				if setting != "worker" {
-					if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
+					if count := roleConnectionCounts(t, database)[sessionName(t, p, tag+"/dispatch-leases")]; count != 0 {
 						t.Errorf("process %s opened %d lease connections", roleProcessID(t, p), count)
 					}
 				}
@@ -529,7 +549,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				}
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
 				if hasAPI {
-					wantedLogs = append(wantedLogs, logLine(accesslog.Message, "method", route.Method, "route", route.Path, "path", accesslog.Clip(path)))
+					wantedLogs = append(wantedLogs, logLine(accesslog.Message, "method", route.Method, "route", route.Path, "path", accesslog.ClipShown(path)))
 				} else if answer.status != http.StatusNotFound || string(answer.body) != "404 page not found\n" {
 					t.Errorf("process %s %s %s = %s, want the unmounted route's 404", id, route.Method, path, answer)
 				}
@@ -629,7 +649,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 				t.Errorf("worker %s logged %s=%q, want default %d", id, row.LogKey, fields[row.LogKey], **row.Size)
 			}
 		}
-		requireWorkerPoolSizes(t, p, size)
+		requireWorkerPoolSizes(t, p, size-store.IndexBuildConnections)
 		textversionstest.SeedProject(t, database)
 		const issues = size * 2
 		var eventIDs []int64
@@ -673,7 +693,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		if fields := roleLogFields(t, p, roleBootLog); fields["leases"] != "0" || fields["lease_callers"] != "0" || fields["connections"] != strconv.Itoa(demand) {
 			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 logged %v, want leases=0 lease_callers=0 connections=%d", fields, demand)
 		}
-		if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
+		if count := roleConnectionCounts(t, database)[sessionName(t, p, tag+"/dispatch-leases")]; count != 0 {
 			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 opened %d lease connections", count)
 		}
 	})
@@ -710,17 +730,22 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 		switch row.Field {
 		case "pool":
 			label, size = "requests", shared
-		case "rooms", "roomAppends":
+		case "rooms", "documentChecks", "roomAppends":
 			continue
 		case "hnswFreeze", "":
 			continue
 		case "textTrees":
 			label = "text-trees"
+		case "eventWakes":
+			label = "event-wakes"
 		case "githubGraphQLBulk":
 			lanes["github-graphql-bulk"] = size
 			continue
 		case "githubGraphQLTargeted":
 			lanes["github-graphql-targeted"] = size
+			continue
+		case "indexBuilds":
+			lanes["index-builds"] = size
 			continue
 		}
 		want[label] = size
@@ -804,7 +829,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		var held []string
 		rows, err := database.Pool.Query(ctx, `
 			select application_name || ' ' || coalesce(state, '') || ' ' || left(query, 80)
-			from pg_stat_activity where datname = current_database() and application_name like 'role-all-floors%'`)
+			from pg_stat_activity where datname = current_database() and right(application_name, 36) = $1`, id)
 		if err == nil {
 			held, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		}
@@ -962,11 +987,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	polls := make(chan splitRolePoll, len(targets)*int((beforeKill+afterKill)/period+1))
 	started := time.Now()
 	go pollSplitRoles(t.Context(), stopPolls, period, targets, polls)
-	select {
-	case <-time.After(time.Until(started.Add(beforeKill))):
-	case <-t.Context().Done():
-		t.Fatal(t.Context().Err())
-	}
+	testwait.Span(t, time.Until(started.Add(beforeKill)), "the length of the sampling before the kill")
 	testwait.Eventually(t, "C to hold the outbox's hold at the kill", func() bool {
 		return workerHoldIs(t, database, outboxPublisherHold, cHolder)
 	})
@@ -990,11 +1011,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil || event.Type != "issue.created" || event.IssueKey == nil || *event.IssueKey != written {
 		t.Fatalf("event = %+v (%v), want issue.created for %s", event, err, written)
 	}
-	select {
-	case <-time.After(time.Until(pollsEnd)):
-	case <-t.Context().Done():
-		t.Fatal(t.Context().Err())
-	}
+	testwait.Span(t, time.Until(pollsEnd), "the length of the sampling after the kill")
 	endPolls()
 	attempted, completed := make([]int, len(targets)), make([]int, len(targets))
 	type pollTimes struct {
@@ -1094,6 +1111,121 @@ func workerHoldIs(t *testing.T, database *store.Store, name, holder string) bool
 	return held
 }
 
+//nolint:paralleltest // the take-over of the fill is held to keywordFillTakeOverWithin.
+func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.T) {
+	dispatchSlots.reserve(t, 3)
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	options := keywordFillFailoverOptions()
+	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
+	a := startTaggedRole(t, database, "past-a", "api,rooms", options)
+	c := startTaggedRole(t, database, "past-c", "worker", options)
+	a.waitHealthy(t)
+	first := keywordFillHolder(t, c)
+	textversionstest.AwaitRowsUntil(t, database, writeKeywordFillComments(t, database, 4), nil)
+	d := startTaggedRole(t, database, "past-d", "worker", options)
+	d.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
+
+	step := keywordFillStepper(t, database, "past-c")
+	var comment model.Comment
+	if err := json.Unmarshal(a.call(t, http.MethodPost, "/api/v1/issues/"+textversionstest.Issue+"/comments",
+		`{"body":"The signing keys of region 9 rotate on Monday."}`, http.StatusCreated), &comment); err != nil {
+		t.Fatalf("read the outstanding comment: %v", err)
+	}
+	outstanding := migrateRead[int64](t, database, `select id from events where type = 'comment.created' and payload->>'id' = $1`, comment.ID)
+	written := migrateRead[time.Time](t, database, `select created_at from events where id = $1`, outstanding)
+	var cursor int64
+	var reached, cut time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		select event_id, reach, clock_timestamp() from search_text_versions_fill where id = 1`).Scan(&cursor, &reached, &cut); err != nil {
+		t.Fatalf("read how far C's fill has written: %v", err)
+	}
+	if cursor >= outstanding {
+		t.Fatalf("C's fill is at event %d, so event %d is not outstanding", cursor, outstanding)
+	}
+	search := func(asOf time.Time) httpAnswer {
+		query := url.Values{"q": {"region"}, "keywords_only": {"true"}}
+		if !asOf.IsZero() {
+			query.Set("as_of", asOf.UTC().Format(time.RFC3339Nano))
+		}
+		return a.send(t, http.MethodGet, "/api/v1/search?"+query.Encode(), "", asUser(dispatchTestLogin))
+	}
+	var answer httpAnswer
+	refused := func() bool {
+		if answer := search(time.Time{}); answer.status != http.StatusOK {
+			t.Fatalf("a search with no as_of answered %s, want 200", answer)
+		}
+		if answer := search(reached); answer.status != http.StatusOK {
+			t.Fatalf("a search at %v, which C's fill had reached, answered %s, want 200", reached, answer)
+		}
+		answer = search(cut)
+		if answer.status == http.StatusOK {
+			return false
+		}
+		if answer.status != http.StatusConflict || answer.code() != contracts.DispatchAsOfSearchNotFilled {
+			t.Fatalf("a search at %v answered %s, want 200 or 409 %s", cut, answer, contracts.DispatchAsOfSearchNotFilled)
+		}
+		return true
+	}
+
+	requireRefused := func(when string) {
+		t.Helper()
+		if !refused() {
+			t.Fatalf("a search at %v answered 200 %s the kill, with event %d outstanding", cut, when, outstanding)
+		}
+		through, err := time.Parse(time.RFC3339Nano, answer.header.Get(contracts.DispatchAsOfFilledThroughHeader))
+		if err != nil || through.Before(reached) || !through.Before(written) {
+			t.Fatalf("the refusal %s the kill names %v (%v) as the time that the fill has reached, want a time from %v, which its cursor row stores, to before %v, when event %d was written",
+				when, through, err, reached, written, outstanding)
+		}
+	}
+	requireRefused("before")
+	if !workerHoldIs(t, database, textversions.HoldName, first) {
+		t.Fatal("C does not hold the keyword fill's hold at the kill")
+	}
+	killed := c.signal(t, syscall.SIGKILL)
+	c.WaitExit(t, "SIGKILL")
+	if cursor = textversionstest.Cursor(t, database); cursor >= outstanding {
+		t.Fatalf("C's fill reached event %d by its exit, so event %d was not outstanding at the kill", cursor, outstanding)
+	}
+	requireRefused("after")
+	step.release(t)
+	testwait.WithinPolling(t, time.Until(killed.Add(keywordFillTakeOverWithin)), 100*time.Millisecond,
+		"the refused search to answer once another worker's fill has caught up", func() bool { return !refused() })
+	answered := time.Now()
+	var found displaymodel.SearchResponse
+	if err := json.Unmarshal(answer.body, &found); err != nil {
+		t.Fatalf("read the search's first 200: %v\n%s", err, answer)
+	}
+	if !slices.ContainsFunc(found.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "comment" && hit.ID == comment.ID }) {
+		t.Fatalf("the refused search's first 200 does not find comment %s, which was outstanding: %s", comment.ID, answer)
+	}
+	second := keywordFillHolderAfter(t, d, killed)
+	if took := d.loggedLineAt(t, keywordFillTookLine); took.After(answered) {
+		t.Fatalf("the refused search answered 200 at %v, before D took the fill at %v", answered, took)
+	}
+	if cursor = textversionstest.Cursor(t, database); cursor < outstanding {
+		t.Fatalf("the refused search answered 200 with the fill at event %d, before event %d", cursor, outstanding)
+	}
+	next := writeKeywordFillComments(t, database, 1)[0]
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the fill to write event %d and to store a reach of %v or later", next, cut), func() (string, bool) {
+		var at int64
+		var reach *time.Time
+		if err := database.Pool.QueryRow(reading, `select event_id, reach from search_text_versions_fill where id = 1`).Scan(&at, &reach); err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("event %d, reach %v", at, reach), at >= next && reach != nil && !reach.Before(cut)
+	})
+	if refused() {
+		t.Fatalf("a search at %v was refused again after it had answered 200", cut)
+	}
+	if !workerHoldIs(t, database, textversions.HoldName, second) {
+		t.Fatal("D does not hold the keyword fill's hold after it caught up")
+	}
+	t.Logf("the refused search answered 200 %v after the kill", answered.Sub(killed).Round(time.Millisecond))
+}
+
 type workerTakeover struct {
 	name      string
 	doneSQL   string
@@ -1118,17 +1250,24 @@ const (
 	takeoverWorkerC       = "takeover-c"
 	takeoverWorkerD       = "takeover-d"
 	takeoverPushHold      = "push-sender"
+	ciRecordWatchHold     = "dispatch-ci-record-watch"
 )
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
 var workerTakeovers = []workerTakeover{
+	{name: textversions.HoldName, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/keyword"},
+	{name: api.BM25CountsFillLease, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/BM25 counts"},
+	{name: embedqueue.HoldName, otherTest: "TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce"},
+	{name: upkeep.HoldName, otherTest: "TestAStoppedWorkerResumesWithoutLossOrDouble"},
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
-	{name: "search-word-counts-fill", fill: "search_word_projects",
+	{name: api.SearchWordCountsFillLease, fill: "search_word_projects",
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
 			and exists (select from search_word_counts c where c.project_key = 'TAKE' and c.word = 'test' and c.items = (
 				select count(*) from search_items s where s.project_key = 'TAKE' and s.search @@ 'test'::tsquery))`},
+	{name: "key-fill", fill: "key_fills", doneSQL: `select count(*) > 0 and bool_and(done_at is not null) from key_fills`},
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
+	{name: "anchor-artifact-spelling-fill", fill: "anchor_artifact_spelling_fill", doneSQL: `select done from anchor_artifact_spelling_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
 	{name: docs.ReferenceExcerptLease, wake: docs.ExcerptsOwedChannel,
@@ -1152,31 +1291,30 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
-	{name: "delivery-consumer-" + bus.DispatchDeliveryDurable},
-	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, fenced: true, durable: bus.DispatchDeliveryDurable,
+	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
+	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
-	{name: "delivery-consumer-" + bus.DispatchJobDurable},
-	{name: "delivery-intake-" + bus.DispatchJobDurable, durable: bus.DispatchJobDurable,
-		doneSQL: `select exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`},
-	{name: "delivery-intake-" + bus.DispatchCICopiesPosition, pull: bus.DispatchCICopiesPosition,
-		doneSQL: `select exists (select from ci_event_positions where durable = '` + bus.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
+	{name: ciRecordWatchHold, otherTest: "TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne"},
+	{name: "delivery-intake-" + envoybustest.DispatchCICopiesPosition, pull: envoybustest.DispatchCICopiesPosition,
+		doneSQL: `select exists (select from ci_event_positions where durable = '` + envoybustest.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
 	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: "TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt"},
-	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
+	{name: "delivery-intake-" + cievidence.NotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
 	{name: takeoverPushHold, doneSQL: duePushSent},
-	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
-	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, fenced: true, durable: bus.DispatchLegionStateDurable,
+	{name: "delivery-consumer-" + envoybustest.DispatchLegionStateDurable},
+	{name: "delivery-intake-" + envoybustest.DispatchLegionStateDurable, fenced: true, durable: envoybustest.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
-	{name: legionfacts.Lease, wake: core.EventsChannel,
+	{name: legionfacts.Lease, wake: events.EventsChannel,
 		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
-	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
+	{name: conversations.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
+	{name: "fill-task-run-starts", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -1208,6 +1346,60 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		t.Errorf("takeover row %q has no worker lease or hold", name)
+	}
+}
+
+//nolint:paralleltest // the take-over of the hold is held to frozenHolderTakeOverWithin.
+func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	_, natsURL := multiprocessNATS(t)
+	records := makeCIStateBucket(t, natsURL)
+	textversionstest.SeedIssue(t, database)
+	migrateSQL(t, database, `insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 7, $2, 'open', $3)`,
+		ciReconcileRepository, ciReconcileHeadSHA, textversionstest.Issue)
+	rig := workerTakeoverRig{t: t, database: database}
+	settler := rig.begin()
+	rig.exec(settler, `select pg_advisory_xact_lock($1, hashtext($2))`,
+		advisorystore.LeaseNamespace, apidelivery.CheckStatesLeasePrefixForTest+textversionstest.Issue)
+
+	took := logLine("dispatch delivery: took the CI record watch's hold")
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
+	c := startTaggedRole(t, database, "record-watch-c", "worker", options)
+	c.awaitLoggedLine(t, took)
+	first := rig.holder(ciRecordWatchHold)
+	d := startTaggedRole(t, database, "record-watch-d", "worker", options)
+	d.awaitLoggedLine(t, logLine("dispatch delivery: the CI record watch's hold is held by another process; standing by"))
+	if !workerHoldIs(t, database, ciRecordWatchHold, first) {
+		t.Fatal("C does not hold the CI record watch's hold at the kill")
+	}
+	killed := c.signal(t, syscall.SIGKILL)
+	c.WaitExit(t, "SIGKILL")
+	d.waitForLoggedLine(t, time.Until(killed.Add(frozenHolderTakeOverWithin)), took)
+	second := rig.holder(ciRecordWatchHold)
+	if second == "" || second == first {
+		t.Fatalf("D logged that it took the CI record watch's hold, whose live holder is %q; C's was %q", second, first)
+	}
+	d.awaitLoggedLine(t, logLine("dispatch delivery: the CI record watch attached and marked every issue with an open head"))
+
+	const recorded = `select ci_record_expires_at is not null from pull_request_heads where repo = $1 and number = 7`
+	if migrateRead[bool](t, database, recorded, ciReconcileRepository) {
+		t.Fatal("the head already carries the expiry of a CI record, before one is written")
+	}
+	if _, err := records.Record(testnats.Context(t), contracts.CIObservation{
+		Owner: ciReconcileOwner, Repo: ciReconcileName, Number: "7", SHA: ciReconcileHeadSHA, CheckName: "unit", CheckRunID: 901,
+		URL: "https://github.com/Acme/Widgets/runs/901", Status: "completed", Conclusion: "success",
+		ObservedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "D to mark the issue owed in the write that keeps the expiry of the CI record", func() bool {
+		return rig.sqlBool(`select exists (select from pull_request_heads h join check_states_owed o on o.xmin = h.xmin
+			where h.repo = $1 and h.number = 7 and h.ci_record_expires_at is not null and o.issue_key = $2)`,
+			ciReconcileRepository, textversionstest.Issue)
+	})
+	if !workerHoldIs(t, database, ciRecordWatchHold, second) {
+		t.Fatal("D does not hold the CI record watch's hold after its mark")
 	}
 }
 
@@ -1243,6 +1435,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	a.waitHealthy(t)
 	roleProcessID(t, a)
 	rig.seed(a)
+	a.Terminate(t)
+	a.WaitExit(t, "seeding the worker takeover fixtures")
 	gate := rig.holdFillCursors()
 
 	options.Env = github
@@ -1257,6 +1451,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 	options.Env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	options.Env["DISPATCH_MEANING_FILL_DUTY"] = "1"
+	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	options.SettleDelay = resumingSettleDelay
 	options.OwnProcessGroup = true
 	c := startTaggedRole(t, database, takeoverWorkerC, "worker", options)
@@ -1278,11 +1473,12 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.pull != "":
 				rig.pulls[row.pull] = rig.awaitPullHold(c, row.pull)
 			case row.fill != "":
-				rig.waitForFillLock(row, takeoverWorkerC)
+				rig.waitForFillLock(row, c, takeoverWorkerC)
 			case row.durable != "":
 				reading := testwait.ReadingContext(t)
 				rig.bindings[row.durable] = testwait.Until(t, "C to bind "+row.durable, func() (durableBinding, bool) {
 					bind := readDurableBinding(reading, rig.bindingRig, js, row.durable)
+					failOnAnswer(t, bind.err)
 					return bind, bind.bound() && len(deliveryOutcomeFor(c, row.durable).bound) > 0
 				})
 			case row.name == outboxPublisherHold:
@@ -1292,14 +1488,14 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.wake != "":
 				rig.wakeAfterPass(c, row)
 			case row.name == takeoverPushHold:
-				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.pushHolder(true) != "" })
+				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.holder(takeoverPushHold) != "" })
 			default:
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return c.loggedLine(row.passRan())
 				})
 				switch row.name {
 				case cireconcile.Lease:
-					awaitCIReconcileHeadRecord(t, rig.ci, cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
+					awaitCIReconcileHeadRecord(t, rig.ci, cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
 				case cireconcile.VerifyLease:
 					testwait.Eventually(t, "C to answer the first verify request", func() bool { return rig.verified(firstRevision) })
 				}
@@ -1309,7 +1505,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	if rig.pushC = rig.pushHolder(true); rig.pushC == "" {
+	if rig.pushC = rig.holder(takeoverPushHold); rig.pushC == "" {
 		t.Fatal("C, the one worker, holds no live push sender hold")
 	}
 	testwait.Eventually(t, "C's Legion intake to have read the starting state", func() bool {
@@ -1320,11 +1516,11 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
-	rig.cancelStagedWaiters(seed)
+	rig.cancelStagedWaiters(testwait.Context(t), seed, c, takeoverWorkerC)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
 	}
-	ciKey := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	ciKey := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 	if err := rig.ci.Purge(ciKey); err != nil {
 		t.Fatalf("purge C's CI reconcile record before SIGKILL: %v", err)
 	}
@@ -1335,7 +1531,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	for _, row := range workerTakeovers {
 		switch {
 		case row.fill != "":
-			if !rig.fillHeld(row, takeoverWorkerC) || !rig.fillPending(row) {
+			if !rig.fillHeld(row, c, takeoverWorkerC) || !rig.fillPending(row) {
 				t.Fatalf("%s: C no longer holds the lock over an unfinished fill", row.name)
 			}
 		case row.durable != "":
@@ -1385,7 +1581,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	rig.appendClose()
 	for _, row := range workerTakeovers {
 		if row.fill != "" {
-			rig.waitForFillLock(row, takeoverWorkerD)
+			rig.waitForFillLock(row, d, takeoverWorkerD)
 		}
 	}
 	if err := gate.Rollback(testwait.Context(t)); err != nil {
@@ -1409,7 +1605,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.name == takeoverPushHold:
 				testwait.Eventually(t, "D to send the due push delivery", func() bool { return rig.sqlBool(row.doneSQL) })
 				requireOneDuePush(t, push, rig.pushDevice)
-				if holder := rig.pushHolder(true); holder == "" || holder == rig.pushC {
+				if holder := rig.holder(takeoverPushHold); holder == "" || holder == rig.pushC {
 					t.Fatalf("the live push sender hold after the send is %q, want D's and not C's %q", holder, rig.pushC)
 				}
 				return
@@ -1473,13 +1669,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 }
 
-// requireMergeWindowOff checks that a process started without a merge window list runs no merge
-// bot. The merge window reconcile job may start there: with no list it holds no repository to
-// evaluate and runs only its repository branch refresh (startup_github_loops.go starts it with
-// WithRepositoryBranchRefresh, and WindowReconcile.Run returns at once with neither).
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
-	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
+	started := p.startedJobs(t)
 	if name := jobs[jobMergeWindow].name; slices.Contains(started, name) {
 		t.Fatalf("%s started without a merge window list", name)
 	}
@@ -1508,13 +1700,13 @@ func (r *workerTakeoverRig) sqlBool(query string, args ...any) bool {
 	return yes
 }
 
-func (r *workerTakeoverRig) pushHolder(live bool) string {
+func (r *workerTakeoverRig) holder(hold string) string {
 	r.t.Helper()
 	var holder string
 	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `
-		select coalesce((select holder::text from duty_holds where name = $1 and (not $2 or expires_at > now())), '')
-	`, takeoverPushHold, live).Scan(&holder); err != nil {
-		r.t.Fatalf("read the push sender hold: %v", err)
+		select coalesce((select holder::text from duty_holds where name = $1 and expires_at > now()), '')
+	`, hold).Scan(&holder); err != nil {
+		r.t.Fatalf("read the holder of %s: %v", hold, err)
 	}
 	return holder
 }
@@ -1525,26 +1717,28 @@ func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
 		return r.sqlBool(`select listed from search_word_projects where project_key = 'TAKE'`)
 	case "text_tree_rebuild":
 		return r.sqlBool(`select not done from text_tree_rebuild where version = $1`, pmdoc.DisplayTreeVersion)
+	case "key_fills":
+		return !r.sqlBool(row.doneSQL)
 	}
 	return r.sqlBool("select not done from " + row.fill)
 }
 
-func (r *workerTakeoverRig) fillHeld(row workerTakeover, tag string) bool {
+func (r *workerTakeoverRig) fillHeld(row workerTakeover, p *dispatchProcess, tag string) bool {
 	return r.sqlBool(`select exists (
 		select from pg_locks l join pg_stat_activity a using (pid)
-		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
+		where a.application_name = $1 and a.datname = current_database()
 		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $3::int::oid and l.objid = hashtext($2)::oid
-	)`, tag, row.name, duty.LeaseNamespace)
+	)`, sessionName(r.t, p, tag+"/dispatch-leases"), row.name, advisorystore.LeaseNamespace)
 }
 
-func (r *workerTakeoverRig) waitForFillLock(row workerTakeover, tag string) {
+func (r *workerTakeoverRig) waitForFillLock(row workerTakeover, p *dispatchProcess, tag string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, tag+" to hold "+row.name+" with its fill still owed", func() bool {
 		if !r.fillPending(row) {
 			r.t.Fatalf("%s finished before %s was observed holding its lock", row.name, tag)
 		}
-		return r.fillHeld(row, tag)
+		return r.fillHeld(row, p, tag)
 	})
 }
 
@@ -1554,7 +1748,9 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 		return countLease(p, leaseRan, row.name) > 0
 	})
 	before := countLease(p, leaseRan, row.name)
-	if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
+	if row.wake == events.EventsChannel {
+		commitUnownedEvent(testwait.Context(r.t), r.t, r.database)
+	} else if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
 		r.t.Fatalf("wake %s: %v", row.name, err)
 	}
 	testwait.Eventually(r.t, row.name+" pass after the wake", func() bool {
@@ -1564,16 +1760,16 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 
 func (r *workerTakeoverRig) ciCopyConsumer() *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	info, err := r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 	if err != nil {
-		r.t.Fatalf("read consumer %s of %s: %v", bus.DispatchCIDurable, cievidence.CopiesStream, err)
+		r.t.Fatalf("read consumer %s of %s: %v", envoybustest.DispatchCIDurable, cievidence.CopiesStream, err)
 	}
 	return info
 }
 
 func (r *workerTakeoverRig) consumer(name string) *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.js.ConsumerInfo(bus.Stream, name)
+	info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, name)
 	if err != nil {
 		r.t.Fatalf("read consumer %s: %v", name, err)
 	}
@@ -1622,7 +1818,7 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 			if err != nil {
 				t.Fatal(err)
 			}
-			takes := d.linesMatching(logLine("dispatch ci intake: took the hold", "durable", bus.DispatchCIDurable))
+			takes := d.linesMatching(logLine("dispatch ci intake: took the hold", "durable", envoybustest.DispatchCIDurable))
 			if !hold.live || hold.holder == before.holder || len(takes) == 0 {
 				return false
 			}
@@ -1643,11 +1839,12 @@ func (r *workerTakeoverRig) awaitPullHold(p *dispatchProcess, durable string) du
 	reading := testwait.ReadingContext(r.t)
 	return testwait.Until(r.t, "the process to take "+durable+"'s hold", func() (holdReading, bool) {
 		hold, err := readDurableHold(reading, r.database, durable)
+		failOnAnswer(r.t, err)
 		if err == nil {
-			_, err = r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+			_, err = r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		}
 		return holdReading{Hold: hold, Err: err}, hold.live && err == nil &&
-			len(p.linesMatching(logLine("dispatch ci intake: took the hold", "durable", bus.DispatchCIDurable))) > 0
+			len(p.linesMatching(logLine("dispatch ci intake: took the hold", "durable", envoybustest.DispatchCIDurable))) > 0
 	}).Hold
 }
 
@@ -1675,14 +1872,6 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 		`{"question":"What did the closer decide?","options":[{"label":"Keep"},{"label":"Drop"}]}`, http.StatusCreated)
 	seedMergedPullRequestSettings(t, r.database)
 	seedCIReconcileHead(t, r.database)
-	now := time.Now().UTC()
-	if err := delivery.UpsertRun(testwait.Context(t), r.database.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: 500, Kind: delivery.DeliveryRunKindDeploy,
-		HeadSHA: strings.Repeat("1", 40), HeadCommitAt: now, StartedAt: now, CreatedAt: &now,
-		URL: "https://github.com/acme/deploy/actions/runs/500",
-	}); err != nil {
-		t.Fatalf("seed the tracked deploy run: %v", err)
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /legion/v1/state", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1696,6 +1885,7 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	tx := r.begin()
 	r.exec(tx, `insert into legion_settings (project, state_url, created_by) values ('TAKE', $1, '{"kind":"user","id":"alice"}')`, legion.URL)
 	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
+	r.exec(tx, `update anchor_artifact_spelling_fill set done = false, started_at = null`)
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
@@ -1732,6 +1922,8 @@ func (r *workerTakeoverRig) holdFillCursors() pgx.Tx {
 			r.exec(tx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`)
 		case "text_tree_rebuild":
 			r.exec(tx, `select 1 from text_tree_rebuild where version = $1 for update`, pmdoc.DisplayTreeVersion)
+		case "key_fills":
+			r.exec(tx, `select pg_advisory_xact_lock(8150071)`)
 		default:
 			r.exec(tx, `select 1 from `+row.fill+` for update`)
 		}
@@ -1789,49 +1981,42 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	r.exec(tx, `delete from doc_settlements_pending where artifact_id = `+takeoverCompactionDoc)
 	appendUpdates(takeoverSettlementDoc, "The version that the surviving worker settles.")
 	r.exec(tx, `update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = `+takeoverSettlementDoc)
-	r.appendEvent(tx, "TAKE-1", "issue.updated", map[string]any{"key": "TAKE-1", "title": takeoverOutboxTitle})
+	r.appendEvent(tx, "TAKE-1", "issue.updated", model.IssueEventPayload{Issue: model.Issue{Key: "TAKE-1", Title: takeoverOutboxTitle}})
 	seedDuePush(func(query string, args ...any) { r.exec(tx, query, args...) }, "TPUSH", r.pushDevice)
 	return tx
 }
 
-func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
+func (r *workerTakeoverRig) cancelStagedWaiters(ctx context.Context, seed pgx.Tx, p *dispatchProcess, tag string) {
 	r.t.Helper()
-	ctx := testwait.Context(r.t)
 	var blocker int32
 	if err := seed.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
 		r.t.Fatalf("read the staged transaction's backend PID: %v", err)
 	}
-	var quietSince time.Time
-	testwait.Until(r.t, "no statement of C that the staged transaction blocks or that still runs",
+	process := roleProcessID(r.t, p)
+	testwait.Until(r.t, "each backend of "+tag+" to be gone, to wait for its client or to stand behind another transaction than the staged one",
 		func() ([]string, bool) {
+			if err := ctx.Err(); err != nil {
+				r.t.Fatalf("drain %s's statements before releasing the staged work: %v", tag, err)
+			}
 			var pending []string
 			if err := r.database.Pool.QueryRow(ctx, `
 				with activity as materialized (
-					select pid, application_name, query, state,
+					select pid, application_name, query, wait_event,
 					       pg_blocking_pids(pid) as blockers
 					from pg_stat_activity
-					where datname = current_database() and starts_with(application_name, $1)
+					where datname = current_database() and right(application_name, 36) = $1
 				)
 				select array_agg(format('%s (pid %s, %s): %s', application_name, pid,
 				                         case when $2 = any(blockers) then 'cancel sent: ' || pg_cancel_backend(pid)::text
-				                              else 'still running' end, query))
+				                              else 'waits for ' || coalesce(wait_event, 'nothing') end, query))
 				from activity
-				where $2 = any(blockers) or (state = 'active' and cardinality(blockers) = 0)
-			`, takeoverWorkerC, blocker).Scan(&pending); err != nil {
-				r.t.Fatalf("read C's statements before committing the staged work: %v", err)
+				where $2 = any(blockers) or (wait_event is distinct from 'ClientRead' and cardinality(blockers) = 0)
+			`, process, blocker).Scan(&pending); err != nil {
+				r.t.Fatalf("read %s's statements before releasing the staged work: %v", tag, err)
 			}
-			if len(pending) > 0 {
-				quietSince = time.Time{}
-				return pending, false
-			}
-			if quietSince.IsZero() {
-				quietSince = time.Now()
-			}
-			return nil, time.Since(quietSince) >= stagedWaitersQuiet
+			return pending, len(pending) == 0
 		})
 }
-
-const stagedWaitersQuiet = 100 * time.Millisecond
 
 func (r *workerTakeoverRig) begin() pgx.Tx {
 	r.t.Helper()
@@ -1878,7 +2063,7 @@ func appendDocUpdates(t *testing.T, ctx context.Context, database *store.Store, 
 	return head
 }
 
-func (r *workerTakeoverRig) appendEvent(tx pgx.Tx, issue, kind string, payload map[string]any) {
+func (r *workerTakeoverRig) appendEvent(tx pgx.Tx, issue, kind string, payload model.IssueEventPayload) {
 	r.t.Helper()
 	if _, err := events.NewBroker().Append(poolguard.WithTransactionTracking(testwait.Context(r.t)), tx, model.Event{
 		IssueKey: &issue, Type: kind, Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, Payload: payload,
@@ -1890,7 +2075,7 @@ func (r *workerTakeoverRig) appendEvent(tx pgx.Tx, issue, kind string, payload m
 func (r *workerTakeoverRig) appendClose() {
 	r.t.Helper()
 	tx := r.begin()
-	r.appendEvent(tx, "TAKE-3", "issue.closed", map[string]any{"key": "TAKE-3", "title": "Test document 3", "status": "done"})
+	r.appendEvent(tx, "TAKE-3", "issue.closed", model.IssueEventPayload{Issue: model.Issue{Key: "TAKE-3", Title: "Test document 3", Status: "done"}})
 	if err := tx.Commit(testwait.Context(r.t)); err != nil {
 		r.t.Fatal(err)
 	}
@@ -1898,7 +2083,7 @@ func (r *workerTakeoverRig) appendClose() {
 
 func (r *workerTakeoverRig) requestVerify() uint64 {
 	r.t.Helper()
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
+	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
 	value := fmt.Sprintf(`{"kind":"verify","owner":%q,"repo":%q,"number":"8","sha":%q,"generation":1}`,
 		ciReconcileOwner, ciReconcileName, ciReconcileHeadSHA)
 	revision, err := r.ci.Put("verify."+key, []byte(value))
@@ -1910,7 +2095,7 @@ func (r *workerTakeoverRig) requestVerify() uint64 {
 
 func (r *workerTakeoverRig) verified(revision uint64) bool {
 	r.t.Helper()
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
+	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
 	entry, err := r.ci.Get(key)
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
 		return false
@@ -1918,7 +2103,7 @@ func (r *workerTakeoverRig) verified(revision uint64) bool {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	var state cistore.State
+	var state cirecord.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		r.t.Fatal(err)
 	}
@@ -1928,13 +2113,11 @@ func (r *workerTakeoverRig) verified(revision uint64) bool {
 func (r *workerTakeoverRig) publishIntakes() {
 	r.t.Helper()
 	publishMergedPullRequests(r.t, r.js, "takeover", 9, 1, 0)
-	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "takeover-job",
-		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
 	publishEnvelope(r.t, r.js, "agent", contracts.LegionStateSubject("take"), "takeover-state", fmt.Sprintf(
 		`{"project":"TAKE","run":%q,"stateId":%q,"firstSeq":2,"seq":2,"at":%q,"events":[
 			{"seq":2,"kind":"change","issue":"TAKE-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
 		takeoverStateRun, takeoverStateID, time.Now().UTC().Format(time.RFC3339Nano)))
-	testwait.Until(r.t, "C's last fetch of "+bus.DispatchCIDurable+" to expire", func() (int, bool) {
+	testwait.Until(r.t, "C's last fetch of "+envoybustest.DispatchCIDurable+" to expire", func() (int, bool) {
 		waiting := r.ciCopyConsumer().NumWaiting
 		return waiting, waiting == 0
 	})
@@ -1997,10 +2180,6 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 			rate.serve(w, req)
 		case strings.HasPrefix(strings.ToLower(path), "/repos/"+strings.ToLower(ciReconcileRepository)+"/"):
 			ciProxy.ServeHTTP(w, req)
-		case path == "/repos/acme/deploy/actions/runs/500/jobs":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":9001,"name":"production","status":"completed","conclusion":"success",
-				"started_at":"2026-11-29T12:00:00Z","completed_at":"2026-11-29T12:02:00Z"}]}`)
 		case req.Method == http.MethodPost && path == "/graphql":
 			body, err := io.ReadAll(req.Body)
 			if err != nil {
@@ -2035,21 +2214,36 @@ type workerAloneRow struct {
 }
 
 var workerAloneWork = []workerAloneRow{
+	{job: jobKeywordFill, seed: (*workerAloneRig).seedKeywordFill, check: workerAloneSQL(`select
+		(select event_id from search_text_versions_fill where id = 1) >=
+		(select max(id) from events where type = 'comment.created' and issue_key = 'ACME-1')
+		and exists (select from search_text_versions where issue_key = 'ACME-1')`)},
 	{job: jobOutboxPublisher, wait: 6 * time.Second, seed: (*workerAloneRig).seedOutbox, check: (*workerAloneRig).checkOutbox},
 	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
 		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
+	{job: jobKeyFill, wait: 5 * time.Second, seed: (*workerAloneRig).seedKeyFill, check: workerAloneSQL(
+		`select count(*) > 0 and bool_and(done_at is not null) from key_fills`)},
+	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
+		`select not exists (select from session_tuple_marks)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
 		"TestMeaningVectorIndexesWaitForFillAndRepairLeftovers",
 	}},
+	{job: jobMeaningVectorPrewarm, unitTests: []string{
+		"TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff",
+		"TestAPrewarmReadsTheRowsAWalkReads",
+	}},
 	{job: jobSearchItemsWorker, wait: time.Second, after: (*workerAloneRig).seedLiveSearch, check: (*workerAloneRig).checkLiveSearch},
 	{job: jobFileTextExtractor, seed: (*workerAloneRig).seedFileText, check: workerAloneSQL(`select exists (
 		select from file_text f join artifacts a on a.id = f.artifact_id
 		where a.slug = 'alone.txt' and f.number = 1 and f.state = 'text' and f.text = 'A file the worker reads.')`)},
-	{job: jobSearchWordCountsWalk, seed: (*workerAloneRig).seedSearchWordCounts, check: workerAloneSQL(`select
-		exists (select from search_word_projects where project_key = 'ACME' and not listed)
+	{job: jobSearchCounts, seed: (*workerAloneRig).seedSearchCounts, check: workerAloneSQL(`select
+		(select done from search_items_bm25_terms_fill)
+		and exists (select from search_items_bm25_terms where kind = 'comment' and id = '` + bm25OwedItem + `')
+		and exists (select from search_word_projects where project_key = 'ACME' and not listed)
 		and exists (select from search_word_counts where project_key = 'ACME' and word = 'zqxpl')`)},
+	{job: jobAnchorArtifactSpellingFill, seed: (*workerAloneRig).seedAnchorArtifactSpellingFill, check: workerAloneSQL(`select done from anchor_artifact_spelling_fill`)},
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
@@ -2068,6 +2262,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
+	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
+	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
 	{job: jobVersionPass, wait: 2 * time.Second, seed: (*workerAloneRig).seedVersionPass, check: workerAloneSQL(`select exists (
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
@@ -2116,7 +2312,7 @@ var workerAloneWork = []workerAloneRow{
 			and payload->>'repo' = 'acme/fan-out' and payload->>'program' = 'worker-alone') = 1
 		and exists (select from deploys where repo = 'acme/fan-out' and program = 'worker-alone'
 			and fanned_out_at is not null and fan_out_cursor is null)`)},
-	{job: jobDeliveryIntakes, wait: 5 * time.Second, seed: (*workerAloneRig).seedDeliveryRun,
+	{job: jobDeliveryIntakes, wait: 5 * time.Second,
 		after: (*workerAloneRig).publishDelivery, check: (*workerAloneRig).checkDeliveryIntakes},
 	{job: jobLegionIntake, wait: 5 * time.Second, seed: (*workerAloneRig).seedLegionIntake,
 		after: (*workerAloneRig).publishLegion, check: (*workerAloneRig).checkLegionIntake},
@@ -2127,6 +2323,7 @@ var workerAloneWork = []workerAloneRow{
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
 	{job: jobLegionFacts, wait: 2 * time.Second, seed: (*workerAloneRig).seedFacts, check: (*workerAloneRig).checkFacts},
+	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
 		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
@@ -2135,9 +2332,9 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobEventStoreMigrations, unitTests: []string{
 		"TestDispatchAppliesTheEventStoreAtBoot",
 		"TestRunTriesAgainUntilARunAppliesEveryMigration",
-		"TestRunStoresTheBootSnapshotAfterTheMigrations",
+		"TestAStoreWithNoSnapshotWaitsForTheMigrations",
 	}},
-	{job: jobDeferredIndexMigrations, seed: (*workerAloneRig).seedDeferredIndex, check: workerAloneSQL(`select
+	{job: jobOwedIndexBuild, seed: (*workerAloneRig).seedOwedIndex, check: workerAloneSQL(`select
 		exists (select from schema_migrations where version = 20261222175305)
 		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
 			and indisvalid and indisready and indislive)`)},
@@ -2147,6 +2344,12 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
+	{job: jobTesterWaitNotices, seed: (*workerAloneRig).seedTesterWait, check: (*workerAloneRig).checkTesterWait, unitTests: []string{
+		"TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce",
+		"TestATesterReportWithNoCheckSetToldTheArchitectNoneNamesItsChecks",
+		"TestATesterWaitPassLeavesABusyIssueAfterItsBound",
+		"TestATesterReportDecidedEarlyOrNoLongerLiveGetsNoWaitNotice",
+	}},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
@@ -2210,12 +2413,14 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, pushSenderEnv(t, r.push))
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
-		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
+		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
+		"DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
 	} {
 		env[name] = "2s"
 	}
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
+	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"
 	}
@@ -2378,6 +2583,10 @@ func (r *workerAloneRig) seedIssues() {
 	r.exec(`insert into comments (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Term statistics input zqxpl.')`)
 }
 
+func (r *workerAloneRig) seedKeywordFill() {
+	writeKeywordFillComments(r.t, r.db, 2)
+}
+
 func (r *workerAloneRig) seedLegacyReview() {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(r.ctx)
@@ -2422,7 +2631,7 @@ func (r *workerAloneRig) checkTableSizes() {
 func (r *workerAloneRig) publishCICopy() {
 	r.t.Helper()
 	r.waitFor("the CI intake's durable", func() bool {
-		_, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		_, err := r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		return err == nil
 	})
 	subject := contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "ci-alone", "workflow_job", "completed"))
@@ -2449,7 +2658,7 @@ func (r *workerAloneRig) publishCICopy() {
 }
 
 func (r *workerAloneRig) checkCIIntake() {
-	r.waitSQL(`select exists (select from ci_event_positions where durable = $1 and last_applied_seq > 0)`, bus.DispatchCICopiesPosition)
+	r.waitSQL(`select exists (select from ci_event_positions where durable = $1 and last_applied_seq > 0)`, envoybustest.DispatchCICopiesPosition)
 	r.waitWebhookTime("ci", "check_states_owed")
 }
 
@@ -2524,7 +2733,8 @@ func requireOneDuePush(t *testing.T, service *webpushtest.Service, device webpus
 	}
 }
 
-func (r *workerAloneRig) seedSearchWordCounts() {
+func (r *workerAloneRig) seedSearchCounts() {
+	owesBM25Counts(r.t, r.db)
 	listSearchWordCounts(r.t, r.db, "ACME")
 }
 
@@ -2544,10 +2754,10 @@ func (r *workerAloneRig) seedSearchSegments() {
 	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
 	}
+	r.exec(`alter index search_items_bm25_message reset (compaction)`)
 }
 
-func (r *workerAloneRig) seedDeferredIndex() {
-	r.exec(`delete from schema_migrations where version = 20261222175305`)
+func (r *workerAloneRig) seedOwedIndex() {
 	r.exec(`drop index issue_task_progress_rules_rule`)
 }
 
@@ -2558,8 +2768,21 @@ func (r *workerAloneRig) seedMergeWindowJournal() {
 		values ('ACME-1', 'result', 'alone', now() - interval '2 days')`)
 }
 
+func (r *workerAloneRig) seedKeyFill() {
+	r.exec(`update key_fill_control set duty = 1, paused = false`)
+}
+
+func (r *workerAloneRig) seedSessionTuples() {
+	r.exec(`insert into key_fills (table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
+	r.exec(`insert into session_tuple_marks (session_id) values ('alone-session')`)
+}
+
 func (r *workerAloneRig) seedMeaningVectorsFill() {
 	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
+}
+
+func (r *workerAloneRig) seedAnchorArtifactSpellingFill() {
+	r.exec(`update anchor_artifact_spelling_fill set done = false, started_at = null`)
 }
 
 func (r *workerAloneRig) seedCheckStates() {
@@ -2704,18 +2927,6 @@ func (r *workerAloneRig) seedDecisionStep() {
 		returning id::text`, []any{issue.Artifact}, &ask)
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
 		at, words := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC), "The base release."
-		places, err := graphstore.ReadAskPlaces(r.ctx, tx, nil, nil, &issue.Artifact)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		nodes, facts, _ := graphstore.AskFacts(ask, "ACME", nil, model.Actor{Kind: "session", ID: "worker-alone"}, at.Add(-time.Hour),
-			graphstore.NoEvent, places)
-		if err := graphstore.Write(r.ctx, tx, nodes, facts); err != nil {
-			r.t.Fatalf("state the ask that the step restores: %v", err)
-		}
-		if _, err := tx.Exec(r.ctx, `update asks set node_kind = 'ask', node_address = id::text where id = $1::uuid`, ask); err != nil {
-			r.t.Fatalf("mark the ask that the step restores: %v", err)
-		}
 		answered := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &words, At: at})
 		answered.Who, answered.At = model.Actor{Kind: "user", ID: "alice"}, at
 		if _, err := asks.SettleAtOnce(r.ctx, tx, ask, answered); err != nil {
@@ -2780,8 +2991,51 @@ func (r *workerAloneRig) seedAsk() {
 				Payload: model.NewAskEventPayload(model.Ask{ID: id, IssueKey: &issue, Author: asker,
 					Kind: "question", Question: question, State: "open"}, model.ReferenceChanges{}, "")},
 			model.Event{IssueKey: &issue, Type: "issue.closed", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{"key": issue, "status": "done", "title": "Open ask to withdraw"}})
+				Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "done", Title: "Open ask to withdraw"}}})
 	})
+}
+
+const (
+	workerAloneTesterWaitIssue     = "ACME-40"
+	workerAloneTesterWaitAttempt   = "4a0b5c7e-1d2f-4e3a-9b8c-7d6e5f4a3b20"
+	workerAloneTesterWaitReceipt   = "4a0b5c7e-1d2f-4e3a-9b8c-7d6e5f4a3b21"
+	workerAloneTesterWaitArchitect = "worker-alone-architect"
+)
+
+// seedTesterWait stores a tester report that has waited eleven minutes for its decision, under a
+// task plan, with a proven architect: the tester wait notices owe that architect one notice.
+func (r *workerAloneRig) seedTesterWait() {
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		textversionstest.InsertIssue(r.t, tx, 40, "Tester report waits for its checks")
+	})
+	const daemon = `'{"kind":"session","id":"legion-daemon:ACME"}'`
+	r.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', 'worker-alone-tester-wait', 'plan', 'project', 'live',
+			jsonb_build_object('issue', $1::text, 'generation', 1, 'source', 'default', 'tasks', '[{"id":"test","role":"tester"}]'::jsonb),
+			now(), `+daemon+`, 0)`, workerAloneTesterWaitIssue)
+	r.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('plan', 'worker-alone-tester-wait', 'part_of', 'issue', $1, now(), `+daemon+`, 0, true)`, workerAloneTesterWaitIssue)
+	r.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, 'default/test', 'test')`, workerAloneTesterWaitIssue)
+	r.exec(`insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+		values ($1, $2, 'default/test', 'test', gen_random_uuid(), 'ACME', 'worker-alone-tester-wait', 1, '{"id":"test","role":"tester"}')`,
+		workerAloneTesterWaitIssue, workerAloneTesterWaitAttempt)
+	r.exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+		values ($1, $2, 1, $2::uuid::text, 'task', 0, 1, 'worker-alone-tester', gen_random_uuid(),
+			jsonb_build_object('workspace', 'worktree', 'place_key', 'test', 'repository', 'acme/widgets', 'revision', repeat('a', 40)))`,
+		workerAloneTesterWaitIssue, workerAloneTesterWaitAttempt)
+	r.exec(`insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, received_at)
+		values ($3, $1, $2, 1, 'Test recorded', '', repeat('a', 40), '{}', 'waiting', now() - interval '11 minutes')`,
+		workerAloneTesterWaitIssue, workerAloneTesterWaitAttempt, workerAloneTesterWaitReceipt)
+	r.exec(`update workflow_task_slots set attempt = $2 where issue_key = $1 and task_key = 'default/test'`,
+		workerAloneTesterWaitIssue, workerAloneTesterWaitAttempt)
+	r.exec(`insert into issue_role_session_holders (issue_key, role, session, daemon_proven) values ($1, 'architect', $2, true)`,
+		workerAloneTesterWaitIssue, workerAloneTesterWaitArchitect)
+}
+
+func (r *workerAloneRig) checkTesterWait() {
+	r.waitSQL(`select exists (select from delivery_intents where dedupe_id = 'task-tester-wait:' || $1)
+		and exists (select from messages where issue_key = $2 and target = 'session:' || $3 and body like '%' || $1 || '%')`,
+		workerAloneTesterWaitReceipt, workerAloneTesterWaitIssue, workerAloneTesterWaitArchitect)
 }
 
 func (r *workerAloneRig) seedMaintenance() {
@@ -2791,8 +3045,12 @@ func (r *workerAloneRig) seedMaintenance() {
 }
 
 func (r *workerAloneRig) seedRegistry() {
-	r.exec(`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)`, store.OwnerLockProtocol)
+	r.exec(`with stale as (
+			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
+			returning instance
+		)
+		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
 
 func (r *workerAloneRig) checkRegistry() {
@@ -2940,7 +3198,7 @@ func (r *workerAloneRig) seedOutbox() {
 		r.subs = append(r.subs, sub)
 		id := textversionstest.CommitEvents(r.t, r.db, events.NewBroker(), model.Event{
 			IssueKey: &issue, Type: kind, Notify: true, Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"key": issue, "title": "The outbox's " + kind},
+			Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Title: "The outbox's " + kind}},
 		})[0]
 		r.outboxIDs = append(r.outboxIDs, id)
 	}
@@ -2973,7 +3231,7 @@ func (r *workerAloneRig) checkOutbox() {
 		if want := r.outboxIDs[i]; event.ID != want {
 			r.t.Errorf("subscription %s got event %d, want %d", sub.Subject, event.ID, want)
 		}
-		info, err := r.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: sub.Subject}, natsgo.Context(r.ctx))
+		info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: sub.Subject}, natsgo.Context(r.ctx))
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -3017,10 +3275,8 @@ func (r *workerAloneRig) openEventGap() {
 	}
 	r.t.Cleanup(func() { rollback(r.lowTx) })
 	appendEvent := func(tx pgx.Tx, issue string) int64 {
-		event, err := events.NewBroker().Append(ctx, tx, model.Event{
-			IssueKey: &issue, Type: "test.concurrent", Actor: model.Actor{Kind: "session", ID: "worker-alone"},
-			Payload: map[string]any{},
-		})
+		event, err := events.NewBroker().Append(ctx, tx, model.PlanRecorded.New(
+			model.Event{IssueKey: &issue}, model.Actor{Kind: "session", ID: "worker-alone"}, model.PlanRecordedEventPayload{}))
 		if err != nil {
 			r.t.Fatalf("append an event on %s: %v", issue, err)
 		}
@@ -3101,6 +3357,12 @@ func (r *workerAloneRig) checkFacts() {
 		r.facts.Project, r.facts.PhaseWork, workerAloneBuild)
 }
 
+func (r *workerAloneRig) checkDeliveryChangesAge() {
+	r.waitFor("/metrics to hold the age of the oldest waiting delivery change", func() bool {
+		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_delivery_changes_waiting_oldest_seconds ")
+	})
+}
+
 const workerAloneBuild = "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"
 
 func (r *workerAloneRig) seedGitHubReads() {
@@ -3113,7 +3375,7 @@ func (r *workerAloneRig) checkGitHubReads() {
 		answer := r.p.readHealthz(r.t, r.ctx)
 		read := answer.reads["architecture_import"]
 		return answer.status == http.StatusOK && read.State == "failed" &&
-			read.Cause != nil && *read.Cause == "the worker-alone stored failure"
+			read.Cause != nil && *read.Cause == githubreads.PublicCause("the worker-alone stored failure")
 	})
 }
 
@@ -3144,12 +3406,12 @@ func (r *workerAloneRig) checkCI() {
 		})
 	})
 	r.waitSQL(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete')`, r.instance)
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 	entry, err := r.ci.Get(key)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	var state cistore.State
+	var state cirecord.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		r.t.Fatal(err)
 	}
@@ -3192,7 +3454,7 @@ func (r *workerAloneRig) seedMergeState() {
 	if err := mergestate.Open(r.ctx, natsConnection{r.conn, r.js}, 1); err != nil {
 		r.t.Fatalf("make the merge-state bucket: %v", err)
 	}
-	bucket, err := r.js.KeyValue(bus.MergeStateBucket)
+	bucket, err := r.js.KeyValue(envoybustest.MergeStateBucket)
 	if err != nil {
 		r.t.Fatalf("open the merge-state bucket: %v", err)
 	}
@@ -3206,7 +3468,7 @@ func (r *workerAloneRig) seedMergeState() {
 }
 
 func (r *workerAloneRig) checkMergeState() {
-	bucket, err := r.js.KeyValue(bus.MergeStateBucket)
+	bucket, err := r.js.KeyValue(envoybustest.MergeStateBucket)
 	if err != nil {
 		r.t.Fatalf("open the merge-state bucket: %v", err)
 	}
@@ -3286,7 +3548,7 @@ func (r *workerAloneRig) seedDeployFanOut() {
 		check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program)
 		values ($1, $1, $2, 'live', 1, 'digest', 'tester', $3, 'pass', `+workerAloneActor+`, 'production', 'worker-alone')`,
 		issue.Key, issue.Artifact, strings.Repeat("5", 40))
-	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, events.NewBroker(), displaymodel.Deploy{
+	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, events.NewBroker(), model.Deploy{
 		Repo: "acme/fan-out", Program: "worker-alone", Commit: strings.Repeat("5", 40),
 		DeployedAt: time.Now().UTC(), Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 	}); err != nil || !created {
@@ -3294,21 +3556,8 @@ func (r *workerAloneRig) seedDeployFanOut() {
 	}
 }
 
-func (r *workerAloneRig) seedDeliveryRun() {
-	now := time.Now().UTC()
-	if err := delivery.UpsertRun(r.ctx, r.db.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: 500, Kind: delivery.DeliveryRunKindDeploy,
-		HeadSHA: strings.Repeat("1", 40), HeadCommitAt: now, StartedAt: now, CreatedAt: &now,
-		URL: "https://github.com/acme/deploy/actions/runs/500",
-	}); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
 func (r *workerAloneRig) publishDelivery() {
 	publishMergedPullRequests(r.t, r.js, "worker-alone", 9, 1, 0)
-	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "alone-job",
-		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
 }
 
 func (r *workerAloneRig) checkHorizonObserver() {
@@ -3319,12 +3568,11 @@ func (r *workerAloneRig) checkHorizonObserver() {
 
 func (r *workerAloneRig) checkDeliveryIntakes() {
 	reading := testwait.ReadingContext(r.t)
-	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
-		return r.hasIntakeHold(reading, bus.DispatchDeliveryDurable) && r.hasIntakeHold(reading, bus.DispatchJobDurable) &&
+	r.waitFor("the live delivery-intake hold and a fetch of pull request 9 by the worker", func() bool {
+		return r.hasIntakeHold(reading, consumernames.DispatchDeliveryDurable) &&
 			slices.ContainsFunc(r.pulls.handled()[9], func(h pullRequestHandling) bool { return h.process == "worker" })
 	})
-	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')
-		and exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`)
+	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`)
 	r.waitWebhookTime("pr", "head")
 }
 
@@ -3352,7 +3600,7 @@ func (r *workerAloneRig) publishLegion() {
 
 func (r *workerAloneRig) checkLegionIntake() {
 	reading := testwait.ReadingContext(r.t)
-	r.waitFor("the Legion state intake hold", func() bool { return r.hasIntakeHold(reading, bus.DispatchLegionStateDurable) })
+	r.waitFor("the Legion state intake hold", func() bool { return r.hasIntakeHold(reading, envoybustest.DispatchLegionStateDurable) })
 	r.waitSQL(`select exists (select from legion_reads where project = 'ACME' and ok)
 		and exists (select from legion_observations where project = 'ACME' and issue_key = 'ACME-1'
 			and field = 'phase' and value = '"implementing"')`)
@@ -3371,6 +3619,7 @@ func (r *workerAloneRig) hasIntakeHold(reading context.Context, name string) boo
 func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
+	tap := tapRooms(t, pair)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, SettleDelay: 10 * time.Minute}
 	pair.a = startTaggedRole(t, pair.database, "room-sync-a", "api,rooms", options)
 	pair.b = startTaggedRole(t, pair.database, "room-sync-b", "api,rooms", options)
@@ -3383,37 +3632,41 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	}
 	aID, bID, cID := roleProcessID(t, a), roleProcessID(t, b), roleProcessID(t, c)
 	members := map[string]int{
-		docs.ListenerApplicationPrefix + aID: 1,
-		docs.ListenerApplicationPrefix + bID: 1,
-		docs.ListenerApplicationPrefix + cID: 1,
+		store.ListenerApplicationPrefix + aID: 1,
+		store.ListenerApplicationPrefix + bID: 1,
+		store.ListenerApplicationPrefix + cID: 1,
 	}
 	waitUntil(t, 10*time.Second, "one room-sync listener connection for each of A, B and C", func() bool {
 		connections := roleConnectionCounts(t, pair.database)
 		maps.DeleteFunc(connections, func(name string, _ int) bool {
-			return !strings.HasPrefix(name, docs.ListenerApplicationPrefix)
+			return !strings.HasPrefix(name, store.ListenerApplicationPrefix)
 		})
 		return maps.Equal(connections, members)
 	})
+	for _, p := range []*dispatchProcess{a, b, c} {
+		awaitOnTheRoomBus(t, pair, p, multiprocessSigningKey)
+	}
 
 	b.createProject(t, "SYNC", "Room sync across roles")
 	_, artifact := b.createIssueIn(t, "SYNC", "Editors across roles", "Before the API edit.")
 	editorB := b.openEditorAs(t, dispatchTestLogin, artifact, "Before the API edit.\n")
+	var fence int64
+	waitUntil(t, 10*time.Second, "B to own the document that its editor opened", func() bool {
+		var owner string
+		owner, fence = roomProofOwner(t, pair, artifact)
+		return owner == bID
+	})
 	watchCtx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
 	defer cancel()
-	observer, err := pgx.Connect(watchCtx, pair.databaseURL(t))
-	if err != nil {
-		t.Fatalf("connect the room query observer: %v", err)
-	}
-	defer func(ctx context.Context) { _ = observer.Close(ctx) }(testwait.Context(t))
-	if _, err := observer.Exec(watchCtx, `listen dispatch_doc_query; listen dispatch_doc_answer; listen dispatch_doc_head`); err != nil {
-		t.Fatalf("listen for room sync notifications: %v", err)
-	}
 	rebuild := a.requestInBackground(http.MethodPost, rebuildPath(artifact), `{}`, asUser(dispatchTestLogin)).
 		await(t, "A's rebuild query with an editor open on B", a)
-	if rebuild.status != http.StatusConflict || rebuild.code() != "DOCUMENT_LIVE" {
-		t.Fatalf("rebuild on A answered %v, want 409 DOCUMENT_LIVE from B's held room", rebuild)
+	if rebuild.status != http.StatusConflict || rebuild.code() != "DOCUMENT_LIVE" ||
+		!strings.Contains(string(rebuild.body), "is open in another Dispatch process") {
+		t.Fatalf("rebuild on A answered %v, want 409 DOCUMENT_LIVE that says the document is open in another process, as B answers", rebuild)
 	}
-	requireRoleRoomAnswers(t, watchCtx, observer, artifact, aID, bID, cID)
+	requireOwnerAsked(t, tap, roombus.Query{Sender: aID, Room: artifact, Kind: roombus.QueryHolds, Owner: bID, Fence: fence})
+	holds := map[string]bool{aID: false, bID: true, cID: false}
+	requireRoomBusAnswers(t, watchCtx, pair, artifact, holds)
 	cancel()
 
 	edited := a.requestInBackground(http.MethodPost, editPath(artifact),
@@ -3457,7 +3710,10 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	`, artifact, before); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("age the document's pending browser change: %s, %v", tag, err)
 	}
-	requireWorkerDocumentHead(t, ctx, observer, artifact, cID)
+	tap.await(t, "C's signal of the head that its settlement committed", roomSubject(t, artifact, roombus.KindSignal), func(message capturedRoomMessage) bool {
+		signal := decodeRoomMessage[roombus.Signal](t, message.plain)
+		return signal.Sender == cID && signal.Change == roombus.ChangeHead && int64(signal.Head) > before
+	})
 	waitUntil(t, 5*time.Second, "C to log the document's resumed settlement", func() bool {
 		return c.loggedLine(logLine("dispatch: resumed owed document settlements", "documents", "1"))
 	})
@@ -3481,9 +3737,18 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		}
 		pair.requireConnected(t, artifact, "the editor on "+tab.name, tab.peer, "after C's settlement")
 	}
+	a.awaitLinesQueuedSoFar(t)
+	b.awaitLinesQueuedSoFar(t)
+	c.Terminate(t)
+	c.WaitExit(t, "SIGTERM")
 	for _, p := range []*dispatchProcess{a, b, c} {
-		if lines := p.linesMatching(logLineStarting("dispatch: other processes did not answer a document room query").at("WARNING")); len(lines) > 0 {
-			t.Errorf("process %d logged missing room query answers:\n%s", p.Cmd.Process.Pid, rawLines(lines))
+		for _, unanswered := range []string{
+			"dispatch: ask the other processes about a document's rooms; its owner alone answers",
+			"dispatch: judge a lost write with the room answers received before the owner's query ended",
+		} {
+			if lines := p.linesMatching(logLine(unanswered).at("WARNING")); len(lines) > 0 {
+				t.Errorf("process %d logged missing room query answers:\n%s", p.Cmd.Process.Pid, rawLines(lines))
+			}
 		}
 	}
 }
@@ -3519,71 +3784,36 @@ func peerHasUnstampedAsk(peer *docstest.Peer, question string) bool {
 	return found
 }
 
-func requireRoleRoomAnswers(t *testing.T, ctx context.Context, observer *pgx.Conn, artifact, aID, bID, cID string) {
+func requireOwnerAsked(t *testing.T, tap *roomTap, want roombus.Query) {
 	t.Helper()
-	var queryID string
-	answers := make(map[string]bool, 2)
-	for len(answers) < 2 {
-		note, err := observer.WaitForNotification(ctx)
-		if err != nil {
-			t.Fatalf("observe A's holds query for %s and answers from B (%s) and C (%s): query %q, answers %v: %v",
-				artifact, bID, cID, queryID, answers, err)
-		}
-		switch note.Channel {
-		case "dispatch_doc_query":
-			var query struct {
-				ID, Room, Kind string
-				Sender         string `json:"s"`
-			}
-			if err := json.Unmarshal([]byte(note.Payload), &query); err != nil {
-				t.Fatalf("decode room query: %v", err)
-			}
-			if query.Room == artifact && query.Sender == aID && query.Kind == "holds" {
-				queryID = query.ID
-			}
-		case "dispatch_doc_answer":
-			var answer struct {
-				ID      string
-				Process string `json:"p"`
-				Holds   *bool
-				Last    bool
-			}
-			if err := json.Unmarshal([]byte(note.Payload), &answer); err != nil {
-				t.Fatalf("decode room answer: %v", err)
-			}
-			if queryID != "" && answer.ID == queryID && answer.Last {
-				if answer.Holds == nil {
-					t.Fatalf("room answer from %s did not say whether it held the room", answer.Process)
-				}
-				answers[answer.Process] = *answer.Holds
-			}
-		}
-	}
-	if !maps.Equal(answers, map[string]bool{bID: true, cID: false}) {
-		t.Fatalf("A's query %s got %v, want B (%s) to hold the room and C (%s) not to hold it", queryID, answers, bID, cID)
+	asked := tap.await(t, "the owner's answer to a question about the document's rooms", roomSubject(t, want.Owner, roombus.KindOwner), func(message capturedRoomMessage) bool {
+		query := decodeRoomMessage[roombus.Query](t, message.plain)
+		return query.Room == want.Room && query.Kind == want.Kind && len(tap.sent(message.Reply)) > 0
+	})
+	got := decodeRoomMessage[roombus.Query](t, asked.plain)
+	want.ID = got.ID
+	if got != want {
+		t.Fatalf("the document's owner was asked %+v, want %+v", got, want)
 	}
 }
 
-func requireWorkerDocumentHead(t *testing.T, ctx context.Context, observer *pgx.Conn, artifact, workerID string) {
+func requireRoomBusAnswers(t *testing.T, ctx context.Context, pair *dispatchPair, artifact string, want map[string]bool) {
 	t.Helper()
-	for {
-		note, err := observer.WaitForNotification(ctx)
-		if err != nil {
-			t.Fatalf("observe C (%s) announce a committed update to document %s: %v", workerID, artifact, err)
+	rooms := connectRoomBus(t, pair.nats, "asker", auth.SingleSigningKey(multiprocessSigningKey))
+	defer rooms.Close()
+	asker := roombus.New(roombus.Over(rooms), "asker", roombus.Options{})
+	answers := make(map[string]bool, len(want))
+	for process := range want {
+		if err := asker.Ask(ctx, process, roombus.Query{Room: artifact, Kind: roombus.QueryHolds}, func(answer roombus.Answer) {
+			if answer.Process == process {
+				answers[process] = answer.Holds
+			}
+		}); err != nil {
+			t.Fatalf("ask process %s on the room bus whether it holds %s: %v", process, artifact, err)
 		}
-		if note.Channel != "dispatch_doc_head" {
-			continue
-		}
-		var head struct {
-			Room    string `json:"r"`
-			Process string `json:"p"`
-		}
-		if err := json.Unmarshal([]byte(note.Payload), &head); err != nil {
-			t.Fatalf("decode document head notification: %v", err)
-		}
-		if head.Room == artifact && head.Process == workerID {
-			return
-		}
+	}
+	if !maps.Equal(answers, want) {
+		t.Fatalf("the processes answered on the room bus that they hold %s: %v, want %v", artifact, answers, want)
 	}
 }
 
@@ -3662,6 +3892,9 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
+	if _, err := pair.database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
+		t.Fatalf("pause the key fill, whose batches read comment_deliveries too: %v", err)
+	}
 	listener := startFakeListener(t, resumeSession)
 	held := listener.hold(listenerSend)
 	type listenerArrival struct {
@@ -3720,12 +3953,12 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	workers.OwnProcessGroup = true
 	resumeGate, err := pgx.Connect(ctx, pair.databaseURL(t))
 	if err != nil {
-		t.Fatalf("connect to hold %s: %v", api.DeliveryResumeLease, err)
+		t.Fatalf("connect to hold %s: %v", conversations.DeliveryResumeLease, err)
 	}
 	t.Cleanup(func() { _ = resumeGate.Close(context.Background()) })
 	var gated bool
-	if err := resumeGate.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, api.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
-		t.Fatalf("hold %s until the owed work is planted: taken %v, %v", api.DeliveryResumeLease, gated, err)
+	if err := resumeGate.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, conversations.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
+		t.Fatalf("hold %s until the owed work is planted: taken %v, %v", conversations.DeliveryResumeLease, gated, err)
 	}
 	c := startTaggedRole(t, pair.database, tagC, "worker", workers)
 	d := startTaggedRole(t, pair.database, tagD, "worker", workers)
@@ -3909,8 +4142,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		p.waitHealthy(t)
 		roleProcessID(t, p)
 	}
-	if err := resumeGate.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, api.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
-		t.Fatalf("release %s: held %v, %v", api.DeliveryResumeLease, gated, err)
+	if err := resumeGate.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, conversations.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
+		t.Fatalf("release %s: held %v, %v", conversations.DeliveryResumeLease, gated, err)
 	}
 	pair.a, pair.b = c, d
 
@@ -3947,7 +4180,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	cutoff := firstClaim.Add(interval)
 	sampledStatements := sampleRoleStatements(t, ctx, pair.database, tagC, tagD)
-	tag, periodRead := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+	tag, periodRead := roleSweepLeaseHolder(t, ctx, pair.database, conversations.DeliveryResumeLease)
 	var holder, other *dispatchProcess
 	var holderTag, otherTag string
 	switch tag {
@@ -4086,7 +4319,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 
 	var frozen *dispatchProcess
 	testwait.WithinPolling(t, 4*interval, 20*time.Millisecond, "a worker to hold delivery-resume without suggestion-outcomes, the backlog not yet settled", func() bool {
-		resumer, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+		resumer, _ := roleSweepLeaseHolder(t, ctx, pair.database, conversations.DeliveryResumeLease)
 		for _, p := range []struct {
 			proc *dispatchProcess
 			tag  string
@@ -4096,7 +4329,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 			}
 			p.proc.signal(t, syscall.SIGSTOP)
 			waitFrozen(t, p.proc, time.Second)
-			resumerNow, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+			resumerNow, _ := roleSweepLeaseHolder(t, ctx, pair.database, conversations.DeliveryResumeLease)
 			if maintainer, _ := roleSweepLeaseHolder(t, ctx, pair.database, "suggestion-outcomes"); resumerNow == resumer && maintainer != resumer {
 				frozen = p.proc
 				if p.proc == c {
@@ -4122,10 +4355,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 		return key, planted
 	}
-	prove := time.NewTimer(interval)
-	defer prove.Stop()
 	firstFrozen, firstFrozenAt := plantFrozenProbe("maintenance-expired-frozen-1")
-	<-prove.C
+	testwait.Span(t, time.Until(firstFrozenAt.Add(interval)), "a second probe one lease interval after the first, so that the passes of two periods are proved")
 	secondFrozen, secondFrozenAt := plantFrozenProbe("maintenance-expired-frozen-2")
 	for _, probe := range []struct {
 		key      string
@@ -4262,7 +4493,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 
 func roleResumePassEnd(t *testing.T, p *dispatchProcess, dispatched time.Time) time.Time {
 	t.Helper()
-	for _, line := range p.linesMatching(logLine(leaseRan, "lease", api.DeliveryResumeLease)) {
+	for _, line := range p.linesMatching(logLine(leaseRan, "lease", conversations.DeliveryResumeLease)) {
 		if at := lineTime(t, line); !at.Before(dispatched) {
 			return at
 		}
@@ -4275,10 +4506,10 @@ func roleSweepLeaseHolder(t *testing.T, ctx context.Context, database *store.Sto
 	var tag string
 	var periodRead time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		select a.application_name, a.query_start from pg_locks l join pg_stat_activity a using (pid)
+		select split_part(a.application_name, ' ', 1), a.query_start from pg_locks l join pg_stat_activity a using (pid)
 		where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $2::int::oid and l.objid = hashtext($1)::oid
-	`, lease, duty.LeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	`, lease, advisorystore.LeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read the backend holding %s: %v", lease, err)
 	}
 	return tag, periodRead
@@ -4473,8 +4704,8 @@ func sampleRoleStatements(t *testing.T, ctx context.Context, database *store.Sto
 			case <-tick.C:
 			}
 			rows, err := database.Pool.Query(ctx, `
-				select pid, application_name, query, query_start from pg_stat_activity
-				where datname = current_database() and application_name = any($1) and query_start is not null
+				select pid, split_part(application_name, ' ', 1), query, query_start from pg_stat_activity
+				where datname = current_database() and split_part(application_name, ' ', 1) = any($1) and query_start is not null
 			`, applications)
 			if err == nil {
 				var pid int32
@@ -4505,37 +4736,474 @@ func sampleRoleStatements(t *testing.T, ctx context.Context, database *store.Sto
 	return stop
 }
 
-//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
-func TestAPIProcessesRunTheBM25CountsFillWithNoWorkerRunning(t *testing.T) {
-	dispatchSlots.reserve(t, 2)
-	database := storetest.Open(t)
-	ctx := testwait.Context(t)
-	for _, statement := range []string{
-		`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		 select 'document', 'bm25-' || i, now(), 'document', 'bm25-' || i, repeat('orchard ', 600), ''::tsvector from generate_series(1, 2) i`,
-		`delete from search_items_bm25_terms where kind = 'document'`,
-		`update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+func seedWorkerFills(t *testing.T, database *store.Store) []int64 {
+	t.Helper()
+	textversionstest.SeedIssue(t, database)
+	ids := writeKeywordFillComments(t, database, 4)
+	owesBM25Counts(t, database)
+	return ids
+}
+
+type workerFillProgress struct {
+	keyword       int64
+	kind, id      string
+	done, counted bool
+}
+
+func (p workerFillProgress) complete(last int64) bool {
+	return p.keyword >= last && p.id != "" && p.done && p.counted
+}
+
+func readWorkerFillProgress(t *testing.T, database *store.Store) workerFillProgress {
+	t.Helper()
+	var progress workerFillProgress
+	err := database.Pool.QueryRow(t.Context(), `
+		select coalesce((select event_id from search_text_versions_fill where id = 1), 0),
+		       f.kind, f.id, f.done,
+		       exists (select from search_items_bm25_terms where kind = 'comment' and id = $1)
+		from search_items_bm25_terms_fill f`, bm25OwedItem).
+		Scan(&progress.keyword, &progress.kind, &progress.id, &progress.done, &progress.counted)
+	if err != nil {
+		t.Fatalf("read both fills' committed progress: %v", err)
+	}
+	return progress
+}
+
+func requireWorkerFillsDone(t *testing.T, database *store.Store, last int64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the keyword cursor to reach %d and the BM25 fill to end with the owed counts", last), func() (workerFillProgress, bool) {
+		progress := readWorkerFillProgress(t, database)
+		return progress, progress.complete(last)
+	})
+}
+
+func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, tag string) {
+	t.Helper()
+	if fields := roleLogFields(t, p, roleBootLog); fields["lease_callers"] != "0" {
+		t.Fatalf("%s reserved fill callers: %v", tag, fields)
+	}
+	started := p.startedJobs(t)
+	if slices.Contains(started, "keyword fill") || slices.Contains(started, "search counts") {
+		t.Fatalf("%s started a fill: %v", tag, started)
+	}
+	var connections int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+		where datname = current_database() and application_name = $1`, sessionName(t, p, tag+"/dispatch-leases")).Scan(&connections); err != nil {
+		t.Fatal(err)
+	}
+	if connections != 0 {
+		t.Fatalf("%s holds %d lease connections, want none", tag, connections)
+	}
+	for _, fill := range workerFills {
+		if running := p.goroutinesIn(t, functionName(fill)); len(running) != 0 {
+			t.Fatalf("%s runs %s:\n%s", tag, functionName(fill), strings.Join(running, "\n\n"))
+		}
+	}
+}
+
+func awaitTwoLoadReadsOfEachFill(t *testing.T, database *store.Store, p *dispatchProcess, tag string) {
+	t.Helper()
+	seen := map[string][]time.Time{sessionName(t, p, tag): nil, sessionName(t, p, tag+"/dispatch-leases"): nil}
+	testwait.Until(t, "the keyword fill and the BM25 fill to read the database load two more times each", func() (map[string][]time.Time, bool) {
+		rows, err := database.Pool.Query(t.Context(), `select application_name, max(query_start) from pg_stat_activity
+			where datname = current_database() and application_name = any($1)
+			  and query = left($2, (select setting::int - 1 from pg_settings where name = 'track_activity_query_size'))
+			group by application_name`, slices.Collect(maps.Keys(seen)), textversions.LoadSignalStatement)
+		if err != nil {
+			t.Fatalf("read when the fills last read the load: %v", err)
+		}
+		var application string
+		var started time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&application, &started}, func() error {
+			if reads := seen[application]; len(reads) == 0 || started.After(reads[len(reads)-1]) {
+				seen[application] = append(reads, started)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read when the fills last read the load: %v", err)
+		}
+		for _, reads := range seen {
+			if len(reads) < 3 {
+				return seen, false
+			}
+		}
+		return seen, true
+	})
+}
+
+var workerFills = []any{textversions.Run, api.RunSearchCounts}
+
+func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 3)
+	options := dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{
+		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "", "DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8", "DISPATCH_PPROF_PORT": "0",
+	}}
+	t.Run("worker alone", func(t *testing.T) {
+		database := storetest.Open(t)
+		ids := seedWorkerFills(t, database)
+		worker := startTaggedRole(t, database, "fill-worker-alone", "worker", options)
+		worker.waitHealthy(t)
+		fields := roleLogFields(t, worker, roleBootLog)
+		if fields["roles"] != "worker" || fields["lease_callers"] != strconv.Itoa(store.LeaseCallersFor(workerRole)) {
+			t.Errorf("worker's boot inventory is %v; want worker with %d lease callers", fields, store.LeaseCallersFor(workerRole))
+		}
+		started := worker.startedJobs(t)
+		if !slices.Contains(started, "keyword fill") || !slices.Contains(started, "search counts") {
+			t.Errorf("worker started %v; want keyword fill and search counts", started)
+		}
+		requireWorkerFillsDone(t, database, ids[len(ids)-1])
+		textversionstest.AwaitRowsUntil(t, database, ids, nil)
+		for _, fill := range workerFills {
+			if running := worker.goroutinesIn(t, functionName(fill)); len(running) == 0 {
+				t.Errorf("the worker's goroutines name no %s, so the same read of a process without the worker role shows nothing", functionName(fill))
+			}
+		}
+		for _, word := range []string{"api,rooms", "rooms"} {
+			tag := "fill-beside-" + word
+			p := startTaggedRole(t, database, tag, word, options)
+			p.waitHealthy(t)
+			requireNoRoleFill(t, database, p, tag)
+		}
+	})
+	for _, word := range []string{"api,rooms", "rooms"} {
+		t.Run(word+" without worker", func(t *testing.T) {
+			database := storetest.Open(t)
+			seedWorkerFills(t, database)
+			migrateSQL(t, database, `select pg_stat_force_next_flush()`)
+			progressReads := func() map[string]int64 {
+				return postgresTableStats(t, database, `seq_scan + coalesce(idx_scan, 0)`, []string{"search_text_versions_fill", "search_items_bm25_terms_fill"})
+			}
+			before := progressReads()
+			tag := "fill-before-" + word
+			p := startTaggedRole(t, database, tag, word, options)
+			p.waitHealthy(t)
+			requireNoRoleFill(t, database, p, tag)
+			stopToReportStats(t, database, p)
+			assertTableStatsUnchanged(t, before, progressReads())
+			if progress := readWorkerFillProgress(t, database); progress != (workerFillProgress{}) {
+				t.Fatalf("%s wrote fill progress without worker: %+v", word, progress)
+			}
+		})
+	}
+}
+
+func startFillDatabaseLoad(t *testing.T, database *store.Store) func() {
+	t.Helper()
+	cmd := exec.Command(dispatchCopy(t))
+	cmd.Env = append(os.Environ(), fillLoadChildEnv+"="+databaseURLOf(t, database))
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = input.Close() })
+	child := cmdtest.Start(t, "external database load", cmd)
+	child.WaitForOutput(t, "fill database load ready")
+	return sync.OnceFunc(func() {
+		if _, err := input.Write([]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		child.WaitExit(t, "the release of its transactions")
+		if child.Cmd.ProcessState.ExitCode() != 0 {
+			t.Fatalf("database load exited with %s:\n%s", child.Cmd.ProcessState, child.Output.String())
+		}
+	})
+}
+
+func requireFillSignal(t *testing.T, database *store.Store, high bool) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("database load above bound: %t", high), func() (int, bool) {
+		count, _, err := textversions.ReadLoadSignal(t.Context(), database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count, (count >= 8) == high
+	})
+}
+
+func owesLongBM25Comments(t *testing.T, database *store.Store, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if _, err := database.Pool.Exec(t.Context(), `insert into search_items
+				(kind, id, written_at, node_kind, node_id, text, search)
+				values ('comment', $1, now(), 'comment', $1, repeat('orchard ', 600), ''::tsvector)`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	options := dispatchOptions{Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "2s"}, SigningKey: multiprocessSigningKey}
-	a, b := startTaggedRole(t, database, "bm25-a", "api,rooms", options), startTaggedRole(t, database, "bm25-b", "api,rooms", options)
-	a.waitHealthy(t)
-	b.waitHealthy(t)
-	testwait.Until(t, "the BM25 counts fill's record to read done", func() (string, bool) {
-		done, err := database.BM25CountsFillDone(ctx)
-		if err != nil {
-			return err.Error(), false
-		}
-		return "not done", done
-	})
-	var counted int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_bm25_terms where kind = 'document' and id like 'bm25-%'`).Scan(&counted); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `delete from search_items_bm25_terms where kind = 'comment' and id = any($1)`, ids); err != nil {
 		t.Fatal(err)
 	}
-	if counted != 2 {
-		t.Fatalf("the long items have %d rows of BM25 counts, want 2", counted)
+}
+
+func lockBM25Comment(t *testing.T, database *store.Store, id string) (gate pgx.Tx, blocker int32) {
+	t.Helper()
+	gate, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
+	if err := gate.QueryRow(t.Context(), `select pg_backend_pid() from search_items where kind = 'comment' and id = $1 for update`, id).Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	return gate, blocker
+}
+
+func awaitBM25BatchBehind(t *testing.T, database *store.Store, blocker int32, tag, first string) {
+	t.Helper()
+	testwait.Until(t, tag+"'s committed BM25 batch and its next batch blocked on the locked item", func() (string, bool) {
+		var id string
+		var done, counted, waiting bool
+		if err := database.Pool.QueryRow(t.Context(), `select f.id, f.done,
+				exists (select from search_items_bm25_terms where kind = 'comment' and id = $3),
+				exists (select from pg_stat_activity where datname = current_database()
+					and split_part(application_name, ' ', 1) = $2 and query like '%for share of s%' and $1 = any(pg_blocking_pids(pid)))
+				from search_items_bm25_terms_fill f`, blocker, tag, first).Scan(&id, &done, &counted, &waiting); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("id=%s done=%t counted=%t waiting=%t", id, done, counted, waiting),
+			id == first && !done && counted && waiting
+	})
+}
+
+func awaitNewLines(p *dispatchProcess, lines ...string) func(*testing.T) {
+	had := make([]int, len(lines))
+	for i, line := range lines {
+		had[i] = len(p.linesMatching(logLine(line)))
+	}
+	return func(t *testing.T) {
+		t.Helper()
+		for i, line := range lines {
+			testwait.Until(t, fmt.Sprintf("a new line %q", line), func() (int, bool) {
+				count := len(p.linesMatching(logLine(line)))
+				return count, count > had[i]
+			})
+		}
+	}
+}
+
+//nolint:paralleltest // the paused phase observes a child process across the one-second pause sampler.
+func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
+	dispatchSlots.reserve(t, 1)
+	const tag = "fill-paused-worker"
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	owesBM25Counts(t, database)
+	owesLongBM25Comments(t, database, "bm25-load-01", "bm25-load-02", "bm25-load-03")
+	ids := writeKeywordFillComments(t, database, 2000)
+	step := keywordFillStepper(t, database, tag)
+	gate, blocker := lockBM25Comment(t, database, "bm25-load-02")
+	p := startTaggedRole(t, database, tag, "worker", dispatchOptions{
+		Env: map[string]string{"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8"},
+	})
+	p.waitHealthy(t)
+	left := step.through(t, ids[0])
+	awaitBM25BatchBehind(t, database, blocker, tag, "bm25-load-01")
+	paused := awaitNewLines(p, keywordPauseLines.Paused, bm25CountsPauseLines.Paused)
+	continued := awaitNewLines(p, keywordPauseLines.Continues, bm25CountsPauseLines.Continues)
+	release := startFillDatabaseLoad(t, database)
+	requireFillSignal(t, database, true)
+	testwait.Span(t, 1100*time.Millisecond, "Each fill waits in a batch and acts on its last load read for one second. Past that second its next batch reads the load above.")
+	step.release(t)
+	if err := gate.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	paused(t)
+	before := readWorkerFillProgress(t, database)
+	if before.keyword < ids[0] || before.keyword >= ids[len(ids)-1] || before.id == "" || before.done || before.counted {
+		t.Fatalf("the fills paused at %+v; want each with a committed batch and work still owed", before)
+	}
+	if waiting := left + (left - ids[0] + 1); before.keyword > waiting {
+		t.Fatalf("the keyword fill paused at cursor %d; want no batch after the one that waited when the load began, which ends at %d", before.keyword, waiting)
+	}
+	awaitTwoLoadReadsOfEachFill(t, database, p, tag)
+	requireFillSignal(t, database, true)
+	if after := readWorkerFillProgress(t, database); after != before {
+		t.Fatalf("fill progress moved while database load stayed high: before %+v, after %+v", before, after)
+	}
+	release()
+	requireFillSignal(t, database, false)
+	continued(t)
+	requireWorkerFillsDone(t, database, ids[len(ids)-1])
+	textversionstest.AwaitRowsUntil(t, database, ids, nil)
+}
+
+const slowAnswersRead = 800 * time.Millisecond
+
+//nolint:paralleltest // the answers read is held past slowAnswersRead on the wall clock while both fills commit.
+func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
+	dispatchSlots.reserve(t, 1)
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	before := writeKeywordFillComments(t, database, 1)
+	owesBM25Counts(t, database)
+	leaseConn, err := pgx.Connect(t.Context(), databaseURLOf(t, database))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = leaseConn.Close(context.Background()) }()
+	if _, err := leaseConn.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, api.BM25CountsFillLease); err != nil {
+		t.Fatal(err)
+	}
+	p := startTaggedRole(t, database, "fill-slow-answers", "all", dispatchOptions{
+		Env: map[string]string{
+			"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8",
+			"DISPATCH_TEST_LEASE_INTERVAL":      "500ms",
+		},
+	})
+	p.waitHealthy(t)
+	textversionstest.AwaitRowsUntil(t, database, before, nil)
+	answerGate, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = answerGate.Rollback(context.Background()) }()
+	if _, err := answerGate.Exec(t.Context(), `lock table message_deliveries in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	var blocker int32
+	if err := answerGate.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan error, 1)
+	go func() {
+		_, err := p.tryCall(http.MethodGet, "/api/v1/agents/fill-slow-answers/answers", "", http.StatusOK)
+		answer <- err
+	}()
+	pid := testwait.UntilBeforeAnswer(t, "the answers backend to queue on message_deliveries", "answers read", answer, func() (int32, bool) {
+		var pid int32
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce((select pid from pg_stat_activity
+			where datname = current_database() and split_part(application_name, ' ', 1) = 'fill-slow-answers'
+			  and query like '%reached_by_destination%'
+			  and $1 = any(pg_blocking_pids(pid))), 0)`, blocker).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid, pid != 0
+	})
+	testwait.Span(t, slowAnswersRead+300*time.Millisecond, "The child process's pause sampler uses wall time. The backend must have waited beyond slowAnswersRead and the one-second sample cache before new fill work is released.")
+	requireFillSignal(t, database, false)
+	ids := writeKeywordFillComments(t, database, 4)
+	if _, err := leaseConn.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, api.BM25CountsFillLease); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "both fills to write while the answers read is still slow", func() bool {
+		return readWorkerFillProgress(t, database).complete(ids[len(ids)-1])
+	})
+	var stillHeld bool
+	if err := database.Pool.QueryRow(t.Context(), `select $1 = any(pg_blocking_pids($2))`, blocker, pid).Scan(&stillHeld); err != nil || !stillHeld {
+		t.Fatalf("answers backend %d no longer waits on its holder: %t, %v", pid, stillHeld, err)
+	}
+	requireFillSignal(t, database, false)
+	if err := answerGate.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the held answers read to answer", answer); err != nil {
+		t.Fatal(err)
+	}
+	access := logLine(accesslog.Message, "path", "/api/v1/agents/fill-slow-answers/answers")
+	p.awaitLoggedLine(t, access)
+	line := p.linesMatching(access)[0]
+	took, _ := line.Field("elapsed_ms")
+	elapsed, err := strconv.ParseInt(took, 10, 64)
+	if err != nil || time.Duration(elapsed)*time.Millisecond <= slowAnswersRead {
+		t.Fatalf("the answers access line's elapsed_ms is %d (%v), want more than %s:\n%s", elapsed, err, slowAnswersRead, line.Raw)
+	}
+}
+
+//nolint:paralleltest // the SIGKILL takeover is held to keywordFillTakeOverWithin.
+func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
+	dispatchSlots.reserve(t, 2)
+	options := keywordFillFailoverOptions()
+	options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
+	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+	t.Run("keyword", func(t *testing.T) {
+		database := storetest.Open(t)
+		textversionstest.SeedIssue(t, database)
+		ids := writeKeywordFillComments(t, database, 4000)
+		writes := recordKeywordFillWrites(t, database)
+		step := keywordFillStepper(t, database, "fill-take-c")
+		c := startTaggedRole(t, database, "fill-take-c", "worker", options)
+		c.waitHealthy(t)
+		first := keywordFillHolder(t, c)
+		left := step.through(t, ids[0])
+		if left >= ids[len(ids)-1] {
+			t.Fatal("C has no keyword work left at SIGKILL")
+		}
+		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
+		d.waitHealthy(t)
+		d.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
+		kept := keywordRowsThrough(t, database, left)
+		second := keywordFillHolderAfter(t, d, c.signal(t, syscall.SIGKILL))
+		step.release(t)
+		textversionstest.AwaitRowsUntil(t, database, ids, nil)
+		requireKeywordFillContinuedFrom(t, database, writes(), first, second, left, kept)
+		if cursor := textversionstest.Cursor(t, database); cursor <= left {
+			t.Fatalf("D left the keyword cursor at %d, not beyond C's %d", cursor, left)
+		}
+		stopRepairBoot(t, d)
+	})
+	t.Run("BM25 counts", func(t *testing.T) {
+		database := storetest.Open(t)
+		seedWorkerFills(t, database)
+		if _, err := database.Pool.Exec(t.Context(), `
+				delete from search_items where kind = 'comment' and id = $1`, bm25OwedItem); err != nil {
+			t.Fatal(err)
+		}
+		owesLongBM25Comments(t, database, "bm25-take-01", "bm25-take-02")
+		if _, err := database.Pool.Exec(t.Context(), `update search_items_bm25_terms_fill set force = true`); err != nil {
+			t.Fatal(err)
+		}
+		gate, blocker := lockBM25Comment(t, database, "bm25-take-02")
+		c := startTaggedRole(t, database, "fill-take-c", "worker", options)
+		c.waitHealthy(t)
+		awaitBM25BatchBehind(t, database, blocker, "fill-take-c", "bm25-take-01")
+		var kept string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select xmin::text from search_items_bm25_terms
+			where kind = 'comment' and id = 'bm25-take-01'`).Scan(&kept); err != nil {
+			t.Fatalf("read C's committed BM25 count row: %v", err)
+		}
+		lease := workerTakeover{name: api.BM25CountsFillLease}
+		rig := workerTakeoverRig{t: t, database: database}
+		if !rig.fillHeld(lease, c, "fill-take-c") {
+			t.Fatal("C holds no search-items-fill lease while its BM25 batch is outstanding")
+		}
+		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
+		d.waitHealthy(t)
+		d.waitForLoggedLine(t, 30*time.Second, logLine(leaseSkipped, "lease", api.BM25CountsFillLease))
+		if !rig.fillHeld(lease, c, "fill-take-c") {
+			t.Fatal("C lost the search-items-fill lease before its SIGKILL, so D's takeover would not follow from the kill")
+		}
+		deadline := c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin)
+		takeover, cancel := context.WithDeadline(testwait.Context(t), deadline)
+		defer cancel()
+		rig.cancelStagedWaiters(takeover, gate, c, "fill-take-c")
+		untilWithin(t, time.Until(deadline), testwait.Poll, fmt.Sprintf("D to resume the BM25 counts fill, which C left at (comment, bm25-take-01), within %v of C's SIGKILL", keywordFillTakeOverWithin), func() (workerFillProgress, bool) {
+			return readWorkerFillProgress(t, database), rig.fillHeld(lease, d, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
+				where datname = current_database() and split_part(application_name, ' ', 1) = 'fill-take-d'
+				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
+		})
+		if err := gate.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "D to advance BM25 beyond C's cursor to done", func() (workerFillProgress, bool) {
+			progress := readWorkerFillProgress(t, database)
+			past := progress.kind > "comment" || progress.kind == "comment" && progress.id > "bm25-take-01"
+			return progress, progress.done && past
+		})
+		var counted bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_items_bm25_terms where kind = 'comment' and id = 'bm25-take-02')`).Scan(&counted); err != nil || !counted {
+			t.Fatalf("D did not count the item C left: %t, %v", counted, err)
+		}
+		var writer string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select xmin::text from search_items_bm25_terms
+			where kind = 'comment' and id = 'bm25-take-01'`).Scan(&writer); err != nil {
+			t.Fatalf("read the BM25 count row before C's checkpoint: %v", err)
+		}
+		if writer != kept {
+			t.Errorf("D rewrote the BM25 count row at C's checkpoint: transaction %s became %s; want continuation after (comment, bm25-take-01)",
+				kept, writer)
+		}
+		stopRepairBoot(t, d)
+	})
 }

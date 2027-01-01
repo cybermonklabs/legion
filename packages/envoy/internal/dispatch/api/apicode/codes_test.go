@@ -22,14 +22,23 @@ func TestAllIsSortedByCode(t *testing.T) {
 
 func TestAProblemsTitleDoesNotChangeWithTheCallsStatus(t *testing.T) {
 	t.Parallel()
-	title := AnswerNotKept.Title()
-	if title == "" {
-		t.Fatal("ANSWER_NOT_KEPT has no title of its own")
-	}
-	for _, status := range []int{http.StatusOK, http.StatusConflict} {
-		if title == http.StatusText(status) {
-			t.Errorf("ANSWER_NOT_KEPT's title %q is the text of the call's status %d", title, status)
+	fromCall := 0
+	for _, code := range All() {
+		if !code.StatusFromCall() {
+			continue
 		}
+		fromCall++
+		if code.Title() == "" {
+			t.Errorf("%s has no title of its own", code)
+		}
+		for status := 200; status < 600; status++ {
+			if text := http.StatusText(status); text != "" && code.Title() == text {
+				t.Errorf("the title %q of %s is the text of the call's status %d", text, code, status)
+			}
+		}
+	}
+	if fromCall == 0 {
+		t.Fatal("no code takes its status from the call")
 	}
 	if got, want := ParentCycle.Title(), http.StatusText(ParentCycle.Status()); got != want {
 		t.Errorf("ISSUE_CYCLE's title = %q, want its status's text %q", got, want)

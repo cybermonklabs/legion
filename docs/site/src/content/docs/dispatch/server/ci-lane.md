@@ -85,7 +85,8 @@ Each does these steps, in order:
    The digest is the SHA-256 of the control's JSON: its op, generation, id and evidence.
    It refuses, and publishes nothing, where generation `<N>` is recorded with another digest, where `<N>` is not the latest generation plus one, where the op does not follow the latest control, or where another control holds the id.
 
-3. It publishes the control under the message id `lane-control:<N>:<id>`.
+3. It publishes the control under the logical id `lane-control:<N>:<id>`.
+   With `ENVOY_MESSAGE_ID_KEY_FILE` set, the stored `Nats-Msg-Id` is derived from that logical id with the shared key.
 
 4. It waits, for up to `--wait` (2 minutes when not given), for the intake's verdict, which it reads from `ci_lane_controls` and `ci_event_parked`.
    Generation `<N>` recorded with this request's digest exits 0.
@@ -155,8 +156,9 @@ Gather the record this way:
    Every ready or terminating endpoint is one of `replicas`, and every endpoint the Service sends requests to is one of `endpoints`.
 
 4. For each replica, read that pod's own `ENVOY_GITHUB_CI_COPIES` value, from the line the listener logs at its start:
-   `ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole on GitHub's lane, …` where it is `on`, and `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` where it is unset or empty.
-   Only `on` copies: an unset or empty value is `"copies": false`, even where the endpoints, the Service's selector, the pod UIDs and the image all agree with the replicas that copy.
+   `ENVOY_GITHUB_CI_COPIES=on: a copy of each CI delivery, the fields Dispatch reads, is also published on GitHub's lane, …` where it is `on`, and `ENVOY_GITHUB_CI_COPIES unset: no copy of a CI delivery is published on GitHub's lane` where it is unset or empty.
+   A listener released before the copies held only those fields says `published whole` in both lines; read its value the same way.
+   Only `on` copies: an unset or empty value, or any other value, is `"copies": false`, even where the endpoints, the Service's selector, the pod UIDs and the image all agree with the replicas that copy.
    For example, a ready pod whose start line reads `ENVOY_GITHUB_CI_COPIES unset: …` goes in the record as `{"id": "<replica-2>", "copies": false, "terminating": false}`, and `ci-lane activate` refuses the record, with exit 2 and `receiver <receiver> replica <replica-2> does not copy CI deliveries`, until that pod copies.
 
 Record the activation only where every replica of every path publishes the copies and none is terminating.
@@ -249,7 +251,7 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - the hub refuses no publish, each stream keeps at least 10% of its byte limit free at the end of the surge, each copy expires 12 hours after it was stored, and no server's storage reaches its limit;
 
-   - the ledger is not empty, each delivery in it has exactly one stored copy, at least one receipt (the listener stores one for each attempt GitHub makes) and Dispatch's committed effect (its `ci_<kind>` row in `applied_deliveries` with no row for it in `ci_event_held`), and each copy, receipt and `ci_` applied record of the run belongs to a delivery in the ledger;
+   - the ledger is not empty, each delivery in it has exactly one stored copy, at least two receipts (for each attempt GitHub makes, the listener stores one before the copy and, once the hub acknowledges the copy, one marked `copy_accepted` that names the copy's sequence) and Dispatch's committed effect (its `ci_<kind>` row in `applied_deliveries` with no row for it in `ci_event_held`), and each copy, receipt and `ci_` applied record of the run belongs to a delivery in the ledger;
 
    - Dispatch applies each copy before the copy expires, and after the surge both readers catch up, with no message left undelivered or unacknowledged on either consumer, before any copy of the surge is 12 hours old;
 
@@ -272,7 +274,7 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
    Before the outage, on that database, record an activation and run a full CI backfill, as steps 1 to 4 of [Recovery](#recovery) say.
    Then show that the checks below can fail, with NATS and the App key set: `GET /healthz` must read a state other than `off` in `github.ci_reconcile.state`, and the `dispatch: request` log line of one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, must hold no `ci_heads_whole` field.
    Then run `envoy-dispatch ci-lane serve --generation <N>` on that database, which must print `ci-lane: serving stored CI evidence from activation <N>`, and restart the measured process.
-   From then on, `deriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/results_ci.go`), and `runLegacyCIPolling` reads the same view and starts neither the reconcile loop nor the verify loop (`packages/envoy/cmd/dispatch/startup_ci_polling.go`).
+   From then on, `DeriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/core/results_ci.go`), and `runLegacyCIPolling` reads the same view and starts neither the reconcile loop nor the verify loop (`packages/envoy/cmd/dispatch/startup_ci_polling.go`).
    Check in the measured process, at least a minute after each of its starts and at the end of each run, that:
 
    - `select serving from ci_lane_serving` on its `DATABASE_URL` reads `t`;
@@ -359,9 +361,54 @@ Record that test's outage, lag, object count for each installation, limits, pass
 An off-production end-to-end test of proof 2's outage, which runs a hub, the listener and `envoy-dispatch` against a fake GitHub with both streams' ages shortened, tests the repair before proof 2 runs.
 After that test passes, ask the deployment's owner whether it meets proof 2.
 
+## Writers of the copy lane
+
+Three writers change the copy lane's evidence: the [CI intake](/legion/dispatch/server/ci-intake/)'s gap checks, `envoy-dispatch ci-purge`, and the [CI repair](/legion/dispatch/server/ci-repair/) of each delivery reconcile pass.
+Each takes the lane's lock and records its writer generation in `ci_lane_writers` before it reads a copy or writes the lane.
+The table holds one row for the copy lane, `lane` `dispatch-ci-copies`, with the `generation`, the `writer` (`intake`, `purge` or `repair`), the time it took the lane (`taken_at`), and for the intake the hold it runs under (`hold_name` `delivery-intake-dispatch-ci-copies`, `holder`).
+This release is generation 2, the first that writes durable proofs of loss (the copy durable's delivery proofs, [CI repair](/legion/dispatch/server/ci-repair/), "What proves a loss"), and each later release that changes what a writer of the lane means writes a higher one.
+A writer refuses to write while the row names a later generation whose intake hold is still live:
+the intake gives up its bind and tries again, the repair pass ends with an error, and `ci-purge` exits 1 before it inspects, naming the later release.
+Otherwise a writer records its own generation, a lower one included, so a writer of a later release that finds a lower generation knows that an earlier release wrote the lane since its own last write.
+A writer that finds a lower generation than its own treats the copy position's stored publish time as unknown until its next apply.
+It also puts a fence start in place of the position's saved delivery: the position's fetched copy (its applied copy, where that is later), at consumer sequence -1 and with no publish time.
+No delivery follows a fence start, so the first delivery after it proves nothing.
+Where that delivery jumps past the fence start, the copies between, which the earlier release may have lost, are held as an unattributed jump and then recorded unproved ([CI repair](/legion/dispatch/server/ci-repair/), "What proves a loss").
+Their publish bound is unknown: the row's `gap_from` is the stream epoch's creation time, and its loss range starts unknown (`publish_bound_unknown`).
+Like any unattributed jump, it adds to `envoy_dispatch_ci_intake_gap_unproved_total` and logs the jump's ERROR line ([CI intake](/legion/dispatch/server/ci-intake/)).
+The deliveries after that first one can identify a loss candidate for the broker to confirm.
+An image from before migration `20261230053321` records no generation, and a write of its own to the copy position's publish time leaves that time unknown until the next apply.
+
+Hand the lane from one release to the next with no writer of the earlier release running, in both directions:
+stop the earlier image's CI intake, its delivery reconcile, and every `ci-purge` run from it, before the first process of the new image takes the CI duty.
+This needs writer quiescence, not a Dispatch outage: processes that do not run the CI intake or the delivery reconcile can stay up.
+Before you start the new writers, check that no process of the earlier image holds the intake's hold (`duty_holds` row `delivery-intake-dispatch-ci-copies`) or runs the delivery reconcile, and that no `ci-purge` of it runs.
+At each forward handoff the gap rows already counted are the baseline of the copies counter: this release counts only the copies no counted row named before.
+The first writer of this release puts the fence start in place when it finds an earlier generation or no generation.
+The intake checks for confirmed losses starting at the second delivery after the handoff.
+
+### Rolling back a writer
+
+An image from before migration `20261230053321` writes no generation, merges and extends gap rows in place, and counts rows under the removed metric `envoy_dispatch_ci_intake_gap_messages_total`.
+It is a supported writing rollback target only until a writer of generation 2 or later has used the database.
+Those writers record durable proofs of loss (`ci_event_gaps.durable_proved`), and the earlier image can extend a proved row with copies no proof names.
+Afterward, roll the writers back only to an image of generation 1 or later, which reads those rows.
+No down migration clears `durable_proved` or drops the columns of migration `20261230053829`.
+While an image from before migration `20261230053321` writes, a merged row keeps the earlier `gap_from` and the later `gap_to`, a promoted age finding reads as the copy at its anchor, and a position it binds or moves reads its publish time as unknown.
+Such an image can also merge an unmeasured finding into an open `consumer_recreated` row of a later release.
+The later release can then release the row when receipt coverage contains its widened span.
+
+An image of generation 1 ignores the saved delivery and the held spans of jumps, and records a lost prefix from the stream's first sequence and an age finding on the copy lane again.
+Its repair waits for the applied watermark before reading a proved range's receipts.
+Both versions wait for the stream's first sequence to pass the range ([CI repair](/legion/dispatch/server/ci-repair/), "How it reads").
+It and this release read the hold from the same rows with the same functions.
+Migration `20261230053829` changes no gap-table column or lane function.
+After a writing rollback, run a full `ci-backfill` (not `--statuses-only`) of the open heads once this release writes the lane again.
+Hand the lane back with the same writer quiescence before the roll forward; the first writer of this release to take the lane again puts the fence start in place.
+
 ## An outage nobody planned
 
 No existing alert detects copies that are off.
-A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
+A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no copy of a CI delivery is published on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
 From the first delivery such a replica takes until a suspension applies, the record can read a head whole while it lacks some of the head's CI, since it cannot know that the lane missed deliveries.
 When you find such a replica, run `ci-lane suspend --generation <N> --id <id>` at once, set `ENVOY_CI_VERIFY=on` again on every serving listener if the lane was serving, and then follow [Recovery](#recovery).

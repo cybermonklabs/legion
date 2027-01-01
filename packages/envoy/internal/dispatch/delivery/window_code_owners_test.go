@@ -21,8 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -33,6 +35,8 @@ type codeOwnersGitHub struct {
 	rules             []any
 	rulesETag         string
 	pulls             []map[string]any
+	openPageSize      int
+	openLaterBase     string
 	codeOwners        map[string]string
 	codeOwnersRefused bool
 	codeOwnersReads   int
@@ -45,6 +49,7 @@ type codeOwnersGitHub struct {
 	listing           map[int][]byte
 	paged             map[int][]any
 	failOnce          map[int][]byte
+	filesQueryRefused bool
 	fileTimeoutOnce   int
 	moved             map[int]string
 	changed           map[int]int
@@ -121,6 +126,26 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.filesQueryRefused && strings.Contains(body.Query, "files(first:") {
+			g.filesQueryRefused = false
+			mustEncode(t, w, map[string]any{
+				"data": map[string]any{
+					"repository": map[string]any{
+						"nameWithOwner": "acme/widgets",
+						"pullRequests": map[string]any{
+							"pageInfo": map[string]any{"hasNextPage": false},
+							"nodes":    []any{nil},
+						},
+					},
+					"rateLimit": map[string]any{"cost": 1},
+				},
+				"errors": []any{map[string]any{
+					"type": "INTERNAL", "message": "changed file count unavailable",
+					"path": []any{"repository", "pullRequests", "nodes", 0, "changedFiles"},
+				}},
+			})
+			return
+		}
 		base := g.base
 		if base == "" {
 			base = "base"
@@ -132,8 +157,31 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}, nil)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+			pulls := g.pulls
+			page := map[string]any{"hasNextPage": false}
+			if g.openPageSize > 0 {
+				start := 0
+				if cursor, ok := body.Variables["cursor"].(string); ok {
+					var err error
+					start, err = strconv.Atoi(cursor)
+					if err != nil || start < 0 || start >= len(g.pulls) {
+						t.Errorf("unexpected open-pull cursor %q", cursor)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+				}
+				if start > 0 && g.openLaterBase != "" {
+					base = g.openLaterBase
+				}
+				end := min(start+g.openPageSize, len(g.pulls))
+				pulls = g.pulls[start:end]
+				if end < len(g.pulls) {
+					page = map[string]any{"hasNextPage": true, "endCursor": strconv.Itoa(end)}
+				}
+			}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner,
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": g.pulls}}, nil)
+				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
+				"pullRequests":     map[string]any{"pageInfo": page, "nodes": pulls}}, nil)
 		case strings.Contains(body.Query, "object(expression:"):
 			g.codeOwnersReads++
 			if g.codeOwnersRefused {
@@ -322,7 +370,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		w.WriteHeader(http.StatusNotFound)
 		mustEncode(t, w, map[string]any{"message": "Not Found"})
 	})
-	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
+	options := []githubapp.Option{githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if !g.withoutRateLedger {
 		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
 	}
@@ -1138,57 +1186,6 @@ func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.
 	}
 }
 
-func everyVerdict(t *testing.T, r *WindowReconcile, n int) mergewindow.PullRequestVerdict {
-	t.Helper()
-	s, err := windowAttributor().LoadEveryWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.BotHeadChecks = true
-	for _, head := range mergewindow.Evaluate(s, nil).Heads {
-		for _, p := range head.PullRequests {
-			if p.Number == n {
-				return p
-			}
-		}
-	}
-	t.Fatalf("no verdict for #%d", n)
-	return mergewindow.PullRequestVerdict{}
-}
-
-func TestAnUnreadPullRequestOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T) {
-	t.Parallel()
-	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 9, 0)
-	r.ci = windowPerHeadCI{clock: r.clock.(*clocktest.Fake)}
-	g.files[7] = []any{file("README.md", "")}
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	for _, stmt := range []string{
-		`update pull_request_heads set checked_at = clock_timestamp() where number = 7`,
-		`update pull_request_heads set base_ref = case number when 8 then 'release' else 'branch-8' end where number in (8, 9)`,
-		`update pull_request_window_facts set stack_head = 'head-8', stack_base = 'release', stack_number = null, stack_base_ref = null where number = 8`,
-		`update pull_request_window_facts set stack_head = 'head-9', stack_base = 'branch-8', stack_number = 33, stack_base_ref = 'main' where number = 9`,
-		`delete from pull_request_reviews where number = 9`,
-		`delete from pull_request_window_files where number in (8, 9)`,
-	} {
-		if _, err := r.pool.Exec(t.Context(), stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, picked, _, err := r.passFileHeads(t.Context(), "acme/widgets")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.ContainsFunc(picked, func(h PullRequestHead) bool { return h.Number == 8 }) {
-		t.Fatalf("a complete pass would read #8's files (%v); the case needs a layer only the every-pull-request snapshot sees", picked)
-	}
-	v := everyVerdict(t, r, 7)
-	if slices.ContainsFunc(v.Unread, func(fact string) bool { return strings.Contains(fact, "#8") }) {
-		t.Fatalf("#7, its files read, is %v on %v: #8 lands on release and holds nothing on main", v.Kind, v.Unread)
-	}
-}
-
 func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 	t.Parallel()
 	const repo, sibling, base = "acme/widgets", "acme/other", "stack/base"
@@ -1291,6 +1288,335 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 			codeOwnersPass(t, r)
 			counts("after a replay", want)
 		})
+	}
+}
+
+func TestBaseInvalidationRecoversCurrentCodeOwnerFacts(t *testing.T) {
+	t.Parallel()
+	for _, why := range []string{"uncertain base", "bootstrap", "force-push"} {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+			checkCodeOwnersAfterBaseInvalidation(t, why)
+		})
+	}
+}
+
+func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
+	t.Helper()
+	const repo, path = "acme/widgets", "skills/x/SKILL.md"
+	const changedPath, secondPath = "docs/actual-change.md", "docs/second-change.md"
+	const first = 7
+	const last = first + windowFileReads + 9
+	const retired, movedMergeBase, changedHead = first + 1, first + 2, first + 3
+	before := strings.Repeat("a", 40)
+	after := before
+	if why == "force-push" {
+		after = strings.Repeat("b", 40)
+	}
+	r, g := newSlowFilesReconcile(t, []string{repo}, last, 0)
+	oldSide := strings.Repeat("d", 40)
+	var acceptedLaggingBase atomic.Bool
+	r.fileBaseProof = func(_ context.Context, req conflicts.FileListBaseRequest) ([]conflicts.FileListBaseStatus, error) {
+		answers := make([]conflicts.FileListBaseStatus, len(req.Pulls))
+		for i, pair := range req.Pulls {
+			answers[i] = conflicts.FileListBaseSame
+			switch {
+			case pair.Base == oldSide:
+				answers[i] = conflicts.FileListBaseNotAncestor
+			case pair.Base == before && pair.Head == fmt.Sprintf("head-%d", movedMergeBase):
+				answers[i] = conflicts.FileListBaseChanged
+			case pair.Base == before && pair.Head == "head-7" && pair.Base != req.LiveBase:
+				acceptedLaggingBase.Store(true)
+			}
+			if pair.Head == "different-head" {
+				t.Error("the worker was asked to prove a pull whose head differs from the held head")
+			}
+		}
+		return answers, nil
+	}
+	g.base = before
+	g.rulesETag = `"owner-rules"`
+	g.codeOwners[".github/CODEOWNERS"] += changedPath + " @reviewer\n" + secondPath + " @editor\n"
+	r.ci = windowPerHeadCI{clock: r.clock.(*clocktest.Fake)}
+	codeOwnersPass(t, r)
+	initial := codeOwnersPass(t, r)
+	if got, want := len(initial), last-first+1; got != want {
+		t.Fatalf("snapshot before the push includes %d pull requests, want %d", got, want)
+	}
+	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	if why == "uncertain base" {
+		wrote, err := markWindowLostBaseMove(t.Context(), r.pool, repo, "main", before)
+		if err != nil || !wrote {
+			t.Fatalf("record the first uncertain base: wrote=%t, err=%v", wrote, err)
+		}
+		codeOwnersPass(t, r)
+		initial = codeOwnersPass(t, r)
+		if _, err := r.pool.Exec(t.Context(), `
+			update merge_window_file_bootstrap_budget set used = $1, last_admitted_at = clock_timestamp()`,
+			windowFileBootstrapRequests); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n := first; n <= last; n++ {
+		requireOwners(t, "before the latest invalidation", initial[n], rules, sjawharOwns(path), false)
+	}
+
+	const legacy, newer, changed, renamed, incomplete = last - 4, last - 3, last - 2, last - 1, last
+	recordCounts := func(n, count int) {
+		t.Helper()
+		var at time.Time
+		if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		payload := fmt.Sprintf(`{"kind":"pr","repo":"acme/widgets","number":"%d","head_sha":"head-%d","base_ref":"main","updated_at":"%s","changed_files":"%d","additions":"0","deletions":"0"}`,
+			n, n, at.Format(time.RFC3339Nano), count)
+		if wrote, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, payload); err != nil || !wrote {
+			t.Fatalf("record pull request #%d's counts: wrote=%t, err=%v", n, wrote, err)
+		}
+	}
+	recordCounts(changed, 1)
+	var countReadAt time.Time
+	if err := r.pool.QueryRow(t.Context(), `
+		select file_counts_read_at from pull_request_window_facts where repo = $1 and number = $2`,
+		repo, changed).Scan(&countReadAt); err != nil {
+		t.Fatal(err)
+	}
+	countFreeEvent := fmt.Sprintf(`{"kind":"pr","repo":"%s","action":"labeled","number":"%d","head_sha":"head-%d","base_ref":"main"}`, repo, changed, changed)
+	if wrote, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, countFreeEvent); err != nil || !wrote {
+		t.Fatalf("record pull request #%d's event without counts: wrote=%t, err=%v", changed, wrote, err)
+	}
+	var afterCountFreeEvent *time.Time
+	if err := r.pool.QueryRow(t.Context(), `
+		select file_counts_read_at from pull_request_window_facts where repo = $1 and number = $2`,
+		repo, changed).Scan(&afterCountFreeEvent); err != nil {
+		t.Fatal(err)
+	}
+	if afterCountFreeEvent == nil || !afterCountFreeEvent.Equal(countReadAt) {
+		t.Errorf("event without counts changed the count timestamp from %v to %v", countReadAt, afterCountFreeEvent)
+	}
+	if why == "bootstrap" {
+		recordCounts(legacy, 1)
+	}
+	var fileQueries atomic.Int32
+	g.mu.Lock()
+	g.slowQuery = func(_, query string) {
+		if strings.Contains(query, "files(first:") {
+			fileQueries.Add(1)
+		}
+	}
+	g.base = after
+	g.openPageSize = 100
+	g.files[changed] = []any{file(changedPath, ""), file(secondPath, "")}
+	g.files[renamed] = []any{file("docs/moved.md", path)}
+	g.filesRefused = map[int]bool{incomplete: true}
+	for _, pull := range g.pulls {
+		number := pull["number"].(int)
+		filename, status, hasNext := path, "MODIFIED", number == incomplete
+		switch number {
+		case changed:
+			filename = changedPath
+		case renamed:
+			filename, status = "docs/moved.md", "RENAMED"
+		}
+		pull["baseRefOid"] = after
+		pull["changedFiles"], pull["additions"], pull["deletions"] = 1, 0, 0
+		pull["files"] = map[string]any{
+			"totalCount": 1,
+			"pageInfo":   map[string]any{"hasNextPage": hasNext},
+			"nodes":      []any{map[string]any{"path": filename, "changeType": status}},
+		}
+		if number == changed {
+			pull["changedFiles"] = 2
+			files := pull["files"].(map[string]any)
+			files["totalCount"] = 2
+			files["nodes"] = append(files["nodes"].([]any), map[string]any{"path": secondPath, "changeType": "ADDED"})
+		}
+	}
+	g.mu.Unlock()
+	switch why {
+	case "force-push":
+		push := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "push", Delivery: "base-rewrite", Body: map[string]any{
+			"ref": "refs/heads/main", "before": before, "after": after, "forced": true,
+			"repository": map[string]any{"full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}},
+		}})
+		wrote, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, push.Payload)
+		if err != nil || !wrote {
+			t.Fatalf("record base force-push: wrote=%t, err=%v", wrote, err)
+		}
+	case "bootstrap":
+		migrateSavedWindowLists(t, r.pool)
+		recordCounts(newer, 2)
+		if _, err := r.pool.Exec(t.Context(), `
+			update pull_request_window_facts set changed_files = 2, additions = 0, deletions = 0
+			where repo = $1 and number = $2`, repo, legacy); err != nil {
+			t.Fatal(err)
+		}
+	case "uncertain base":
+		wrote, err := markWindowLostBaseMove(t.Context(), r.pool, repo, "main", before)
+		if err != nil || !wrote {
+			t.Fatalf("record an uncertain base: wrote=%t, err=%v", wrote, err)
+		}
+	}
+	var metadataUpdatedAt time.Time
+	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&metadataUpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	for _, pull := range g.pulls {
+		if pull["number"] == changed {
+			pull["updatedAt"] = metadataUpdatedAt.Format(time.RFC3339Nano)
+		}
+	}
+	g.mu.Unlock()
+	var invalidated, catchUp int
+	if err := r.pool.QueryRow(t.Context(), `
+		select (select count(*) from pull_request_window_files where repo = $1) -
+			(select count(*) from merge_window_current_file_lists where repo = $1),
+			(select count(*) from (`+windowCatchUpFileLists+`) catch_up)`, repo).Scan(&invalidated, &catchUp); err != nil {
+		t.Fatal(err)
+	}
+	wantCatchUp := len(initial)
+	if why == "force-push" {
+		wantCatchUp = 0
+	}
+	if invalidated != len(initial) || catchUp != wantCatchUp {
+		t.Fatalf("%d invalidated and %d in catch-up, want %d and %d", invalidated, catchUp, len(initial), wantCatchUp)
+	}
+	wantFileQueries := int32(2)
+	var changedHeadReads int
+	if why == "uncertain base" {
+		var uncertain, noPush bool
+		var used int
+		if err := r.pool.QueryRow(t.Context(), `
+			select uncertain, pushed_at = '-infinity', (select used from merge_window_file_bootstrap_budget)
+			from merge_window_base_force_pushes where repo = $1 and base_ref = 'main'`, repo).Scan(&uncertain, &noPush, &used); err != nil {
+			t.Fatal(err)
+		}
+		if !uncertain || !noPush || used != windowFileBootstrapRequests {
+			t.Fatalf("second uncertain base with no push and exhausted allowance: uncertain=%t, no push=%t, used=%d", uncertain, noPush, used)
+		}
+		if _, err := r.pool.Exec(t.Context(), `
+			update merge_window_repositories set complete_read_at = clock_timestamp() where repo = $1`, repo); err != nil {
+			t.Fatal(err)
+		}
+		g.mu.Lock()
+		g.filesQueryRefused = true
+		g.mu.Unlock()
+		requireOwners(t, "a refused file query leaves the invalidated list unread", codeOwnersPass(t, r)[first], rules, nil, true)
+		next := strings.Repeat("c", 40)
+		g.mu.Lock()
+		g.openLaterBase = next
+		g.pulls[len(g.pulls)-1]["baseRefOid"] = next
+		g.mu.Unlock()
+		requireOwners(t, "the second pull page observed a later base than the first", codeOwnersPass(t, r)[first], rules, nil, true)
+		g.mu.Lock()
+		for _, pull := range g.pulls {
+			pull["baseRefOid"] = next
+		}
+		g.pulls[len(g.pulls)-1]["baseRefOid"] = before
+		g.pulls[0]["baseRefOid"] = before
+		g.pulls[retired-first]["baseRefOid"] = oldSide
+		g.pulls[movedMergeBase-first]["baseRefOid"] = before
+		g.pulls[changedHead-first]["headRefOid"] = "different-head"
+		g.filesRefused[changedHead] = true
+		changedHeadReads = g.fileReads[changedHead]
+		g.openLaterBase = ""
+		g.base = next
+		g.mu.Unlock()
+		wantFileQueries = 5
+	}
+	refreshed := codeOwnersPass(t, r)
+	uncertainReasons := map[int]string{
+		retired:        "a base that no longer belongs to the live history",
+		movedMergeBase: "a fast-forward that changes the merge base",
+		changedHead:    "a response for a different pull request head",
+	}
+	if why == "uncertain base" && !acceptedLaggingBase.Load() {
+		t.Fatal("the lagging base was not checked against the live tip")
+	}
+	if why == "uncertain base" {
+		g.mu.Lock()
+		reads := g.fileReads[changedHead] - changedHeadReads
+		g.mu.Unlock()
+		if reads != 1 {
+			t.Fatalf("the new head fell back to REST %d times, want one", reads)
+		}
+	}
+	if got := len(refreshed); got != len(initial) {
+		t.Fatalf("snapshot after the push includes %d pull requests, want %d", got, len(initial))
+	}
+	var unread []int
+	for n := first; n < changed; n++ {
+		if (n == newer || n == legacy) && why == "bootstrap" {
+			continue
+		}
+		if _, unproven := uncertainReasons[n]; unproven && why == "uncertain base" {
+			continue
+		}
+		if slices.Contains(refreshed[n].Unread, mergewindow.UnreadCodeOwners) {
+			unread = append(unread, n)
+		}
+	}
+	if len(unread) != 0 {
+		t.Fatalf("after one pass, %d of %d pull requests with unchanged files have unread code owners: %v", len(unread), changed-first, unread)
+	}
+	for n := first; n <= last; n++ {
+		switch n {
+		case changed:
+			requireOwners(t, "two newly owned paths replace the counts preserved through the event without counts", refreshed[n], rules, []mergewindow.CodeOwnerSet{
+				{Path: changedPath, Owners: []string{"@reviewer"}, Members: []string{"reviewer"}},
+				{Path: secondPath, Owners: []string{"@editor"}, Members: []string{"editor"}},
+			}, false)
+		case incomplete:
+			requireOwners(t, "a partial GraphQL list and a refused REST read prove nothing", refreshed[n], rules, nil, true)
+		case renamed:
+			if why == "uncertain base" {
+				requireOwners(t, "a rename misses its previous path and the REST allowance is spent", refreshed[n], rules, nil, true)
+			} else {
+				requireOwners(t, "REST confirms the rename's previous path", refreshed[n], rules, sjawharOwns(path), false)
+			}
+		default:
+			if (n == newer || n == legacy) && why == "bootstrap" {
+				requireOwners(t, "conflicting counts written after invalidation keep the row unread", refreshed[n], rules, nil, true)
+				continue
+			}
+			if reason, unproven := uncertainReasons[n]; unproven && why == "uncertain base" {
+				requireOwners(t, reason, refreshed[n], rules, nil, true)
+				continue
+			}
+			requireOwners(t, "after the push", refreshed[n], rules, sjawharOwns(path), false)
+		}
+	}
+	if got := fileQueries.Load(); got != wantFileQueries {
+		t.Fatalf("asked %d open-list queries with file paths, want %d", got, wantFileQueries)
+	}
+	codeOwnersPass(t, r)
+	if got := fileQueries.Load(); got != wantFileQueries {
+		t.Fatalf("the next complete pass repeated the file query while REST was still owed (%d queries)", got)
+	}
+	if why == "uncertain base" {
+		if _, err := r.pool.Exec(t.Context(), `
+			update merge_window_file_bootstrap_budget
+			set last_admitted_at = clock_timestamp() - interval '1 hour 1 second'`); err != nil {
+			t.Fatal(err)
+		}
+		requireOwners(t, "the reopened allowance reads the rename source", codeOwnersPass(t, r)[renamed], rules, sjawharOwns(path), false)
+	}
+	if why == "force-push" {
+		newHeadEvent := fmt.Sprintf(`{"kind":"pr","repo":"%s","action":"synchronize","number":"%d","head_sha":"head-next","base_ref":"main"}`, repo, changed)
+		if wrote, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, newHeadEvent); err != nil || !wrote {
+			t.Fatalf("record the new head without counts: wrote=%t, err=%v", wrote, err)
+		}
+		var currentHead string
+		var countsCleared bool
+		if err := r.pool.QueryRow(t.Context(), `
+			select head_sha, changed_files is null and additions is null and deletions is null and file_counts_read_at is null
+			from pull_request_window_facts where repo = $1 and number = $2`, repo, changed).Scan(&currentHead, &countsCleared); err != nil {
+			t.Fatal(err)
+		}
+		if currentHead != "head-next" || !countsCleared {
+			t.Errorf("event without counts for head-next stored head %q, counts cleared=%t", currentHead, countsCleared)
+		}
 	}
 }
 

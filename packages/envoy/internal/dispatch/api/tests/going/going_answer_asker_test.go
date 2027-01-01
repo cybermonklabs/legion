@@ -1,0 +1,163 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const goingQuestions = "/api/v2/going-requests"
+
+func questionPath(id string) string { return goingQuestions + "/" + id }
+
+func answerOfTheVault() []going.Event {
+	return []going.Event{going.Text(privateWords), going.End(1, 1)}
+}
+
+func (w goingWorld) ask(t *testing.T, asker goingCaller, project string) string {
+	t.Helper()
+	asked := asker.send(t, w.rig.Handler, http.MethodPost, goingQuestions, map[string]any{"words": "What is due?", "project": project})
+	apitest.RequireTaken(t, asker.name+" asks", asked, http.StatusCreated)
+	id := apitest.DecodeBody[struct{ ID string }](t, asked).ID
+	testwait.Until(t, "the answer's end", func() (int, bool) {
+		ended := w.count(t, `select count(*) from going_events where request_id = $1::uuid and name = 'end'`, id)
+		return ended, ended == 1
+	})
+	return id
+}
+
+func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
+	t.Parallel()
+	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{frames: answerOfTheVault()}})
+	stranger := w.mintToken(t, w.outsider, "the outsider's token that lists the private project, which they never were in", apitest.PrivateTestProject)
+	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger)
+	agent, tokens := w.agents[0], w.tokens()
+	const hidden, public = apitest.PrivateTestProject, apitest.BrokerTestProject
+	only := func(callers ...goingCaller) []goingCaller { return callers }
+
+	questions := []struct {
+		name                string
+		asker               goingCaller
+		project             string
+		unnamed             bool
+		before, after, left []goingCaller
+		id                  string
+	}{
+		{name: "at the sign-in, of every project", asker: w.member, before: only(w.member), after: only(w.member), left: only(w.member)},
+		{name: "at the sign-in, of the private project", asker: w.member, project: hidden, before: only(w.member), after: only(w.member)},
+		{name: "at the sign-in, of the public project", asker: w.member, project: public, before: only(w.member), after: only(w.member), left: only(w.member)},
+		{name: "with a token, of every project", asker: w.hidden, before: tokens, after: only(w.hidden)},
+		{name: "with a token that lists only the public project, of every project", asker: w.open, before: tokens, after: only(w.open), left: only(w.open)},
+		{name: "with a token whose person never was in the project that it lists, of every project", asker: stranger, before: only(stranger)},
+		{name: "with an agent that lists only the public project, of every project", asker: w.agents[1], before: only(w.agents[1]), after: only(w.agents[1]), left: only(w.agents[1])},
+		{name: "with a token, of the private project", asker: w.hidden, project: hidden, before: tokens, after: only(w.hidden)},
+		{name: "with a token, of the public project", asker: w.open, project: public, before: tokens, after: only(w.open), left: only(w.open)},
+		{name: "with the private project's token, of the public project", asker: w.hidden, project: public, before: tokens, after: only(w.hidden), left: only(w.hidden)},
+		{name: "with a token that doesn't see its project", asker: w.open, project: hidden, before: tokens},
+		{name: "with an agent, of every project", asker: agent, before: only(agent), after: only(agent)},
+		{name: "with an agent, of the private project", asker: agent, project: hidden, before: only(agent), after: only(agent)},
+		{name: "at the sign-in, stored without its asker", asker: w.member, unnamed: true, before: only(w.member), after: only(w.member), left: only(w.member)},
+		{name: "with a token, stored without its asker", asker: w.hidden, unnamed: true, before: tokens},
+		{name: "with an agent, stored without its asker", asker: agent, unnamed: true, before: only(agent), after: only(agent)},
+	}
+	for at := range questions {
+		asked := &questions[at]
+		asked.id = w.ask(t, asked.asker, asked.project)
+		if asked.unnamed {
+			apitest.SeedExec(t, w.rig.Database, "the question's row names no asker", `update going_requests set asked_by = null where id = $1::uuid`, asked.id)
+		}
+	}
+	walk := func(when string, anyPrivate bool, readersOf func(at int) []goingCaller) {
+		t.Helper()
+		for at, asked := range questions {
+			for _, caller := range callers {
+				may := slices.ContainsFunc(readersOf(at), func(reader goingCaller) bool { return reader.name == caller.name })
+				for _, route := range []struct {
+					method, path string
+					body         any
+					says         string
+				}{
+					{http.MethodGet, "/stream", nil, privateWords},
+					{http.MethodPut, "/cancellation", map[string]string{}, "cancelled_at"},
+				} {
+					what := when + ", " + caller.name + " asks " + route.path + " of a question asked " + asked.name
+					ask := func(id string) *httptest.ResponseRecorder {
+						return caller.send(t, handler, route.method, questionPath(id)+route.path, route.body)
+					}
+					if may {
+						requireSaying(t, what, route.says, ask(asked.id))
+					} else {
+						w.requireAsMissing(t, caller, route.method+" "+route.path, "a question asked "+asked.name+" "+when, asked.id, "GOING_REQUEST_NOT_FOUND", ask)
+					}
+				}
+				// A question of every project can hold any project's words, so its node shows to no personal token then.
+				mayByNode := may && !(anyPrivate && asked.project == "" && slices.ContainsFunc(tokens, func(token goingCaller) bool { return token.name == caller.name }))
+				for _, version := range []string{"/api/v1", "/api/v2"} {
+					answer := caller.send(t, handler, http.MethodGet, version+"/references?from=dispatch://interaction/"+asked.id, nil)
+					if says := strings.Contains(answer.Body.String(), privateWords); says != mayByNode {
+						t.Errorf("%s, %s reads the node of a question asked %s on %s: %d, with its answer %t, want %t: %s",
+							when, caller.name, asked.name, version, answer.Code, says, mayByNode, answer.Body)
+					}
+				}
+			}
+		}
+	}
+	walk("while every project is public", false, func(at int) []goingCaller { return questions[at].before })
+	w.rig.MakePrivate(t)
+	walk("once a project is private", true, func(at int) []goingCaller { return questions[at].after })
+	w.takeTheMemberOff(t)
+	walk("once the member left the project", true, func(at int) []goingCaller { return questions[at].left })
+}
+
+type pausingAnswerer struct{ goOn chan struct{} }
+
+func (p pausingAnswerer) Run(ctx context.Context, _ going.Request, emit func(going.Event) error) error {
+	if err := emit(going.Text("While every project is public.")); err != nil {
+		return err
+	}
+	select {
+	case <-p.goOn:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	for _, event := range answerOfTheVault() {
+		if err := emit(event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestAnOpenStreamOfAnAnswerEndsOnceItsReaderMayNotReadIt(t *testing.T) {
+	t.Parallel()
+	goOn := make(chan struct{})
+	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: pausingAnswerer{goOn}})
+	asked := w.hidden.send(t, w.rig.Handler, http.MethodPost, goingQuestions, map[string]any{"words": "What is due?"})
+	apitest.RequireTaken(t, "ask", asked, http.StatusCreated)
+	path := questionPath(apitest.DecodeBody[struct{ ID string }](t, asked).ID) + "/stream"
+	asker, askerEnded := w.stream(t, w.hidden, path)
+	another, anotherEnded := w.stream(t, w.unlisted, path)
+	for _, stream := range []*apitest.GoingStreamSink{asker, another} {
+		apitest.WaitUntil(t, "the first frame", func() bool { return strings.Contains(stream.Text(), "While every project is public") })
+	}
+	w.rig.MakePrivate(t)
+	close(goOn)
+	testwait.Receive(t, "the end of the asker's stream", askerEnded)
+	testwait.Receive(t, "the end of the other token's stream", anotherEnded)
+	if sent := asker.Text(); !strings.Contains(sent, privateWords) || !strings.Contains(sent, "event: end") {
+		t.Errorf("the token that asked is sent %q, want the whole answer", sent)
+	}
+	if sent := another.Text(); strings.Contains(sent, privateWords) || strings.Contains(sent, "event: end") {
+		t.Errorf("a token that did not ask is sent %q after a project turned private, want nothing more", sent)
+	}
+}

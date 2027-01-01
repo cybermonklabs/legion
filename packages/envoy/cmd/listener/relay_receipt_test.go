@@ -19,7 +19,7 @@ import (
 
 func newReceiptRelayRig(t *testing.T, seam func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error) *relayRig {
 	t.Helper()
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
 	if seam != nil {
 		rig.relays.cfg.publishDeadLetter = seam(rig.relays.cfg.publishDeadLetter)
 	}
@@ -29,12 +29,17 @@ func newReceiptRelayRig(t *testing.T, seam func(next func(context.Context, strin
 
 func storeOwed(t *testing.T, rig *relayRig, sessionID string, item contracts.Envelope, header natsgo.Header) uint64 {
 	t.Helper()
+	return storeOwedBody(t, rig, sessionID, item, marshalListenerEnvelope(t, item), header)
+}
+
+func storeOwedBody(t *testing.T, rig *relayRig, sessionID string, item contracts.Envelope, data []byte, header natsgo.Header) uint64 {
+	t.Helper()
 	if role, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		if _, _, err := rig.harness.registry.SetRole(sessionID, rig.harness.config.machineID, role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 		}
 	}
-	ack, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: contracts.LegacyAgentSubject(sessionID), Data: marshalListenerEnvelope(t, item), Header: header})
+	ack, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: contracts.LegacyAgentSubject(sessionID), Data: data, Header: header})
 	if err != nil {
 		t.Fatalf("store the frame of %s on %s's agent subject: %v", item.EventID, sessionID, err)
 	}
@@ -219,6 +224,18 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 		if lines := deliveryRecords(t, rig.harness.logs.String(), receiptStoredLog); len(lines) != 1 || lines[0].Level != "INFO" {
 			t.Fatalf("the listener logged %+v for the receipt, want one INFO line", lines)
 		}
+	})
+	t.Run("a frame that names its sender under a second spelling sends the receipt to its exact key", func(t *testing.T) {
+		t.Parallel()
+		rig := newReceiptRelayRig(t, nil)
+		const holder, role, key = "ses_relay_receipt_spelled", "relay-receipt-spelled", "legion-outbox:28"
+		standIn := startSessionStandIn(t, rig.url, holder, answerDone)
+		rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+		item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+		seq := storeOwedBody(t, rig, holder, item, sourceRuleSenderBody(t, item, receiptDaemon, `,"Source_Session":"slack"`), header)
+		standIn.receive(t, 1)
+		awaitAcked(t, rig.consumers, holder, seq)
+		requireReceipt(t, rig, item, id, key, holder, role)
 	})
 	t.Run("a session that answers done late sends the receipt at its done", func(t *testing.T) {
 		t.Parallel()

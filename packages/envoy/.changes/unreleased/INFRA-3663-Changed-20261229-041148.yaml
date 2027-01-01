@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  Dispatch's CI copy lane judges loss from what its durable `dispatch-ci` delivers (lane writer generation 2).
+  Consecutive first deliveries from the same consumer can identify a span the durable skipped while its filter covers the copy stream.
+  The intake checks the sequences against the copy stream's epoch and records confirmed absent runs as `retention_prefix` proofs, each retained through its own last copy.
+  Unconfirmed copies remain in the gap log with reason `delivery_gap_absence_unconfirmed`.
+  The copy position keeps the last delivery a holder judged in an unbroken chain (`delivered_seq`, `delivered_consumer_seq`, `delivered_at`, `delivered_epoch`, `delivered_consumer_created`), so the next holder judges its first delivery against it, and a replaced durable that delivers from the stream's first copy is judged from the fetched copy.
+  A jump the process cannot attribute proves nothing: it adds to `envoy_dispatch_ci_intake_gap_unproved_total{durable, reason}`, sets `envoy_dispatch_ci_intake_gap_unproved_open{durable, reason}` to 1 until the process gives up the intake's hold, and logs `dispatch ci intake: a jump in the durable's deliveries this process cannot attribute` at ERROR, a line the `dispatch-ci-intake-gap` alarm does not match.
+  The lane holds the span such a jump passed over on the position (`held_jumps`), with the copies of it a holder saw delivered, until the durable holds no other reader's unacknowledged delivery or the copies' age limit has passed since the delivery that jumped, and then records it as a row the durable did not prove (`unattributed_delivery_jump` or `consumer_filter_not_the_whole_stream`) unless every copy of it was delivered by then.
+  With nothing left to deliver, copies after the last one the lane holds that the stream's first sequence has passed are recorded once as an unproved tail (`retention_tail_unproved`) ending at that stream read, which starts at the first copy the lane handed back for a retry where the broker holds nothing for any reader, with the earliest publish time of the copies handed back in its lower bound; the lane forgets a handed-back copy only once a recorded row names it.
+  These rows count on `envoy_dispatch_ci_intake_gap_copies_total` as copies of possible loss.
+  The loss ranges of an unproved tail and of a jump's span are retained through the stream's last sequence at the watch, as a metadata prefix's are, so the repair's applied gate waits for them; only a loss the deliveries proved is retained through its own last copy.
+  A batch fetched before only the durable's filters changed is applied and judged as a narrowed one (`consumer_filter_not_the_whole_stream`).
+  The copy lane no longer records a lost prefix from the stream's first sequence or an age finding.
+  A watch writes only while the intake's duty hold is still this process's and live, which it checks after its hub read, with the role's default `statement_timeout` bounding the wait.
+  The CI repair reads a range the durable's proofs contain without waiting for the stream's first copy to pass it, and where its applied gate fails, reads only the receipts of the range's own copies from a cursor of the range's own (`proved_after_raw`, `proved_after_receipt`, `proved_after_guid`), never finishing the range (`dispatch ci loss recovery: proved range scan`).
+  Stage one saves its cursor only while the copy lane still records the repair's writer generation, under the lane lock.
+  A writer that takes the lane after a writer of an earlier generation clears the position's publish provenance and puts a fence start in place of the saved delivery: the fetched copy at consumer sequence -1, with no publish time.
+  No delivery follows a fence start, so the first delivery after it proves nothing: where it jumps past the fence start, the copies between are held as an unattributed jump and then recorded unproved, with the stream epoch's creation time as `gap_from` and a loss range that starts unknown (`publish_bound_unknown`).
+  Where no saved delivery of the delivering consumer exists (after a bind, a stream re-creation, or a replacement that does not deliver from the stream's first copy), the first delivery is judged the same way from the copy the lane last fetched or applied.
+  Hand the lane to this release with no writer of the earlier release running; once it has run, an image from before migration `20261230053321` is no writing rollback target, no down migration undoes migration `20261230053829`, and a writing rollback needs a full `ci-backfill` once this release writes again (CI lane, "Rolling back a writer").
+time: 2026-12-29T04:11:48Z
+custom:
+  Issue: INFRA-3663

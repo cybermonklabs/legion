@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -208,7 +209,7 @@ func stopWithAHeldHandBack(t *testing.T) heldHandBack {
 			close(held)
 		})
 	}
-	row.delivery.beforeHandBackPublish.Store(&hook)
+	setBeforeHandBackPublish(t, row.delivery, &hook)
 	row.from = row.recorded.count()
 	done := make(chan struct{})
 	row.stopped = done
@@ -330,15 +331,20 @@ func loseHoldUntilSevered(t *testing.T, holdClock *clocktest.Fake, intake *Intak
 	}
 	deadline := loseHold(t, holdClock, intake)
 	waited := deadline.Add(intakeFlushWait)
+	moved := false
 	testwait.Until(t, what, func() (string, bool) {
 		reading, done := severed()
-		if !done {
-			holdClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-				return waited, now.Before(waited) && slices.ContainsFunc(armed, waited.Equal)
-			})
+		if !done && !moved && severWaits(&intake.heldDurable) {
+			holdClock.Set(waited)
+			moved = true
 		}
-		return fmt.Sprintf("%s; the hold's clock %s past its loss deadline", reading, holdClock.Now().Sub(deadline)), done
+		return fmt.Sprintf("%s; the sever's wait in lostWith was seen: %v; the hold's clock %s past its loss deadline", reading, moved, holdClock.Now().Sub(deadline)), done
 	})
+}
+
+func severWaits(d *heldDurable) bool {
+	inLostWith := fmt.Sprintf("(*heldDurable).lostWith(%p", d)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool { return parkedInSelectOf(trace, inLostWith) })
 }
 
 func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {
@@ -483,7 +489,7 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 			close(finalizing)
 			<-releaseFinalizer
 		}
-		row.holder.intake.tuning.beforeRelease.Store(&hook)
+		setBeforeRelease(t, row.holder.intake.tuning, &hook)
 		var runs sync.WaitGroup
 		closed := make(chan struct{})
 		go func() {

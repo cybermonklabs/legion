@@ -9,22 +9,22 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func publishDesignGates(t *testing.T, handler http.Handler, issueKey string, gates []core.IssueDesignGateForTest) api.IssueDesignGatesForTest {
+func publishDesignGates(t *testing.T, handler http.Handler, issueKey string, gates []core.IssueDesignGateForTest) issues.IssueDesignGatesForTest {
 	t.Helper()
 	response := apitest.PublishDesignGatesResponse(t, handler, issueKey, map[string]any{"gates": gates, "actor": apitest.SessionActor()})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", gates, issueKey, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.IssueDesignGatesForTest](t, response)
+	return apitest.DecodeBody[issues.IssueDesignGatesForTest](t, response)
 }
 
 func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
@@ -53,7 +53,7 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 				response := apitest.PublishDesignGatesResponse(t, handler, issue, map[string]any{"gates": set, "actor": apitest.SessionActor()})
 				codes[index] = response.Code
 				if response.Code == http.StatusOK {
-					answers[index] = apitest.DecodeBody[api.IssueDesignGatesForTest](t, response).Gates
+					answers[index] = apitest.DecodeBody[issues.IssueDesignGatesForTest](t, response).Gates
 				}
 			}()
 		}
@@ -110,11 +110,8 @@ func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	if rows := decisionsRows(); rows != 1 {
 		t.Fatalf("%s holds %d rows of the decisions step after the reads, want the one stored: no read deletes it", issue.Key, rows)
 	}
-	projects := apitest.DecodeBody[[]model.Project](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice"))
-	for _, project := range projects {
-		if project.Key == "DROW" && !slices.Equal(project.GatedSteps, []string{model.GatedStepSpec}) {
-			t.Fatalf("the project list reads DROW's stored [decisions] as %v, want [spec]", project.GatedSteps)
-		}
+	if steps := string(testserver.V2ProjectMembers(t, handler, "DROW")["gated_steps"]); steps != `["`+model.GatedStepSpec+`"]` {
+		t.Fatalf("the project list reads DROW's stored [decisions] as %s, want [spec]", steps)
 	}
 
 	published := publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{

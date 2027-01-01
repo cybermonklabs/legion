@@ -3,7 +3,17 @@
 
 dispatch_url() { printf '%s' "$dispatch_base"; }
 dispatch_get() {
-  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v1/$1"
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/${2:-v1}/$1"
+}
+dispatch_get_v2() {
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
+}
+dispatch_steps() {
+  local page
+  page=$(dispatch_get_v2 "issues/$1/step-tasks?limit=200") || return 1
+  jq -c --arg issue "$1" '(.items // []) as $tasks
+    | if .total > ($tasks | length) then error("\($issue) has \(.total) step tasks, more than one page holds")
+      else {issue: $issue, tasks: $tasks} end' <<<"$page"
 }
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
 proof_human_body() {
@@ -15,12 +25,13 @@ proof_human_body() {
 }
 dispatch_human() {
   local method=$1 path=$2 body=${3:-}
+  [[ $path == /* ]] || path=/api/v1/$path
   if [ -n "$body" ]; then
     body=$(proof_human_body "$body")
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
-      --data "$body" "$(dispatch_url)/api/v1/$path"
+      --data "$body" "$(dispatch_url)$path"
   else
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/v1/$path"
+    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$path"
   fi
 }
 new_issue() {
@@ -250,7 +261,7 @@ assert_handoff_record() {
   read -r id version <<<"$handoff"
   session=$(issue_worker_session "$issue" "$role") && [ -n "$session" ] ||
     fail "the daemon's state names no session for $issue's $role"
-  record=$(dispatch_get "handoffs/$id") || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
+  record=$(dispatch_get "handoffs/$id" v2) || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
   daemon="legion-daemon:$project"
   jq -e --arg issue "$issue" --arg word "$word" --argjson version "$version" --arg session "$session" --arg daemon "$daemon" \
     '.issue_key == $issue and .phase == $word and .version == $version and .author.kind == "session" and .author.id == $daemon and .step_session == $session' <<<"$record" >/dev/null ||

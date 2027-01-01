@@ -147,17 +147,6 @@ func (r *Row) read(ctx context.Context, reader Reader) {
 
 const todoStatus = "todo"
 
-type logEvent struct {
-	Seq   int64  `json:"seq"`
-	Type  string `json:"type"`
-	Actor struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	} `json:"actor"`
-	CreatedAt time.Time       `json:"created_at"`
-	Payload   json.RawMessage `json:"payload"`
-}
-
 type documentVersion struct {
 	number int
 	Mark
@@ -177,13 +166,13 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 	status := ""
 	var done *Mark
 	for _, message := range raw {
-		var event logEvent
+		var event dispatch.Event
 		if err := json.Unmarshal(message, &event); err != nil {
 			r.unread("an event of the issue's log: %v", err)
 			continue
 		}
 		mark := Mark{Seq: event.Seq, At: event.CreatedAt.UTC()}
-		actor := dispatch.Actor{Kind: event.Actor.Kind, ID: event.Actor.ID}
+		actor := event.Actor.Actor
 		switch {
 		case intake.IsIssueEvent(event.Type):
 			var issue struct {
@@ -227,7 +216,7 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 	return log
 }
 
-func versionOf(event logEvent, closeWait, verification string) (string, int, error) {
+func versionOf(event dispatch.Event, closeWait, verification string) (string, int, error) {
 	var document string
 	var number int
 	if event.Type == "artifact.created" {

@@ -9,13 +9,14 @@
 // can read them all through events_person_words_with_declines and keep the session's, which costs
 // fewer buffers there and is still bounded by the window (query). The other forms of the
 // session's copy (subjectnames.OtherAgentForms, under the projects the store holds) are read in a
-// statement of their own (formsProbeQuery), so the read of the session's topic keeps its plan. An
+// statement of their own (formsProbeQuery), so the read of the session's topic keeps its plan. That
+// statement holds each of its values in a subselect, so both its plans find the events through
+// events_person_words_destinations, by the forms and the window's start in one index condition. An
 // after read (Changes) answers what changed in that list since an earlier read's position,
 // rendering the items the events after it name as List renders them.
 package sessionanswers
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,26 +88,25 @@ func readOtherForms(ctx context.Context, q store.Queryer, session string) ([]str
 	return subjectnames.OtherAgentForms(session, projects), nil
 }
 
-func onForms(forms string) string {
+func onForms(since, forms string) string {
 	return personWords + `
-			  and e.published_destinations && ` + forms + `::text[]`
+			  and e.published_destinations && ` + forms + `
+			  and e.created_at >= ` + since
 }
 
-func formsDestination(columns, since, forms, extra string) string {
+func formsDestination(columns, since, forms, where string) string {
 	return `select ` + columns + ` from (
-			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
-			       e.created_at, e.published_at
+			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
 			from events e
-			where ` + onForms(forms) + `
-			offset 0
-		) f
-		where f.created_at >= ` + since + extra
+			where ` + onForms(`(select `+since+`::timestamptz)`, `(select `+forms+`::text[])`) + `
+		) f` + where
 }
 
 const formsProbeKinds = `distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
 		when 'comment.created' then 'comment' else 'message' end, f.id`
 
-const formsProbeItems = ` and f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
+const formsProbeItems = `
+		where f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
 
 var formsProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems)
 
@@ -121,7 +121,7 @@ var formsQuery = `
 
 var formsCutQuery = `
 	with reached_by_destination as (
-		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", ` and f.published_at <= $4::timestamptz`) + `
+		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", ` where f.published_at <= $4::timestamptz`) + `
 	), ` + itemSources(cutAnswerEvents, false, formsSources) + itemRows("$5", true) + itemOrder
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
@@ -245,11 +245,11 @@ func cutPublicationOf(destinationEvents string) string {
 		  and (published_at <= $3::timestamptz) is not true
 		  and (` + access.ViewerFlag("$4", "all") + ` or case
 		    when x.type in ('ask.answered', 'ask.resolved') then exists (
-		      select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a` + postOwnerJoins("a", true) + `
+		      select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a` + postOwnerJoins("a", "$4", true) + `
 		      where a.id::text = x.id and ` + readablePost("$4", true) + `
 		    )
 		    when x.type = 'comment.created' then exists (
-		      select 1 from comments c` + postOwnerJoins("c", true) + `
+		      select 1 from comments c` + postOwnerJoins("c", "$4", true) + `
 		      where c.id::text = x.id and ` + readablePost("$4", true) + `
 		    )
 		    when x.type in ('message.created', 'message.answered') then exists (
@@ -263,10 +263,13 @@ func cutPublicationOf(destinationEvents string) string {
 // cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
 // false. The events shadow supplies the upper created_at bound, and an event of the destination
 // arm counts only where its published_at is at or before the cut. The outbox can record a
-// destination between the two statements. The one write that records it (outbox.recordBatch)
+// destination between the two statements. The write that settles an event (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
-// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents), and
+// cut counts it. One later write adds a destination and leaves published_at as it is: a process
+// that could not record a session's copy in time names the session once the event is published
+// (outbox's late_copies.go), so a later read at the cut can list an item that an earlier one did
+// not. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents), and
 // the delivery arms build the attempts on the session's posts alone (cutSources).
 var cutQuery = queryAtCut(false)
 var commandCutQuery = queryAtCut(true)
@@ -280,13 +283,10 @@ func queryAtCut(commandOutcomes bool) string {
 }
 
 var cutSources = sourceFilter{
-	mentionsOf:   attemptsOnItsPosts("comment_deliveries", "comment_id") + ` cd`,
-	deliveriesOf: attemptsOnItsPosts("message_deliveries", "message_id") + ` md`,
-}
-
-func attemptsOnItsPosts(deliveries, post string) string {
-	return `(` + asof.PostsAttemptedTo(deliveries, post, "$1", deliveredSince) + `) picked
-		cross join lateral (select one.* from ` + deliveries + ` one where one.` + post + ` = picked.` + post + ` offset 0)`
+	mentions: ` and cd.comment_id = any(array(` +
+		asof.PostsAttemptedTo("comment_deliveries", "comment_id", "$1", deliveredSince, "$4::timestamptz") + `))`,
+	deliveries: ` and md.message_id = any(array(` +
+		asof.PostsAttemptedTo("message_deliveries", "message_id", "$1", deliveredSince, "$4::timestamptz") + `))`,
 }
 
 const deliveredSince = `$2 - interval '1 hour'`
@@ -319,7 +319,7 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 	}
 	return `mentioned as (
 		select cd.comment_id::text as id
-		from ` + cmp.Or(filter.mentionsOf, "comment_deliveries cd") + `
+		from comment_deliveries cd
 		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= ` + deliveredSince + filter.mentions + `
 	), answer_ids as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
@@ -350,7 +350,7 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 		select id from reached_by_destination where type in ('message.created', 'message.answered')
 		union
 		select md.message_id::text
-		from ` + cmp.Or(filter.deliveriesOf, "message_deliveries md") + `
+		from message_deliveries md
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= ` + deliveredSince + filter.deliveries + `
 	), failed_receipt_ids as (
@@ -360,15 +360,12 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 
 // sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
 // clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
-// message_deliveries md, and failedReceipts to the failed receipts' events e. mentionsOf and
-// deliveriesOf are the from items of the first two arms where they are not the whole tables. The
-// zero value narrows nothing, which the present statements of List take; cutQuery reads the first
-// two from the attempts on the posts with an attempt to the session (cutSources), so a read at a cut
-// builds no attempt on another post; an after read narrows each to the items it touched
-// (touchedFilter).
+// message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
+// narrows nothing, which the present statements of List take; cutQuery narrows the first two to the
+// posts with an attempt to the session (cutSources), so a read at a cut builds no attempt on another
+// post; an after read narrows each to the items it touched (touchedFilter).
 type sourceFilter struct {
 	mentions, deliveries, failedReceipts string
-	mentionsOf, deliveriesOf             string
 }
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
@@ -399,7 +396,7 @@ func issueOwnerJoin(post string, atCut bool) string {
 	return join
 }
 
-func postOwnerJoins(post string, atCut bool) string {
+func postOwnerJoins(post, viewer string, atCut bool) string {
 	id := post + ".artifact_id"
 	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
 	if atCut {
@@ -408,27 +405,35 @@ func postOwnerJoins(post string, atCut bool) string {
 		select project_key, session_id from public.artifacts where ar.id is null and id = ` + id + ` offset 0
 	) current_artifact on true`
 	}
-	return join
+	project, session := postOwner(atCut)
+	return join + `
+	left join lateral (
+		select true where ` + project + ` is null and ` + access.HiddenSessionClause(session, viewer) + ` offset 0
+	) out_of_sight (hides) on true`
 }
 
-// readablePost judges an ask by the rule of a comment and not by access.OwnedRowClause: the
-// published text of the route says that the answers on conversation files use no such check.
-func readablePost(viewer string, atCut bool) string {
-	project := "coalesce(i.project_key, ar.project_key)"
-	session := "ar.session_id"
+func postOwner(atCut bool) (project, session string) {
 	if atCut {
-		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
-		session = "coalesce(ar.session_id, current_artifact.session_id)"
+		return "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)",
+			"coalesce(ar.session_id, current_artifact.session_id)"
 	}
-	return access.ConversationFilePostClause(project, session, viewer)
+	return "coalesce(i.project_key, ar.project_key)", "ar.session_id"
 }
 
+func readablePost(viewer string, atCut bool) string {
+	project, session := postOwner(atCut)
+	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null`
+}
+
+// readableMessage judges a direct message by its parties of now, also at a cut: who may see an agent is no question of the
+// past. A case in place of the two conditions makes the planner read a whole index of issues.
 func readableMessage(viewer string, atCut bool) string {
 	project := "i.project_key"
 	if atCut {
 		project = "coalesce(i.project_key, current_issue.project_key)"
 	}
-	return `(m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)`
+	return `((m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)
+	  and (m.issue_key is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `))`
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
@@ -449,7 +454,7 @@ func itemRows(viewer string, atCut bool) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -465,7 +470,7 @@ func itemRows(viewer string, atCut bool) string {
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
+	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", viewer, atCut) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -558,7 +563,7 @@ func itemRows(viewer string, atCut bool) string {
 	       '',
 	       false
 	from decline_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
 	where (x.resolution->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut)
 }
@@ -584,6 +589,23 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // longer holds.
 const Window = 72 * time.Hour
 
+var outOfSightQuery = `select ` + access.HiddenSessionClause("$1::text", "$2")
+
+// OutOfSight reports whether session works in a private project that viewer does not see
+// (access.HiddenSessionClause). Such a session lists nothing to viewer, as one Dispatch holds nothing
+// for.
+func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
+	if access.SeesEveryRow(viewer) {
+		return false, nil
+	}
+	defer access.Span(ctx)()
+	var hidden bool
+	if err := q.QueryRow(asof.WithoutCut(ctx), outOfSightQuery, session, access.VisibilityArgument(viewer)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the session works in a project hidden from the reader: %w", err)
+	}
+	return hidden, nil
+}
+
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
 // time, then by id descending: an ask's current answer, a comment or a message at its current
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
@@ -599,6 +621,13 @@ const Window = 72 * time.Hour
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
 // marked Targeted, whatever its target names and however else it reached the list, at the present
 // and at a cut alike (model.SessionAnswer.Targeted).
+// A session that a session_projects pair, a session_reached_projects pair, a credential it used
+// (agent_sessions) or the listener's stored list places in a private project viewer does not see
+// lists nothing, unless viewer is that session; one that none of them places there keeps its list but
+// for the messages with no issue that viewer may not read (readableMessage).
+// A post on a file of such a session's conversation is left out of every other session's list by
+// the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
+// are of the same moment.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -614,10 +643,30 @@ const Window = 72 * time.Hour
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
-	topic := contracts.LegacyAgentSubject(session)
-	forms, err := readOtherForms(ctx, pool, session)
+	var items []model.SessionAnswer
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		items, err = list(ctx, tx, viewer, session, since, commandOutcomes)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
+	return items, nil
+}
+
+func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	hidden, err := OutOfSight(ctx, q, viewer, session)
+	if err != nil {
+		return nil, err
+	}
+	if hidden {
+		return []model.SessionAnswer{}, nil
+	}
+	topic := contracts.LegacyAgentSubject(session)
+	forms, err := readOtherForms(ctx, q, session)
+	if err != nil {
+		return nil, err
 	}
 	seen := access.VisibilityArgument(viewer)
 	var rows pgx.Rows
@@ -628,33 +677,33 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 			destination any
 		}{{cutPublicationQuery, topic}, {cutFormsPublicationQuery, forms}} {
 			var unknown bool
-			if err := pool.QueryRow(ctx, check.statement, since, check.destination, cut.Time(), seen).Scan(&unknown); err != nil {
-				return nil, fmt.Errorf("read session %q answers: %w", session, err)
+			if err := q.QueryRow(ctx, check.statement, since, check.destination, cut.Time(), seen).Scan(&unknown); err != nil {
+				return nil, err
 			}
 			if unknown {
-				return nil, fmt.Errorf("read session %q answers: %w", session, ErrPublicationAtCutUnknown)
+				return nil, ErrPublicationAtCutUnknown
 			}
 		}
 		statement := cutQuery
 		if commandOutcomes {
 			statement = commandCutQuery
 		}
-		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time(), seen)
+		rows, err = q.Query(ctx, statement, session, since, topic, cut.Time(), seen)
 	} else {
 		statement := query
 		if commandOutcomes {
 			statement = commandQuery
 		}
-		rows, err = pool.Query(ctx, statement, session, since, topic, seen)
+		rows, err = q.Query(ctx, statement, session, since, topic, seen)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+		return nil, err
 	}
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
 		return scan(row, session)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+		return nil, err
 	}
 	probe, probeArguments := formsProbeQuery, []any{forms, since}
 	render, renderArguments := formsQuery, []any{session, since, forms, seen}
@@ -662,8 +711,8 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 		probe, probeArguments = formsCutProbeQuery, []any{forms, since, cut.Time()}
 		render, renderArguments = formsCutQuery, []any{session, since, forms, cut.Time(), seen}
 	}
-	if items, err = withFormsItems(ctx, pool, session, items, probe, probeArguments, render, renderArguments); err != nil {
-		return nil, fmt.Errorf("read session %q answers on the other forms: %w", session, err)
+	if items, err = withFormsItems(ctx, q, session, items, probe, probeArguments, render, renderArguments); err != nil {
+		return nil, fmt.Errorf("read the other forms: %w", err)
 	}
 	if items == nil {
 		items = []model.SessionAnswer{}
@@ -673,12 +722,12 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 
 type itemKey struct{ kind, id string }
 
-func withFormsItems(ctx context.Context, pool *store.Pool, session string, items []model.SessionAnswer, probe string, probeArguments []any, render string, renderArguments []any) ([]model.SessionAnswer, error) {
+func withFormsItems(ctx context.Context, q store.Queryer, session string, items []model.SessionAnswer, probe string, probeArguments []any, render string, renderArguments []any) ([]model.SessionAnswer, error) {
 	listed := make(map[itemKey]bool, len(items))
 	for _, item := range items {
 		listed[itemKey{item.Kind, item.ID}] = true
 	}
-	rows, err := pool.Query(ctx, probe, probeArguments...)
+	rows, err := q.Query(ctx, probe, probeArguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +742,7 @@ func withFormsItems(ctx context.Context, pool *store.Pool, session string, items
 	if !unlisted {
 		return items, nil
 	}
-	rows, err = pool.Query(ctx, render, renderArguments...)
+	rows, err = q.Query(ctx, render, renderArguments...)
 	if err != nil {
 		return nil, err
 	}

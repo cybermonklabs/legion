@@ -130,7 +130,7 @@ func (s *Server) WriteNearCopyCheck(ctx context.Context, q Queryer, row nearCopy
 }
 
 func (s *Server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}
@@ -163,7 +163,7 @@ func (s *Server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 

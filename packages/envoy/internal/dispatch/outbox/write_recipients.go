@@ -9,19 +9,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEvent, error) {
-	rows, err := db.Query(ctx, `
+func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, error) {
+	rows, err := deps.Store.Pool.Query(ctx, `
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, '')
+		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       `+access.AnyPrivateProjectSQL+`, `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -37,33 +38,45 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		var actor, payload []byte
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant); err != nil {
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant, &item.anyPrivate, &item.somebodyMisses); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-			return nil, err
-		}
-		item.reachesNobody = events.ReachesNobody(item.event.Type, payload)
+		item.event.Payload = storedPayload(deps, item.event, payload)
+		item.reachesNobody = events.ReachesNobody(item.event)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		return item, nil
 	})
 }
 
+func storedPayload(deps Deps, event model.Event, stored []byte) any {
+	payload, err := model.DecodeEventPayload(event.Type, stored)
+	if err != nil {
+		deps.log().Error("dispatch outbox: decode event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
+		return model.UndecodedEventPayload(stored)
+	}
+	return payload
+}
+
 // SelectWriteDestinations reads where the stored events ids go, without publishing them. It reads
 // who holds each role within the context that envoy returns, every role at once, and the database
-// within ctx. It asks for that context only when an event goes to a role.
+// within ctx. It asks for that context only when an event goes to a role. An event whose payload does not
+// decode gives an error beside the destinations that are known, its own and those of the other events.
 func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
-	items, err := readEvents(ctx, deps.Store.Pool, ids)
+	items, err := readEvents(ctx, deps, ids)
 	if err != nil {
 		return nil, err
 	}
 	if len(items) != len(ids) {
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
+	var failures []error
 	for _, item := range items {
+		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded {
+			failures = append(failures, fmt.Errorf("the payload of event %d (%s) does not decode, so whom else it reaches is unknown", item.event.ID, item.event.Type))
+		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
 			item.owner = "owned"
@@ -82,10 +95,8 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	selected := make([][]destination, len(items))
-	var failures []error
 	var routed []string
-	for index, item := range items {
+	for _, item := range items {
 		if item.owner == "" {
 			continue
 		}
@@ -93,27 +104,34 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 		if err != nil {
 			failures = append(failures, err)
 		}
-		selected[index] = chosen.list
+		item.destinationsOf = chosen.list
 		for _, dest := range chosen.list {
 			if dest.role != "" && !slices.Contains(routed, dest.role) {
 				routed = append(routed, dest.role)
 			}
 		}
 	}
+	leaveOutUnseenCopies(ctx, deps, items)
 	var resolved map[string]roleResolution
 	if len(routed) > 0 {
 		resolved = resolveRoles(envoy(), deps, routed)
 	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
-	for index, item := range items {
+	for _, item := range items {
 		answer := model.WriteEventDestinations{Event: item.event}
-		for _, dest := range selected[index] {
+		for _, dest := range item.destinationsOf {
+			if dest.unjudged != nil {
+				if !slices.Contains(failures, dest.unjudged) {
+					failures = append(failures, dest.unjudged)
+				}
+				continue
+			}
 			if dest.role == "" {
 				routedTo(&answer, dest.subject)
 				continue
 			}
 			resolution := resolved[dest.role]
-			forward := eventRoleForward(deps, item.event, dest.role, item.item, resolution)
+			forward := eventRoleForward(deps, item, dest.role, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)

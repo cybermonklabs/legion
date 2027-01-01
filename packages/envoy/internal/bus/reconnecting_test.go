@@ -238,7 +238,7 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	client, hold := heldHandshakeClient(t, answered(t, WithPromptReconnect())...)
 	conn := client.Connection()
 	const prefix = "held-read"
-	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
+	js, err := jetStreamOn(conn, 0, nats.APIPrefix(prefix))
 	if err != nil {
 		t.Fatalf("open the JetStream context: %v", err)
 	}
@@ -294,4 +294,92 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 		}
 	}
 	testnats.RequireLockHeld(t, conn)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAVersionRefusalOnAConnectionThatReconnectedSinceIsReadAsUnsent(t *testing.T) {
+	conn := testnats.Connect(t, testnats.URL(t))
+	closed := testnats.Connect(t, testnats.URL(t))
+	closed.Close()
+	for _, row := range []struct {
+		name   string
+		conn   *nats.Conn
+		err    error
+		unsent bool
+	}{
+		{"no server version on a connection connected again", conn, ErrNoServerVersion, true},
+		{"control: no server version on a closed connection", closed, ErrNoServerVersion, false},
+		{"control: another refusal on a connected connection", conn, errors.New("refused"), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			named := namedOn(t.Context(), row.conn, row.err)
+			if got := refusedUnsent(named); got != row.unsent || errors.Is(named, ErrReconnecting) != row.unsent {
+				t.Fatalf("namedOn(%v) = %v, read as refused before its send: %t, want %t", row.err, named, got, row.unsent)
+			}
+			if !errors.Is(named, row.err) {
+				t.Fatalf("namedOn(%v) = %v, which no longer holds the refusal", row.err, named)
+			}
+		})
+	}
+}
+
+func TestARequestThatMayHaveGoneOutIsNamedAsLostAndNotAsUnsentWhileNatsReconnects(t *testing.T) {
+	t.Parallel()
+	client, hold := heldClient(t)
+	t.Cleanup(hold.Restore)
+	conn := client.Connection()
+	const subject = "reconnecting.may-have-gone-out"
+	cancelled := maybeSent{context.Canceled}
+	if got := namedOn(testwait.Context(t), conn, cancelled); got != error(cancelled) {
+		t.Errorf("control: namedOn(%v) = %v on a connected client, want the error as it is", cancelled, got)
+	}
+	late := client.confirmFlushed(testwait.Context(t), conn, subject, connState{}, time.Now().Add(-time.Second))
+	reconnecting := conn.StatusChanged(nats.RECONNECTING)
+	hold.Cut()
+	testwait.Receive(t, "the client's RECONNECTING once the hold cut its connection", reconnecting)
+	for _, row := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{name: "a publish left waiting for nats.go's lock", err: flushFailed{subject: subject, err: context.Canceled}, want: ErrRequestLostWithConnection},
+		{name: "a publish across a reconnect", err: confirmedAcross(subject, connState{connected: true}, connState{}), want: ErrRequestLostWithConnection},
+		{name: "a window that ended after the publish", err: late, want: ErrRequestLostWithConnection},
+		{name: "a wait for the answer", err: maybeSent{context.DeadlineExceeded}, want: ErrRequestLostWithConnection},
+		{name: "a wait for the answer that its caller cancels", err: cancelled, want: ErrRequestLostWithConnection},
+		{name: "control: a window that ended before the publish", err: windowEndedBeforePublish{context.DeadlineExceeded}, want: ErrReconnecting},
+		{name: "control: the server's answer that nobody listens", err: nats.ErrNoResponders, want: ErrReconnecting},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := namedOn(t.Context(), conn, row.err)
+			lost := row.want == ErrRequestLostWithConnection
+			if errors.Is(got, ErrRequestLostWithConnection) != lost || errors.Is(got, ErrReconnecting) == lost || RequestUnsent(got) || !errors.Is(got, row.err) {
+				t.Errorf("namedOn(%v) = %v (unsent: %t), want it named %q alone, with the error kept", row.err, got, RequestUnsent(got), row.want)
+			}
+		})
+	}
+	lost := namedOn(testwait.Context(t), conn, cancelled)
+	hold.Restore()
+	if !Reconnected(testwait.Context(t), lost) {
+		t.Errorf("Reconnected(%v) = false once the client's connection was back, want true: a caller goes on with its work then", lost)
+	}
+}
+
+func TestAStoredReadWhoseAnswerHoldsNoMessageIsAnError(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	const prefix = "no-message"
+	testnats.RespondOn(t, conn, prefix+".STREAM.MSG.GET."+Stream, `{"stream":"KV_OTHER","seq":77}`)
+	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]func() (*nats.RawStreamMsg, error){
+		"GetMsg":     func() (*nats.RawStreamMsg, error) { return js.GetMsg(Stream, 1, nats.Context(testwait.Context(t))) },
+		"GetLastMsg": func() (*nats.RawStreamMsg, error) { return js.GetLastMsg(Stream, "test") },
+	} {
+		if message, err := read(); message != nil || !errors.Is(err, jetstream.ErrInvalidJetStreamResponse) {
+			t.Errorf("%s got the answer to a write and gave %+v, %v; want ErrInvalidJetStreamResponse", name, message, err)
+		}
+	}
 }

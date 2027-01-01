@@ -64,7 +64,11 @@ func (m *mockPublisher) PublishStoredOnceWithin(ctx context.Context, item contra
 	return 1, nil
 }
 
-func (m *mockPublisher) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
+func (m *mockPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, _ int64, published func(string, bool, bool, int)) (uint64, error) {
+	return m.PublishStoredEachWithin(ctx, item, "", key, published)
+}
+
+func (m *mockPublisher) CIStreamInfoWithin(context.Context, string) (bus.NotificationStreamState, error) {
 	return bus.NotificationStreamState{Epoch: 12345}, nil
 }
 

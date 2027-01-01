@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -386,13 +387,14 @@ func (b *costBuild) fixture(t *testing.T) {
 	if answer := s.postResult(t, rulesResultRoutes[0], b.none, "c-docs", "pass", costRecordedCommit, &control); answer.status != http.StatusCreated {
 		t.Fatalf("record the pass of c-docs: %s", answer)
 	}
+	seedHoldCostHistory(t, s.database.Pool, time.Now().UTC().Add(-holdCostHistoryAge).Truncate(time.Second))
 }
 
 func (b *costBuild) restart(t *testing.T) {
 	t.Helper()
 	s := b.server
 	testwait.Eventually(t, "the delivery intake to take every envelope of the fixture", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
 	})
 	s.process.Terminate(t)
@@ -459,13 +461,13 @@ func (b *costBuild) deliver(t *testing.T) {
 				state.SettledEmitted && state.Claim == nil
 			return fmt.Sprintf("head=%d found=%t build=%t lint=%t suite=%+v claim=%+v", head.number, found, buildHeld, lintHeld, suite, state.Claim), complete
 		})
-		key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(head.number), head.commit())
+		key := cirecord.Key(rulesOwner, rulesName, strconv.Itoa(head.number), head.commit())
 		testwait.Until(t, "the complete fallback fixture record to carry its verified settlement", func() (string, bool) {
 			entry, err := records.Get(key)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var state cistore.State
+			var state cirecord.State
 			if err := json.Unmarshal(entry.Value(), &state); err != nil {
 				t.Fatal(err)
 			}
@@ -605,6 +607,15 @@ func costReads(requests []costRequest) []string {
 	})
 }
 
+// In legacy serving each marked results read stays within its database operations (costStatements)
+// and asks the loopback GitHub only for what the subtests below name.
+//
+// The database carries the CI lane's retained history (seedHoldCostHistory, design 14165 r8, 4.10):
+// 2,000 gap rows in four stream epochs and 200 work rows. The limits stay as they are, and every
+// read runs under the role's statement_timeout, so a read past it fails the test. Legacy serving
+// records no lane activation and its results read does not run the lane hold, so the history is
+// inert here and no control of the hold is possible;
+// TestResultsRulesCostNoRequestAndOneStatementInEventMode holds that control.
 func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Parallel()
 	head := &costBuild{}

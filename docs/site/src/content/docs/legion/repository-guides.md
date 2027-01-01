@@ -124,7 +124,7 @@ queue. No setting names the file.
   block from the selected plan version. When the plan gives no block for that role, the daemon
   resolves the role file from the default branch at launch.
 - The daemon keeps the commit each repository branch points to and reuses role files it already read at that commit.
-  A push to the branch makes the next launch check the head again.
+  Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to the branch makes the next launch check the head again.
   If a lookup starts within 30 seconds of a push and GitHub may still be behind, the daemon can check again after three seconds.
   If no push reaches the daemon, the next launch after 30 minutes checks the head.
 - If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
@@ -187,4 +187,5 @@ Fuzz each parser the change touches for ten minutes, and fail with the inputs th
 
 To assign the role, give the task `role="fuzzer"` in the issue's `plan.md`.
 Use `needs` for its inputs and, for a checking role, `attests` for the tasks whose work it judges.
+By default, this release of Dispatch refuses the first `role` or `attests` of a plan document; it takes them where its servers run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, and a later release takes them by default.
 See [The plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) for a complete plan.

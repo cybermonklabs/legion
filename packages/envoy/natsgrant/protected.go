@@ -16,6 +16,12 @@ import (
 
 const protectedRetentionCeiling = 32
 
+const (
+	catchupRequestsStream     = "ENVOY_CATCHUP_REQUESTS"
+	catchupRequestsDurable    = "envoy-catchup"
+	catchupRetirementsDurable = "catchup-retirements"
+)
+
 type consumerFamily uint8
 
 const (
@@ -142,7 +148,7 @@ func TopologyOwner() ConsumerOwner {
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// hubMachineID takes each id a hub takes for a static listener (infra/core's CheckMachineIDInMode),
+// hubMachineID takes each id a hub takes for a static listener (infra/core's CheckMachineID),
 // which is wider than ServiceMachineID: an id the inventory refused would leave that listener's
 // durable without a deny.
 func hubMachineID(id string) bool {
@@ -223,8 +229,8 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
-	pc.add(topology.CatchupRetirementsDurable, consumerCatchup, "", 0)
-	pc.addOn(topology.CatchupRequestsStream, topology.CatchupRequestsDurable, consumerCatchup, "", 0)
+	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
+	pc.addOn(catchupRequestsStream, catchupRequestsDurable, consumerCatchup, "", 0)
 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
 		name := bus.RetentionDurableName(generation)
 		pc.add(name, consumerRetention, "", generation)
@@ -236,11 +242,8 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 		pc.addPair(bus.ListenerDurable(machineID), consumerListener, machineID)
 	}
 	for _, project := range projects {
-		second := consumernames.DaemonConsumerName(project, consumernames.DaemonPrivateProjectWake)
 		for _, name := range consumernames.DaemonDurables(project) {
-			if name != second {
-				pc.addPair(name, consumerDaemon, project)
-			}
+			pc.addPair(name, consumerDaemon, project)
 		}
 	}
 	for _, project := range projects {

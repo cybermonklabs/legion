@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const MethodVersion = 1
@@ -200,9 +202,12 @@ type handler struct {
 	lru            list.List
 	deadlineWork   sync.WaitGroup
 	clock          deadlineClock
-	observePut     func(k int, kept bool)
 	stall          time.Duration
-	pause          func(req Request)
+	relay          string
+	maintenanceEnd context.Context
+	endMaintenance context.CancelFunc
+	maintenanceMu  sync.RWMutex
+	workerHooks
 }
 
 type deadlineClock interface {
@@ -210,6 +215,14 @@ type deadlineClock interface {
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
+// NewHandler serves the conflict worker's API over git repositories that it keeps in gitDir and
+// fetches from origin. A parallel of 0 is GOMAXPROCS.
+//
+// Questions that need one result at one time share its computation, by a flight of its own and not by
+// singleflight: the leader computes under the locks and the slot that its own goroutine holds, and a
+// waiter leaves on its own context, or computes for itself once the leader's context ended.
+// singleflight's Do would keep each waiter until the end, and its DoChan computes on a goroutine that
+// can outlive what the leader holds.
 func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	return newHandler(gitDir, origin, parallel, false)
 }
@@ -243,10 +256,12 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		cache:       make(map[cacheKey]*list.Element),
 		stall:       defaultStall,
 	}
+	h.maintenanceEnd, h.endMaintenance = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
+	mux.HandleFunc("POST /v1/file-list-bases", h.fileListBases)
 	mux.HandleFunc("POST /v1/review-comparison", h.reviewComparison)
 	mux.HandleFunc("POST /v1/staging", h.stage)
 	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
@@ -259,8 +274,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
-
-var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func CheckRepo(repo string) error {
 	_, err := ParseRepo(repo)
@@ -275,8 +288,8 @@ func ParseRepo(repo string) (string, error) {
 }
 
 func parseCommit(field, sha string) (string, error) {
-	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
+	if !commitid.Valid(sha) {
+		return "", fmt.Errorf("%s is not a whole commit id (%s)", field, commitid.Words)
 	}
 	return sha, nil
 }
@@ -458,9 +471,7 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 	if len(prepared) == 0 {
 		return
 	}
-	if pause := h.pause; pause != nil {
-		pause(req)
-	}
+	h.runBeforeBaseEntered(req)
 	repo.enterBase(ctx, req.Base)
 	h.landAll(ctx, repo, req, prepared)
 	subBatches := min(len(prepared), h.parallel)
@@ -661,7 +672,7 @@ func answerBy[A any](ctx context.Context, h *handler, deadline time.Time, n int,
 		return answers
 	}
 	respondBy := deadline.Add(-deadlineMargin)
-	answers := &deadlineAnswers[A]{observe: h.observePut, answers: make([]A, n), answered: make([]bool, n)}
+	answers := &deadlineAnswers[A]{hooks: h.workerHooks, answers: make([]A, n), answered: make([]bool, n)}
 	if respondBy.After(arrived) {
 		work, cancel := withDeadline(ctx, respondBy)
 		defer cancel()
@@ -681,7 +692,7 @@ func answerBy[A any](ctx context.Context, h *handler, deadline time.Time, n int,
 
 type deadlineAnswers[A any] struct {
 	work     context.Context
-	observe  func(k int, kept bool)
+	hooks    workerHooks
 	mu       sync.Mutex
 	answers  []A
 	answered []bool
@@ -694,9 +705,7 @@ func (c *deadlineAnswers[A]) put(k int, a A) {
 		c.answers[k], c.answered[k] = a, true
 	}
 	c.mu.Unlock()
-	if c.observe != nil {
-		c.observe(k, kept)
-	}
+	c.hooks.runAfterPut(k, kept)
 }
 
 func (c *deadlineAnswers[A]) take(deadline time.Time, what string, late func(k int, err error) A) []A {

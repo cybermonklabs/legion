@@ -1,8 +1,10 @@
 package delivery
 
 import (
-	"context"
+	"cmp"
 	"log/slog"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,27 +25,20 @@ const (
 )
 
 type ciIntakeTuning struct {
-	fetchWait, bindEvery                        time.Duration
-	retryLaterDelay, failureBackoff, stopBudget time.Duration
-	replayRetryPause                            time.Duration
-	maxHeld                                     int
-	log                                         *slog.Logger
-	offset                                      atomic.Int64
-	beforeCommit                                atomic.Pointer[func() error]
-	beforeFetchRecord                           atomic.Pointer[func() error]
-	afterFetch                                  atomic.Pointer[func(ctx context.Context, n int, err error)]
-	fetched                                     atomic.Pointer[func(n int)]
-	watched                                     atomic.Pointer[func()]
-	beforePublish                               atomic.Pointer[func() error]
-	beforeCreate                                atomic.Pointer[func() error]
+	ciIntakeHooks
+
+	fetchWait, bindEvery            time.Duration
+	retryLaterDelay, failureBackoff time.Duration
+	replayRetryPause                time.Duration
+	log                             *slog.Logger
+	offset                          atomic.Int64
 }
 
 func newCIIntakeTuning() *ciIntakeTuning {
 	return &ciIntakeTuning{
 		fetchWait: ciFetchWait, bindEvery: durableBindInterval,
-		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff, stopBudget: intakeStopBudget,
-		replayRetryPause: ciReplayRetryPause,
-		maxHeld:          cievents.MaxHeld, log: slog.Default(),
+		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff,
+		replayRetryPause: ciReplayRetryPause, log: slog.Default(),
 	}
 }
 
@@ -54,7 +49,10 @@ type ciIntakeMetrics struct {
 	lag           *metrics.Gauge
 	oldestPending *metrics.Gauge
 	bound         *metrics.Gauge
-	gapMessages   *metrics.Counter
+	gapCopies     *metrics.Counter
+	gapUnknown    *metrics.Counter
+	gapUnproved   *metrics.Counter
+	unprovedOpen  *ciUnprovedOpen
 	applied       *metrics.Counter
 	parked        *metrics.Counter
 	replayed      *metrics.Counter
@@ -62,11 +60,60 @@ type ciIntakeMetrics struct {
 	repairAnswers *metrics.Counter
 }
 
+// ciUnprovedOpen holds the gauge's series: one for each durable and cause of a jump this process
+// could not attribute since it bound that durable. A cause once seen keeps its series, at 0 once
+// the lane clears it, so an alert on the series does not lose its subject when the jump stops.
+type ciUnprovedOpen struct {
+	mu   sync.Mutex
+	open map[[2]string]bool
+}
+
+func (u *ciUnprovedOpen) mark(durable, reason string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.open[[2]string{durable, reason}] = true
+}
+
+func (u *ciUnprovedOpen) clear(durable string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for key := range u.open {
+		if key[0] == durable {
+			u.open[key] = false
+		}
+	}
+}
+
+func (u *ciUnprovedOpen) samples() []metrics.GaugeSample {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	samples := make([]metrics.GaugeSample, 0, len(u.open))
+	for key, open := range u.open {
+		value := int64(0)
+		if open {
+			value = 1
+		}
+		samples = append(samples, metrics.GaugeSample{
+			Labels: [][2]string{{"durable", key[0]}, {"reason", key[1]}}, Value: value,
+		})
+	}
+	slices.SortFunc(samples, func(a, b metrics.GaugeSample) int {
+		return cmp.Or(cmp.Compare(a.Labels[0][1], b.Labels[0][1]), cmp.Compare(a.Labels[1][1], b.Labels[1][1]))
+	})
+	return samples
+}
+
+func newCIUnprovedOpen(registry *metrics.Registry) *ciUnprovedOpen {
+	open := &ciUnprovedOpen{open: map[[2]string]bool{}}
+	registry.NewGaugeSetFunc("envoy_dispatch_ci_intake_gap_unproved_open",
+		"1 while this process has seen a jump in a CI durable's stream sequences it could not attribute since it bound that durable, by durable and cause, else 0",
+		open.samples)
+	return open
+}
+
 var ciApplyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
-func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attempts func() map[string]int) *ciIntakeMetrics {
-	registry.NewGaugeFunc("envoy_dispatch_ci_intake_held_messages",
-		"CI-lane messages a handler holds, which the CI intake neither acknowledges nor hands back", func() int64 { return int64(held()) })
+func registerCIIntakeMetrics(registry *metrics.Registry, attempts func() map[string]int) *ciIntakeMetrics {
 	registry.NewGaugeSetFunc("envoy_dispatch_ci_parked_retry_attempts",
 		"The most RetryLater attempts of any parked CI-lane message of each kind that waits for its replay",
 		func() []metrics.GaugeSample {
@@ -85,8 +132,13 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 			"Age in seconds of the oldest uncommitted CI message; 0 while the intake is quiet"),
 		bound: registry.NewGauge("envoy_dispatch_ci_intake_bound",
 			"1 while this process holds the CI intake's hold and is bound to its durable dispatch-ci, else 0"),
-		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
-			"CI gaps, 1 for each ci_event_gaps row whoever wrote it, counted once, and 1 for each changed durable or re-created stream that extends an open row"),
+		gapCopies: registry.NewCounter("envoy_dispatch_ci_intake_gap_copies_total",
+			"copies the CI lane may have lost: each copy a counted ci_event_gaps row names that no earlier counted row of its stream epoch named, whoever wrote the row; possible loss, not proved loss"),
+		gapUnknown: registry.NewCounter("envoy_dispatch_ci_intake_gap_unknown_extent_total",
+			"CI gap observations whose copies are unknown, 1 for each counted ci_event_gaps row that names no copy extent (an age alarm, a replaced durable, a re-created stream), whoever wrote it"),
+		gapUnproved: registry.NewCounter("envoy_dispatch_ci_intake_gap_unproved_total",
+			"Jumps in the copy durable's stream sequences this process could not attribute, because the deliveries before them went to another holder or the durable passes over stored copies; each may hide lost copies the lane did not record yet"),
+		unprovedOpen: newCIUnprovedOpen(registry),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",
 			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison, lock_conflict)"),
 		applied: registry.NewCounter("envoy_dispatch_ci_intake_applied_total",

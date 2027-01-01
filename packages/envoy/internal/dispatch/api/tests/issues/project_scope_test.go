@@ -23,7 +23,7 @@ import (
 // no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	t.Parallel()
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 
 	t.Run("a mutating row with no class fails this walk", func(t *testing.T) {
 		undecidable := api.ServerUndecidableWritesForTest(served, []core.ApiRouteForTest{
@@ -53,7 +53,7 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 // placed rows are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
-	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))); len(faults) > 0 {
+	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))); len(faults) > 0 {
 		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
 	}
 	project := func(method, pattern string) core.RouteRowForTest {
@@ -154,12 +154,12 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			kind: "check result id", method: http.MethodPost,
+			kind: "check result id", method: http.MethodPut,
 			path: func(p apitest.ProjectFixture, spell func(string) string) string {
-				return "/api/v1/results/" + spell(p.Result) + "/retract"
+				return "/api/v2/results/" + spell(p.Result) + "/state"
 			},
-			body:          map[string]any{"reason": "The run was against the wrong commit."},
-			handlerAnswer: http.StatusCreated,
+			body:          map[string]any{"state": "retracted", "reason": "The run was against the wrong commit."},
+			handlerAnswer: http.StatusOK,
 			uuidAddressed: true,
 		},
 	}
@@ -287,18 +287,18 @@ func TestADeploymentWriteIsRefusedToAProjectScopedToken(t *testing.T) {
 	const token = "a-token-that-may-not-create-a-project"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 
-	refused := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/projects", token, map[string]any{
+	refused := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/projects", token, map[string]any{
 		"key": "NEW", "name": "New",
 	}))
 	if refused.Code != http.StatusForbidden {
 		t.Fatalf("a project create under a project-scoped token: status=%d body=%s, want 403", refused.Code, refused.Body.String())
 	}
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
-	if refusal.Code != apicode.ProjectScopeDeployment.V1Name() {
-		t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScopeDeployment.V1Name())
+	if refusal.Code != apicode.ProjectScopeDeployment.Name() {
+		t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScopeDeployment.Name())
 	}
 
-	person := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRS", "name": "Person"})
+	person := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PRS", "name": "Person"})
 	if person.Code != http.StatusCreated {
 		t.Fatalf("a person creating a project: status=%d body=%s", person.Code, person.Body.String())
 	}
@@ -322,7 +322,7 @@ func TestCredentialsThatNameNoProjectAreUnaffected(t *testing.T) {
 		}
 	}
 
-	minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "laptop"})
+	minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "laptop"})
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a personal token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -343,7 +343,7 @@ func TestCredentialsThatNameNoProjectAreUnaffected(t *testing.T) {
 			t.Fatalf("a personal token commenting on %s: status=%d body=%s", project.Key, comment.Code, comment.Body.String())
 		}
 	}
-	created := asToken(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "TOK", "name": "Token"})
+	created := asToken(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "TOK", "name": "Token"})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("a personal token creating a project: status=%d body=%s", created.Code, created.Body.String())
 	}

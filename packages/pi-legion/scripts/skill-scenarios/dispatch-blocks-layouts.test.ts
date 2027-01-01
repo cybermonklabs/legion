@@ -31,7 +31,11 @@ const API_LAYOUT_COMMIT = "a".repeat(40);
 const ROOT_API = "internal/dispatch/api";
 const CORE_API = `${ROOT_API}/core`;
 
-function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struct{}"): string {
+function apiLayout(
+  split: boolean,
+  coreEditInput = "type EditArtifactInput struct{}",
+  inputs: "root" | "subjects" | "none" = "root"
+): string {
   return plantedEnvoyModule(
     {
       [`${ROOT_API}/server.go`]: [
@@ -55,8 +59,9 @@ function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struc
               "type createMessageInput struct {}",
               "type commentInput struct {}",
             ]),
-        "type claimIssueInput struct {}",
-        "type approvalRequestInput struct {}",
+        ...(inputs === "root"
+          ? ["type claimIssueInput struct {}", "type approvalRequestInput struct {}"]
+          : []),
       ],
       [`${CORE_API}/server.go`]: split
         ? [
@@ -94,6 +99,18 @@ function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struc
         "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }",
       ],
       "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "type Attrs map[string]any"],
+      ...(inputs === "subjects"
+        ? {
+            [`${ROOT_API}/issues/issue_claim.go`]: [
+              "package issues",
+              "type ClaimIssueInput struct{}",
+            ],
+            [`${ROOT_API}/documents/reviews.go`]: [
+              "package documents",
+              "type ApprovalRequestInput struct{}",
+            ],
+          }
+        : {}),
     },
     fresh()
   );
@@ -107,6 +124,32 @@ test("the parser plan places overlays in both packages of the split API", () => 
   expect(path.basename(root)).toBe("dispatch-blocks-api-split.go");
   expect(readFileSync(root, "utf8")).toMatch(/^package api$/m);
   expect(readFileSync(core, "utf8")).toMatch(/^package core$/m);
+  expect(replace[path.join(module, ROOT_API, "skill_scenarios_subject_inputs.go")]).toBeUndefined();
+});
+
+test("the parser plan aliases the split API's inputs that the packages under api/ declare", () => {
+  const module = apiLayout(true, undefined, "subjects");
+  const { replace } = dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh());
+  expect(path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_glue.go")])).toBe(
+    "dispatch-blocks-api-split.go"
+  );
+  const inputs = replace[path.join(module, ROOT_API, "skill_scenarios_subject_inputs.go")];
+  expect(path.basename(inputs)).toBe("dispatch-blocks-api-split-subject-inputs.go");
+  const glue = readFileSync(inputs, "utf8");
+  expect(glue).toMatch(/^\tclaimIssueInput\s+= apiissues\.ClaimIssueInput$/m);
+  expect(glue).toMatch(
+    /^func \(s \*server\) postMarkdownRoundTrip\(w http\.ResponseWriter, r \*http\.Request\) \{$/m
+  );
+  expect(glue).toMatch(
+    /^func \(s \*server\) postFileRoundTrip\(w http\.ResponseWriter, r \*http\.Request\) \{$/m
+  );
+});
+
+test("the parser plan refuses split inputs that no API package declares", () => {
+  const module = apiLayout(true, undefined, "none");
+  expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).toThrow(
+    /api\/issues does not declare ClaimIssueInput as one struct: it declares none/
+  );
 });
 
 test("the parser plan keeps the old request and input overlays with an unrelated core package", () => {
@@ -231,7 +274,7 @@ const ORACLE_LAYOUTS = [
 ] as const;
 
 for (const layout of ORACLE_LAYOUTS) {
-  for (const form of ["attributes", "nodes"] as const) {
+  for (const form of ["attributes", "ownType"] as const) {
     test(`ask-oracle overlays compile the selected ${layout.name} with ${form}`, () => {
       const root = fresh();
       const envoy = path.join(root, "packages/envoy");
@@ -249,13 +292,14 @@ for (const layout of ORACLE_LAYOUTS) {
             "func (node *Node) ID() string { return node.Attrs[BlockIDAttr].(string) }",
           ],
           "internal/dispatch/model/oracle.go": ["package model", "type Ask struct{ State string }"],
+          "internal/dispatch/asks/oracle.go": ["package asks", "type Ask struct{ State string }"],
           "internal/dispatch/docs/oracle.go": [
             "package docs",
             "",
-            `import (\n\t"${dispatch}/model"\n\t"${dispatch}/pmdoc"\n)`,
-            ...(form === "nodes"
+            `import (\n\t"${dispatch}/${form === "ownType" ? "asks" : "model"}"\n\t"${dispatch}/pmdoc"\n)`,
+            ...(form === "ownType"
               ? [
-                  "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {",
+                  "func keptAskState(ask asks.Ask, copied string) func(*pmdoc.Node) bool {",
                   '\treturn func(node *pmdoc.Node) bool { node.Attrs["state"] = ask.State + "|" + copied; return true }',
                   "}",
                   "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {",
@@ -308,7 +352,7 @@ for (const layout of ORACLE_LAYOUTS) {
         const answer = JSON.parse(called.stdout.toString());
         expect(answer.markdown).toBe(`${layout.name}/${form}:ask:selected tree|answered|source.md`);
         expect(answer.blocks).toEqual(["ask"]);
-        if (form === "nodes")
+        if (form === "ownType")
           expect(answer.read.markdown).toBe(
             `${layout.name}/${form}:served:selected tree|answered|source.md`
           );
@@ -325,10 +369,10 @@ for (const layout of ORACLE_LAYOUTS) {
           buildAskOracle(
             envoy,
             path.join(fresh(), "wrong-ask-oracle"),
-            form === "nodes" ? "attributes" : "nodes"
+            form === "attributes" ? "ownType" : "attributes"
           )
         ).toThrow(
-          form === "nodes" ? "undefined: setAskServerAttributes" : "undefined: keptAskState"
+          form === "attributes" ? "undefined: keptAskState" : "undefined: setAskServerAttributes"
         );
       } finally {
         restore();

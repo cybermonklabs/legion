@@ -1,14 +1,16 @@
 package claudecode_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"net"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,17 +21,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
 const conversation = "162655f5-d0d9-4808-a794-129605d48102"
 
 func prepare(t *testing.T) (*claudecode.Claude, claudecode.Settings) {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	settings := claudecode.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/adapter/dist/index.js"},
 		Claude:      "/opt/claude/bin/claude",
-		Environment: []string{"HOME=/home/legion", "ANTHROPIC_API_KEY=x", "LEGION_CLAUDE_INBOX=/run/inbox.sock"},
+		Environment: []string{"HOME=/home/legion", "LEGION_CLAUDE_INBOX=/run/inbox.sock"},
 		Directory:   filepath.Join(dir, "work"),
 		ConfigDir:   filepath.Join(dir, "config"),
 		Temporary:   "/tmp/a7",
@@ -61,8 +67,8 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HOME=/home/legion", "CLAUDE_CODE_EXECUTABLE=/opt/claude/bin/claude", "CLAUDE_CONFIG_DIR=" + settings.ConfigDir,
-		"CLAUDE_CODE_DISABLE_CRON=1", "CLAUDE_CODE_THINKING_DISPLAY=summarized", "CLAUDE_CODE_TMPDIR=/tmp/a7",
-		"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
+		"CLAUDE_CODE_DISABLE_CRON=1", "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=65536", "CLAUDE_CODE_THINKING_DISPLAY=summarized", "CLAUDE_CODE_TMPDIR=/tmp/a7",
+		"ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment lacks %s", want)
@@ -75,16 +81,27 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	text := settings.RoleText
+	settings.RoleText += ".link"
+	if err := os.Symlink(text, settings.RoleText); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claudecode.Prepare(settings); err == nil || !strings.Contains(err.Error(), settings.RoleText+" is a symlink") {
+		t.Errorf("Prepare with a symlink at the text of the role = %v, want a refusal that names it", err)
+	}
+}
+
 func TestOpenAsksForTheConversation(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		known   bool
-		history bool
-		method  string
+		known  bool
+		method string
 	}{
-		"a new one":                  {method: acp.AgentMethodSessionNew},
-		"an old one":                 {known: true, method: acp.AgentMethodSessionResume},
-		"an old one and its history": {known: true, history: true, method: acp.AgentMethodSessionLoad},
+		"a new one":  {method: acp.AgentMethodSessionNew},
+		"an old one": {known: true, method: acp.AgentMethodSessionLoad},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -95,7 +112,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				id = conversation
 				agent.Put(id, "an old message")
 			}
-			session, err := claude.Open(t.Context(), connect(t, agent), id, tc.history)
+			session, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -111,7 +128,8 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				Servers []any  `json:"mcpServers"`
 				Meta    struct {
 					SystemPrompt struct {
-						Append string `json:"append"`
+						Append   string `json:"append"`
+						Snapshot *bool  `json:"snapshot"`
 					} `json:"systemPrompt"`
 					Claude struct {
 						Options struct {
@@ -133,6 +151,9 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
 				t.Fatalf("the program got %s", requests[1].Params)
 			}
+			if kept := opened.Meta.SystemPrompt.Snapshot; kept == nil || *kept {
+				t.Errorf("the program keeps the first system prompt of the conversation: %s", requests[1].Params)
+			}
 			var option struct{ ConfigID, Value string }
 			if err := json.Unmarshal(requests[2].Params, &option); err != nil || option.ConfigID != "mode" || option.Value != "bypassPermissions" {
 				t.Fatalf("the program got the option %s (%v)", requests[2].Params, err)
@@ -141,49 +162,60 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 	}
 }
 
-func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
+func TestOpenGivesTheModelRouteAsSettings(t *testing.T) {
 	t.Parallel()
-	for _, history := range []bool{false, true} {
-		claude, settings := prepare(t)
-		agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
-		if _, err := claude.Open(t.Context(), connect(t, agent), conversation, history); !errors.Is(err, agentrun.ErrConversationGone) {
-			t.Errorf("with the history %t, got %v, want ErrConversationGone", history, err)
+	for name, tc := range map[string]struct {
+		route claudelaunch.ModelRouteSettings
+		want  string
+	}{
+		"in a file": {claudelaunch.ModelRouteSettings{File: "/tmp/a7/route.json"}, `"/tmp/a7/route.json"`},
+		"in words":  {claudelaunch.ModelRouteSettings{Inline: `{"env":{"A":"0"}}`}, `{"env":{"A":"0"}}`},
+		"none":      {},
+	} {
+		for _, id := range []string{"", conversation} {
+			t.Run(name+" with the conversation "+strconv.Quote(id), func(t *testing.T) {
+				t.Parallel()
+				_, settings := prepare(t)
+				claude, err := claudecode.Prepare(settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				claude.UseModelRoute(tc.route, settings.Environment)
+				agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+				if id != "" {
+					agent.Put(id, "an old message")
+				}
+				if _, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id); err != nil {
+					t.Fatal(err)
+				}
+				var opened struct {
+					Meta struct {
+						Claude struct {
+							Options struct {
+								Settings json.RawMessage `json:"settings"`
+							} `json:"options"`
+						} `json:"claudeCode"`
+					} `json:"_meta"`
+				}
+				params := agent.Requests()[1].Params
+				if err := json.Unmarshal(params, &opened); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(opened.Meta.Claude.Options.Settings); got != tc.want {
+					t.Errorf("the program got the settings %s, want %s", got, tc.want)
+				}
+			})
 		}
 	}
 }
 
-type deaf struct{}
-
-func (deaf) Update(acpclient.Update) {}
-
-func (deaf) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	return acp.RequestPermissionResponse{}, errors.New("nobody answers here")
-}
-
-func (deaf) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
-	return nil, acp.NewMethodNotFound(method)
-}
-
-func connect(t *testing.T, agent *agentruntest.Agent) *acpclient.Conn {
-	t.Helper()
-	client, served := net.Pipe()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = agent.Serve(served)
-	}()
-	conn, err := acpclient.Connect(t.Context(), client, acpclient.Options{
-		Client: acp.Implementation{Name: "test", Version: "1"}, Handler: deaf{},
-	})
-	if err != nil {
-		t.Fatal(err)
+func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), conversation); !errors.Is(err, agentrun.ErrConversationGone) {
+		t.Errorf("got %v, want ErrConversationGone", err)
 	}
-	t.Cleanup(func() {
-		_ = conn.Close()
-		_ = served.Close()
-		<-done
-	})
-	return conn
 }
 
 func TestMessagesOfClaudeCode(t *testing.T) {
@@ -200,7 +232,7 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
 	} {
 		claude, _ := prepare(t)
-		if got := raw(claude, message); got != want {
+		if got := raw(claude, message); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s says %+v, want %+v", message, got, want)
 		}
 	}
@@ -297,11 +329,36 @@ func asJSON(t *testing.T, value any) string {
 	return string(data)
 }
 
+func TestTheQuestionSaysWhenClaudeCodeHasEnded(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		answer *acp.RequestError
+		gone   bool
+	}{
+		"it has ended":      {agentruntest.Gone(), true},
+		"another refusal":   {acp.NewInvalidParams(map[string]string{"error": "Invalid Mode"}), false},
+		"it takes the mode": {nil, false},
+	} {
+		claude, settings := prepare(t)
+		agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+		conn := agentruntest.Connect(t, agent)
+		session, err := claude.Open(t.Context(), conn, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent.Answer = func() *acp.RequestError { return tc.answer }
+		err = claude.Ask(t.Context(), conn, session)
+		if gone := errors.Is(err, agentrun.ErrNoFurtherTurn); gone != tc.gone || (err == nil) != (tc.answer == nil) {
+			t.Errorf("%s: the question gave %v, want that the program can run no further turn: %t", name, err, tc.gone)
+		}
+	}
+}
+
 func TestCostAndModelAreThoseOfTheTurn(t *testing.T) {
 	t.Parallel()
 	claude, settings := prepare(t)
 	keep(t, settings, `{"type":"cost-state","totalCostUSD":1.5}`)
-	if _, err := claude.Open(t.Context(), connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), conversation, false); err != nil {
+	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), conversation); err != nil {
 		t.Fatal(err)
 	}
 	claude.Update(acpclient.Update{Kind: "usage_update", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"usage_update","used":18149,"size":1000000,"_meta":{"_claude/model":"anthropic/claude-haiku-5-5"}}}`)})
@@ -477,6 +534,25 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 	}
 }
 
+func TestTheQuestionSetsTheModeThatClaudeCodeHas(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+	conn := agentruntest.Connect(t, agent)
+	session, err := claude.Open(t.Context(), conn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := agent.Requests()
+	if err := claude.Ask(t.Context(), conn, session); err != nil {
+		t.Fatal(err)
+	}
+	asked := agent.Requests()[len(opened):]
+	if last := opened[len(opened)-1]; len(asked) != 1 || asked[0].Method != acp.AgentMethodSessionSetConfigOption || string(asked[0].Params) != string(last.Params) {
+		t.Fatalf("the program got %s, want only its mode again, as at the start: %s", asked, last)
+	}
+}
+
 func TestUpdateOfASubagentIsNested(t *testing.T) {
 	t.Parallel()
 	for raw, want := range map[string]bool{
@@ -487,5 +563,102 @@ func TestUpdateOfASubagentIsNested(t *testing.T) {
 		if got := new(claudecode.Claude).Nested(acpclient.Update{Raw: json.RawMessage(raw)}); got != want {
 			t.Errorf("Nested(%s) = %t, want %t", raw, got, want)
 		}
+	}
+}
+
+func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
+	t.Parallel()
+	const prompt = `{"type":"user","message":{"role":"user","content":"Do it."},"uuid":"r1","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
+	for _, at := range []string{"a symlink at its name", "a symlink at projects", "a fifo at its name", "a symlink beside the directory that holds it"} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			projects := filepath.Join(settings.ConfigDir, "projects")
+			name := filepath.Join(projects, "-scripted", conversation+".jsonl")
+			apart := t.TempDir()
+			if err := os.WriteFile(filepath.Join(apart, conversation+".jsonl"), []byte(prompt+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			want := ""
+			switch at {
+			case "a symlink at its name":
+				if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+					err = os.Symlink(filepath.Join(apart, conversation+".jsonl"), name)
+				}
+				want = name + " is a symlink"
+			case "a symlink at projects":
+				keep(t, settings, prompt)
+				if err = os.Rename(projects, filepath.Join(apart, "projects")); err == nil {
+					err = os.Symlink(filepath.Join(apart, "projects"), projects)
+				}
+				want = projects + " is a symlink"
+			case "a fifo at its name":
+				if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+					err = syscall.Mkfifo(name, 0o600)
+				}
+				want = name + " is a fifo"
+			default:
+				keep(t, settings, prompt)
+				err = os.Symlink(apart, filepath.Join(projects, "-a"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			type answer struct {
+				shown        bool
+				place        agentrun.Place
+				shows, found error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				var got answer
+				got.shown, got.shows = claude.Shows(conversation, agentrun.Sought{ID: "r1"})
+				got.place, got.found = claude.Place(conversation, agentrun.Sought{ID: "r1"})
+				done <- got
+			}()
+			var got answer
+			select {
+			case got = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("with %s the conversation is still being read after 10s", at)
+			}
+			if want == "" {
+				if !got.shown || got.shows != nil || got.place.Row != "r1" || got.found != nil {
+					t.Errorf("with %s: shown %t (%v), place %+v (%v), want the prompt r1", at, got.shown, got.shows, got.place, got.found)
+				}
+				return
+			}
+			if got.shown || got.place != (agentrun.Place{}) {
+				t.Errorf("with %s: shown %t, place %+v, want nothing of the file there", at, got.shown, got.place)
+			}
+			for _, failed := range []error{got.shows, got.found} {
+				if failed == nil || failed.Error() != want {
+					t.Errorf("with %s the conversation is read with the error %v, want %q", at, failed, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
+	t.Parallel()
+	const prompt = `{"type":"user","message":{"role":"user","content":"Do it."},"uuid":"r1","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
+	claude, settings := prepare(t)
+	keep(t, settings, prompt)
+	if err := os.WriteFile(filepath.Join(settings.ConfigDir, "notes.jsonl"), []byte(prompt+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "notes", "../../notes"} {
+		want := fmt.Sprintf("%q is no ID of a Claude Code conversation", id)
+		if shown, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); shown || err == nil || err.Error() != want {
+			t.Errorf("Shows of the ID %q = %t, %v, want no prompt and the error %q", id, shown, err, want)
+		}
+		if place, err := claude.Place(id, agentrun.Sought{ID: "r1"}); place != (agentrun.Place{}) || err == nil || err.Error() != want {
+			t.Errorf("Place of the ID %q = %+v, %v, want no place and the error %q", id, place, err, want)
+		}
+	}
+	if shown, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); !shown || err != nil {
+		t.Errorf("Shows of the conversation's own ID = %t, %v, want the prompt", shown, err)
 	}
 }

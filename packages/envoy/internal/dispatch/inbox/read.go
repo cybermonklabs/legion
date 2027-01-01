@@ -12,29 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-// importFirstKey marks a context whose list read holds its ask statement until the importer holds
-// its connection (WithImportFirst).
-type importFirstKey struct{}
-
-// WithImportFirst is ctx for a test that pins the statements of the list's import shape: Read
-// holds its ask statement until the importer holds its connection, so the importer always imports
-// the snapshot and reads the thread statement, which no race between the halves decides. Without
-// it, the ask half reads the thread statement itself where its own statement ends first (Read).
-// Only tests set it: on a pool whose every connection a read already holds, the ask half would
-// wait for an importer that cannot get one.
-func WithImportFirst(ctx context.Context) context.Context {
-	return context.WithValue(ctx, importFirstKey{}, true)
-}
-
-func importsFirst(ctx context.Context) bool {
-	first, _ := ctx.Value(importFirstKey{}).(bool)
-	return first
-}
 
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
 // read one snapshot: the ask half's repeatable-read transaction exports its snapshot, and the
@@ -98,18 +80,14 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	)
 	var importState atomic.Int32
 	imported := make(chan struct{})
-	// held closes once the importer holds its connection or gives up; only a read under
-	// WithImportFirst waits for it.
-	held := make(chan struct{})
-	var heldOnce sync.Once
-	markHeld := func() { heldOnce.Do(func() { close(held) }) }
+	hooks := importHooksOf(ctx)
 	importerCtx, dropImporter := context.WithCancel(ctx)
 	defer dropImporter()
 	err = beside(importerCtx, func(ctx context.Context) error {
 		var signal sync.Once
 		done := func() { signal.Do(func() { close(imported) }) }
 		defer done()
-		defer markHeld()
+		defer hooks.runAfterImporterHeld()
 		importCtx, err := poolguard.ForConcurrentRead(ctx)
 		if err != nil {
 			return err
@@ -121,7 +99,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			}
 			return nil
 		}
-		markHeld()
+		hooks.runAfterImporterHeld()
 		if err != nil {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
@@ -135,9 +113,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		return err
 	}, func(context.Context) error {
 		var err error
-		if importsFirst(ctx) {
-			<-held
-		}
+		hooks.runBeforeAskStatement()
 		askPage, err = readHalf(exportCtx, exporter, asks)
 		if importState.CompareAndSwap(importPending, importDropped) {
 			dropImporter()
@@ -299,6 +275,7 @@ type columns struct {
 	snapshot                              string
 	total, asksWaiting, threadsUnread     int
 	byType                                map[string]int
+	visibility                            []byte
 	entries, asks, replies, sides         []pgtype.UndecodedBytes
 	askBlocks, commentBlocks              []pgtype.UndecodedBytes
 	edits, followers, reaches             []pgtype.UndecodedBytes
@@ -314,7 +291,7 @@ func (c *columns) targets(counting bool) []any {
 		return head
 	}
 	return append(head,
-		&c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
+		&c.visibility, &c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
 		&c.reviews, &c.requests, &c.versions,
 		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles,
@@ -339,6 +316,10 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	}
 	if built.counting {
 		return page, nil
+	}
+	var err error
+	if page.Viewer, err = access.ArgumentViewer(c.visibility); err != nil {
+		return Page{}, err
 	}
 	// The records are decoded after the row's connection goes back to the pool, so they decode with
 	// a type map of their own: a connection's map memoizes plans and is not safe to share.

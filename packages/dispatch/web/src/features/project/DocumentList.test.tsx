@@ -8,7 +8,8 @@ import { disarm, pressArms } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactUploadResponse, ArtifactV2 } from "../../api/types";
@@ -126,7 +127,7 @@ test("Documents reads every project page and links a document to its project pag
     );
     expect(listProjectArtifacts.mock.calls).toEqual([
       ["CORE", { issue: "none", limit: 200, offset: 0 }],
-      ["CORE", { issue: "none", limit: 200, offset: 200 }],
+      ["CORE", { issue: "none", limit: 200, offset: 199 }],
     ]);
   } finally {
     view.unmount();
@@ -380,6 +381,84 @@ test("Create pressed again with the title a stopped create carried goes under a 
     view.unmount();
     listProjectArtifacts.mockRestore();
     uploadArtifact.mockRestore();
+    realClock();
+  }
+});
+
+test("a file is uploaded as it is chosen, with the summary typed before it, which goes once it is stored", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+
+  try {
+    await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    expect(uploadArtifact.mock.calls[0]?.[1].summary).toBe("First draft");
+    await waitFor(() => expect(screen.getByLabelText("Summary (optional)")).toHaveValue(""));
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
+test("a failed upload starts with the name of its file", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockRejectedValueOnce(new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" }))
+    .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: "it is gone" }));
+
+  try {
+    const input = await screen.findByLabelText("Upload artifact");
+    await user.upload(input, [new File(["b"], "data.bin")]);
+    expect((await screen.findByRole("alert")).textContent).toBe("data.bin: the file is too large");
+    await user.upload(input, [new File(["b"], "notes.bin")]);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "notes.bin: Upload the file again. it is gone"
+      )
+    );
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
+test("an upload in doubt keeps its message and the documents while the read of the list is refused", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { listProjectArtifacts, view } = renderList([summary()]);
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockImplementationOnce((_owner, _input, bounds) => {
+      bounds.sent?.({ method: "POST", path: "/api/v1/projects/CORE/artifacts" });
+      return Promise.reject(new NetworkError("/api/v1/projects/CORE/artifacts", new TypeError()));
+    })
+    .mockRejectedValue(refusedBeforeKey());
+
+  try {
+    await tick(0);
+    listProjectArtifacts.mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    await untilAttempted(uploadArtifact, 2);
+    await tick(0);
+
+    expect(screen.getByText(/^Dispatch has not confirmed the upload of data.bin/)).toHaveAttribute(
+      "role",
+      "alert"
+    );
+    expect(screen.getByRole("listitem", { name: /Design notes/ })).toBeInTheDocument();
+    expect(screen.getByText("Could not load documents.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    listProjectArtifacts.mockRestore();
     realClock();
   }
 });

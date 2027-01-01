@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,8 +36,24 @@ func (p *slowEnd) Ending(response acp.PromptResponse, failure error) journal.End
 	return p.Program.Ending(response, failure)
 }
 
+// savesTheEnd says whether the saver of a turn's end asks. The watch for the prompt asks the same with the
+// same words, so only the stack tells them apart.
+func savesTheEnd() bool {
+	callers := make([]uintptr, 32)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".(*runner).saveNext") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
 func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) (bool, error) {
-	if p.over.Load() && p.held.CompareAndSwap(false, true) {
+	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
 	}
@@ -113,8 +130,8 @@ type worksAtOnce struct {
 	work func()
 }
 
-func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string, owed bool) (*acpclient.Session, error) {
-	session, err := p.Program.Open(ctx, conn, conversation, owed)
+func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error) {
+	session, err := p.Program.Open(ctx, conn, conversation)
 	go p.work()
 	time.Sleep(time.Millisecond)
 	return session, err
@@ -220,6 +237,7 @@ func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
 				}
 				if tc.again {
+					synctest.Wait()
 					back()
 				}
 				tooMany := tc.turns > agentrun.UnsavedTurns

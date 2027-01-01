@@ -28,12 +28,14 @@ const (
 )
 
 type FakeGitHubApp struct {
-	Installations  map[string]string
-	TokenMints     int
-	Repos          map[string]*FakeArchitectureRepo
-	Workflows      map[string]string
-	WorkflowStatus int
-	HeadReads      []string
+	Installations   map[string]string
+	TokenMints      int
+	Repos           map[string]*FakeArchitectureRepo
+	Workflows       map[string]string
+	WorkflowStatus  int
+	workflowMessage string
+	HeadReads       []string
+	RepositoryRead  func()
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -77,6 +79,9 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		if f.RepositoryRead != nil {
+			f.RepositoryRead()
+		}
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
 			t.Errorf("repository read used %q, want an installation token", r.Header.Get("Authorization"))
 		}
@@ -94,7 +99,15 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 			if f.WorkflowStatus == http.StatusTooManyRequests {
 				w.Header().Set("Retry-After", "30")
 			}
-			http.Error(w, `{"message":"refused"}`, f.WorkflowStatus)
+			message := f.workflowMessage
+			if message == "" {
+				message = "refused"
+			}
+			refused, err := json.Marshal(map[string]string{"message": message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			http.Error(w, string(refused), f.WorkflowStatus)
 			return
 		}
 		path := f.Workflows[r.PathValue("workflow")]
@@ -308,7 +321,11 @@ func SourceStrings(sources []ArchitectureSourceResponse) []string {
 }
 
 func SourcePath(project, repo string) string {
-	return "/api/v1/projects/" + project + "/architecture-sources/" + repo
+	return "/api/v2/projects/" + project + "/architecture-sources/" + repo
+}
+
+func SourceSyncPath(project, repo string) string {
+	return "/api/v1/projects/" + project + "/architecture-sources/" + repo + "/sync"
 }
 
 func ListSources(t *testing.T, handler http.Handler, project string) []ArchitectureSourceResponse {

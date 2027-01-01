@@ -1,29 +1,26 @@
 package api
 
 import (
-	"reflect"
-	"runtime"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func init() {
-	for _, writer := range []any{
-		(*core.Server).WriteHandlerError,
-		(*core.Server).WriteAuthenticationError,
-		(*core.Server).WriteEnvoyError,
-		(*core.Server).WriteUploadDocumentError,
-		(*core.Server).WriteTextRefusal,
-		(*server).writeBrokerLookupError,
+	apirefusal.Forwards(
+		(*apiaccess.Server).WriteBrokerLookupError,
 		(*server).writeV2DecodeError,
-		(*core.Server).WriteUploadNoTokenError,
-		(*server).writeStatusChangeRefusal,
-		(*core.Server).WriteRoundTrip,
-		(*server).refuseStatusChangeKey,
-		(*core.Server).RefuseKeyed,
-		(*server).refusePriorityWrite,
-		core.AskKit.Refuse,
-	} {
-		core.HandlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
-	}
+		(*apiissues.Server).WriteStatusChangeRefusal,
+		(*apiissues.Server).RefuseStatusChangeKey,
+		apiissues.RefuseStatusChangeKeyOf,
+		(*apiissues.Server).RefusePriorityWrite,
+		(*checks.Server).GithubReadRefusal,
+		(*checks.Server).GithubUnanswered,
+		(*checks.Server).JobRefusal,
+		(*checks.Server).LogGitHubRead,
+		(*checks.Server).CheckSourceAccess,
+		(*checks.Server).SourceAccessError,
+		(*checks.Server).LogSourceAccess,
+	)
 }

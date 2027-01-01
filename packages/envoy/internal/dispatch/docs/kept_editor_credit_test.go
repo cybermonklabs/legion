@@ -21,7 +21,7 @@ type keptEditorSweep struct {
 	service    *Service
 	artifactID string
 	alice      model.Actor
-	decision   model.Ask
+	decision   asks.Ask
 	approval   string
 	edited     int
 }
@@ -72,7 +72,7 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		if err := service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{withdrawnAsk(f.decision, closer)}, closer, true); err != nil {
+		if err := service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(f.decision, closer)}, closer, true); err != nil {
 			return err
 		}
 		for _, id := range withdrawn {
@@ -114,10 +114,10 @@ func (f keptEditorSweep) reopen(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `update asks set state = 'open', answer = null, resolution = null where id = any($1::uuid[])`, restored); err != nil {
+		if _, err := tx.Exec(ctx, `select by_hand.settle(id, 'open') from asks where id = any($1::uuid[])`, restored); err != nil {
 			return fmt.Errorf("restore the withdrawn asks: %w", err)
 		}
-		if err := f.service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{f.decision}, reopener, false); err != nil {
+		if err := f.service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{f.decision}, reopener, false); err != nil {
 			return err
 		}
 		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {

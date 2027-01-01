@@ -49,7 +49,9 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	if !ok {
 		return false
 	}
+	stop := AuthTimeOf(r.Context()).Span()
 	project, _, err := resolve(r.Context(), s.Deps.Store.Pool, r)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
@@ -61,8 +63,6 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	return true
 }
 
-func ViewerReads(viewer model.Viewer, project string) bool { return viewer.Reads(project) }
-
 func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -72,7 +72,12 @@ func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 }
 
 func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
-	caller, _, ok := AdmittedCallerOf(r)
+	return CredentialArgumentIn(r.Context())
+}
+
+// CredentialArgumentIn is access.CredentialArgument of the caller that the request of ctx admitted.
+func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return nil, ErrNoAdmittedCaller
 	}
@@ -80,7 +85,7 @@ func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
 }
 
 func (s *Server) ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.Deps.Store.Pool, caller)
+	return access.Resolve(asof.WithoutCut(ctx), s.Database(), caller)
 }
 
 func (s *Server) ViewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
@@ -98,6 +103,16 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 }
 
 func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
+	return snapshotViewerBy(ctx, func(caller model.Actor) (model.Viewer, error) {
+		return access.Resolve(asof.WithoutCut(ctx), q, caller)
+	})
+}
+
+func WithSnapshotViewer(ctx context.Context, read model.Viewer) (context.Context, model.Viewer, error) {
+	return snapshotViewerBy(ctx, func(model.Actor) (model.Viewer, error) { return read, nil })
+}
+
+func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (model.Viewer, error)) (context.Context, model.Viewer, error) {
 	lazy, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer)
 	if !ok {
 		return ctx, model.Viewer{}, ErrNoRequestViewer
@@ -108,13 +123,13 @@ func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	if lazy.held {
 		return ctx, lazy.Viewer, nil
 	}
-	read, err := access.Resolve(asof.WithoutCut(ctx), q, lazy.Caller)
+	read, err := resolve(lazy.Caller)
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
 	next := &LazyViewer{Caller: lazy.Caller, Viewer: read}
 	if listed := lazy.listed.Load(); listed != nil {
-		HoldListed(next, read, *listed)
+		HoldListed(next, lazy.Caller.Credential, read, *listed)
 	}
 	return withReadViewer(ctx, next), read, nil
 }
@@ -172,6 +187,12 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 		lazy.Read.Store(true)
 	})
 	return lazy.Viewer, lazy.Err
+}
+
+// ViewerHidingRows is the caller's own view, and whether any row is hidden from it.
+func (s *Server) ViewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
+	viewer, err = s.RequestViewer(RequestWithViewer(r, caller).Context())
+	return viewer, err == nil && !access.SeesEveryRow(viewer), err
 }
 
 func (s *Server) RequestReader(r *http.Request) model.Actor {

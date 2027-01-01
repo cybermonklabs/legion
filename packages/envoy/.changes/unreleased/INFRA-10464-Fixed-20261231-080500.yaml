@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch's `POST /api/v2/agents/{session_id}/artifacts` checks the body's `actor` before the
+  `Idempotency-Key`, as `/api/v1` does. A caller whose credential proves a session, and whose body
+  names another writer, gets 403 `ACTOR_SESSION_MISMATCH` whatever the key holds, and nothing is
+  stored. Before, the route replayed the saved upload, answered 422 `KEY_REUSED` or 409
+  `KEY_IN_FLIGHT`, or kept the refusal under a key that was new.
+time: 2026-12-31T08:05:00Z
+custom:
+    Issue: INFRA-10464

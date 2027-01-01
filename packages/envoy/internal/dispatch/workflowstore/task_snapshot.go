@@ -129,6 +129,7 @@ type taskPullID struct {
 type taskPullState struct {
 	applicabilityBranch, applicabilityRepository    string
 	carriedReceipts, joinedReceipts, landedReceipts []string
+	keptReceipts                                    []string
 	joinedMerge, pendingJoiner                      string
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time
@@ -158,6 +159,7 @@ type TaskWorkflow struct {
 	verificationVersion   int
 	cancelledClose        bool
 	nextChangeHeld        bool
+	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
 }
 
@@ -180,16 +182,29 @@ func (w *TaskWorkflow) DeliveryMerge(pull *TaskPull) string {
 	return w.pullFacts(pull).joinedMerge
 }
 
+// AttemptDeliveryMerge returns the merge commit that delivered a delivered attempt's work into its
+// repository's default branch, or "" when the workflow knows none. A review that merged an existing
+// pull request without naming its identity uses the checked pull it reviewed.
+func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
+	if attempt == nil || !attempt.Delivered {
+		return ""
+	}
+	if pull := w.DeliveryPull(attempt); pull != nil {
+		return w.DeliveryMerge(pull)
+	}
+	if len(w.checkedPullDeliveryBasis(attempt)) != 0 {
+		return w.ReportedPull(attempt).Merge
+	}
+	return ""
+}
+
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 	attempt := w.TaskResultAttempt(slot)
 	pull := w.DeliveryPull(attempt)
 	if pull == nil {
-		if attempt != nil && attempt.Delivered && len(w.checkedPullDeliveryBasis(attempt)) != 0 {
-			return w.ReportedPull(attempt).Merge
-		}
-		return ""
+		return w.AttemptDeliveryMerge(attempt)
 	}
 	if pull.Protected || w.pullFacts(pull).unownedJoin {
 		if attempt.Delivered {
@@ -276,6 +291,7 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
 			return nil, err
 		}
+		w.applyNextChangeHold()
 	}
 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {
 		held.Current = w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled
@@ -438,14 +454,27 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 	return nil
 }
 
+type nativeStepOrdinal struct {
+	generation int64
+	task, kind string
+}
+
+func nativeStepPlacement(taskKey string) (kind string, place int) {
+	if duty, generated := generatedTaskOf(taskKey); generated {
+		switch duty.role {
+		case generatedMerger:
+			return StepKindMerge, 0
+		case generatedRetro:
+			return StepKindRetro, 0
+		}
+	}
+	return StepKindStep, 1
+}
+
 func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]time.Time, expose func(*TaskAttempt) bool) {
 	type planVersion struct {
 		id      string
 		version int
-	}
-	type stepKey struct {
-		generation int64
-		task, kind string
 	}
 	byID := make(map[string]Plan)
 	byVersion := make(map[planVersion]*report.StepPlanDocument)
@@ -456,7 +485,7 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 			byVersion[planVersion{p.ID, d.Version}] = &report.StepPlanDocument{ArtifactID: d.ArtifactID, Version: d.Version}
 		}
 	}
-	ordinals := make(map[stepKey]int)
+	ordinals := make(map[nativeStepOrdinal]int)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		if !expose(a) {
@@ -479,16 +508,8 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		if launch == nil || launch.Session == "" {
 			continue
 		}
-		kind, place := StepKindStep, 1
-		if duty, generated := generatedTaskOf(a.TaskKey); generated {
-			switch duty.role {
-			case generatedMerger:
-				kind, place = StepKindMerge, 0
-			case generatedRetro:
-				kind, place = StepKindRetro, 0
-			}
-		}
-		key := stepKey{plan.Generation, a.Task, kind}
+		kind, place := nativeStepPlacement(a.TaskKey)
+		key := nativeStepOrdinal{plan.Generation, a.Task, kind}
 		ordinals[key]++
 		step := model.StepRecord{
 			ID: a.ID, Issue: w.Issue, Task: a.Task, Step: place, Kind: kind,
@@ -1845,12 +1866,19 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 	return needs(task)
 }
 
-func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
-	repository := task.Repository
-	if repository == "" && w.Repository != nil {
-		repository = *w.Repository
+// TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
+func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
+	if task.Repository != "" {
+		return task.Repository
 	}
-	return strings.EqualFold(repository, repo)
+	if w.Repository != nil {
+		return *w.Repository
+	}
+	return ""
+}
+
+func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
+	return strings.EqualFold(w.TaskSourceRepository(task), repo)
 }
 
 func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {
@@ -1918,7 +1946,6 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 	}
-	w.nextChangeHeld = w.currentChangeUnfinished()
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if w.deriveGeneratedTaskSlot(slot) {
@@ -1939,8 +1966,7 @@ func (w *TaskWorkflow) derive() {
 			if task.TaskKey() == slot.Key {
 				slot.Role = task.Role
 			}
-			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task) &&
-				(w.FixesDefect(slot) == "" || !w.nextChangeHeld)
+			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
 	}
 }
@@ -1951,14 +1977,55 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 	slot.ReleaseRequired = w.RevokedByFold(held)
 }
 
+// applyNextChangeHold holds the next change while a task of the current change is unfinished. It runs
+// after readSelectedDeliveryReadiness, since a task that merges on its own finishes at its delivery.
+func (w *TaskWorkflow) applyNextChangeHold() {
+	w.nextChangeHeld, w.nextChangeEarly = w.currentChangeUnfinished()
+	for i := range w.Tasks {
+		if slot := &w.Tasks[i]; w.heldForNextChange(slot) {
+			slot.Ready, slot.LaunchReady = false, false
+		}
+	}
+}
+
 // currentChangeUnfinished reports whether a task of the current change is unfinished (R22: the next
 // change does not start while any current task is unfinished, including a waiting task). The next
-// change is the tasks that fix a defect recorded after delivery; every other selected task is current.
+// change is the tasks that fix a defect recorded after delivery, and the tasks that attest or need an
+// unfinished one of them, since those finish only after the fix; every other selected task is current.
 // Closing a held task starts its release. The task still holds the next change until it has a result.
-func (w *TaskWorkflow) currentChangeUnfinished() bool {
+// A task that merges on its own finishes at its delivery, which DeliveryReady also gives work with no
+// changes, and a delegated task at its child's verified close (R10).
+// It also returns the next-change tasks that run while the change is held: the checks that an
+// undelivered current merge waits for, with their next-change inputs, since that merge cannot finish
+// before them.
+func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
+	next, open := make(map[string]bool), make(map[string]bool)
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
-		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || w.FixesDefect(slot) != "" {
+		if w.FixesDefect(slot) == "" {
+			continue
+		}
+		next[slot.Key] = true
+		if a := w.TaskResultAttempt(slot); !slot.Cancelled && (slot.ClosedAt == nil || slot.Attempt != "") && (a == nil || !a.PassStands && !a.Delivered) {
+			open[slot.Key] = true
+		}
+	}
+	for grew := len(open) > 0 && w.Plan != nil; grew; {
+		grew = false
+		for _, task := range w.Plan.Tasks {
+			if open[task.TaskKey()] {
+				continue
+			}
+			if slices.ContainsFunc(w.planTaskInputs(task), func(input PlanTask) bool { return open[input.TaskKey()] }) {
+				next[task.TaskKey()], open[task.TaskKey()], grew = true, true, true
+			}
+		}
+	}
+	held := false
+	var merging []PlanTask
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || next[slot.Key] {
 			continue
 		}
 		if _, generated := generatedTaskOf(slot.Key); generated {
@@ -1968,11 +2035,59 @@ func (w *TaskWorkflow) currentChangeUnfinished() bool {
 		if task == nil || task.TaskKey() != slot.Key || task.Role == "retro" {
 			continue
 		}
-		if a := w.TaskResultAttempt(slot); a == nil || !a.PassStands && !a.Delivered {
-			return true
+		if task.ChildIssue != "" {
+			held = held || w.dependencies[task.TaskKey()].delegated == nil
+			continue
+		}
+		a := w.TaskResultAttempt(slot)
+		switch {
+		case a != nil && (a.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady):
+		case a == nil || !a.PassStands:
+			held = true
+		case w.SeparatelyMerges(*task):
+			held, merging = true, append(merging, *task)
 		}
 	}
-	return false
+	if !held {
+		return false, nil
+	}
+	early := make(map[string]bool)
+	var add func(PlanTask)
+	add = func(task PlanTask) {
+		if key := task.TaskKey(); next[key] && !early[key] {
+			early[key] = true
+			for _, input := range w.planTaskInputs(task) {
+				add(input)
+			}
+		}
+	}
+	for _, task := range merging {
+		for _, check := range w.MergePlanChecks(task) {
+			add(check)
+		}
+	}
+	return true, early
+}
+
+// planTaskInputs returns the tasks of this issue's plan that the task attests or needs.
+func (w *TaskWorkflow) planTaskInputs(task PlanTask) []PlanTask {
+	var inputs []PlanTask
+	for _, id := range append(slices.Clone(task.Attests), taskNeeds(task)...) {
+		if input := w.PlanTask(id); input != nil {
+			inputs = append(inputs, *input)
+		}
+	}
+	for _, need := range task.QualifiedNeeds {
+		if input := w.Plan.TaskByKey(need.TaskKey); strings.EqualFold(need.Issue, w.Issue) && input != nil {
+			inputs = append(inputs, *input)
+		}
+	}
+	return inputs
+}
+
+// heldForNextChange reports whether the next-change hold stops the slot.
+func (w *TaskWorkflow) heldForNextChange(slot *TaskSlot) bool {
+	return w.nextChangeHeld && w.FixesDefect(slot) != "" && !w.nextChangeEarly[slot.Key]
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {

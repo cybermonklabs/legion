@@ -7,8 +7,8 @@
 # The stack runs in the pod, every part of it built from a checkout, by this script or, for a part
 # one of the prebuilt inputs below names, by its caller: natsd
 # (packages/envoy/internal/testnats/cmd/natsd, JetStream on a store directory of the run's own),
-# fixturebuckets (packages/envoy/internal/testnats/cmd/fixturebuckets, which provisions the buckets
-# a listener copies in that natsd before either listener starts),
+# fixturebuckets (packages/envoy/internal/testnats/cmd/fixturebuckets, which provisions the
+# operator-managed buckets in that natsd before either listener starts),
 # two Envoy listeners (machine id `shared`, where both sessions register, and `dispatch`, the one
 # Dispatch sends through), Dispatch (`envoy-dispatch`) on a database of the run's own in the
 # loopback Postgres LEGION_TEST_PG_DSN names, and two sessions:
@@ -954,8 +954,8 @@ legion_bin=${prebuilt_legion:-$work/bin/legion}
 readonly natsd_bin fixturebuckets_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
 if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
   (cd "$repo_root/packages/envoy" &&
-    { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
-    { [[ -n "$prebuilt_fixturebuckets" ]] || go build -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
+    { [[ -n "$prebuilt_natsd" ]] || go build $(scripts/nats-server-stamp.sh) -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
+    { [[ -n "$prebuilt_fixturebuckets" ]] || go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
     { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch; } &&
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
@@ -1094,9 +1094,13 @@ if [[ -n "$resume_plugins_from" ]]; then
   upgrade_label="pi-envoy $(jq -r .version "$work/pi-envoy-before/package.json") and claude-envoy $(jq -r .version "$claude_plugin_before/package.json") from ${before_rev:0:12} until the resume of window a, then this run's"
 fi
 replay_flag=()
+snapshot_flag=()
 for argv_source in packages/daemon/internal/claudelaunch/claudelaunch.go packages/daemon/internal/runtime/tmux/claude.go; do
   if [ -r "$tree/$argv_source" ] && grep -q -- '--replay-user-messages' "$tree/$argv_source"; then
     replay_flag=(--replay-user-messages)
+  fi
+  if [ -r "$tree/$argv_source" ] && grep -q -- '--system-prompt-snapshot' "$tree/$argv_source"; then
+    snapshot_flag=(--system-prompt-snapshot off)
   fi
 done
 use_plugins "$pi_plugin" "$claude_plugin"
@@ -1272,7 +1276,7 @@ dispatch_agent() {
 answer_ok() { [[ "${1##*$'\n'}" == 2?? ]]; }
 answer_body() { printf '%s' "${1%$'\n'*}"; }
 
-answer=$(dispatch_user POST /api/v1/projects '{"key":"LIVE","name":"Live delivery"}')
+answer=$(dispatch_user POST /api/v2/projects '{"key":"LIVE","name":"Live delivery"}')
 answer_ok "$answer" || fail "Dispatch refused the project: $answer"
 answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The followed issue"}')
 answer_ok "$answer" || fail "Dispatch refused the followed issue: $answer"
@@ -1463,7 +1467,7 @@ start_cc() {
     LEGION_ISSUE="$followed_issue" ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- \
     setsid "$legion_bin" claude-bridge -- env TMPDIR="${home[cc]}/tmp" \
     "$work/bin/claude" -p --input-format stream-json --output-format stream-json \
-    --verbose "${replay_flag[@]}" --thinking-display summarized \
+    --verbose "${replay_flag[@]}" "${snapshot_flag[@]}" --thinking-display summarized \
     --permission-mode "$permission" "${runtime_args[@]}" \
     --strict-mcp-config --mcp-config "${home[cc]}/config/mcp.json" "${plugin_dirs[@]}" \
     "$flag" "${sid[cc]}" --model "$model" --append-system-prompt "$cc_note") \

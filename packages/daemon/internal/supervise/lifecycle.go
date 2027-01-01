@@ -64,7 +64,8 @@ type reviveSession struct {
 	newCodexHome      bool
 	// liftsStop lifts the claim's stop mark (Machine.liftStop) once the admission is written: an asked retry,
 	// an asked fresh session or an exempt spawn is a start written after the stop.
-	liftsStop bool
+	liftsStop      bool
+	retryAdmission bool
 }
 
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
@@ -78,6 +79,8 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		}
 	}
 	if until, waits := m.writesWait(); waits {
+		m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
+			"request", request, "state", m.claim.State, "writesWaitUntil", until)
 		m.reviveAfterWindow(until, request, exempt, requested, start, session, admitted)
 		return nil
 	}
@@ -116,7 +119,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
-		return m.clearRefused(request, m.writeFailed("AdmitClaim", err))
+		if m.sortWriteFailure("AdmitClaim", err) == WriteOwed && (session.retryAdmission || m.claim.BootRelaunchOwed) {
+			return fmt.Errorf("%w: admit claim %s: %w", ErrRetryOwedRelaunch, m.claim.Token, err)
+		}
+		return m.clearRefused(request, err)
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState, m.claim.Over = bound.State, bound.Over
@@ -161,8 +167,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 
 func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, session reviveSession, admitted func()) {
 	found := m.claim.State
-	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
-		"request", request, "state", found, "writesWaitUntil", until)
+	session.retryAdmission = true
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
 		switch err := m.startHolds(ctx, start); {
@@ -176,8 +181,29 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, session, admitted)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, requested, nil, start, session, admitted)
+		err := m.revive(ctx, request, exempt, requested, nil, start, session, admitted)
+		if errors.Is(err, ErrRetryOwedRelaunch) {
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, session, admitted)
+		}
+		return err
 	})
+	m.relaunch.beforeAdmission = found
+}
+
+var errSpawnAdmissionWaiting = wait.Errorf("the claim's launch is waiting for admission")
+
+func (m *Machine) spawnWaitsForAdmission() bool {
+	return m.relaunch != nil && m.relaunch.beforeAdmission != ""
+}
+
+// SpawnAdmissionWait tells a durable start caller whether an apparent launch is still awaiting admission.
+func (m *Machine) SpawnAdmissionWait() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.claim.State == StateQueued || m.spawnWaitsForAdmission() {
+		return wait.Routine(errSpawnAdmissionWaiting)
+	}
+	return nil
 }
 
 func (m *Machine) checkLaunch(ctx context.Context) error {
@@ -197,6 +223,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 	}
 	if errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		m.log.Warn("supervise: the tree's cleanup is reserved and the retired process is stopped; ending the claim's session for the tree's close", "error", err)
+		m.askEnd(daemonAsked("close", "the tree's cleanup is reserved"))
 		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
 	if !wait.OnlyRoutine(err) {
@@ -250,10 +277,11 @@ func (m *Machine) watchAgain() {
 }
 
 type waitingRelaunch struct {
-	retry  func(context.Context) error
-	kind   WakeKind
-	until  time.Time
-	report ReportWait
+	retry           func(context.Context) error
+	kind            WakeKind
+	beforeAdmission ClaimState
+	until           time.Time
+	report          ReportWait
 }
 
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {

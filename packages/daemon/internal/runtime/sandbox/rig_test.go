@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -646,6 +647,7 @@ type rig struct {
 	trackerEdits    sync.Mutex
 	hooks           *sandboxHooks
 	podReads        func(ctx context.Context, name string) error
+	podLogs         corev1client.CoreV1Interface
 	limit           flowcontrol.RateLimiter
 	secretGetsAsked map[string]int
 	clients         runtimeClients
@@ -658,6 +660,7 @@ type rig struct {
 	wanted                map[claim.Token]bool
 	holdStart             <-chan struct{}
 	adoptions             map[string][]shimwire.LauncherAdopt
+	poolRefuses           atomic.Bool
 	legacyCredentialHello bool
 	leakCheckTag          string
 	leakCheckInstalled    bool
@@ -667,6 +670,7 @@ type rig struct {
 	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
+	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
@@ -985,6 +989,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	if g.podReads != nil {
 		kube = hookedKube{kube, g.podReads}
+	}
+	if g.podLogs != nil {
+		kube = probeLogKube{kube, g.podLogs}
 	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
@@ -1518,6 +1525,8 @@ func (g *rig) connectPool(name string, uid types.UID) {
 				answer.Error = err.Error()
 			case adoptedFor != "" && adoptedFor != adopt.Issue:
 				answer.Error = "adopted for " + adoptedFor
+			case g.poolRefuses.Load():
+				answer.Error = "the workspace could not be provisioned"
 			default:
 				first = adoptedFor == ""
 				adoptedFor, answer.Issue, answer.OK = adopt.Issue, adopt.Issue, true
@@ -1562,15 +1571,14 @@ func runningStatusOf(spec corev1.PodSpec) corev1.PodStatus {
 
 func (g *rig) reportLauncher(token claim.Token, state shimwire.LauncherState) {
 	g.t.Helper()
-	pod := g.pod(SandboxName(token))
+	pod := g.pod(g.r.sandboxOf(token))
 	if pod == nil {
 		g.t.Fatal("cannot report launcher state without its pod")
 	}
-	s := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{LauncherID: "test-" + string(token), PodUID: string(pod.UID)})
-	s.mu.Lock()
-	s.state = state
-	close(s.ready)
-	s.mu.Unlock()
+	s := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{LauncherID: "test-" + string(token), PodUID: string(pod.UID)})
+	launcher, _ := serveLauncherPipe(g.t, s)
+	sendFrame(g.t, launcher, state)
+	g.eventually("the launcher's state to be read", s.Ready)
 }
 
 func (g *rig) pod(name string) *corev1.Pod {
@@ -1706,7 +1714,7 @@ func (g *rig) recreatePod(name, bound string) string {
 	})
 	g.eventually(fmt.Sprintf("a ready, open launcher session from the recreated pod %s for each of %v", recreated, reconnect), func() bool {
 		for _, token := range reconnect {
-			if _, ready := g.r.launchers.state(token, recreated); !ready {
+			if _, ready := g.r.launchers.State(token, recreated); !ready {
 				return false
 			}
 		}
@@ -1729,10 +1737,13 @@ func (g *rig) launcher(token claim.Token) {
 	g.connect(token)
 }
 
-func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
-	g.r.launchers.mu.Lock()
-	defer g.r.launchers.mu.Unlock()
-	return g.r.launchers.sessions[token]
+func launcherSessionOf(g *rig, token claim.Token) *launcherconn.Session {
+	for _, session := range g.r.launchers.Sessions() {
+		if session.Token == token {
+			return session
+		}
+	}
+	return nil
 }
 
 func launcherFirstState(running uint64) shimwire.LauncherState {
@@ -1775,10 +1786,10 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
 	pod := g.pod(g.r.sandboxOf(token))
-	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
+	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
+		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
@@ -1859,12 +1870,17 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	}()
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
-	select {
-	case <-session.ready:
-	case <-served:
-	case <-timer.C:
-		g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
+	for !session.Ready() {
+		select {
+		case <-time.After(testwait.Poll):
+		case <-served:
+			return
+		case <-timer.C:
+			g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
+			return
+		}
 	}
+
 }
 
 func (g *rig) keptSince(token claim.Token) time.Time {

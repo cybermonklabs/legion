@@ -5,16 +5,23 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func unauthenticatedToken(t *testing.T) string {
@@ -193,6 +200,46 @@ func TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer(t *testing.T) {
 	}
 }
 
+// envoy-dispatch ci-purge starts the process's Log before it connects to NATS (writesLines), so a
+// coded answer it handles has its line: a copy stream with no dispatch-ci answers its read of
+// dispatch-ci 10014, and the process writes that answer's line before it exits 1.
+func TestCIPurgeWritesTheLineOfACodedAnswer(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
+	db := storetest.Open(t)
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = js.AddStream(&nats.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	addPurgeCopyStream(t, js, false)
+	home := t.TempDir()
+	command := exec.Command(binary, "ci-purge", "--all", "--token-file", unauthenticatedToken(t))
+	command.Dir = home
+	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + databaseURLOf(t, db), "NATS_URLS=" + url}
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	_ = command.Run()
+	if code := command.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("envoy-dispatch ci-purge exited %d, want 1:\nstdout %s\nstderr %s", code, &stdout, &stderr)
+	}
+	var answers int
+	for _, line := range eventLinesOf(stderr.String()) {
+		f := line.fields
+		if f["event"] == "envoy.jetstream_api_error" && f["program"] == "dispatch" && f["family"] == "CONSUMER.INFO" &&
+			f["code"] == float64(10014) && f["caller"] == "CIPurgeOperator.InspectCIPurge" {
+			answers++
+		}
+	}
+	if answers != 1 {
+		t.Fatalf("envoy-dispatch ci-purge wrote %d lines of dispatch-ci's 10014 answer, want 1:\n%s", answers, &stderr)
+	}
+}
+
 func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 	for _, cutoff := range []uint64{0, 100} {
 		t.Run(fmt.Sprint(cutoff), func(t *testing.T) {
@@ -292,6 +339,135 @@ func TestCIPurgeRecordsOneGapFromTheFirstPendingCopy(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from ci_event_gaps`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("gap count = %d, err=%v; want 1", count, err)
 	}
+}
+
+// TestCIPurgeWaitsForTheCopyLanesWatchOnTheLaneLockAndKeepsEveryObservation pins ci-purge's place
+// among the copy lane's writers (C-w of the design's 4.4). The copy lane's watch takes the lane
+// (cievents.TakeCILane, the lane lock first) before its position row and its gap rows, and holds it
+// to its commit. Here a transaction does what the watch does up to its gap insert and stays open:
+// the watch's own pause hook is the delivery package's, out of reach of this package. ci-purge then
+// waits on an advisory lock with the watch's backend among its blockers, while it holds no lock on
+// ci_event_positions, so the wait is the lane lock's. Once the watch commits, ci-purge records its
+// whole range beside the watch's row 3..4 and the replaced consumer's marker at 2: rows may overlap,
+// and no row takes another's copies away.
+// Mutant: the lane lock never waits (pg_try_advisory_xact_lock in cievents.LockCILane): ci-purge
+// ends while the watch holds the lane; fails.
+func TestCIPurgeWaitsForTheCopyLanesWatchOnTheLaneLockAndKeepsEveryObservation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	const epoch = 7
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.Pool.Exec(ctx, `insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, stream_epoch)
+		values ($1, 0, 1, $2, $2, $3)`, bus.DispatchCICopiesPosition, at.Add(-time.Hour), epoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured)
+		values ($1, 2, 2, $2, $2, true)`, epoch, at.Add(-3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	watch, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = watch.Rollback(context.Background()) }()
+	var pw int32
+	if err := watch.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cievents.TakeCILane(ctx, watch, cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration}); err != nil {
+		t.Fatalf("the watch's take of the copy lane: %v", err)
+	}
+	if _, err := watch.Exec(ctx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, bus.DispatchCICopiesPosition); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := watch.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured)
+		values ($1, 3, 4, $2, $2, false)`, epoch, at.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	broker := &purgeLaneBroker{plan: bus.CIPurgePlan{Epoch: epoch, Cutoff: 6, At: at, ConsumerCreated: at.Add(-time.Hour),
+		Gap: &bus.CIPurgeGap{First: 2, Last: 5, From: at.Add(-time.Minute)}}}
+	type result struct {
+		code        int
+		out, errOut string
+	}
+	done := make(chan result, 1)
+	go func() {
+		var out, errOut bytes.Buffer
+		code := runCIPurge(ctx, db.Pool, broker, 0, &out, &errOut)
+		done <- result{code, out.String(), errOut.String()}
+	}()
+	var purge int32
+	var lock string
+	var readErr error
+	early := false
+	testwait.Until(t, fmt.Sprintf("ci-purge to wait for a lock behind the watch's backend %d", pw), func() (string, bool) {
+		if readErr = watch.QueryRow(ctx, `select coalesce(max(w.pid), 0), coalesce(max(w.locktype), '') from pg_locks w
+			where not w.granted and $1 = any(pg_blocking_pids(w.pid))`, pw).Scan(&purge, &lock); readErr != nil {
+			return readErr.Error(), true
+		}
+		if purge == 0 && len(done) > 0 {
+			early = true
+			return "ci-purge ended", true
+		}
+		return fmt.Sprintf("backend %d waiting on a lock of type %s", purge, lock), purge != 0
+	})
+	if readErr != nil {
+		t.Fatalf("read ci-purge's lock wait: %v", readErr)
+	}
+	switch {
+	case early:
+		t.Errorf("ci-purge ended while the watch held the CI copy lane, want it to wait for the lane lock behind the watch's backend %d", pw)
+	case lock != "advisory":
+		t.Errorf("ci-purge's backend %d waits behind the watch's backend %d on a lock of type %s, want the CI copy lane's advisory lock", purge, pw, lock)
+	default:
+		var positionLocks int
+		if err := watch.QueryRow(ctx, `select count(*) from pg_locks where pid = $1 and locktype = 'relation' and relation = 'ci_event_positions'::regclass`,
+			purge).Scan(&positionLocks); err != nil {
+			t.Fatal(err)
+		}
+		if positionLocks != 0 {
+			t.Errorf("ci-purge's backend %d holds %d locks on ci_event_positions while it waits, want none: its wait must be the lane lock's alone", purge, positionLocks)
+		}
+	}
+	if err := watch.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := testwait.Receive(t, "ci-purge to end", done)
+	if r.code != 0 {
+		t.Fatalf("code %d, stdout %s, stderr %s", r.code, r.out, r.errOut)
+	}
+	var rows string
+	if err := db.Pool.QueryRow(ctx, `select string_agg(first_seq || '..' || last_seq || case when unmeasured then '?' else '' end
+		|| case when operator_purge then 'o' else '' end, ' ' order by first_seq, last_seq, operator_purge) from ci_event_gaps`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if want := "2..2? 2..5o 3..4"; rows != want {
+		t.Errorf("after the purge of 2..5 the gap rows are %q, want %q: the purge records its whole range beside the watch's row and the marker", rows, want)
+	}
+}
+
+// The purge's wait for the CI copy lane (recordCIPurgeGap, through cievents.TakeCILane and
+// cievents.LockCILane) lifts the role's default statement_timeout for that statement alone, as each
+// lock-only wait of the server does: the copy lane's watch holds the lane across its read of the
+// hub, which can outlast that default. The holder takes the lane lock in another transaction
+// (cievents.LockCILane), as the watch does first.
+// Mutants: the lane lock taken by a plain Exec (the wait ends at the 200 ms default; fails);
+// recordCIPurgeGap takes no lane (the wait never queues; fails).
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestTheCIPurgesWaitForTheCopyLaneWaitsPastTheRolesDefault(t *testing.T) {
+	database := storetest.Open(t)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	plan := bus.CIPurgePlan{Epoch: 7, Cutoff: 6, At: at, Gap: &bus.CIPurgeGap{First: 2, Last: 5, From: at.Add(-time.Minute)}}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{{
+		Name: "the CI copy lane (recordCIPurgeGap)",
+		Hold: cievents.LockCILane,
+		Wait: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := recordCIPurgeGap(ctx, tx, plan, func(context.Context, bus.CIPurgePlan) error { return nil })
+			return err
+		},
+	}})
 }
 
 type purgeOutputFunc func([]byte) (int, error)

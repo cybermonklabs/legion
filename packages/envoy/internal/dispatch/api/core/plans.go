@@ -3,10 +3,11 @@ package core
 import (
 	"bytes"
 	"context"
-
+	"fmt"
 	"io"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,47 +17,11 @@ import (
 )
 
 type PlanRecordInput struct {
-	Actor               *model.Actor                     `json:"actor"`
-	Generation          *int64                           `json:"generation" required:"true"`
-	Source              *string                          `json:"source" enum:"default,owner" required:"true"`
-	ArtifactID          *string                          `json:"artifact_id"`
-	Version             *int                             `json:"version"`
-	PreviousVersion     *int                             `json:"previous_version,omitempty"`
-	Tasks               []planTaskInput                  `json:"tasks" required:"true"`
-	Archives            []workflowstore.TaskArchive      `json:"archives,omitempty"`
-	PlanGroup           string                           `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	ProductionCheckRole *string                          `json:"production_check_role,omitempty"`
-	Cancellations       []PlanTaskCancellation           `json:"cancellations,omitempty"`
-	Transfers           []workflowstore.PlanTaskTransfer `json:"transfers,omitempty"`
-	PlanAttempt         string                           `json:"plan_attempt,omitempty"`
-	ArchitectSession    string                           `json:"architect_session,omitempty"`
+	Actor *model.Actor `json:"actor"`
+	report.PlanWrite
 }
 
-type planTaskInput struct {
-	ID          string                `json:"id" required:"true"`
-	BlockID     string                `json:"block_id,omitempty"`
-	Steps       []string              `json:"steps,omitempty"`
-	Needs       *[]string             `json:"needs"`
-	Attesters   *[]model.PlanAttester `json:"attesters"`
-	Role        string                `json:"role,omitempty"`
-	Type        string                `json:"type,omitempty"`
-	Agent       string                `json:"agent,omitempty"`
-	Model       string                `json:"model,omitempty"`
-	Attests     []string              `json:"attests,omitempty"`
-	Workspace   *string               `json:"workspace,omitempty" enum:"issue,worktree,pod"`
-	Merges      *bool                 `json:"merges,omitempty"`
-	Repository  string                `json:"repository,omitempty"`
-	PullRequest int                   `json:"pull_request,omitempty"`
-	ChildIssue  string                `json:"child_issue,omitempty"`
-	FixesDefect string                `json:"fixes_defect,omitempty" format:"uuid"`
-}
-
-type PlanTaskCancellation struct {
-	Task   string `json:"task" required:"true"`
-	Reason string `json:"reason" required:"true"`
-}
-
-func (task planTaskInput) definition() workflowstore.PlanTask {
+func planTaskDefinition(task report.PlanTaskInput) workflowstore.PlanTask {
 	return workflowstore.PlanTask{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
@@ -65,8 +30,8 @@ func (task planTaskInput) definition() workflowstore.PlanTask {
 	}
 }
 
-func planTaskInputOf(task workflowstore.PlanTask) planTaskInput {
-	return planTaskInput{
+func planTaskInputOf(task workflowstore.PlanTask) report.PlanTaskInput {
+	return report.PlanTaskInput{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
 		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
@@ -126,10 +91,6 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 	}
 }
 
-// admitTaskPlanWriter admits the writer of a task plan, a task disposition or an imported plan's text
-// edit. The issue's proven daemon passes; the handler then checks the plan custody it holds. Any other
-// writer passes only as the issue's current plan holder: another project's daemon that relays its
-// team's plan for the current plan attempt and architect, or that architect's own proven session.
 func (s *Server) admitTaskPlanWriter(r *http.Request, key string, input PlanRecordInput) error {
 	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
 	if err != nil {
@@ -155,7 +116,7 @@ func (input PlanRecordInput) StoreTasks() []workflowstore.PlanTask {
 	}
 	tasks := make([]workflowstore.PlanTask, len(input.Tasks))
 	for i, task := range input.Tasks {
-		tasks[i] = task.definition()
+		tasks[i] = planTaskDefinition(task)
 	}
 	return tasks
 }
@@ -164,7 +125,7 @@ func (input PlanRecordInput) HasDisposition() bool {
 	return len(input.Cancellations) != 0 || len(input.Transfers) != 0
 }
 
-// planForm classifies a plan write the same way for the route's caller gate and for the handler.
+// PlanForm classifies a plan write the same way for the route's caller gate and for the handler.
 // A text edit names previous_version. A task plan defines a task with a task-form field, or names
 // only dispositions with an empty task list. Any other write is a positional plan.
 func (input PlanRecordInput) PlanForm(tasks []workflowstore.PlanTask) (textEdit, taskForm bool) {
@@ -224,6 +185,31 @@ func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*
 		changed = task.FilterReferenceIssues(sees) || changed
 	}
 	return changed, nil
+}
+
+// ProjectKeptPlan is a kept answer that is a plan, less the references to an issue that the request's viewer cannot see.
+func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
+	plan, err := decodeStoredPlan(body)
+	if err != nil {
+		return nil, fmt.Errorf("decode a kept plan: %w", err)
+	}
+	if changed, err := RedactVisiblePlanReferences(ctx, q, plan.references()); err != nil || !changed {
+		return body, err
+	}
+	return plan.projected()
+}
+
+// RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the
+// request's viewer cannot see.
+func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []workflowstore.MadePlan) error {
+	var tasks []*workflowstore.PlanTask
+	for i := range versions {
+		for j := range versions[i].Plan.Tasks {
+			tasks = append(tasks, &versions[i].Plan.Tasks[j])
+		}
+	}
+	_, err := RedactVisiblePlanReferences(ctx, q, tasks)
+	return err
 }
 
 func PlanRecord(plan workflowstore.Plan) model.PlanRecord {

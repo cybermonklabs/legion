@@ -81,7 +81,7 @@ func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ensured := make(chan error, 1)
-	go func() { ensured <- client.ensureStream(ctx, js, heldNoConsumer, true, atStart) }()
+	go func() { ensured <- client.ensureStream(ctx, plainCalls{js}, heldNoConsumer, true, atStart) }()
 
 	testwait.Receive(t, "the ensure's first read of the stream", js.sent)
 	first := start.Add(firstReadLimit)
@@ -108,7 +108,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
 			return runCall(func() (struct{}, error) {
-				return struct{}{}, client.ensureStream(t.Context(), js, heldNoConsumer, true, atStart)
+				return struct{}{}, client.ensureStream(t.Context(), plainCalls{js}, heldNoConsumer, true, atStart)
 			})
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
@@ -151,7 +151,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			}
 			t.Cleanup(func() { closeClient(t, client) })
 			client.mu.Lock()
-			client.js = js
+			client.js = plainCalls{js}
 			client.mu.Unlock()
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			return runCall(func() (struct{}, error) {
@@ -241,7 +241,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, answeredStateStreams{conn: conn})
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
-				_, _, err := kv.HeldEntries(context.Background(), ">")
+				_, err := kv.HeldEntries(context.Background(), ">")
 				return err
 			}
 		}},
@@ -357,28 +357,6 @@ func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {
 	fake.Set(end)
 	testwait.Receive(t, "the recovery's second run of the hooks, once its back-off ended", runs)
 	testwait.Receive(t, "the recovery to end once its second attempt succeeded", recovered)
-}
-
-func TestASendsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	fake := clocktest.New(start)
-	passes := make(chan struct{}, 8)
-	client, server := ownServerClient(t, WithClock(fake), WithReconnectWaitTick(func() { passes <- struct{}{} }))
-	cutUntilDisconnected(t, client, server)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	waited := runCall(func() (struct{}, error) { return struct{}{}, client.ensureConnWithContext(ctx) })
-	testwait.Receive(t, "the send's first pass of its wait for the reconnect", passes)
-	end := start.Add(reconnectRecheck)
-	standJustBefore(t, fake, end, "the wait's recheck")
-	requireNothingYet(t, passes, "a second pass of the wait")
-	fake.Set(end)
-	testwait.Receive(t, "the wait's second pass, once its recheck ended", passes)
-	cancel()
-	if _, err := waited.await(t, "the wait to end once the row cancelled it"); !errors.Is(err, ErrReconnecting) {
-		t.Fatalf("the wait ended with %v, want ErrReconnecting", err)
-	}
 }
 
 func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *testing.T) {
@@ -617,7 +595,7 @@ type cachedStateStream struct {
 }
 
 func (s cachedStateStream) CachedInfo() *jetstream.StreamInfo {
-	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}}
+	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}, Cluster: &jetstream.ClusterInfo{Leader: "here"}}
 }
 
 type namedBucket struct {

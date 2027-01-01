@@ -37,6 +37,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
@@ -62,11 +63,8 @@ import {
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import {
-  type DraftUpload,
-  DraftUploadStatus,
-  uploadErrorMessage,
-} from "../artifacts/ArtifactUpload";
+import { DraftUploadStatus, uploadFailureNote } from "../artifacts/ArtifactUpload";
+import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -86,13 +84,14 @@ import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
+  endedWithoutVerdict,
+  mayStandUnderAnotherKey,
   retriesUnderItsKey,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
@@ -107,7 +106,11 @@ import {
   splitKeptAway,
 } from "./ComposerKeptDrafts";
 import { ComposerReplyRow } from "./ComposerReplyRow";
-import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendState";
+import {
+  ComposerOutlineUploadStatus,
+  ComposerRefusalRow,
+  ComposerSendState,
+} from "./ComposerSendState";
 import {
   effectiveTargetsOf,
   oneOrMany,
@@ -182,6 +185,7 @@ import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "
 import { OutlineKindChips } from "./OutlineKindChips";
 import { OutlineTargetLine } from "./OutlineTargetLine";
 import { ReplyQuote } from "./ReplyQuote";
+import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
   addressWords,
@@ -277,6 +281,11 @@ function keptCheckLine(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
+function stoppedSendNote(stopped: SendStoppedError, request: SentRequest): string {
+  const words = SEND_KIND_WORDS[sendKind(request)];
+  return stoppedWriteNote(words.what, words.made, { method: sendMethod(request), stopped });
+}
+
 function refusalMessage(
   refusal: Error,
   request: SentRequest | undefined,
@@ -292,11 +301,7 @@ function refusalMessage(
     refusal instanceof SendStoppedError &&
     !(refusal instanceof SendMovedError)
   ) {
-    const words = SEND_KIND_WORDS[sendKind(request)];
-    return stoppedWriteNote(words.what, words.made, {
-      method: sendMethod(request),
-      stopped: refusal,
-    });
+    return stoppedSendNote(refusal, request);
   }
   return anchorMissing ||
     refusal instanceof SendMovedError ||
@@ -356,6 +361,7 @@ export interface OutlineAnswers {
     readonly other: string;
     readonly refused: Readonly<Record<OutlineUploadRefusalCode, string>>;
     readonly stopped: {
+      readonly doubted: string;
       readonly expired: string;
       readonly unconfirmed: { readonly after: string; readonly before: string };
     };
@@ -381,6 +387,9 @@ function outlineRefusalMessage(
     const { after, before } = answers.stopped.moved[sendKind(refusal.stopped)];
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
+  if (request?.edit !== undefined && refusal instanceof SendStoppedError) {
+    return stoppedSendNote(refusal, request);
+  }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
   if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
@@ -394,16 +403,13 @@ function outlineRefusalMessage(
   return answers.refused.other;
 }
 
-function outlineUploadMessage(
-  upload: Pick<DraftUpload<number>, "error" | "method">,
-  words: OutlineAnswers["upload"]
-): string {
-  if (endedStopped(upload)) {
-    if (!retriesUnderItsKey(upload.error)) return words.stopped.expired;
-    const { after, before } = words.stopped.unconfirmed;
-    return `${before}${KEY_HOURS}${after}`;
+function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {
+  if (error !== null && endedWithoutVerdict(error)) {
+    const { doubted, expired, unconfirmed } = words.stopped;
+    if (mayStandUnderAnotherKey(error)) return doubted;
+    if (retriesUnderItsKey(error)) return `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`;
+    return error instanceof SendStoppedError ? expired : doubted;
   }
-  const { error } = upload;
   if (
     error instanceof ApiError &&
     (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED")
@@ -426,7 +432,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  readonly label: ReactNode;
+  readonly label: { readonly mark: string; readonly words: string };
 }
 
 export interface OutlineLook {
@@ -549,7 +555,7 @@ interface MentionComposerProps {
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
   readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
-  readonly onSent: (answer: unknown) => unknown;
+  readonly onSent: (answer: unknown, byReader: boolean) => unknown;
   readonly outline?: OutlineLook;
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
@@ -622,9 +628,16 @@ export function MentionComposer({
     () => (hosted ? { anchor, edit, kind, owner, replyTo, statement } : undefined),
     [anchor, edit, hosted, kind, owner, replyTo, statement]
   );
+  const [reply, setReply] = useState<{ readonly answer: unknown; readonly at: number }>({
+    answer: undefined,
+    at: 0,
+  });
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
-    landed: (sent, answer, press) => landed(sent, answer, press),
+    landed: (sent, answer, press) => {
+      setReply({ answer, at: Date.now() });
+      landed(sent, answer, press);
+    },
     refused: (held) =>
       edit !== undefined &&
       held.status === "refused" &&
@@ -676,6 +689,9 @@ export function MentionComposer({
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
   const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
   const [body, setBody] = useState(initial.body);
+  const inHeldFoot = useInHeldFoot();
+  const replySent = useReplySent(body, reply.at, inHeldFoot);
+  const unsentReply = useUnsentReply(reply.answer);
   const reportBody = useRef(hostDraft?.onChange);
   reportBody.current = hostDraft?.onChange;
   useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
@@ -868,7 +884,7 @@ export function MentionComposer({
     lastFocusedFieldRef: lastFocusedField,
     onCancelReply,
     onClose,
-    outline,
+    outline: outline && { aimed: outline.target !== undefined, end: outline.end },
     replacement,
     sendingNow: outgoing.sendingNow,
     setConfirmingDiscard,
@@ -880,6 +896,7 @@ export function MentionComposer({
   const closeOrAskNow = useRef(() => closeOrAsk("escape"));
   closeOrAskNow.current = () => closeOrAsk("escape");
   const appendToField = useAppendToField(field, setBody, previousBody);
+  const offerLeft = useFocusHandOff(() => field.current?.textarea());
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
   const discardNow = useRef(() => {});
@@ -1158,6 +1175,7 @@ export function MentionComposer({
       goneTakes={awayTakes}
       keptEdit={keptEdit}
       kind={kind}
+      left={offerLeft}
       offered={offered}
       onDiscardChanged={discard}
       onDropGone={dropAway}
@@ -1194,7 +1212,7 @@ export function MentionComposer({
   );
   const inboxReadBack = inInbox ? (
     <>
-      {inboxReadHeld && !outgoing.sending ? (
+      {inboxReadHeld && !outgoing.sending && !inHeldFoot ? (
         <p className={`text-sm ${quietTone}`} role="status">
           Your message is sent.
         </p>
@@ -1223,12 +1241,10 @@ export function MentionComposer({
       inline={inline}
       keptEdit={keptEdit}
       keptWithLine={keptWithLine}
-      notice={notice}
       onCheckAgain={outgoing.retry}
       outline={outline}
       outlineReason={outlineReason}
       quietTone={quietTone}
-      readBack={inboxReadBack}
       refusal={refusal}
       refusedKind={refusedKind}
       rereadComment={editRead.retry}
@@ -1237,7 +1253,10 @@ export function MentionComposer({
         send(undefined);
       }}
       sending={sending}
-    />
+    >
+      {notice}
+      {inboxReadBack}
+    </ComposerSendStateSection>
   );
   const kindSwitch = (
     <ComposerKindSwitch
@@ -1274,11 +1293,13 @@ export function MentionComposer({
     onBodyChange,
     pickerIssue,
     pickerProject,
+    replySent,
     sendBusy,
     sendMark: commentAction,
     sending,
     sendState,
     setPickerOpen,
+    unsentReply,
     writes,
   };
   if (dormant) return null;
@@ -1296,7 +1317,8 @@ export function MentionComposer({
         replyTo.parentKind,
         replyTo.id,
         owner.kind === "issue" ? owner.issueKey : undefined,
-        replyTo.questionDocument
+        replyTo.questionDocument,
+        replyTo.actor?.kind
       )}
       to={replyTo.to}
     />
@@ -1329,6 +1351,7 @@ export function MentionComposer({
           dropAway={dropAway}
           endTarget={endTarget}
           goneStatements={goneStatements}
+          offerLeft={offerLeft}
           onKindChange={onKindChange}
           options={options}
           outline={outline}
@@ -1383,11 +1406,9 @@ export function MentionComposer({
 function outlineUploadRefusal(outline: OutlineLook, homes: DraftHomes): string | undefined {
   const { pastedElsewhere, upload } = homes;
   if (pastedElsewhere !== undefined || !upload.isError) return;
-  if (outline.answers !== undefined) return outlineUploadMessage(upload, outline.answers.upload);
-  return (
-    stoppedNote(upload, COMPOSER_WORDS.stoppedUpload.what, COMPOSER_WORDS.stoppedUpload.made) ??
-    uploadErrorMessage(upload.error)
-  );
+  return outline.answers === undefined
+    ? uploadFailureNote(upload.error)
+    : outlineUploadMessage(upload.error, outline.answers.upload);
 }
 
 function composerUploadStatus(
@@ -1406,19 +1427,18 @@ function composerUploadStatus(
       madeUnanswered={upload.madeUnanswered !== null}
       pending={upload.pending > 0}
       quietTone={quietTone}
-      refusal={
-        outlineUploadError === undefined ? null : (
-          <OutlineRefusal
-            message={outlineUploadError}
-            onRetry={upload.retry}
-            retryLabel={outline.retry}
-            retrying={upload.isPending}
-          />
-        )
-      }
       uploadedUnanswered={outline.uploadedUnanswered}
       uploading={outline.uploading}
-    />
+    >
+      {outlineUploadError === undefined ? null : (
+        <OutlineRefusal
+          message={outlineUploadError}
+          onRetry={upload.retry}
+          retryLabel={outline.retry}
+          retrying={upload.isPending}
+        />
+      )}
+    </ComposerOutlineUploadStatus>
   );
 }
 
@@ -1427,6 +1447,7 @@ function ComposerSendStateSection({
   anchorRefusal,
   canSubmit,
   changedSave,
+  children,
   readFailure,
   deletedReply,
   discard,
@@ -1437,12 +1458,10 @@ function ComposerSendStateSection({
   inline,
   keptEdit,
   keptWithLine,
-  notice,
   onCheckAgain,
   outline,
   outlineReason,
   quietTone,
-  readBack,
   refusal,
   refusedKind,
   rereadComment,
@@ -1450,7 +1469,7 @@ function ComposerSendStateSection({
   sending,
 }: Pick<
   ComponentProps<typeof ComposerSendState>,
-  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone" | "readBack"
+  "children" | "footId" | "keptWithLine" | "outlineReason" | "quietTone"
 > & {
   readonly anchor: ComposerAnchor | undefined;
   readonly anchorRefusal: AnchorRefusal | undefined;
@@ -1515,53 +1534,57 @@ function ComposerSendStateSection({
       )
     ) : null;
   return (
-    <ComposerSendState
-      conflictReadRefusal={conflictReadRefusal}
-      discardLabel={composerDiscardLabel(
-        refusedKind,
-        elsewhere,
-        deletedReply,
-        refusal,
-        inline,
-        outline?.discardDraft
+    <>
+      {composerUploadStatus(outline, homes, quietTone)}
+      {homes.pastedElsewhere === undefined ? null : outline === undefined ? (
+        <QueryError message={homes.pastedElsewhere} />
+      ) : (
+        <OutlineRefusal
+          message={homes.pastedElsewhere}
+          retryLabel={outline.retry}
+          retrying={false}
+        />
       )}
-      footId={footId}
-      keepFocusOnPress={keepFocusOnPress}
-      keptCheckRefusal={keptCheckRefusal}
-      keptReplyWords={answers?.keptReply}
-      keptWithLine={keptWithLine}
-      landedElsewhere={homes.landedElsewhere}
-      notice={notice}
-      onDiscard={discard}
-      outline={outline}
-      outlineReason={outlineReason}
-      pastedElsewhereRefusal={
-        homes.pastedElsewhere === undefined ? null : outline === undefined ? (
-          <QueryError message={homes.pastedElsewhere} />
-        ) : (
-          <OutlineRefusal
-            message={homes.pastedElsewhere}
-            retryLabel={outline.retry}
-            retrying={false}
-          />
-        )
-      }
-      quietTone={quietTone}
-      readBack={readBack}
-      sendRefusal={
-        refusalText === undefined ? null : outline === undefined ? (
-          <QueryError message={refusalText} onRetry={retry} retrying={sending} />
-        ) : (
-          <OutlineRefusal
-            message={refusalText}
-            onRetry={retry}
-            retryLabel={outline.retry}
-            retrying={sending}
-          />
-        )
-      }
-      uploadStatus={composerUploadStatus(outline, homes, quietTone)}
-    />
+      <ComposerSendState
+        footId={footId}
+        keptReplyWords={answers?.keptReply}
+        keptWithLine={keptWithLine}
+        landedElsewhere={homes.landedElsewhere}
+        outline={outline}
+        outlineReason={outlineReason}
+        quietTone={quietTone}
+      >
+        {children}
+      </ComposerSendState>
+      {conflictReadRefusal}
+      {keptCheckRefusal}
+      {refusalText === undefined ? null : (
+        <ComposerRefusalRow
+          discardLabel={composerDiscardLabel(
+            refusedKind,
+            elsewhere,
+            deletedReply,
+            refusal,
+            inline,
+            outline?.discardDraft
+          )}
+          keepFocusOnPress={keepFocusOnPress}
+          onDiscard={discard}
+          outline={outline}
+        >
+          {outline === undefined ? (
+            <QueryError message={refusalText} onRetry={retry} retrying={sending} />
+          ) : (
+            <OutlineRefusal
+              message={refusalText}
+              onRetry={retry}
+              retryLabel={outline.retry}
+              retrying={sending}
+            />
+          )}
+        </ComposerRefusalRow>
+      )}
+    </>
   );
 }
 
@@ -1583,10 +1606,12 @@ interface SharedControls {
   readonly pickerIssue: string | undefined;
   readonly pickerProject: string | undefined;
   readonly sendBusy: string | undefined;
+  readonly replySent: boolean;
   readonly sendMark: typeof ISSUE_COMMENT_ACTION | undefined;
   readonly sending: boolean;
   readonly sendState: ReactNode;
   readonly setPickerOpen: (open: boolean) => void;
+  readonly unsentReply: ReturnType<typeof useUnsentReply>;
   readonly writes: DispatchWriting;
 }
 
@@ -1596,6 +1621,7 @@ function OutlineControls({
   dropAway,
   endTarget,
   goneStatements,
+  offerLeft,
   onKindChange,
   options,
   outline,
@@ -1614,6 +1640,7 @@ function OutlineControls({
   readonly dropAway: ComponentProps<typeof ComposerGoneStatementOffers>["onDrop"];
   readonly endTarget: () => void;
   readonly goneStatements: ComponentProps<typeof ComposerGoneStatementOffers>["goneStatements"];
+  readonly offerLeft: ComponentProps<typeof ComposerGoneStatementOffers>["left"];
   readonly onKindChange: MentionComposerProps["onKindChange"];
   readonly options: readonly MentionOption[];
   readonly outline: OutlineLook;
@@ -1729,6 +1756,7 @@ function OutlineControls({
       <ComposerGoneStatementOffers
         goneStatements={goneStatements}
         goneTakes={awayTakes}
+        left={offerLeft}
         onDrop={dropAway}
         onTake={takeAway}
         words={statementLook}
@@ -1824,7 +1852,6 @@ function renderComposerAskOptionRow(
             optionLabelFields.current[index] = handle;
           }}
           held={sending}
-          inline
           issueKey={pickerIssue}
           label={`Option ${index + 1} label`}
           labelHidden
@@ -1837,18 +1864,19 @@ function renderComposerAskOptionRow(
           }}
           placeholder="Label"
           project={pickerProject}
+          start="line"
           writing={dispatchWritingBox("ask-option-label", "ask")}
         />
         <MentionField
           body={option.description}
           held={sending}
-          inline
           issueKey={pickerIssue}
           label={`Option ${index + 1} description`}
           labelHidden
           onChange={(change) => updateAskOption(index, "description", change.body)}
           placeholder="Description (optional)"
           project={pickerProject}
+          start="line"
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
       </div>
@@ -1938,10 +1966,11 @@ function ComposerControls({
         cancelReply={cancelReply}
         field={controls.field}
         footTone={tones.foot}
-        replyQuote={replyQuote}
         sending={controls.sending}
         standing={standing}
-      />
+      >
+        {replyQuote}
+      </ComposerReplyRow>
       {compact || anchor === undefined ? null : (
         <blockquote className={`border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}>
           {}
@@ -1969,10 +1998,9 @@ function ComposerControls({
       ) : null}
       <MentionField
         body={body}
-        fieldClassName={tones.field}
+        className={docked && !compact ? "mb-2" : undefined}
         fieldRef={field}
         held={sending}
-        inline={inline}
         issueKey={pickerIssue}
         label={bodyLabel}
         labelClassName={tones.label}
@@ -1986,6 +2014,7 @@ function ComposerControls({
         onPickerOpenChange={setPickerOpen}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
+        start={inline ? "line" : "note"}
         writing={dispatchWritingBox(box, writes)}
       />
       {controls.keptOffers}
@@ -2021,6 +2050,8 @@ function ComposerControls({
         pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
+        sentTone={controls.replySent ? tones.foot : undefined}
+        unsent={controls.unsentReply}
         submitReason={submitReason}
         title={title}
       >

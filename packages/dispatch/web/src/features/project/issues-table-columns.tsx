@@ -67,6 +67,8 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
+const BOX_CELL = "flex any-pointer-coarse:-mr-2 any-pointer-coarse:justify-center";
+
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
@@ -74,23 +76,33 @@ const renderings = (
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <Checkbox
-        checked={table.getIsAllPageRowsSelected()}
-        label="Select every row on this page"
-        labelHidden
-        onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
-      />
+      <span
+        className={`${BOX_CELL} min-w-0 flex-1 any-pointer-coarse:-ml-1 md:any-pointer-coarse:-ml-2`}
+      >
+        <Checkbox
+          checked={table.getIsAllPageRowsSelected()}
+          label="Select every row on this page"
+          labelHidden
+          onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
+          pressSquare
+        />
+      </span>
     ),
     cell: ({ row }) => (
-      <Checkbox
-        checked={row.getIsSelected()}
-        label={`Select ${row.original.issue.key}`}
-        labelHidden
-        onCheckedChange={(checked) => {
-          if (checked) onMark(row.id);
-          row.toggleSelected(checked);
-        }}
-      />
+      <span
+        className={`${BOX_CELL} any-pointer-coarse:-my-2 any-pointer-coarse:-ml-2 any-pointer-coarse:h-11 any-pointer-coarse:items-center`}
+      >
+        <Checkbox
+          checked={row.getIsSelected()}
+          label={`Select ${row.original.issue.key}`}
+          labelHidden
+          onCheckedChange={(checked) => {
+            if (checked) onMark(row.id);
+            row.toggleSelected(checked);
+          }}
+          pressSquare
+        />
+      </span>
     ),
     enableHiding: false,
   },
@@ -414,7 +426,7 @@ export function issueTableLayout(
     },
     ...(fitted.length === 0 ? {} : { fits: Object.fromEntries(fitted) }),
     ...(yielding.length === 0 ? {} : { yields: Object.fromEntries(yielding) }),
-    ...(wrapped.length === 0 ? {} : { wrappedHeaders: wrapped }),
+    ...(wrapped.length === 0 ? {} : { wholeHeaders: wrapped }),
     ...(pins === undefined || registryPins === undefined
       ? {}
       : { pins: { ...registryPins, wide: { ...registryPins.wide, columns: pins } } }),
@@ -465,7 +477,7 @@ export function useIssueTableColumns(
           ...(picks?.order === undefined ? {} : { order: picks.order }),
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
-          ...(layout.wrappedHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
         },
       };
     });

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -129,11 +130,72 @@ func TestNoShapeOfAFieldStopsTheCutOrTakesAServersFieldThrough(t *testing.T) {
 
 func TestAPanicOfTheCutNamesItsEventAndShowsNothing(t *testing.T) {
 	t.Parallel()
-	data := stored(t, lane, "dispatch", issueEvent("issue.updated", `"id":7,"issue_key":"ACME-1",`, `{"blocked_by":["PRIV-2"]}`))
-	shown, err := Read(data).Cut(Reader{Sees: func(string) bool { panic("no answer") }})
-	failure, failed := errors.AsType[*Failure](err)
-	if !failed || shown != nil || failure.EventID != "7" || failure.Kind != "issue.updated" || len(failure.Stack) == 0 {
-		t.Errorf("the cut gives %s and %#v, want no text and the failure of the event 7, an issue.updated", shown, err)
+	for _, event := range []struct{ kind, id, wantID, wantKind string }{
+		{"issue.updated", "7", "7", "issue.updated"},
+		{"issue.updated", "7316529480137.25", "not-a-number", "issue.updated"},
+		{"issue.updated", `"41"`, "not-a-number", "issue.updated"},
+		{"issue.updated", "null", "not-a-number", "issue.updated"},
+		{"issue.reworded", "7", "7", "not-a-known-type"},
+	} {
+		data := stored(t, lane, "dispatch", issueEvent(event.kind, `"id":`+event.id+`,"issue_key":"ACME-1",`, `{"blocked_by":["PRIV-2"]}`))
+		shown, err := Read(data).Cut(Reader{Sees: func(string) bool { panic("no answer") }})
+		failure, failed := errors.AsType[*Failure](err)
+		if !failed || shown != nil || failure.EventID != event.wantID || failure.Kind != event.wantKind || len(failure.Stack) == 0 {
+			t.Errorf("the cut of the event %s, %s, gives %s and %#v, want no text and the failure of the event %s, %s", event.id, event.kind, shown, err, event.wantID, event.wantKind)
+		}
+	}
+}
+
+func TestACutShowsWhatItsReaderMaySee(t *testing.T) {
+	t.Parallel()
+	const (
+		issue    = `"issue_key":"ACME-1",`
+		reply    = `"reply_block":{"node":"comment/1","block_id":"b2","removed":false,"text":"PRIV-2 waits","quote":"PRIV-2 waits"}`
+		repaired = `"author":{"kind":"system","id":"parent-status-rule"},"body":"Dispatch's parent status rule (R24): PRIV-2 is done"`
+		delivery = `"delivery":{"attempt":1,"mode":"steer","comment_id":"5a660655-04ad-4ce0-8a9b-93dd03c412b7","target":"session:ses_v"}`
+	)
+	updated := func(owner, payload string) []byte {
+		return stored(t, lane, "dispatch", issueEvent("comment.updated", owner, "{"+payload+"}"))
+	}
+	beside := func(field string, data []byte) []byte {
+		return bytes.Replace(data, []byte(`"source":`), []byte(field+`,"source":`), 1)
+	}
+	for _, row := range []struct {
+		name             string
+		data             []byte
+		seesUnknownReply func() bool
+		part, summary    string
+		err              error
+	}{
+		{"a source that stands twice", beside(`"source":"agent"`, updated(issue, reply)), nil, "", "", roleframe.ErrAmbiguousKey},
+		{"a doubled key in the event's payload", updated(issue, `"body":"look","Body":"PRIV-2 waits"`), nil, "", "", roleframe.ErrAmbiguousKey},
+		{"a quoted reply that cannot be read", updated(issue, `"reply_block":"PRIV-2 waits"`), nil, "", "", ErrDispatchProjectUnread},
+		{"a quoted reply of an unknown project", updated(issue, reply), nil,
+			`"reply_block":{"node":"comment/1","block_id":"b2","removed":false,"text":""}`, "", nil},
+		{"a quoted reply of an unknown project, for a reader who may see it", updated(issue, reply), func() bool { return true }, reply, "", nil},
+		{"the summary of an issue's comment", beside(`"payload_summary":"ACME-1 comment updated: PRIV-2 is done"`, updated(issue, repaired)), nil,
+			`"body":"Dispatch changed this issue because of an issue."`, "ACME-1 comment updated: Dispatch changed this issue because of an issue.", nil},
+		{"the summary of a document's comment", beside(`"payload_summary":"ACME/spec comment updated: PRIV-2 is done"`, updated(`"issue_key":null,"project":"ACME",`, `"artifact_slug":"spec",`+repaired)), nil,
+			`"body":"Dispatch changed this issue because of an issue."`, "ACME/spec comment updated: Dispatch changed this issue because of an issue.", nil},
+		{"the delivery beside a cut event", stored(t, lane, "dispatch", `{"event":`+issueEvent("comment.created", issue,
+			`{"id":"5a660655-04ad-4ce0-8a9b-93dd03c412b7","issue_key":"ACME-1","artifact_id":null,"artifact_name":"","reply_to":null,"ask_id":null,"author":{"kind":"user","id":"alice"},`+
+				`"body":"look","created_at":"2026-11-23T20:00:00Z","mentions":[],"deliveries":[],`+reply+`}`)+`,`+delivery+`}`), nil,
+			`,` + delivery + `}`, "", nil},
+	} {
+		shown, err := Read(row.data).Cut(Reader{Sees: only("ACME").Sees, SeesUnknownQuote: row.seesUnknownReply})
+		var got struct {
+			Payload string `json:"payload"`
+			Summary string `json:"payload_summary"`
+		}
+		if shown != nil && json.Unmarshal(shown, &got) != nil {
+			t.Errorf("%s: %s is no message", row.name, shown)
+		}
+		if (shown == nil) != (row.err != nil) || !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
+			t.Errorf("%s: %s, %v, want %v", row.name, shown, err, row.err)
+		}
+		if !strings.Contains(got.Payload, row.part) || got.Summary != row.summary || bytes.Contains(shown, []byte("PRIV-2")) != strings.Contains(row.part, "PRIV-2") {
+			t.Errorf("%s: %s, want %s in the payload and the summary %q", row.name, shown, row.part, row.summary)
+		}
 	}
 }
 

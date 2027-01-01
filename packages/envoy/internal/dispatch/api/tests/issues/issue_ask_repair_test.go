@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,32 +51,16 @@ func closeWithoutWithdrawing(t *testing.T, f testserver.RepairFixture, issue str
 	if actor != nil {
 		testserver.AppendIssueEvent(t, f, issue, "issue.closed", "done", *actor)
 	}
+	testserver.SignalIssueChange(t, f, issue)
 	testserver.AwaitIssueWake(t, f, issue, handled)
 }
 
 func closeIssueUnheard(t *testing.T, f testserver.RepairFixture, issue string) {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	tx, err := f.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the close of %s: %v", issue, err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `alter table issues disable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn off the issue-open notification: %v", err)
-	}
-	closed, err := tx.Exec(ctx, `update issues set status = 'done', closed_at = now(), updated_at = now() where key = $1`, issue)
+	closed, err := f.Database.Pool.Exec(poolguard.WithTransactionTracking(context.Background()),
+		`update issues set status = 'done', closed_at = now(), updated_at = now() where key = $1`, issue)
 	if err != nil || closed.RowsAffected() != 1 {
 		t.Fatalf("close %s: %v (%d rows)", issue, err, closed.RowsAffected())
-	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatalf("run the deferred triggers of the close of %s: %v", issue, err)
-	}
-	if _, err := tx.Exec(ctx, `alter table issues enable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn on the issue-open notification: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the close of %s: %v", issue, err)
 	}
 }
 
@@ -102,7 +87,7 @@ func TestTheIssueWakeWaitNeedsEachWakeHandledAndNoRoomGone(t *testing.T) {
 		if handled, every := testserver.IssueWakeHandledSince(t, f, before); every {
 			t.Fatalf("the wait for the %s wake ends before it is sent: counts %v past %v", wake, handled, before)
 		}
-		apitest.NotifyChannel(t, f.Database, "dispatch_issue_open_changed", issue.Key)
+		testserver.SignalIssueChange(t, f, issue.Key)
 		testserver.AwaitIssueWake(t, f, issue.Key, before)
 		if rooms := f.Documents.ResidentRooms(); !slices.Contains(rooms, document) {
 			t.Fatalf("the %s wake left the rooms %v, want the spec's %s among them", wake, rooms, document)
@@ -138,10 +123,10 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunIssueAskRepair(ctx, f.Deps, leases, time.Minute, 0)
+		usecases.RunIssueAskRepair(ctx, f.Deps, leases, time.Minute, 0)
 	}()
 	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
-		held, err := duty.LeaseHeld(ctx, f.Database.Pool, api.IssueAskRepairLease)
+		held, err := duty.LeaseHeld(ctx, f.Database.Pool, usecases.IssueAskRepairLease)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -344,7 +329,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 		apitest.AwaitOwedSettlement(t, f.Database, document)
 	}
 
-	bound := time.Now().Add(-api.IssueAskRepairInterval)
+	bound := time.Now().Add(-usecases.IssueAskRepairInterval)
 	for _, pass := range []struct {
 		name        string
 		markedSince *time.Time
@@ -403,7 +388,7 @@ func (h *expireRepairOnFailure) Handle(ctx context.Context, record slog.Record) 
 	if record.Message == "dispatch: repair the asks of an issue" {
 		record.Attrs(func(attribute slog.Attr) bool {
 			if attribute.Key == "issue" && attribute.Value.String() == h.issue {
-				h.clock.Advance(api.IssueAskRepairTimeoutForTest)
+				h.clock.Advance(usecases.IssueAskRepairTimeoutForTest)
 			}
 			return true
 		})
@@ -492,7 +477,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	}
 	latest := apitest.LatestVersion(t, f.Database, issue.PrimaryArtifactID).Number
 
-	markedSince := time.Now().Add(-api.IssueAskRepairInterval)
+	markedSince := time.Now().Add(-usecases.IssueAskRepairInterval)
 	repair, err := testserver.RepairIssueAsks(ctx, f.Deps, &markedSince)
 	if err != nil {
 		t.Fatalf("boot repair: %v", err)

@@ -26,8 +26,6 @@ func GitHubSnippetFilesGenerationsForTest(v *GitHubSnippetFiles) map[string]int6
 	return v.generations
 }
 
-func GitHubSnippetFilesJoinedForTest(v *GitHubSnippetFiles) *func(key string) { return &v.joined }
-
 func GitHubSnippetFilesLostForTest(v *GitHubSnippetFiles) *func(key string) { return &v.lost }
 
 func GitHubSnippetFilesMuForTest(v *GitHubSnippetFiles) *sync.Mutex { return &v.mu }
@@ -37,5 +35,3 @@ func GitHubSnippetFilesNowForTest(v *GitHubSnippetFiles) *func() time.Time { ret
 func GitHubSnippetFilesUndrawableForTest(v *GitHubSnippetFiles) *bytelru.Cache[string, string] {
 	return v.undrawable
 }
-
-const MaxListLimitForTest = MaxListLimitForAPI

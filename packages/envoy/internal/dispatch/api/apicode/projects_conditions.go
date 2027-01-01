@@ -16,6 +16,8 @@ var (
 	ProjectInputInvalid = Condition{"project input invalid"}
 	// ProjectKeyHeld is a project's key another project has.
 	ProjectKeyHeld = Condition{"project key held"}
+	// KeptProjectUnseen is the project that a repeated create made and that its caller no longer sees.
+	KeptProjectUnseen = Condition{"kept project unseen"}
 )
 
 var (
@@ -78,8 +80,11 @@ var (
 )
 
 var (
-	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
-	PrivateSwitchOff = Condition{"switch to private not available"}
+	// PrivateSwitchOff is a switch of a project to private that DISPATCH_PRIVATE_SWITCH does not name.
+	PrivateSwitchOff = Condition{"project not named for a switch to private"}
+	// PrivateListPending is a project made private that Envoy's list of private projects does not
+	// hold in time.
+	PrivateListPending = Condition{"private project not on Envoy's list in time"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
 	RestrictedMemberOff = Condition{"restricted member not available"}

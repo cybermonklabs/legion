@@ -7,7 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,6 +33,11 @@ type copyEpochRig struct {
 func newCopyEpochRig(t *testing.T) *copyEpochRig {
 	t.Helper()
 	_, url := testnats.Start(t)
+	return newCopyEpochRigOver(t, url, url)
+}
+
+func newCopyEpochRigOver(t *testing.T, url, listenerURL string, options ...bus.ConnectOption) *copyEpochRig {
+	t.Helper()
 	operator := testnats.Connect(t, url)
 	t.Cleanup(operator.Close)
 	js, err := operator.JetStream(testnats.MaxWait(t))
@@ -42,7 +49,7 @@ func newCopyEpochRig(t *testing.T) *copyEpochRig {
 	if _, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}}); err != nil {
 		t.Fatal(err)
 	}
-	client := connectWebhookBus(t, url)
+	client := connectWebhookBus(t, listenerURL, options...)
 	rig.listener = client.Conn
 	if err := rig.identity.bind(testnats.Context(t), client.Conn); err != nil {
 		t.Fatal(err)
@@ -94,31 +101,35 @@ func (r *copyEpochRig) deliver(t *testing.T, delivery string) int {
 	return testwait.Receive(t, "the webhook to answer delivery "+delivery, answered).Code
 }
 
-// stored decodes each envelope that stream holds, keyed by its sequence.
-func (r *copyEpochRig) stored(t *testing.T, stream string) map[uint64]*nats.RawStreamMsg {
+func (r *copyEpochRig) stored(t *testing.T, stream string) []*nats.RawStreamMsg {
 	t.Helper()
 	info, err := r.js.StreamInfo(stream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	messages := map[uint64]*nats.RawStreamMsg{}
+	var messages []*nats.RawStreamMsg
 	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
 		msg, err := r.js.GetMsg(stream, seq, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		messages[seq] = msg
+		messages = append(messages, msg)
 	}
 	return messages
 }
 
 func (r *copyEpochRig) receipts(t *testing.T) []contracts.GitHubCIReceipt {
 	t.Helper()
+	return decodeCICopyReceipts(t, r.stored(t, cievidence.ReceiptsStream))
+}
+
+func decodeCICopyReceipts(t *testing.T, messages []*nats.RawStreamMsg) []contracts.GitHubCIReceipt {
+	t.Helper()
 	var receipts []contracts.GitHubCIReceipt
-	for _, msg := range r.stored(t, "ENVOY_CI_RECEIPTS") {
+	for _, msg := range messages {
 		receipt, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelopeIn(t, msg))
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("decode CI receipt at stream sequence %d: %v", msg.Sequence, err)
 		}
 		receipts = append(receipts, receipt)
 	}
@@ -134,49 +145,49 @@ func envelopeIn(t *testing.T, msg *nats.RawStreamMsg) contracts.Envelope {
 	return envelope
 }
 
-// wantReceiptNamesLiveCopy fails unless the receipt of delivery names the copy of delivery that
-// the live ENVOY_CI_COPIES holds, under that stream's epoch, at a position no other receipt names,
-// and that stream holds one copy of delivery.
+func requireCICopyReceiptPair(t *testing.T, receipts []contracts.GitHubCIReceipt, delivery string, epoch int64, copySequence uint64) {
+	t.Helper()
+	if len(receipts) != 2 {
+		t.Fatalf("delivery %s has %d Dispatch receipts, want one intent and one accepted receipt: %+v", delivery, len(receipts), receipts)
+	}
+	for _, receipt := range receipts {
+		if receipt.DeliveryGUID != delivery || !receipt.ReceiptFirst || receipt.RawStream != cievidence.CopiesStream || receipt.RawEpoch != epoch {
+			t.Fatalf("receipt %+v, want a receipt of delivery %s in %s epoch %d", receipt, delivery, cievidence.CopiesStream, epoch)
+		}
+	}
+	intent, accepted := receipts[0], receipts[1]
+	if intent.CopyAccepted || intent.RawSequence > copySequence || !accepted.CopyAccepted || accepted.RawSequence != copySequence {
+		t.Fatalf("delivery %s receipts in order = %+v; want intent at or before copy %d, then acceptance of exactly copy %d",
+			delivery, receipts, copySequence, copySequence)
+	}
+}
+
 func (r *copyEpochRig) wantReceiptNamesLiveCopy(t *testing.T, delivery string) {
 	t.Helper()
-	var mine *contracts.GitHubCIReceipt
-	var others []contracts.GitHubCIReceipt
-	for _, receipt := range r.receipts(t) {
-		if receipt.DeliveryGUID == delivery && mine == nil {
-			mine = &receipt
-		} else {
-			others = append(others, receipt)
-		}
-	}
-	if mine == nil {
-		t.Fatalf("no receipt of delivery %s among %d", delivery, len(others))
-	}
-	for _, other := range others {
-		if other.RawEpoch == mine.RawEpoch && other.RawSequence == mine.RawSequence {
-			t.Errorf("the receipt of %s names copy %d under epoch %d, the position of the receipt of %s",
-				delivery, mine.RawSequence, mine.RawEpoch, other.DeliveryGUID)
-		}
-	}
-	if live := r.liveEpoch(t); mine.RawEpoch != live {
-		t.Fatalf("the receipt of %s names copy %d under epoch %d; the ENVOY_CI_COPIES that holds the copies has epoch %d",
-			delivery, mine.RawSequence, mine.RawEpoch, live)
-	}
-	copies := r.stored(t, "ENVOY_CI_COPIES")
-	copied, ok := copies[mine.RawSequence]
-	if !ok {
-		t.Fatalf("the receipt of %s names copy %d, which ENVOY_CI_COPIES does not hold", delivery, mine.RawSequence)
-	}
-	if source := envelopeIn(t, copied).SourceEventID; source != delivery {
-		t.Fatalf("copy %d is of delivery %q, not %s", mine.RawSequence, source, delivery)
-	}
+	live := r.liveEpoch(t)
+	var copySequence uint64
 	held := 0
-	for _, msg := range copies {
+	for _, msg := range r.stored(t, cievidence.CopiesStream) {
 		if envelopeIn(t, msg).SourceEventID == delivery {
+			copySequence = msg.Sequence
 			held++
 		}
 	}
 	if held != 1 {
-		t.Fatalf("ENVOY_CI_COPIES holds %d copies of %s, want 1", held, delivery)
+		t.Fatalf("%s holds %d copies of %s, want 1", cievidence.CopiesStream, held, delivery)
+	}
+	all := r.receipts(t)
+	var mine []contracts.GitHubCIReceipt
+	for _, receipt := range all {
+		if receipt.DeliveryGUID == delivery {
+			mine = append(mine, receipt)
+		}
+	}
+	requireCICopyReceiptPair(t, mine, delivery, live, copySequence)
+	for _, other := range all {
+		if other.DeliveryGUID != delivery && other.CopyAccepted && other.RawEpoch == live && other.RawSequence == copySequence {
+			t.Errorf("the accepted receipts of %s and %s both name copy %d under epoch %d", delivery, other.DeliveryGUID, copySequence, live)
+		}
 	}
 }
 
@@ -200,6 +211,20 @@ func TestCICopyWebhookReceiptKeepsTheEpochOfAnUnchangedStream(t *testing.T) {
 		}
 		rig.wantReceiptNamesLiveCopy(t, delivery)
 	}
+}
+
+func TestCICopyWebhookAsksAgainForTheLeaderOfTheCopyStream(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	member := testnats.StartLeaderlessMember(t, url, "ENVOY_CI_COPIES")
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	rig := newCopyEpochRigOver(t, url, member.URL(), heldClient(t)...)
+	member.Answers(testnats.AnswersFirst, testnats.AnswersNever)
+	delivery := uuid.NewString()
+	if code := rig.deliver(t, delivery); code != http.StatusOK {
+		t.Fatalf("delivery %s answered HTTP %d where a server that knows no leader of ENVOY_CI_COPIES answers before the leader, want 200", delivery, code)
+	}
+	rig.wantReceiptNamesLiveCopy(t, delivery)
 }
 
 // In GRAPH's run at 8b7787b9 (INFRA-9991), right after ENVOY_CI_COPIES was recreated, 1 of 16

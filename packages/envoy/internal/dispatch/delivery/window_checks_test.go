@@ -3,21 +3,21 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -276,6 +276,37 @@ func TestTheWindowReadsTheChecksTheServingViewHolds(t *testing.T) {
 
 func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 	t.Parallel()
+	t.Run("old legacy head", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		seedOlderBuildsView(t, ctx, pool)
+		if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+			values ('acme/widgets', 7, 'h0', $1, '{}')`,
+			`{"kind":"checks","sha":"h0","check_runs":[{"name":"build","id":8,"conclusion":"success"}]}`); err != nil {
+			t.Fatal(err)
+		}
+
+		pulls, err := readWindowPullRequests(ctx, pool, windowAttributor().windowQuery, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pulls) != 1 {
+			t.Fatalf("snapshot query returned %d rows, want one for #7 at h1: %+v", len(pulls), pulls)
+		}
+		got := pulls[0]
+		if got.Head.Number != 7 || got.Head.HeadSHA != "h1" || got.Facts == nil {
+			t.Fatalf("snapshot query returned %+v, want #7 at h1 with facts", got)
+		}
+		facts := got.Facts
+		if facts.EventCIEvidence || facts.ChecksHead != "h1" ||
+			!slices.Equal(facts.FailedChecks, []string{"build"}) || len(facts.PassedChecks) != 0 ||
+			slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
+			t.Fatalf("snapshot query returned checks %+v, want the current failed legacy build at h1", facts)
+		}
+	})
+
 	for _, row := range []struct {
 		name          string
 		legacyMode    bool
@@ -392,10 +423,9 @@ func TestWindowSnapshotKeepsRelevantEvidenceErrors(t *testing.T) {
 			t.Fatalf("corrupt the selected current settlement: %v, %v", tag, err)
 		}
 		_, err = windowAttributor().LoadWindowSnapshot(w.ctx, w.pool, "acme/widgets", w.at)
-		var databaseError *pgconn.PgError
-		if !errors.As(err, &databaseError) || databaseError.Code != "22P02" ||
-			!strings.Contains(databaseError.Message, "not-a-generation") {
-			t.Fatalf("snapshot with malformed current evidence returned %v, want PostgreSQL 22P02 for not-a-generation", err)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.InvalidTextRepresentation) ||
+			!strings.Contains(state.PgError().Message, "not-a-generation") {
+			t.Fatalf("snapshot with malformed current evidence returned %v, want PostgreSQL %s for not-a-generation", err, pgerrcode.InvalidTextRepresentation)
 		}
 	})
 }
@@ -428,8 +458,17 @@ func TestEventWindowRefusesSuccessAfterSourceNewerAnswer(t *testing.T) {
 	w.requireDecision("replacement stream projection", true, false)
 }
 
+// The window refuses a pass on a status GitHub created before a recorded purge gap, at projection
+// and when a delayed writer serves the view, and takes it once a status created after the gap is
+// stored. The database carries the CI lane's retained history (seedHoldCostHistory, design 14165
+// r8, 4.10), every row released and each ending after the statuses the test writes, so each
+// decision stays the same. Mutants: an anchored alarm, a guarded replacement or a measured row that
+// the covered work of its epoch no longer releases (the history holds the lane past every status
+// here; requireNoLaneHold fails).
 func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 	w := newEventWindowTest(t)
+	seedHoldCostHistory(t, w.pool, w.at.Add(10*time.Minute))
+	requireNoLaneHold(t, w.pool, "over the retained history alone")
 	w.status(w.sha, 100, "success", w.at.Add(-time.Minute))
 	stale := w.view()
 	w.project(stale)
@@ -485,8 +524,15 @@ func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
 // no such status stays current.
 // Mutants: no marker on this release's views (its own view is refused on every pass; the churn
 // count fails); no check of unmarked views (the earlier release's pass is served; fails).
+// The database carries the CI lane's retained history (seedHoldCostHistory, design 14165 r8, 4.10),
+// every row released and each ending after the statuses the test writes, so each decision stays
+// the same. Mutants: an anchored alarm, a guarded replacement or a measured row that the covered
+// work of its epoch no longer releases (the history holds the lane past every status here;
+// requireNoLaneHold fails).
 func TestEventWindowRefusesAnEarlierReleasesViewOfAStatusBeforeTheGap(t *testing.T) {
 	w := newEventWindowTest(t)
+	seedHoldCostHistory(t, w.pool, w.at.Add(10*time.Minute))
+	requireNoLaneHold(t, w.pool, "over the retained history alone")
 	w.status(w.sha, 100, "success", w.at.Add(-time.Minute))
 	passed := w.view()
 	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured)
@@ -673,4 +719,268 @@ func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread boo
 		return
 	}
 	w.t.Fatal("window returned no persisted facts for #7")
+}
+
+// The shape of the retained history seedHoldCostHistory writes (design 14165 r8, 4.10).
+const (
+	holdCostEpochs        = 4
+	holdCostEpisodes      = 20
+	holdCostWidth         = 25
+	holdCostPrefixes      = 19
+	holdCostFirstSeq      = 100000
+	holdCostGapsPerEpoch  = 500
+	holdCostWorkPerEpoch  = 50
+	holdCostCoveredRows   = 50
+	holdCostReceiptEpochs = 1
+)
+
+// holdCostCovered is how many of each epoch's work rows are covered: 50 of the 200, a quarter.
+var holdCostCovered = [holdCostEpochs]int{13, 13, 12, 12}
+
+// seedHoldCostHistory writes into pool's database the CI lane's retained history that a hold-cost
+// fixture carries (design 14165 r8, 4.10), in one transaction with its statement_timeout off, so
+// only the reads under test run under the role's. In each of four stream epochs, created before
+// base, it writes 500 gap rows, all closed and counted, in 20 episodes of 25 copies: per episode 19
+// metadata prefixes that grow by one copy per watch, two operator purges that overlap them, an age
+// alarm anchored at the episode's first copy, a fixture proof of the episode's first three copies
+// (durable_proved, which no writer of this release sets), a guarded replacement of the episode and
+// an empty one. It writes 50 work rows per epoch, 200 in all: a quarter covered (finished, with
+// receipt coverage), which together hold every copy of the epoch, and the rest unknown for a stream
+// identity change, so no repair pass takes one up. Under an activation recorded more than 5 minutes
+// before base every row is released: each copy is covered, each alarm's anchor is covered and
+// proved, and each replacement's span is covered or empty. Its times run from base to 80 minutes
+// after it. It first checks that the database's role starts each session at the server role's
+// statement_timeout, so a read of the fixture past that bound fails. It answers the history's stream
+// epochs.
+func seedHoldCostHistory(t *testing.T, pool *store.Pool, base time.Time) []int64 {
+	t.Helper()
+	if bound := storetest.StatementTimeoutIn(t, pool, "on the hold-cost fixture's database"); bound != store.RoleStatementTimeout {
+		t.Fatalf("control: the fixture's sessions start at statement_timeout %s, want the server role's %s, so a read past it fails", bound, store.RoleStatementTimeout)
+	}
+	var (
+		epochs                                 []int64
+		gapEpoch, gapFirst, gapLast, gapAnchor []int64
+		gapFrom, gapTo                         []time.Time
+		gapUnmeasured, gapOperator, gapProved  []bool
+		gapReason                              []string
+		workEpoch, workFirst, workLast         []int64
+		workCoveredEpoch                       []int64
+		workEarliest                           []time.Time
+		workPhase                              []string
+	)
+	gap := func(epoch, first, last int64, from time.Time, end time.Duration, unmeasured bool, anchor int64, operator, proved bool, reason string) {
+		gapEpoch, gapFirst, gapLast, gapAnchor = append(gapEpoch, epoch), append(gapFirst, first), append(gapLast, last), append(gapAnchor, anchor)
+		gapFrom, gapTo = append(gapFrom, from), append(gapTo, from.Add(end))
+		gapUnmeasured, gapOperator, gapProved = append(gapUnmeasured, unmeasured), append(gapOperator, operator), append(gapProved, proved)
+		gapReason = append(gapReason, reason)
+	}
+	covered := 0
+	work := func(epoch, first, last int64, earliest time.Time, isCovered bool) {
+		workEpoch, workFirst, workLast = append(workEpoch, epoch), append(workFirst, first), append(workLast, last)
+		workEarliest = append(workEarliest, earliest)
+		if isCovered {
+			covered++
+			workCoveredEpoch, workPhase = append(workCoveredEpoch, epoch+holdCostReceiptEpochs), append(workPhase, "finished")
+			return
+		}
+		workCoveredEpoch, workPhase = append(workCoveredEpoch, 0), append(workPhase, "unknown")
+	}
+	for i := range holdCostEpochs {
+		epoch := base.Add(-time.Duration(holdCostEpochs-i) * 24 * time.Hour).UnixMicro()
+		epochs = append(epochs, epoch)
+		episode := func(j int) (int64, time.Time) {
+			return holdCostFirstSeq + int64(j*holdCostWidth), base.Add(time.Duration(i*holdCostEpisodes+j) * time.Minute)
+		}
+		for j := range holdCostEpisodes {
+			s, from := episode(j)
+			for k := range holdCostPrefixes {
+				gap(epoch, s, s+int64(k), from, time.Duration(k+1)*time.Second, false, 0, false, false, cievents.CIGapMetadataPrefix)
+			}
+			gap(epoch, s+10, s+20, from.Add(5*time.Second), 25*time.Second, false, 0, true, false, cievents.CIGapOperatorPurge)
+			gap(epoch, s+15, s+holdCostWidth-1, from.Add(6*time.Second), 25*time.Second, false, 0, true, false, cievents.CIGapOperatorPurge)
+			gap(epoch, s, s, from, 40*time.Second, true, s, false, false, cievents.CIGapOldestUncommitted)
+			gap(epoch, s, s+2, from, 45*time.Second, false, 0, false, true, "fetched_not_applied")
+			gap(epoch, s, s+holdCostWidth-1, from, 50*time.Second, true, 0, false, false, cievents.CIGapConsumerRecreated)
+			gap(epoch, s+holdCostWidth, s+holdCostWidth-1, from, 51*time.Second, true, 0, false, false, cievents.CIGapConsumerRecreated)
+		}
+		next := 0
+		for g := range holdCostCovered[i] {
+			size := 1
+			if g < holdCostEpisodes-holdCostCovered[i] {
+				size = 2
+			}
+			s, from := episode(next)
+			work(epoch, s, s+int64(size*holdCostWidth)-1, from, true)
+			next += size
+		}
+		if next != holdCostEpisodes {
+			t.Fatalf("the history's covered work of stream epoch %d holds %d episodes, want all %d", epoch, next, holdCostEpisodes)
+		}
+		for u := range holdCostWorkPerEpoch - holdCostCovered[i] {
+			if u < holdCostEpisodes {
+				s, from := episode(u)
+				work(epoch, s, s+holdCostPrefixes-1, from, false)
+				continue
+			}
+			s, from := episode(u - holdCostEpisodes)
+			work(epoch, s+10, s+20, from, false)
+		}
+	}
+	if len(gapEpoch) != holdCostEpochs*holdCostGapsPerEpoch || len(workEpoch) != holdCostEpochs*holdCostWorkPerEpoch || covered != holdCostCoveredRows {
+		t.Fatalf("the history holds %d gap rows and %d work rows, %d covered; want %d, %d and %d", len(gapEpoch), len(workEpoch), covered,
+			holdCostEpochs*holdCostGapsPerEpoch, holdCostEpochs*holdCostWorkPerEpoch, holdCostCoveredRows)
+	}
+	if err := storetest.WithoutStatementTimeout(t.Context(), pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, counted_at,
+				unmeasured, unapplied_from, operator_purge, reason, durable_proved)
+			select h.stream_epoch, h.first_seq, h.last_seq, h.gap_from, h.gap_to, h.gap_to, h.gap_to, h.unmeasured, nullif(h.anchor, 0),
+				h.operator_purge, h.reason, h.durable_proved
+			from unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::timestamptz[], $5::timestamptz[], $6::boolean[], $7::bigint[],
+				$8::boolean[], $9::text[], $10::boolean[])
+				as h(stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured, anchor, operator_purge, reason, durable_proved)`,
+			gapEpoch, gapFirst, gapLast, gapFrom, gapTo, gapUnmeasured, gapAnchor, gapOperator, gapReason, gapProved)
+		if err != nil {
+			return fmt.Errorf("store the history's gap rows: %w", err)
+		}
+		if tag.RowsAffected() != int64(len(gapEpoch)) {
+			return fmt.Errorf("stored %d of the history's %d gap rows", tag.RowsAffected(), len(gapEpoch))
+		}
+		tag, err = tx.Exec(t.Context(), `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at,
+				observed_at, phase, receipt_covered_at, receipt_covered_epoch, unknown_reason)
+			select w.stream_epoch, w.first_seq, w.last_seq, w.last_seq, w.earliest_at, w.earliest_at + interval '1 minute', w.phase,
+				case when w.covered_epoch <> 0 then w.earliest_at + interval '2 minutes' end, w.covered_epoch,
+				case when w.covered_epoch = 0 then 'stream_identity_changed' else '' end
+			from unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::timestamptz[], $5::text[], $6::bigint[])
+				as w(stream_epoch, first_seq, last_seq, earliest_at, phase, covered_epoch)`,
+			workEpoch, workFirst, workLast, workEarliest, workPhase, workCoveredEpoch)
+		if err != nil {
+			return fmt.Errorf("store the history's work rows: %w", err)
+		}
+		if tag.RowsAffected() != int64(len(workEpoch)) {
+			return fmt.Errorf("stored %d of the history's %d work rows", tag.RowsAffected(), len(workEpoch))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the CI lane's retained history: %v", err)
+	}
+	return epochs
+}
+
+// requireNoLaneHold fails the test unless the lane hold, ci_lane_gap_to(), is clear on pool's
+// database, read under the role's statement_timeout; what names the state the database is in. Over
+// the retained history alone it is clear, since every row of the history is released.
+func requireNoLaneHold(t *testing.T, pool *store.Pool, what string) {
+	t.Helper()
+	var gapTo *time.Time
+	if err := pool.QueryRow(t.Context(), `select ci_lane_gap_to()`).Scan(&gapTo); err != nil {
+		t.Fatalf("%s: read the lane hold: %v", what, err)
+	}
+	if gapTo != nil {
+		t.Fatalf("control: %s the lane hold ends at %s, want none: the retained history holds the lane", what, gapTo.UTC())
+	}
+}
+
+func TestEventWindowCheckReadKeepsItsOriginalRequiredStart(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head, required = "acme/widgets", "h1", "build"
+	view := windowBuildView(1, "success")
+	view.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	at := time.Unix(1700000000, 0).UTC()
+	record := func(ctx context.Context, now time.Time) {
+		t.Helper()
+		if _, err := recordWindowObservation(withWindowReadAt(ctx, now), pool, repo, 7, head, view, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() *time.Time {
+		t.Helper()
+		var start *time.Time
+		if err := pool.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = 7 and head_sha = $2`, repo, head).Scan(&start); err != nil {
+			t.Fatal(err)
+		}
+		return start
+	}
+	record(ctx, at)
+	if got := read(); got != nil {
+		t.Fatalf("recorded a start before any rules were known: %v", got)
+	}
+	record(withWindowCheckRules(ctx, windowCheckRules{repo: repo, required: []string{required}}), at.Add(time.Minute))
+	if got := read(); got == nil || !got.Equal(at) {
+		t.Fatalf("start = %v; want original event-view read at %v", got, at)
+	}
+}
+
+func TestDelayedEventReadKeepsTheEarlierRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head = "acme/widgets", "h1"
+	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: repo, required: []string{"build"}})
+	start := time.Unix(1700000000, 0).UTC()
+	early := windowBuildView(1, "success")
+	early.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	if _, err := pool.Exec(ctx, `insert into ci_head_evidence values ($1, $2, 1)`, repo, head); err != nil {
+		t.Fatal(err)
+	}
+	late := windowBuildView(2, "failure")
+	late.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	if _, err := recordWindowObservation(withWindowReadAt(ctx, start.Add(time.Minute)), pool, repo, 7, head, late, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordWindowObservation(withWindowReadAt(ctx, start), pool, repo, 7, head, early, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := windowChecksRowOfSeven(t, ctx, pool); got != "failed=[build] source=lane generation=2" {
+		t.Fatalf("the delayed read replaced the current event view: %s", got)
+	}
+	var stored time.Time
+	if err := pool.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+		where repo = $1 and number = 7 and head_sha = $2`, repo, head).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored.Equal(start) {
+		t.Fatalf("required check start = %v, want the earlier valid read at %v", stored, start)
+	}
+}
+
+func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head = "cybermonklabs/legion", "head"
+	cutover := windowCheckRules{repo: repo, required: []string{"title"}, apps: map[string][]int64{"title": {17}}}
+	before := windowCheckRules{repo: repo, required: []string{"title", "ci"}, apps: map[string][]int64{"title": {17}, "ci": {15368}}}
+	now := time.Unix(1700000000, 0).UTC()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	write := func(number int, rules windowCheckRules, name string, app int64, at time.Time) {
+		t.Helper()
+		read := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: name, App: app, Running: true}}, nil, at)
+		if _, err := recordWindowFirstCheckRead(withWindowCheckRules(ctx, rules), tx, repo, number, head, read); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(number int, want time.Time) {
+		t.Helper()
+		var started *time.Time
+		if err := tx.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		if want.IsZero() && started != nil || !want.IsZero() && (started == nil || !started.Equal(want)) {
+			t.Fatalf("#%d first required check start = %v, want %v (zero means unset)", number, started, want)
+		}
+	}
+	write(1, cutover, "ci", 18, now)
+	expect(1, time.Time{})
+	write(1, cutover, "another Workflow", 15368, now.Add(time.Minute))
+	expect(1, now.Add(time.Minute))
+	write(1, cutover, "ci", 15368, now.Add(2*time.Minute))
+	expect(1, now.Add(time.Minute))
+	write(2, before, "ci", 15368, now)
+	write(2, cutover, "ci", 15368, now.Add(time.Minute))
+	expect(2, now)
 }

@@ -2,11 +2,11 @@ package accesslog
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -16,8 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -201,6 +202,17 @@ func TestCallerShares(t *testing.T) {
 		requireShareLines(t, rig.logged)
 	})
 
+	t.Run("a caller just above a tenth is logged beside callers at exactly a tenth", func(t *testing.T) {
+		rig := newLedgerRig(t)
+		spend(t, rig.logged, rig.shares, KindUser, "a@d.example", 101*time.Millisecond)
+		spend(t, rig.logged, rig.shares, KindUser, "b@d.example", 99*time.Millisecond)
+		for i := range 8 {
+			spend(t, rig.logged, rig.shares, KindUser, fmt.Sprintf("p%d@d.example", i), 100*time.Millisecond)
+		}
+		rig.reach(t, minutesAfter(1))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 101, "0.101", 1000))
+	})
+
 	t.Run("3: a minute with no charge logs nothing", func(t *testing.T) {
 		rig := newLedgerRig(t)
 		rig.reach(t, minutesAfter(1))
@@ -329,314 +341,41 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 	}
 }
 
-// Each request's time is charged to its caller in order: a signed-in person by the login, a
-// session by its id whichever credential named or proved it, a personal or Kubernetes
-// service-account token by its own id (never its owner or subject, so two tokens of one owner or
-// one service account take two keys), and a request whose credential names no caller or no token
-// id - the shared token alone, no credential, a broker token proving no session, or a token with
-// an empty id - by the address the line writes, which behind a trusted proxy is the client its
-// X-Forwarded-For names, never the proxy. A request the server makes for a caller it already
-// resolved (WithCaller) is charged to that caller.
-//
-//nolint:paralleltest // it swaps the default logger in each subtest (capture, logtest.SetDefault) and reads the access lines written there.
-func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
-	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	direct := func(*testing.T) *http.Request { return httptest.NewRequest(http.MethodGet, "/r", nil) }
-	const serviceSubject = "system:serviceaccount:example-ns:example-worker"
-	for _, row := range []struct {
-		name        string
-		request     func(t *testing.T) *http.Request
-		note        func(ctx context.Context)
-		kind, key   string
-		lineCarries []string
-		lineForbids []string
-		wantCaller  [2]string
-	}{
-		{
-			name:        "a person, by the login",
-			request:     direct,
-			note:        func(ctx context.Context) { Note(ctx, KindUser, "sami@d.example") },
-			kind:        "person",
-			key:         "sami@d.example",
-			lineCarries: []string{"caller_kind=user", "caller=sami@d.example"},
-		},
-		{
-			name:    "a session noted after a personal token, by the session",
-			request: direct,
-			note: func(ctx context.Context) {
-				NoteToken(ctx, KindToken, "owner@d.example", "tok-1")
-				Note(ctx, KindSession, "session-0123456789abcdef")
-			},
-			kind:        "session",
-			key:         "session-0123456789abcdef",
-			lineCarries: []string{"caller_kind=session", "caller=session-0123456789abcdef", "credential=token:owner@d.example"},
-		},
-		{
-			name:    "a session a personal token's request names, by the session",
-			request: direct,
-			note: func(ctx context.Context) {
-				NoteToken(ctx, KindToken, "owner@d.example", "tok-1")
-				NoteActingSession(ctx, "session-acting-0123456789")
-			},
-			kind:        "session",
-			key:         "session-acting-0123456789",
-			lineCarries: []string{"caller_kind=session", "caller=session-acting-0123456789", "credential=token:owner@d.example"},
-			wantCaller:  [2]string{KindToken, "owner@d.example"},
-		},
-		{
-			name:    "a session a service-account token's request names, by the session",
-			request: direct,
-			note: func(ctx context.Context) {
-				NoteToken(ctx, KindService, serviceSubject, "44444444-5555-4666-8777-888888888888")
-				NoteActingSession(ctx, "session-acting-of-a-workload")
-			},
-			kind:        "session",
-			key:         "session-acting-of-a-workload",
-			lineCarries: []string{"caller_kind=session", "caller=session-acting-of-a-workload", "credential=service:" + serviceSubject},
-			wantCaller:  [2]string{KindService, serviceSubject},
-		},
-		{
-			name: "a session named on a request made for a person, by the person",
-			request: func(t *testing.T) *http.Request {
-				request, err := http.NewRequestWithContext(WithCaller(t.Context(), KindUser, "alice"), http.MethodGet, "https://dispatch.example/r", nil)
-				if err != nil {
-					t.Fatalf("build the request: %v", err)
-				}
-				return request
-			},
-			note:        func(ctx context.Context) { NoteActingSession(ctx, "session-of-no-token") },
-			kind:        "person",
-			key:         "alice",
-			lineCarries: []string{"caller_kind=user", "caller=alice"},
-			lineForbids: []string{"credential", "session-of-no-token"},
-			wantCaller:  [2]string{KindUser, "alice"},
-		},
-		{
-			name:    "a session noted after the shared token, by the session",
-			request: direct,
-			note: func(ctx context.Context) {
-				Note(ctx, KindSharedToken, "")
-				Note(ctx, KindSession, "session-fedcba9876543210")
-			},
-			kind:        "session",
-			key:         "session-fedcba9876543210",
-			lineCarries: []string{"caller_kind=session", "caller=session-fedcba9876543210", "credential=shared-token"},
-		},
-		{
-			name:    "a session the server accepts for the shared token, by the session",
-			request: direct,
-			note: func(ctx context.Context) {
-				Note(ctx, KindSharedToken, "")
-				NoteActingSession(ctx, "session-accepted-for-the-shared-token")
-			},
-			kind:        "session",
-			key:         "session-accepted-for-the-shared-token",
-			lineCarries: []string{"caller_kind=session", "caller=session-accepted-for-the-shared-token", "credential=shared-token"},
-		},
-		{
-			name:        "a personal token, by its id",
-			request:     direct,
-			note:        func(ctx context.Context) { NoteToken(ctx, KindToken, "owner@d.example", "tok-personal-1") },
-			kind:        "token",
-			key:         "tok-personal-1",
-			lineCarries: []string{"caller_kind=token", "caller=owner@d.example"},
-		},
-		{
-			name:        "a second personal token of the same owner, by its own id",
-			request:     direct,
-			note:        func(ctx context.Context) { NoteToken(ctx, KindToken, "owner@d.example", "tok-personal-2") },
-			kind:        "token",
-			key:         "tok-personal-2",
-			lineCarries: []string{"caller_kind=token", "caller=owner@d.example"},
-		},
-		{
-			name:    "a service-account token, by its jti",
-			request: direct,
-			note: func(ctx context.Context) {
-				NoteToken(ctx, KindService, serviceSubject, "11111111-2222-4333-8444-555555555555")
-			},
-			kind:        "token",
-			key:         "11111111-2222-4333-8444-555555555555",
-			lineCarries: []string{"caller_kind=service", "caller=" + serviceSubject},
-		},
-		{
-			name:    "a service-account token with no jti, by its pod uid",
-			request: direct,
-			note: func(ctx context.Context) {
-				NoteToken(ctx, KindService, serviceSubject, "33333333-4444-4555-8666-777777777777")
-			},
-			kind:        "token",
-			key:         "33333333-4444-4555-8666-777777777777",
-			lineCarries: []string{"caller_kind=service", "caller=" + serviceSubject},
-		},
-		{
-			name:        "a service-account token with neither jti nor pod uid, by the address",
-			request:     direct,
-			note:        func(ctx context.Context) { NoteToken(ctx, KindService, serviceSubject, "") },
-			kind:        "address",
-			key:         "192.0.2.1",
-			lineCarries: []string{"caller_kind=service", "caller=" + serviceSubject, "address=192.0.2.1"},
-		},
-		{
-			name:        "a broker token that names no actor, by its session",
-			request:     direct,
-			note:        func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", "ses_broker_1") },
-			kind:        "session",
-			key:         "ses_broker_1",
-			lineCarries: []string{"caller_kind=session", "caller=ses_broker_1", "credential=broker-token:alice@d.example"},
-			wantCaller:  [2]string{KindBrokerToken, "alice@d.example"},
-		},
-		{
-			name:        "a broker token that proves no session, by the address",
-			request:     direct,
-			note:        func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", "") },
-			kind:        "address",
-			key:         "192.0.2.1",
-			lineCarries: []string{"caller_kind=broker-token", "caller=alice@d.example", "address=192.0.2.1"},
-			lineForbids: []string{"credential"},
-			wantCaller:  [2]string{KindBrokerToken, "alice@d.example"},
-		},
-		{
-			name:    "a broker token then its session",
-			request: direct,
-			note: func(ctx context.Context) {
-				NoteBrokerToken(ctx, "alice@d.example", "ses_broker_2")
-				Note(ctx, KindSession, "ses_broker_2")
-			},
-			kind:        "session",
-			key:         "ses_broker_2",
-			lineCarries: []string{"caller_kind=session", "caller=ses_broker_2", "credential=broker-token:alice@d.example"},
-			wantCaller:  [2]string{KindSession, "ses_broker_2"},
-		},
-		{
-			name:        "the shared token alone, by the address",
-			request:     direct,
-			note:        func(ctx context.Context) { Note(ctx, KindSharedToken, "") },
-			kind:        "address",
-			key:         "192.0.2.1",
-			lineCarries: []string{"caller_kind=shared-token", "caller=", "host=example.com", "address=192.0.2.1"},
-		},
-		{
-			name:        "no credential, by the address",
-			request:     direct,
-			kind:        "address",
-			key:         "192.0.2.1",
-			lineCarries: []string{"caller_kind=anonymous", "caller=", "host=example.com", "address=192.0.2.1"},
-		},
-		{
-			name:        "a personal token whose id is empty, by the address",
-			request:     direct,
-			note:        func(ctx context.Context) { NoteToken(ctx, KindToken, "owner@d.example", "") },
-			kind:        "address",
-			key:         "192.0.2.1",
-			lineCarries: []string{"caller_kind=token", "caller=owner@d.example", "address=192.0.2.1"},
-		},
-		{
-			name: "a request through a trusted proxy, by the client its X-Forwarded-For names",
-			request: func(t *testing.T) *http.Request {
-				request := httptest.NewRequest(http.MethodGet, "/r", nil)
-				request.RemoteAddr = "10.0.0.5:40000"
-				request.Header.Set("X-Forwarded-For", "198.51.100.8, 203.0.113.1")
-				address, err := auth.ResolveForwardedAddress(request, trusted)
-				if err != nil {
-					t.Fatalf("resolve the address behind the trusted proxy: %v", err)
-				}
-				return request.WithContext(auth.WithForwardedAddress(request.Context(), address))
-			},
-			kind:        "address",
-			key:         "198.51.100.8",
-			lineCarries: []string{"address=198.51.100.8", "peer=10.0.0.5"},
-		},
-		{
-			name: "a request made for a caller it resolved (WithCaller)",
-			request: func(t *testing.T) *http.Request {
-				request, err := http.NewRequestWithContext(WithCaller(t.Context(), KindUser, "alice"), http.MethodGet, "https://dispatch.example/r", nil)
-				if err != nil {
-					t.Fatalf("build the request: %v", err)
-				}
-				return request
-			},
-			kind:        "person",
-			key:         "alice",
-			lineCarries: []string{"caller_kind=user", "caller=alice"},
-		},
+//nolint:paralleltest // newLedgerRig swaps the default logger.
+func TestTheShareLineShowsACallerAsItsRequestLineDoes(t *testing.T) {
+	rig := newLedgerRig(t)
+	token := credentialformtest.Planteds(t)[0].Text
+	hidden := base64.StdEncoding.EncodeToString([]byte(token+"!!")) + "AKIA" + strings.Repeat("Z", 17)
+	split := strings.Repeat("s", fieldBytes-20) + " "
+	for i, row := range []struct{ id, shown string }{
+		{acrossTheCut(t), ClipShown(acrossTheCut(t))},
+		{hidden, ""},
+		{ClipID(split + token), split + credentialform.Mark},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			logged := capture(t)
-			shares := NewShares(metrics.New(), clocktest.New(testMinute))
-			var charges []accesslogtest.Charge
-			shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
-				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
-			})
-			Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				if row.note != nil {
-					row.note(r.Context())
-				}
-				if row.wantCaller[0] != "" {
-					gotKind, gotID := Caller(r.Context())
-					if [2]string{gotKind, gotID} != row.wantCaller {
-						t.Errorf("Caller(ctx) = (%q, %q), want %q", gotKind, gotID, row.wantCaller)
-					}
-				}
-				TimingOf(r.Context()).AddDatabase(7*time.Millisecond, 1)
-			}), shares).ServeHTTP(httptest.NewRecorder(), row.request(t))
-			got := line(t, logged)
-			carries(t, got, row.lineCarries...)
-			for _, forbid := range row.lineForbids {
-				if strings.Contains(got, forbid) {
-					t.Errorf("access-log line %q carries forbidden %q", got, forbid)
-				}
-			}
-			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Spent: 7 * time.Millisecond}}
-			if !slices.Equal(charges, want) || accesslogtest.Timings(t, got)[0] != 7 {
-				t.Fatalf("the request's charges are %+v, want %+v, the 7 ms its handler spent, which its line writes as db_ms; its line: %s", charges, want, got)
-			}
-		})
-	}
-
-	for _, pair := range []struct {
-		name, kind, owner, idA, idB string
-	}{
-		{"two tokens of one owner, two keys", KindToken, "owner@d.example", "tok-alpha", "tok-beta"},
-		{"two tokens of one service account, two keys", KindService, serviceSubject, "jti-alpha", "jti-beta"},
-	} {
-		t.Run(pair.name, func(t *testing.T) {
-			_ = capture(t)
-			shares := NewShares(metrics.New(), clocktest.New(testMinute))
-			var charges []accesslogtest.Charge
-			shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
-				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
-			})
-			for _, id := range []string{pair.idA, pair.idB} {
-				Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-					NoteToken(r.Context(), pair.kind, pair.owner, id)
-					TimingOf(r.Context()).AddDatabase(7*time.Millisecond, 1)
-				}), shares).ServeHTTP(httptest.NewRecorder(), direct(t))
-			}
-			want := []accesslogtest.Charge{{Kind: "token", Key: pair.idA, Spent: 7 * time.Millisecond}, {Kind: "token", Key: pair.idB, Spent: 7 * time.Millisecond}}
-			if !slices.Equal(charges, want) {
-				t.Fatalf("charges = %+v, want %+v", charges, want)
-			}
-		})
+		carries(t, spend(t, rig.logged, rig.shares, KindSession, row.id, time.Second), `caller=`+row.shown)
+		rig.reach(t, minutesAfter(i+1))
+		if !strings.Contains(rig.logged.String(), `caller_kind=session caller="`+row.shown+`" db_ms=1000`) {
+			t.Errorf("no share line shows %q as %q, as its request line does:\n%s", row.id, row.shown, rig.logged.String())
+		}
 	}
 }
 
 // TestTheLedgerHoldsItsOwnCopyOfACallersKey: a caller's key that is part of a much longer string,
-// as the 256 bytes Clip keeps of a request's session parameter are, is held by the ledger as a
+// as the 256 bytes ClipID keeps of a request's session parameter are, is held by the ledger as a
 // copy of its own, so the ledger's two minutes do not keep the whole request string alive.
 func TestTheLedgerHoldsItsOwnCopyOfACallersKey(t *testing.T) {
 	t.Parallel()
 	shares := NewShares(metrics.New(), clocktest.New(testMinute))
 	request := strings.Repeat("s", 1<<20)
-	key := Clip(request)
-	shares.charge(chargeSession, key, 7*time.Millisecond)
-	shares.charge(chargeSession, key, 7*time.Millisecond)
+	key := ClipID(request)
+	shares.charge(chargeSession, request, 7*time.Millisecond)
+	shares.charge(chargeSession, request, 7*time.Millisecond)
 	if len(shares.minutes) != 1 || len(shares.minutes[0].callers) != 1 {
 		t.Fatalf("the ledger holds %d minutes, want one with one caller", len(shares.minutes))
 	}
 	for caller, charged := range shares.minutes[0].callers {
-		if caller.key != key || *charged != 14*time.Millisecond {
-			t.Fatalf("the ledger holds %s %d bytes for %v, want the key's %d bytes for 14ms", caller.kind, len(caller.key), *charged, len(key))
+		if caller.key != key || charged.spent != 14*time.Millisecond {
+			t.Fatalf("the ledger holds %s %d bytes for %v, want the key's %d bytes for 14ms", caller.kind, len(caller.key), charged.spent, len(key))
 		}
 		if start, end := uintptr(unsafe.Pointer(unsafe.StringData(request))), uintptr(unsafe.Pointer(unsafe.StringData(caller.key))); end >= start && end < start+uintptr(len(request)) {
 			t.Errorf("the ledger's key points into the %d-byte request string, which it then keeps alive for the minutes it holds", len(request))
@@ -669,7 +408,7 @@ func TestASessionABrokerTokenProvedIsStoredWithAKeyOnlyWhereTheRequestNamesIt(t 
 			t.Parallel()
 			var got string
 			handler := Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				NoteBrokerToken(r.Context(), "alice@d.example", proved)
+				NoteBrokerToken(r.Context(), "alice@d.example", proved, proved)
 				tc.note(r.Context())
 				got = ActingSession(r.Context())
 			}), nil)
@@ -678,5 +417,54 @@ func TestASessionABrokerTokenProvedIsStoredWithAKeyOnlyWhereTheRequestNamesIt(t 
 				t.Errorf("the session a key stores is %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestTheChargedSessionIsTheOneTheLineNames: the session that a search's record stores is the one
+// that the request's access line is charged to, whether or not the request itself names it, cut as
+// the line cuts it, and "" where the line is charged to no session.
+func TestTheChargedSessionIsTheOneTheLineNames(t *testing.T) {
+	t.Parallel()
+	const proved, named = "ses_broker_1", "ses_named_1"
+	long := strings.Repeat("s", 300)
+	for _, tc := range []struct {
+		name string
+		note func(ctx context.Context)
+		want string
+	}{
+		{"a broker token that names no session", func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", proved, proved) }, proved},
+		{"a broker token that names another session", func(ctx context.Context) {
+			NoteBrokerToken(ctx, "alice@d.example", proved, proved)
+			NoteActingSession(ctx, named)
+		}, proved},
+		{"a personal token that acts for a session", func(ctx context.Context) {
+			NoteToken(ctx, KindToken, "alice@d.example", "tok-1")
+			NoteActingSession(ctx, named)
+		}, named},
+		{"a personal token that acts for none", func(ctx context.Context) { NoteToken(ctx, KindToken, "alice@d.example", "tok-1") }, ""},
+		{"the shared token that acts for a session", func(ctx context.Context) {
+			Note(ctx, KindSharedToken, "")
+			NoteActingSession(ctx, named)
+		}, named},
+		{"a session", func(ctx context.Context) { Note(ctx, KindSession, named) }, named},
+		{"a session of a long id", func(ctx context.Context) { Note(ctx, KindSession, long) }, ClipID(long)},
+		{"a person", func(ctx context.Context) { Note(ctx, KindUser, "alice@d.example") }, ""},
+		{"no one", func(context.Context) {}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			handler := Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				tc.note(r.Context())
+				got = ChargedSession(r.Context())
+			}), nil)
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			if got != tc.want {
+				t.Errorf("the request is charged to the session %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := ChargedSession(context.Background()); got != "" {
+		t.Errorf("a context no request made is charged to the session %q, want none", got)
 	}
 }

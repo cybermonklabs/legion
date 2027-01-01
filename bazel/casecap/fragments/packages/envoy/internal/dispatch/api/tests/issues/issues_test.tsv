@@ -82,8 +82,6 @@
 ["TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut"]	300
 ["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]	300
 ["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]	300
-["TestAPriorityListAnswersAsTheMergeBaseAnswers"]	300
-["TestAPriorityPageAnswersAsTheGeneralListing"]	300
 ["TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex"]	300
 ["TestAPriorityPageRefusesAnAfterItCannotAnswer"]	300
 ["TestAProjectControllerCanReopenAClosedChildAndItsParent"]	300
@@ -432,7 +430,6 @@
 ["TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn"]	300
 ["TestListUsersAnswersEveryCredential"]	300
 ["TestMissingIssueReadKeepsTheConnectionsPreparedStatements"]	300
-["TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock"]	300
 ["TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange"]	300
 ["TestNewChildPlaceSkipsDoneIssues"]	300
 ["TestNewChildRanksBelowItsParent"]	300

@@ -32,17 +32,22 @@ var (
 	MentionInvalidRefusal    = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
 )
 
+// CommentWriteRefusals adds the refusals of a comment that can anchor to a document's text.
 func CommentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(anchorRefusals([]apicode.Refusal{
-		UndeclaredKeyRefusal, CommentInvalidRefusal, ValuePastBoundRefusal, BodyDecisionBlockRefusal,
-		anchorInvalidRefusal, ArtifactNotDocumentRefusal, PostDeletedRefusal,
-		MentionInvalidRefusal,
+	return anchorRefusals(UnanchoredCommentRefusals(append(more, anchorInvalidRefusal, ArtifactNotDocumentRefusal)...)...)
+}
+
+// UnanchoredCommentRefusals adds the refusals of a comment that reads no document.
+func UnanchoredCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append([]apicode.Refusal{
+		UndeclaredKeyRefusal, OwnerBusyRefusal, CommentInvalidRefusal, ValuePastBoundRefusal, BodyDecisionBlockRefusal,
+		PostDeletedRefusal, MentionInvalidRefusal,
 		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
 		{Condition: apicode.VisibilityNotAdmittedForKind, Code: apicode.VisibilityNotAdmitted},
 		{Condition: apicode.AuthorProvedByNobody, Code: apicode.AuthorNamesNobody},
-	}...), more...)
+	}, more...)
 }
 
 func MessageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -56,7 +61,7 @@ const MessageThreadText = "Each thread is one row: its root message's own fields
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
 
 func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := HeldV2(r.Context(), s.Deps.Store.Pool, id, what, exists, more...)
+	held, err := HeldV2(r.Context(), s.Database(), id, what, exists, more...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false

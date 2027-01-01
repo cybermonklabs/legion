@@ -156,6 +156,17 @@ func checkBaselines(migrations []Migration) []error {
 	return problems
 }
 
+// NewestBaseline is the baseline of set, which is in version order, that an empty database starts
+// from.
+func NewestBaseline(set []Migration) (Migration, bool) {
+	for _, m := range slices.Backward(set) {
+		if m.Baseline != nil {
+			return m, true
+		}
+	}
+	return Migration{}, false
+}
+
 func WithoutBaselines(fsys fs.FS, dir string) fs.FS {
 	return withoutBaselines{fsys: fsys, dir: path.Clean(dir)}
 }
@@ -308,7 +319,7 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
+	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil, nil); err != nil {
 		return err
 	}
 	if err := l.Pin(ctx, tx); err != nil {

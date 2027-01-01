@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,15 +32,15 @@ func TestAnEdgeSocketOfANarrowerTokenJudgesTheEventAsItIsStored(t *testing.T) {
 	relayed := forwardToSocket(t, rig.relayRig, reader, socket)
 
 	referenceSubject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created")
-	references := routed(t, issueEvent("INFRA", "comment.created", map[string]any{
+	references := dispatchEventFrame(t, "INFRA", "comment.created", map[string]any{
 		"id": commentID, "body": "Two files", "references_changed_truncated_projects": map[string]map[string]int{"ask": {"PRIV": 101}},
 		"references_changed": []contracts.DispatchReference{
 			{Kind: "ask", ID: "ask-of-infra", Project: new("INFRA")}, {Kind: "artifact", ID: "file-of-priv", Project: new("PRIV")},
 		},
-	}), referenceSubject, "")
+	}, referenceSubject, "")
 	stateSubject, state := checkStateFrame(t, []contracts.DispatchCheckResultSource{{Project: "INFRA", Role: "tester"}, {Project: "PRIV", Role: "reviewer"}})
-	noticeSubject, ofBoth := undeliveredFrame(t, "INFRA", "PRIV")
-	_, ofInfra := undeliveredFrame(t, "INFRA")
+	noticeSubject, ofBoth := undeliveredFrame(t, "INFRA", "INFRA", "PRIV")
+	_, ofInfra := undeliveredFrame(t, "INFRA", "INFRA")
 	for _, step := range []struct {
 		name, subject  string
 		stored         []byte
@@ -52,7 +51,7 @@ func TestAnEdgeSocketOfANarrowerTokenJudgesTheEventAsItIsStored(t *testing.T) {
 		{"a comment that names items of both projects", referenceSubject, references, `project`, true, "ask-of-infra", "file-of-priv"},
 		{"a check's state that both projects decide", stateSubject, state, contracts.CheckResultSourcesField, true, "r-seen", "r-other"},
 		{"a notice of an event of both projects", noticeSubject, ofBoth, contracts.UndeliveredProjectsField, false, "", ""},
-		{"a notice of an event of the socket's project", noticeSubject, ofInfra, contracts.UndeliveredProjectsField, true, model.RoleUndeliveredEventType, "PRIV"},
+		{"a notice of an event of the socket's project", noticeSubject, ofInfra, contracts.UndeliveredProjectsField, true, "role.undelivered", "PRIV"},
 	} {
 		if _, err := rig.harness.client.JS().Publish(step.subject, step.stored); err != nil {
 			t.Fatal(err)
@@ -91,9 +90,9 @@ func TestACutThatFailsCostsThatEventAlone(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created")
-	data := routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "readable")), subject, "")
+	data := dispatchComment(t, "INFRA", "readable", subject, "")
 	failing := frameprojects.Reader{Sees: func(string) bool { return true }, SeesUnplaced: func() bool { panic("a shape that nobody expected") }}
-	stored := routed(t, issueEvent("INFRA", "comment.created", map[string]any{"body": "readable", "ask_sessions": []string{"ses_other"}}), subject, "")
+	stored := dispatchEventFrame(t, "INFRA", "comment.created", map[string]any{"body": "readable", "ask_sessions": []string{"ses_other"}}, subject, "")
 	verdict := lastFrameStep(cutFrame(frameprojects.Read(stored), failing), stored, true, payloadSession, rig.harness.config.logger)
 	if verdict.action != frameDrop || verdict.reason != withheldFrameUnread {
 		t.Errorf("the event whose cut fails: action %d (%q), want it withheld as unread", verdict.action, verdict.reason)
@@ -101,6 +100,12 @@ func TestACutThatFailsCostsThatEventAlone(t *testing.T) {
 	const line = "listener: the code that cuts a Dispatch event for its reader failed, so the session does not get the event"
 	if lines := linesIn(rig.harness.logs.String(), line, map[string]any{"level": "ERROR", "session_id": payloadSession, "event_id": "41", "event_type": "comment.created"}); len(lines) != 1 {
 		t.Errorf("the listener logged %v of the failure, want one line with the event's id and type", lines)
+	}
+	worded := bytes.Replace(stored, []byte(`\"id\":41`), []byte(`\"id\":{\"text\":\"`+logTextWords+`\"}`), 1)
+	worded = bytes.Replace(worded, []byte(`\"type\":\"comment.created\"`), []byte(`\"type\":\"`+logTextWords+`\"`), 1)
+	lastFrameStep(cutFrame(frameprojects.Read(worded), failing), worded, true, payloadSession, rig.harness.config.logger)
+	if lines := linesIn(rig.harness.logs.String(), line, map[string]any{"level": "ERROR", "session_id": payloadSession, "event_id": "not-a-number", "event_type": "not-a-known-type"}); len(lines) != 1 {
+		t.Errorf("the listener logged %v of the failure of an event with text for its id and its type, want one line that names neither", lines)
 	}
 	if next := lastFrameStep(cutFrame(frameprojects.Read(data), failing), data, true, payloadSession, rig.harness.config.logger); next.action != framePass {
 		t.Errorf("the next event: action %d (%q), want it passed", next.action, next.reason)

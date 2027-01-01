@@ -10,10 +10,9 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -45,14 +44,6 @@ func CheckStateCIResultForTest(v *CheckStateCI) *displaymodel.CheckResult { retu
 
 func CheckStateCIResultOfForTest(v CheckStateCI) *displaymodel.CheckResult { return v.Result }
 
-type CheckStateHeadFieldsForTest struct {
-	Checks       []displaymodel.CheckBlock
-	CiMap        cichecks.Map
-	PullRequests []checkStatePullRequest
-	Repo         string
-	Sha          string
-}
-
 type CheckStateHeadForTest = CheckStateHead
 
 func CheckStateHeadPullRequestsForTest(v *CheckStateHead) []checkStatePullRequest {
@@ -70,14 +61,6 @@ func CheckStatePullRequestNumberForTest(v *checkStatePullRequest) int { return v
 func CheckStatePullRequestRowRepoForTest(v *checkStatePullRequest) string { return v.RowRepo }
 
 func CheckStateSubjectCurrentForTest(v *CheckStateSubject) bool { return v.Current }
-
-func CheckStateSubjectHeadForTest(v *CheckStateSubject) string { return v.Head }
-
-func CheckStateSubjectPullRequestsForTest(v *CheckStateSubject) []checkStatePullRequest {
-	return v.PullRequests
-}
-
-func CheckStateSubjectRepoForTest(v *CheckStateSubject) string { return v.Repo }
 
 var CheckStateSubjectsForTest = CheckStateSubjects
 
@@ -255,10 +238,6 @@ const MergeHeldForTest = mergeHeld
 
 const MergeUnknownForTest = mergeUnknown
 
-func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
-	return &CheckStateHead{Checks: f.Checks, CiMap: f.CiMap, PullRequests: f.PullRequests, Repo: f.Repo, Sha: f.Sha}
-}
-
 func NewCheckStatesHooksForTest(f CheckStatesHooksFieldsForTest) *CheckStatesHooks {
 	return &CheckStatesHooks{AfterCompute: f.AfterCompute, AfterMarks: f.AfterMarks}
 }
@@ -328,10 +307,20 @@ type SpecFormResultForTest = specFormResult
 
 var SpecFormResultRefusingForTest = specFormResult.refusing
 
-func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
-
 var SubjectStateForTest = SubjectState
 
 var ValidDeliveryForTest = ValidDelivery
 
 var ValidMessageUrgencyForTest = validMessageUrgency
+
+func LiveCloseChecksForTest(ctx context.Context, q Queryer, documents docs.API, artifactID string) ([]displaymodel.CheckBlock, error) {
+	projection, err := liveVerification(ctx, documents, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	return projectedCheckBlocks(ctx, q, projection, nil)
+}
+
+func PreparedCloseChecksForTest(ctx context.Context, q Queryer, artifactID, markdown string, version int) ([]displaymodel.CheckBlock, error) {
+	return projectedCheckBlocks(ctx, q, &IssueStateVerification{Artifact: artifactID, Markdown: markdown, Version: version}, nil)
+}

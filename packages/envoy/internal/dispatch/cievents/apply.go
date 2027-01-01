@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -21,12 +20,9 @@ import (
 
 // Raw is one message of dispatch-ci as the stream holds it: its subject, its data (the envelope, as
 // the publisher encoded it), the stream's epoch at the fetch and the message's stream sequence, and
-// its publish time. CanHold and Hold are the intake's for a live message: a handler that holds it
-// calls its Message's AfterCommit, which registers the work through Hold with the message's id and
-// the handler's effect, so the work's NakWithDelay can drop that claim. A message with neither, one
-// the intake read from a parked row, cannot be held. ParkLockConflict is the intake's for a message
-// the stream has held so long that a lock conflict ending its apply is taken to recur: ApplyAlone
-// parks it lock_conflict for the replayer instead of returning the conflict.
+// its publish time. ParkLockConflict is the intake's for a message the stream has held so long that
+// a lock conflict ending its apply is taken to recur: ApplyAlone parks it lock_conflict for the
+// replayer instead of returning the conflict.
 type Raw struct {
 	Subject          string
 	Data             []byte
@@ -34,8 +30,6 @@ type Raw struct {
 	StreamEpoch      int64
 	StreamSeq        uint64
 	PublishedAt      time.Time
-	CanHold          func() bool
-	Hold             func(id, effect string, work func(HeldMessage))
 	ParkLockConflict bool
 }
 
@@ -51,19 +45,12 @@ const (
 	ParkedLockConflict = "lock_conflict"
 )
 
-// ParkedReasons are every reason a message is parked with: ci_event_parked's reason check holds
-// exactly these.
-var ParkedReasons = []string{ParkedUndecodable, ParkedNoHandler, ParkedPoison, ParkedLockConflict}
-
 // Outcome is what the intake does with a live message once its batch commits.
 type Outcome int
 
 const (
 	// Acknowledge: the message is applied, claimed before, or parked.
 	Acknowledge Outcome = iota
-	// Hold: a handler holds the message (Held); the work it registered with AfterCommit acknowledges
-	// it, and the intake neither acknowledges nor hands it back.
-	Hold
 	// HandBackLater: a handler answered RetryLater; the intake hands the message back with a delay,
 	// and nothing it would have written is kept.
 	HandBackLater
@@ -78,6 +65,14 @@ const (
 	RefusedDuplicate = "duplicate"
 	RefusedReceipt   = "receipt"
 )
+
+// CopyFenceKind is the kind of a write fence that the listener stores in the CI copy stream, under
+// cievidence.CopiesFenceSubjectPrefix and so under dispatch-ci's filter: each copy's publish names
+// a fence's last sequence, so a copy lands only in the stream incarnation its receipt names. A fence
+// holds no CI event, so the intake acknowledges it and applies, parks, refuses and logs nothing.
+// Only that subject on the copy stream makes a fence: a repair message whose payload names this
+// kind is no fence, so it parks no_handler, as a repair of any kind with no handler does.
+const CopyFenceKind = "ci_copy_fence"
 
 // Refusal is the error of a message that is refused, with the reason (Refused*).
 type Refusal struct {
@@ -107,6 +102,9 @@ func subjectKind(raw Raw) string {
 		return ""
 	}
 	if raw.Stream == cievidence.CopiesStream {
+		if key, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesFenceSubjectPrefix); ok && key != "" && !strings.Contains(key, ".") {
+			return CopyFenceKind
+		}
 		if rest, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesSubjectPrefix); ok {
 			tokens := strings.Split(rest, ".")
 			if len(tokens) == 4 && tokens[0] != "" && tokens[1] != "" && ciCopyKind(tokens[2]) && tokens[3] != "" {
@@ -182,8 +180,9 @@ type Result struct {
 
 // Decode reads raw as the message its handlers apply (Message). A message under a subject outside
 // dispatch-ci's filters is refused (a *Refusal); applyOne also refuses one whose dedupe key is
-// applied already. The kind is the subject's token after ci (notifications.github.<owner>.<repo>.
-// ci.<event>.<action>), or a repair's payload kind. A replay message (contracts.RepairReplay) is
+// applied already. A write fence of the copy stream decodes as CopyFenceKind, its data unread, and
+// applyOne acknowledges it alone. The kind is the subject's token after ci (notifications.github.
+// <owner>.<repo>.ci.<event>.<action>), or a repair's payload kind. A replay message (contracts.RepairReplay) is
 // decoded as the delivery it stands for: its original delivery's id as its claim, its parked
 // message's pair and publish time, its original body as the envelope's payload, its GitHub copy
 // subject as the envelope's topic, and Replayed true. A message whose envelope or repair payload
@@ -191,13 +190,13 @@ type Result struct {
 func Decode(raw Raw) (Message, error) {
 	msg := Message{
 		Subject: raw.Subject, Kind: subjectKind(raw), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
-		PublishedAt: raw.PublishedAt, CanHold: raw.CanHold,
-	}
-	if msg.CanHold == nil {
-		msg.CanHold = func() bool { return false }
+		PublishedAt: raw.PublishedAt,
 	}
 	if msg.Kind == "" {
 		return msg, &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q on %q is not a CI copy, receipt or repair subject", raw.Subject, raw.Stream)}
+	}
+	if msg.Kind == CopyFenceKind {
+		return msg, nil
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
@@ -291,10 +290,9 @@ func payloadKind(payload string) string {
 // with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
 // integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
 // poison with the error text, unless the error holds a lock conflict (ApplyAlone); RetryLater rolls
-// back to the savepoint and hands the message back later; Held keeps the message's writes and leaves
-// its acknowledgement to the holder. A parked repair answer that names its object records its read
-// (RecordParkedRead). Any other error, a lock conflict among them, is the whole batch's, which the
-// caller hands back: its transaction has to be rolled back.
+// back to the savepoint and hands the message back later. A parked repair answer that names its
+// object records its read (RecordParkedRead). Any other error, a lock conflict among them, is the
+// whole batch's, which the caller hands back: its transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
 	for i, raw := range batch {
@@ -331,11 +329,11 @@ func decodeRaw(raw Raw) decoded {
 // to fail every time (D6, a message delivered 5 times). A lock conflict says nothing of the message:
 // a deadlock (40P01), a serialization failure (40001), a lock not available (55P03), or a statement
 // Postgres ended while ctx lives (57014, which it answers both where the statement_timeout in force
-// ended the statement and where a cancel request did), also inside a handler's ErrPoison or its
-// Held, and behind the 25P02 a statement the handler ran after the conflict answers. ApplyAlone
-// rolls it back to the message's savepoint and returns it, as ApplyBatch does, so the caller hands
-// the message back, unless raw's ParkLockConflict is set: then it parks the message lock_conflict
-// with the error text, and the replayer applies it later.
+// ended the statement and where a cancel request did), also inside a handler's ErrPoison, and
+// behind the 25P02 a statement the handler ran after the conflict answers. ApplyAlone rolls it back
+// to the message's savepoint and returns it, as ApplyBatch does, so the caller hands the message
+// back, unless raw's ParkLockConflict is set: then it parks the message lock_conflict with the
+// error text, and the replayer applies it later.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -345,6 +343,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
 		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
+	}
+	if err == nil && subjectKind(raw) == CopyFenceKind {
+		return Result{Kind: msg.Kind}, nil
 	}
 	if err != nil {
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
@@ -375,10 +376,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if err != nil {
 		return result, err
 	}
-	applied, outcome, applyErr := applyHandlers(ctx, savepoint, handlers, msg, raw.Hold)
-	if errors.Is(applyErr, NeedsMessage) {
-		applyErr = fmt.Errorf("%w: %w", ErrPoison, applyErr)
-	}
+	applied, applyErr := applyHandlers(ctx, savepoint, handlers, msg)
 	switch {
 	case applyErr == nil:
 		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {
@@ -387,7 +385,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		if err := savepoint.Commit(ctx); err != nil {
 			return result, err
 		}
-		result.Applied, result.Outcome = applied, outcome
+		result.Applied = applied
 		return result, nil
 	case errors.Is(applyErr, RetryLater):
 		if err := savepoint.Rollback(ctx); err != nil {
@@ -413,64 +411,29 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 }
 
-func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Message, hold func(id, effect string, work func(HeldMessage))) ([]Applied, Outcome, error) {
-	outcome := Acknowledge
+func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Message) ([]Applied, error) {
 	var applied []Applied
 	for _, handler := range handlers {
 		claimed, err := ClaimEffect(ctx, tx, msg.ID, handler.Effect)
 		if err != nil {
-			return nil, outcome, err
+			return nil, err
 		}
-		pending := false
 		if !claimed {
-			if pending, err = heldClaim(ctx, tx, msg.ID, handler.Effect); err != nil {
-				return nil, outcome, err
-			}
-		}
-		if !claimed && !pending {
 			continue
 		}
-		msg.AfterCommit = nil
-		if hold != nil {
-			id, effect := msg.ID, handler.Effect
-			msg.AfterCommit = func(work func(HeldMessage)) { hold(id, effect, work) }
-		}
 		changed, err := handler.Apply(ctx, tx, msg)
-		switch {
-		case err == nil && pending:
-			if _, err := tx.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, msg.ID, handler.Effect); err != nil {
-				return nil, outcome, err
-			}
-		case err == nil:
-		case lockConflict(ctx, err):
-			return nil, outcome, err
-		case errors.Is(err, Held) && hold != nil:
-			if _, err := tx.Exec(ctx, `insert into ci_event_held (delivery_id, effect) values ($1, $2)
-				on conflict (delivery_id, effect) do nothing`, msg.ID, handler.Effect); err != nil {
-				return nil, outcome, err
-			}
-			outcome = Hold
-		case errors.Is(err, Held):
-			return nil, outcome, fmt.Errorf("%w: handler %s held a message that cannot be held", ErrPoison, handler.Effect)
-		default:
-			return nil, outcome, err
+		if err != nil {
+			return nil, err
 		}
-		if err == nil && msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
+		if msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
 			if err := tx.QueryRow(ctx, `select exists (select from ci_receipt_debts where delivery_guid = $1
 				and kind = $2 and raw_seq > answered_through)`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
-				return nil, outcome, err
+				return nil, err
 			}
 		}
 		applied = append(applied, changed)
 	}
-	return applied, outcome, nil
-}
-
-func heldClaim(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {
-	var pending bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_held where delivery_id = $1 and effect = $2)`, id, effect).
-		Scan(&pending)
-	return pending, err
+	return applied, nil
 }
 
 // ClaimEffect records in tx that the message id applied effect, and answers whether tx is to apply
@@ -564,11 +527,26 @@ func storable(s string) string {
 // redelivered older message never moves it back; and clears its open fetch's time. A batch of
 // another epoch than the stored one moves no sequence: the gap watch resets the position when the
 // stream is created again.
+//
+// The stored publish time is a lower bound for the copies after the position only while an apply
+// of the stored epoch wrote it (the position's publish provenance: last_applied_published_epoch and
+// last_applied_published_bound still match). While it holds, the apply keeps the greatest time; while
+// it does not, as after a bind, a stream re-creation or a write of an older release, the apply
+// replaces the stored time with published, never keeping a time no apply wrote, and records the
+// provenance again. published is the publish time of a copy at or below every copy above the
+// position, so either value is a sound bound.
 func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,
-			last_applied_published_at = case when stream_epoch = $2 then greatest(last_applied_published_at, $4)
-				else last_applied_published_at end,
+			last_applied_published_at = case when stream_epoch is distinct from $2 then last_applied_published_at
+				when coalesce(last_applied_published_epoch = stream_epoch and last_applied_published_bound = last_applied_published_at, false)
+					then greatest(last_applied_published_at, $4)
+				else $4 end,
+			last_applied_published_bound = case when stream_epoch is distinct from $2 then last_applied_published_bound
+				when coalesce(last_applied_published_epoch = stream_epoch and last_applied_published_bound = last_applied_published_at, false)
+					then greatest(last_applied_published_at, $4)
+				else $4 end,
+			last_applied_published_epoch = case when stream_epoch = $2 then $2 else last_applied_published_epoch end,
 			last_commit_at = now(),
 			oldest_open_published_at = null
 		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published)

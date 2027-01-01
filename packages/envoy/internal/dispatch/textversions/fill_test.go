@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -191,6 +192,76 @@ func TestTheFillWritesANewEventWithinSixtySecondsOfTheHorizon(t *testing.T) {
 	}
 }
 
+// TestAHeldHorizonsWakesDoNotHurryTheFill: a write that drew an event id stays open below a
+// committed event, and the fill is woken every 250 ms, as a process's own read of the log wakes it
+// then. The fill passes only on its schedule (rereadBackoff). Once the write commits, the next wake
+// starts a pass at once, on a clock that stands still. The write is open for less than the hold
+// lasts with no renewal, so the hold stands however slowly the renewals answer.
+func TestAHeldHorizonsWakesDoNotHurryTheFill(t *testing.T) {
+	t.Parallel()
+	const (
+		wakeEvery = 250 * time.Millisecond
+		heldFor   = 8 * time.Second
+	)
+	if lasts := holdOptions.TTL - holdOptions.Margin; lasts <= heldFor {
+		t.Fatalf("the hold lasts %v with no renewal, so it can end in the %v that the write is open", lasts, heldFor)
+	}
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	broker := events.NewBroker()
+	commitComment(t, database, broker, textversionstest.Issue)
+	fake := clocktest.New(fakeStart)
+	waits, wakes := make(chan time.Duration, 1000), make(chan (<-chan struct{}), 1)
+	fill := startFillWith(t, database, nil, true, func(config *Config) {
+		config.Clock = fake
+		setBeforeWait(t, config, func(due time.Duration) {
+			select {
+			case wakes <- config.Events:
+			default:
+			}
+			waits <- due
+		})
+	})
+	wake := testwait.Receive(t, "the fill to wait after its first pass", wakes)
+	if due := testwait.Receive(t, "the wait after the fill's first pass", waits); due != 0 {
+		t.Fatalf("the fill waits %v after it caught up, want a wake alone", due)
+	}
+
+	holding, _ := textversionstest.BeginTransaction(t, database)
+	defer func() { _ = holding.Rollback(context.Background()) }()
+	if _, err := holding.Exec(t.Context(), `insert into events (seq, type, actor, payload, notify) values (0, 'test.held', '{"kind":"system","id":"test"}', '{}', false)`); err != nil {
+		t.Fatalf("open an event write: %v", err)
+	}
+	above := commitComment(t, database, broker, textversionstest.Issue).id
+	fill.Wake()
+	deadline := fakeStart.Add(testwait.Receive(t, "the wait after the pass that the commit woke", waits))
+	passes := 1
+	for fake.Now().Before(fakeStart.Add(heldFor)) {
+		fake.Advance(wakeEvery)
+		if !fake.Now().Before(deadline) {
+			deadline = fake.Now().Add(testwait.Receive(t, "the wait after the pass that the clock started", waits))
+			passes++
+		}
+		fill.Wake()
+		testwait.Until(t, "the fill to take its wake (the wakes that stand)", func() (int, bool) { return len(wake), len(wake) == 0 })
+	}
+	if passes += len(waits); passes != 4 {
+		t.Fatalf("the fill made %d passes in the %v that the write was open, want 4: at once and after 1, 2 and 4 s", passes, heldFor)
+	}
+	if rows := textversionstest.RowsOf(t, database, above); rows != 0 {
+		t.Fatalf("the fill wrote %d rows of an event above an open write", rows)
+	}
+
+	if err := holding.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the write that held the horizon: %v", err)
+	}
+	fill.Wake()
+	testwait.Until(t, "the rows of the event that the horizon passed, with the clock standing still", func() (int, bool) {
+		rows := textversionstest.RowsOf(t, database, above)
+		return rows, rows == 1
+	})
+}
+
 func TestTheFillStartsAgainAfterTheEventLogIsReset(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
@@ -286,6 +357,85 @@ func TestTheFillStartsAgainAfterTheEventLogIsReset(t *testing.T) {
 	}
 }
 
+// TestAFillUnderWhichTheEventLogIsResetWritesAnEventThatWasOpen: the event log is reset after the
+// first pass of a fill has read the old log's horizon. When the fill goes on, the new log has grown
+// past that horizon while its first event is still open. The fill writes that event's rows once it
+// commits. The first reset takes the log's lock, and the second waits for no reader.
+func TestAFillUnderWhichTheEventLogIsResetWritesAnEventThatWasOpen(t *testing.T) {
+	t.Parallel()
+	for _, window := range []struct {
+		name, reset string
+		stopAt      func(t *testing.T, database *store.Store, fill *filler, stop func())
+	}{
+		{"truncated before the first batch", `truncate events restart identity cascade`,
+			func(_ *testing.T, _ *store.Store, fill *filler, stop func()) {
+				fill.pause = func(context.Context) error {
+					stop()
+					return nil
+				}
+			}},
+		{"deleted between the first batch's check of the log and its read", `delete from events; alter sequence events_id_seq restart`,
+			func(t *testing.T, database *store.Store, fill *filler, stop func()) {
+				gate := storetest.NewStatementGate()
+				gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == readEventsQuery },
+					func(context.Context, *pgx.Conn) { stop() })
+				fill.pool = storetest.TracedStore(t, database, gate).Pool
+			}},
+	} {
+		t.Run(window.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			textversionstest.SeedIssue(t, database)
+			seedOtherIssue(t, database)
+			broker := events.NewBroker()
+			var old int64
+			for range 3 {
+				old = commitComment(t, database, broker, otherIssue).id
+			}
+			ctx := t.Context()
+			fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
+			stopped, goOn := make(chan struct{}), make(chan struct{})
+			window.stopAt(t, database, fill, sync.OnceFunc(func() {
+				close(stopped)
+				select {
+				case <-goOn:
+				case <-ctx.Done():
+				}
+			}))
+			filled := make(chan error, 1)
+			go func() { filled <- fill.toHorizon(ctx) }()
+			testwait.Receive(t, "the fill to stop with the old log's horizon read", stopped)
+
+			if _, err := database.Pool.Exec(ctx, window.reset); err != nil {
+				t.Fatalf("reset the event log: %v", err)
+			}
+			open := beginComment(t, database)
+			low := appendComment(t, open.tx, broker, textversionstest.Issue, open.startedAt)
+			ids := []int64{low}
+			for ids[len(ids)-1] <= old {
+				ids = append(ids, commitComment(t, database, broker, otherIssue).id)
+			}
+			if low >= old {
+				t.Fatalf("the new log's open event is %d, want it below the old log's horizon %d", low, old)
+			}
+			close(goOn)
+			testwait.Eventually(t, "the fill to end its pass or to wait for the open write", func() bool {
+				return len(filled) > 0 || fill.horizon.Lag() > 0
+			})
+			if err := open.tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the write that stayed open: %v", err)
+			}
+			if err := testwait.Receive(t, "the fill to reach the horizon", filled); err != nil {
+				t.Fatalf("the fill the reset fell in: %v", err)
+			}
+			if err := fill.toHorizon(ctx); err != nil {
+				t.Fatalf("the fill after it: %v", err)
+			}
+			textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
+		})
+	}
+}
+
 func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -297,7 +447,7 @@ func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 	}
 	ctx := t.Context()
 	holder := uuid.New()
-	hold, err := duty.TryHold(ctx, database.Pool, fillHoldName, holder, holdOptions)
+	hold, err := duty.TryHold(ctx, database.Pool, HoldName, holder, holdOptions)
 	if err != nil || hold == nil {
 		t.Fatalf("take the fill's hold: %v, %v", hold, err)
 	}
@@ -313,7 +463,7 @@ func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 		if err := hold.Lapse(ctx); err != nil {
 			t.Fatalf("let the fill's hold lapse: %v", err)
 		}
-		taken, err := duty.TryHold(ctx, database.Pool, fillHoldName, uuid.New(), holdOptions)
+		taken, err := duty.TryHold(ctx, database.Pool, HoldName, uuid.New(), holdOptions)
 		if err != nil || taken == nil {
 			t.Fatalf("another holder takes the lapsed hold: %v, %v", taken, err)
 		}
@@ -394,22 +544,38 @@ func insertCommentEvent(t *testing.T, database *store.Store, eventType string, a
 func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
 	t.Parallel()
 	key := textversionstest.Project + "-1"
+	owner, alice := model.Event{IssueKey: &key}, model.Actor{Kind: "user", ID: "alice"}
+	edited := func(event model.Event, payload string) func(*testing.T, *store.Store, *events.Broker) int64 {
+		return func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+			var id int64
+			textversionstest.Commit(t, database, func(tx pgx.Tx) {
+				appended, err := broker.Append(t.Context(), tx, event)
+				if err != nil {
+					t.Fatalf("append the unreadable event: %v", err)
+				}
+				if _, err := tx.Exec(t.Context(), `update events set payload = `+payload+` where id = $1`, appended.ID); err != nil {
+					t.Fatalf("make the event's payload unreadable by %s: %v", payload, err)
+				}
+				id = appended.ID
+			})
+			return id
+		}
+	}
 	for _, unreadable := range []struct {
 		name   string
 		insert func(t *testing.T, database *store.Store, broker *events.Broker) int64
 	}{
-		{"a comment with no body", func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
-			var event int64
-			textversionstest.Commit(t, database, func(tx pgx.Tx) {
-				appended, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &key, Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString(), "issue_key": key}})
-				if err != nil {
-					t.Fatalf("append the unreadable event: %v", err)
-				}
-				event = appended.ID
-			})
-			return event
-		}},
+		{"a comment with no body", edited(model.CommentCreated.New(owner, alice,
+			model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), IssueKey: &key}}), `payload - 'body'`)},
+		{"an issue's create with no title", edited(model.IssueCreated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload - 'title'`)},
+		{"an issue's update with no title", edited(model.IssueUpdated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload - 'title'`)},
+		{"an issue's update whose title is a number", edited(model.IssueUpdated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload || '{"title":7}'`)},
+		{"a document's version with no document", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{Version: model.Version{Number: 3}}), `payload - 'artifact_id'`)},
+		{"a document's version with no number", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{ArtifactID: uuid.NewString()}), `payload #- '{version,number}'`)},
+		{"a document's version whose number is text", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{ArtifactID: uuid.NewString()}), `payload || '{"version":{"number":"3"}}'`)},
 		{"a comment that names an issue and no project", func(t *testing.T, database *store.Store, _ *events.Broker) int64 {
 			return insertCommentEvent(t, database, "comment.created", nil,
 				map[string]any{"id": uuid.NewString(), "issue_key": key, "body": "The keys rotate."})
@@ -458,7 +624,7 @@ func TestAnIssueWithAnEmptyPrimaryDocumentIDHasVersionsThatNameNone(t *testing.T
 	key := textversionstest.Issue
 	event := func(eventType, title string) model.Event {
 		return model.Event{IssueKey: &key, Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"key": key, "title": title, "primary_artifact_id": ""}}
+			Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: title}}}
 	}
 	ids := textversionstest.CommitEvents(t, database, broker,
 		event("issue.created", "Rotate the signing keys"), event("issue.updated", "Rotate the signing keys, then audit"))
@@ -489,17 +655,16 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 	issueEvent := func(eventType string) func(primary string) model.Event {
 		return func(primary string) model.Event {
 			return model.Event{IssueKey: &key, Type: eventType, Actor: actor,
-				Payload: map[string]any{"key": key, "title": "Audit the verifiers", "primary_artifact_id": primary}}
+				Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: "Audit the verifiers", PrimaryArtifactID: primary}}}
 		}
 	}
 	artifactVersion := func(artifactID string) model.Event {
-		return model.Event{IssueKey: &key, Type: "artifact.version", Actor: actor,
-			Payload: map[string]any{"artifact_id": artifactID, "version": map[string]any{"number": 1, "size": 40}}}
+		return model.ArtifactVersion.New(model.Event{IssueKey: &key}, actor,
+			model.ArtifactVersionEventPayload{ArtifactID: artifactID, Version: model.Version{Number: 1, Size: new(40)}})
 	}
 	post := func(eventType string, cut bool) func(id string) model.Event {
 		return func(id string) model.Event {
-			return model.Event{IssueKey: &key, Type: eventType, Actor: actor, Payload: map[string]any{
-				"id": id, "issue_key": key, "body": "The verifiers read the old key until Monday.", "body_truncated": cut}}
+			return textversionstest.PostEvent(key, eventType, id, "The verifiers read the old key until Monday.", cut)
 		}
 	}
 	type testCase struct {
@@ -814,7 +979,7 @@ func writeSpecVersion(t *testing.T, database *store.Store, broker *events.Broker
 func takeFillHold(t *testing.T, database *store.Store) uuid.UUID {
 	t.Helper()
 	holder := uuid.New()
-	hold, err := duty.TryHold(t.Context(), database.Pool, fillHoldName, holder, holdOptions)
+	hold, err := duty.TryHold(t.Context(), database.Pool, HoldName, holder, holdOptions)
 	if err != nil || hold == nil {
 		t.Fatalf("take the fill's hold: %v, %v", hold, err)
 	}
@@ -832,9 +997,9 @@ func holderText(holder uuid.UUID) string {
 var fakeStart = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 func testFiller(database *store.Store, horizon *events.Horizon, logs io.Writer) *filler {
-	fill := newFiller(database.Pool, horizon, clock.Real(), database.TextVersionsReachMargin, versions.HeadForm)
+	unpaced := func(context.Context, time.Duration) error { return nil }
+	fill := NewFiller(database.Pool, horizon, clock.Real(), unpaced, database.TextVersionsReachMargin, versions.HeadForm)
 	fill.logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	fill.rest = func(context.Context, time.Duration) error { return nil }
 	return fill
 }
 
@@ -969,4 +1134,82 @@ func logLineOf(record map[string]any) logLine {
 	batched, _ := record["events"].(float64)
 	entries, _ := record["entries"].(float64)
 	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched), Entries: int64(entries)}
+}
+
+func TestAnEventStartsAVersionOnlyWithItsStoredText(t *testing.T) {
+	t.Parallel()
+	for _, read := range []struct {
+		member string
+		kinds  []string
+	}{
+		{"body", []string{"comment.created", "comment.edited", "message.created", "message.edited"}},
+		{"question", []string{"ask.opened", "ask.edited", "ask.answered"}},
+		{"title", []string{"issue.created", "issue.updated", "issue.closed"}},
+	} {
+		for _, kind := range read.kinds {
+			for _, tc := range []struct {
+				name, member string
+				text         *string
+			}{
+				{"absent", ``, nil},
+				{"null", `,"` + read.member + `":null`, nil},
+				{"empty", `,"` + read.member + `":""`, new("")},
+				{"present", `,"` + read.member + `":"The keys rotate."`, new("The keys rotate.")},
+				{"present under a name in capitals", `,"` + strings.ToUpper(read.member) + `":"The keys rotate."`, new("The keys rotate.")},
+			} {
+				stored := event{Type: kind, Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(`{"id":"p-1"` + tc.member + `}`), AskBody: tc.text}
+				started, starts, err := versionRules[kind](stored, noLatest)
+				if tc.text == nil {
+					if starts || !errors.Is(err, errUnreadablePayload) || !strings.HasSuffix(err.Error(), "it has no "+read.member) {
+						t.Errorf("%s with its %s %s: version %+v (%t), %v; want an unreadable payload that has no %s", kind, read.member, tc.name, started, starts, err, read.member)
+					}
+					continue
+				}
+				if err != nil || !starts || started.Body != *tc.text {
+					t.Errorf("%s with its %s %s: version %+v (%t), %v; want the text %q", kind, read.member, tc.name, started, starts, err, *tc.text)
+				}
+			}
+		}
+	}
+	for _, kind := range []string{"comment.deleted", "message.deleted"} {
+		stored := event{Type: kind, Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(`{"id":"p-1"}`)}
+		if started, starts, err := versionRules[kind](stored, noLatest); err != nil || !starts || started.Body != "" {
+			t.Errorf("%s with no body: version %+v (%t), %v; want an empty version", kind, started, starts, err)
+		}
+	}
+}
+
+func TestAVersionEventMovesTheSpecOnlyWithItsDocumentAndNumber(t *testing.T) {
+	t.Parallel()
+	const document = `"artifact_id":"8f14e45f-ceea-467a-9c1e-000000000001"`
+	for _, tc := range []struct{ name, payload, missing string }{
+		{"no document", `{"version":{"number":2}}`, "artifact_id"},
+		{"a null document", `{"artifact_id":null,"version":{"number":2}}`, "artifact_id"},
+		{"no version", `{` + document + `}`, "version.number"},
+		{"a null version", `{` + document + `,"version":null}`, "version.number"},
+		{"no number", `{` + document + `,"version":{"named":true}}`, "version.number"},
+		{"a null number", `{` + document + `,"version":{"number":null}}`, "version.number"},
+		{"both", `{` + document + `,"version":{"named":true,"number":2}}`, ""},
+	} {
+		stored := event{Type: "artifact.version", Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(tc.payload)}
+		started, starts, err := versionRules[stored.Type](stored, noLatest)
+		if tc.missing != "" {
+			if starts || !errors.Is(err, errUnreadablePayload) || !strings.HasSuffix(err.Error(), "it has no "+tc.missing) {
+				t.Errorf("%s: version %+v (%t), %v; want an unreadable payload that has no %s", tc.name, started, starts, err, tc.missing)
+			}
+			continue
+		}
+		if err != nil || !starts || started.SpecVersion == nil || *started.SpecVersion != 2 {
+			t.Errorf("%s: version %+v (%t), %v; want the spec at version 2", tc.name, started, starts, err)
+		}
+	}
+	for _, tc := range []struct{ name, payload, fault string }{
+		{"an empty document", `{"artifact_id":"","version":{"number":2}}`, "its artifact_id is not a uuid"},
+		{"a number above 32 bits", `{` + document + `,"version":{"number":4294967298}}`, "its version.number 4294967298 is out of range"},
+	} {
+		stored := event{Type: "artifact.version", Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(tc.payload)}
+		if started, starts, err := versionRules[stored.Type](stored, noLatest); starts || !errors.Is(err, errUnreadablePayload) || !strings.HasSuffix(err.Error(), tc.fault) {
+			t.Errorf("%s: version %+v (%t), %v; want an unreadable payload: %s", tc.name, started, starts, err, tc.fault)
+		}
+	}
 }

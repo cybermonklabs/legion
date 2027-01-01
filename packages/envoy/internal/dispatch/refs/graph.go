@@ -60,6 +60,11 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
+	list           listRead
+}
+
+type inEdgeKey struct {
+	kind, fromKind, fromID string
 }
 
 // AskBacklinkExclusions is what "referenced by" never means for an ask: its own clarification
@@ -96,7 +101,7 @@ func (e *Edge) Source() ExcerptSource {
 
 // ReplaceExcerpt sets the edge's excerpt to excerpt, which was cut from source: the zero
 // ExcerptSource where the read holds no text the excerpt was cut from, as for a stored cut
-// (StoredExcerpts).
+// (StoredExcerptsOf).
 func (e *Edge) ReplaceExcerpt(excerpt *model.GraphExcerpt, source ExcerptSource) {
 	e.Excerpt, e.source, e.sourceOf = excerpt, source, excerpt
 }
@@ -383,7 +388,7 @@ func keyedStoreArm(blockKind string) string {
 var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore.PointerKinds()...)
 
 // storeArmPlacements are the kinds of graphstore's pointerRules that keyedStoreArm leaves out of
-// storeArmPointers: part_of, which the table holds as a placement (graphstore.PlacementKinds), a
+// storeArmPointers: part_of, which the table holds as a placement, a
 // risk's place under a pre-mortem lens, not as a pointer, so PointerKinds leaves it out. The arm
 // reads it, beside authored_by, only out of a node of the store's own kinds or out of a finding,
 // because the view renders no part_of tuple out of any other node: a session's, a page's and a
@@ -561,7 +566,7 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 
 // EdgesTag follows the select that opens the statement readEdgeRows sends, so that the query text
 // pg_stat_statements and pg_stat_activity show for the graph's edge read names it apart from the
-// node loads that follow it: resolveNodes' loaders send their statements with no such tag. It
+// node loads that follow it: resolveNodes' loaders send their statements without it. It
 // follows the select and does not start the statement because pg_stat_statements stores a
 // statement's text from its first token, and so drops a comment before it.
 const EdgesTag = "/* refs.Edges */"
@@ -591,7 +596,7 @@ const EdgesTag = "/* refs.Edges */"
 // block holding an edge out of it - binds its kind's predicate only where the gate keeps it
 // (gatedKind): a document's block does, and a block of an ask, a comment or a message, which the
 // store reserves for nobody, binds none. The count binds each source's predicate whole
-// (BacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
+// (QueueBacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
 // behind it agree on every such row.
 //
 // Where who's viewer does not see every row (readerAccess), the statement holds each row to the
@@ -640,11 +645,55 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		return []edgeRow{}, nil
 	}
 	query.Kind = nodeKinds[known]
+	statement, args, err := edgeRowsStatement(who, argument, query)
+	if err != nil {
+		return nil, err
+	}
+	if query.list.checked {
+		rows, err := q.Query(ctx, statement+edgeRowsOrder, plannedWithValues(args)...)
+		if err != nil {
+			return nil, fmt.Errorf("read graph edges: %w", err)
+		}
+		defer rows.Close()
+		return scanEdgeRows(rows)
+	}
+	var edges []edgeRow
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	batch.Queue(statement+edgeRowsOrder, args...).Query(func(rows pgx.Rows) error {
+		edges, err = scanEdgeRows(rows)
+		return err
+	})
+	restore()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	return edges, nil
+}
+
+func scanEdgeRows(rows pgx.Rows) ([]edgeRow, error) {
+	edges := []edgeRow{}
+	for rows.Next() {
+		var row edgeRow
+		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock, &row.dependencyKind); err != nil {
+			return nil, fmt.Errorf("scan graph edge: %w", err)
+		}
+		edges = append(edges, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read graph edges: %w", err)
+	}
+	return edges, nil
+}
+
+const edgeRowsOrder = " order by created_at desc, kind, other_kind, other_id, at_block"
+
+func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement string, args []any, err error) {
 	kind := `'` + query.Kind + `'`
-	args := []any{query.ID}
+	args = []any{query.ID}
 	// The node's id, and the id again as the uuid an item's or a document's blocks are keyed
 	// by, for the reads that need it.
-	id, blocks := "$1", "$2"
+	id, blocks := nodeIDParam, "$2"
 	document := query.Kind == "artifact"
 	item, itemBlocks := itemRead(query)
 	if itemBlocks || (query.Direction == "out" && document) {
@@ -669,6 +718,14 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		own := source
 		if itemBlocks {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
+		}
+		if len(query.list.keys) > 0 {
+			ids := make([]string, len(query.list.keys))
+			for index, edge := range query.list.keys {
+				ids[index] = edge.fromID
+			}
+			args = append(args, ids)
+			own += ` and (g.from_kind = 'artifact' or g.from_id = any($` + strconv.Itoa(len(args)) + `))`
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
@@ -720,7 +777,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 	default:
-		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
+		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
@@ -768,28 +825,24 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		args = append(args, *query.Through)
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
 	}
-	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
-	edges := []edgeRow{}
-	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
-	batch.Queue(sql.String(), args...).Query(func(rows pgx.Rows) error {
-		for rows.Next() {
-			var row edgeRow
-			if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock, &row.dependencyKind); err != nil {
-				return fmt.Errorf("scan graph edge: %w", err)
-			}
-			edges = append(edges, row)
+	if len(query.list.keys) > 0 {
+		bind := binder(&args)
+		kinds, fromKinds, fromIDs, named := make([]string, len(query.list.keys)), make([]string, len(query.list.keys)),
+			make([]string, len(query.list.keys)), make([]string, len(query.list.keys))
+		for index, edge := range query.list.keys {
+			kinds[index], fromKinds[index], fromIDs[index] = edge.kind, edge.fromKind, edge.fromID
+			named[index] = edge.kind + " " + edge.fromKind + " " + edge.fromID
 		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read graph edges: %w", err)
-		}
-		return nil
-	})
-	restore()
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
+		sql.WriteString(" and kind = any(" + bind(kinds) + ") and other_kind = any(" + bind(fromKinds) + ") and other_id = any(" + bind(fromIDs) + ")" +
+			" and kind || ' ' || other_kind || ' ' || other_id = any(" + bind(named) + ")")
 	}
-	return edges, nil
+	return sql.String(), args, nil
+}
+
+const nodeIDParam = "$1"
+
+func plannedWithValues(args []any) []any {
+	return append([]any{pgx.QueryExecModeDescribeExec}, args...)
 }
 
 const edgesStatementTimeout = 120 * time.Second
@@ -910,9 +963,14 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
 //
 // TargetNames answers no node who's viewer may not read (nodeKind.access): such a target answers
-// as an address no node holds.
+// as an address no node holds. A project that a generated status comment names, and that who's
+// viewer may not read, is hidden before Name is cut.
+//
+// Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
+// starts with is its first character and no byte order mark.
 type TargetName struct {
 	Name         string
+	Piece        bool
 	Gone         bool
 	EditedAt     *time.Time
 	DeletedAt    *time.Time
@@ -963,7 +1021,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	for key, node := range nodes {
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -1002,7 +1060,8 @@ type TargetNode struct {
 // kind, not per target.
 //
 // It answers no node who's viewer may not read (nodeKind.access): such a target answers as an
-// address no node holds.
+// address no node holds. A project that a generated status comment names, and that who's viewer may
+// not read, is hidden before the name is cut.
 func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
 	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {
@@ -1182,6 +1241,7 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	piece        bool
 	uncutBlock   bool
 }
 
@@ -1412,7 +1472,14 @@ func loadStoreNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map
 	return nil
 }
 
-var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes).withAccess(issueSourceReadable))
+var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes).withAccess(issueSourceReadable).withCountTest(referencedByIssueTest))
+
+// IssueNodesTag follows the select that opens the statement loadIssueNodes sends, as EdgesTag
+// follows readEdgeRows' select, so that the query text pg_stat_statements and pg_stat_activity
+// show, and a trace of a request's statements, name the load of an issue's node apart from every
+// other read of the issues table, a read of an issue's row alone (ReferencedByIssueReadable) among
+// them.
+const IssueNodesTag = "/* refs.IssueNodes */"
 
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
@@ -1425,7 +1492,7 @@ func loadIssueNodes(read *nodeRead, _ string, _ bool, keys []string, nodes map[[
 	if err != nil {
 		return err
 	}
-	statement := withQueries(storedWith) + issueNodesSQL(storedJoin, storedColumns, `i.key = any(`+listedTexts+`) and `+seen, viewer)
+	statement := withQueries(storedWith) + issueNodesSQL(`select `+IssueNodesTag, storedJoin, storedColumns, `i.key = any(`+listedTexts+`) and `+seen, viewer)
 	read.queue("issue", statement, args, func(row pgx.CollectableRow) error {
 		var issue issueNodeRow
 		if err := row.Scan(issue.targets()...); err != nil {
@@ -1441,14 +1508,14 @@ func loadIssueNodes(read *nodeRead, _ string, _ bool, keys []string, nodes map[[
 	return nil
 }
 
-func issueNodesSQL(storedJoin, storedColumns, where string, viewer func() string) string {
+func issueNodesSQL(selecting, storedJoin, storedColumns, where string, viewer func() string) string {
 	readable, parent := "", "i.parent_key"
 	if viewer != nil {
 		readable = ` and ` + access.ProjectClause("i.project_key", viewer())
 		parent = `case when ` + access.ProjectClause(access.KeyProjectSQL("i.parent_key"), viewer()) + ` then i.parent_key end`
 	}
 	return `
-		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, ` + parent + `, change.actor, change.created_at,
+		` + selecting + ` i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, ` + parent + `, change.actor, change.created_at,
 		       ` + storedColumns + `
 		from issues i
 		left join lateral (
@@ -1480,7 +1547,7 @@ func (r *issueNodeRow) node() (resolvedNode, error) {
 	return resolvedNode{GraphNode: node, text: *r.title, status: *r.status}, nil
 }
 
-var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes).withAccess(artifactSourceReadable))
+var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes).withAccess(artifactSourceReadable).withCountTest(referencedByArtifactTest))
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
@@ -1537,7 +1604,7 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 		retiredColumns = `, retired_issue.*`
 		retiredJoin = `
 		left join lateral (` + withQueries(issueWith) +
-			issueNodesSQL(issueJoin, issueColumns, `i.key = a.issue_key and retirement.retired and deletion.deleted_at is null and `+issueSeen, viewer) + `
+			issueNodesSQL(`select`, issueJoin, issueColumns, `i.key = a.issue_key and retirement.retired and deletion.deleted_at is null and `+issueSeen, viewer) + `
 			limit 1
 		) retired_issue on true`
 	}
@@ -1609,7 +1676,7 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 	return nil
 }
 
-var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(blockSourceReadable))
+var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(blockSourceReadable).withCountTest(referencedByBlockTest))
 
 // loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
 // current blocks of their documents' latest indexed versions. A block no current version holds
@@ -1712,7 +1779,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 // so that plan reads it as an unknown-length scalar-array operation rather than a constant it can
 // hash: measured on this pod over a document of 8,001 blocks, 460 ms against 90 ms with the
 // values in hand. They are also held to the documents they name (blockDocuments), which every
-// one of them is a block of: IndexBlocks writes a row's node_id as the ref_key of the row's own
+// one of them is a block of: PlanBlocks writes a row's node_id as the ref_key of the row's own
 // document, '#' and its block id (blockNodeAddress), nothing rewrites it, and no ref_key changes
 // once written. That narrows nothing, and it is there for the plan: it lets Postgres read a
 // document's own rows by the primary key, which it does where the ids are thousands of blocks of
@@ -1793,7 +1860,7 @@ func anchorVersion(alias string) string {
 	return `case when ` + alias + `.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (` + alias + `.anchor->>'version')::int end`
 }
 
-var _ = declareNodeKind("ask", resolvedKind(loadAskNodes).withAccess(itemSourceReadable(ItemAsk)))
+var _ = declareNodeKind("ask", resolvedKind(loadAskNodes).withAccess(itemSourceReadable(ItemAsk)).withCountTest(referencedByItemTest(ItemAsk)))
 
 // loadAskNodes resolves ask nodes. An ask is made by its author. Its last change is its own edit
 // (edited_at: its wording, a block ask's settlement, an approval request's version move), by the
@@ -1913,7 +1980,7 @@ func listedCommentScopes(scopes nodeScopes) (with, node, parent string) {
 		       end`
 }
 
-var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes).withAccess(itemSourceReadable(ItemComment)))
+var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes).withAccess(itemSourceReadable(ItemComment)).withCountTest(referencedByItemTest(ItemComment)))
 
 func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
@@ -1984,7 +2051,7 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 	return nil
 }
 
-var _ = declareNodeKind("message", resolvedKind(loadMessageNodes).withAccess(itemSourceReadable(ItemMessage)))
+var _ = declareNodeKind("message", resolvedKind(loadMessageNodes).withAccess(itemSourceReadable(ItemMessage)).withCountTest(referencedByItemTest(ItemMessage)))
 
 func loadMessageNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")

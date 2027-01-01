@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) dispatch.WorkflowTask {
@@ -36,9 +39,31 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 	return definition
 }
 
-func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, commentReviews bool) string {
+type taskTextOptions struct {
+	CommentReviews bool
+	TaskByCommand  bool
+	Branch         *taskbranch.Choice
+}
+
+func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
+	launch store.SavedTaskLaunch, placement report.Placement) (*taskbranch.Choice, error) {
+	if !taskbranch.ProducesWork(taskLaunchDefinition(snapshot, attempt)) {
+		return nil, nil
+	}
+	launches, err := w.bootStore.TaskLaunchBranches(ctx, launch.Issue)
+	if err != nil {
+		return nil, err
+	}
+	chosen := taskbranch.Choose(snapshot, attempt, placement, launches)
+	return &chosen, w.bootStore.RecordTaskLaunchBranch(ctx, launch, chosen.Branch)
+}
+
+func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
+	if options.TaskByCommand && taskRuntimeRole(definition.Role) != claim.RoleImplementer {
+		return "", fmt.Errorf("the text of task %s of %s: the text of the role %q is not ready for an agent that gets its task with a command", launch.Task, launch.Issue, definition.Role)
+	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
 	if p.Revision != "" {
@@ -53,15 +78,19 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			text.WriteString("\n\n`" + shellprefix.LegionProgram + " review-read diff` reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read. Do not substitute another comparison.")
 			if p.RepositoryID > 0 && p.PullID > 0 && commitid.Valid(p.Revision) && !commitid.Zero(p.Revision) {
 				fmt.Fprintf(&text, "\n\nPost your own GitHub review with `gh api repos/%s/pulls/%d/reviews`. Set `commit_id` to `%s` and supply the review `body` and inline `comments`.", p.Repository, p.PullRequest, p.Revision)
-				if commentReviews {
+				if options.CommentReviews {
 					text.WriteString(" Set `event` to `COMMENT`.")
 				} else {
 					text.WriteString(" Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review.")
+					text.WriteString(" If this head only adds a merge of the base branch, GitHub's `reviewDecision` is already `APPROVED`, and that approval covers all of the pull request's own changes, set `event` to `COMMENT` for a correct merge or `REQUEST_CHANGES` for a faulty one. A merge whose hand-resolved conflicts only combine the two sides counts as such a merge; any other edit in it is a change to the pull request. Do not post a new `APPROVE` for such a merge.")
 				}
 				fmt.Fprintf(&text, " Check that GitHub's `base.repo.id` is `%d` and pull request `id` is `%d`.", p.RepositoryID, p.PullID)
 				text.WriteString(" Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.")
 			}
 		}
+	}
+	if b := options.Branch; b != nil {
+		text.WriteString("\n\n" + b.Brief(p))
 	}
 	if definition.RolePrompt != nil {
 		writeTaskBriefSection(&text, "Role prompt", *definition.RolePrompt)
@@ -73,7 +102,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		if source, found := taskAttemptOf(snapshot, input.Attempt); found && source.Report != nil {
 			r := source.Report
 			fmt.Fprintf(&text, "\n\nInput %s at %s: %s\n", source.TaskKey, r.Commit, r.Summary)
-			if input.Attests && r.ID != "" && r.Run == source.ID && r.Launch != 0 {
+			if r.ID != "" && r.Run == source.ID && r.Launch != 0 {
 				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
 			}
 			text.WriteString(r.Body)
@@ -94,6 +123,10 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 	}
 	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
+	if options.TaskByCommand {
+		text.WriteString("\n\n" + taskway.ReportSection)
+		return text.String(), nil
+	}
 
 	at := phase.Phase("step")
 	switch claim.Role(definition.Role) {
@@ -108,12 +141,15 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	}
 	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
 		reportTaskContext: reportTaskContext{Phase: at, ReportWriteRoute: confirmed.ReportWriteRoute}}
+	if b := options.Branch; b != nil && b.OwnCopy(p) {
+		identity.Branch = b.Branch
+	}
 	if attempt.TeamIssue != "" && attempt.TeamIssue != launch.Issue {
 		identity.Issue = launch.Issue
 	}
 	encoded, _ := json.Marshal(identity)
 	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
-	return text.String()
+	return text.String(), nil
 }
 
 func writeTaskBriefSection(text *strings.Builder, heading, body string) {
@@ -146,10 +182,17 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 		}
 		r := source.Report
 		fmt.Fprintf(text, " from task %s", source.TaskKey)
-		if r.Commit != "" {
-			fmt.Fprintf(text, " at revision %s", r.Commit)
+		revision := r.Commit
+		if revision == "" {
+			revision = source.TestedCommit
+		}
+		if revision != "" {
+			fmt.Fprintf(text, " at revision %s", revision)
 		}
 		fmt.Fprintf(text, ".\n[Report receipt](%s)\n\n%s", taskBriefReportPath(snapshot.Issue, source.ID, id), r.Summary)
+		if len(source.ChecksNotPassed) != 0 {
+			fmt.Fprintf(text, "\n\nChecks that did not pass: `%s`.", strings.Join(source.ChecksNotPassed, "`, `"))
+		}
 		if r.Body != "" {
 			fmt.Fprintf(text, "\n\n%s", r.Body)
 		}

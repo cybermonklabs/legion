@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -123,7 +125,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.URL, Origins: []string{origin},
 				Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, "fixture-introspection-caller")),
-				Replay:  dpopreplay.NewDPoPProofs(database.Pool), ServesReadOnly: true,
+				Replay:  dpopreplay.NewPatientDPoPProofsForTest(database.Pool), ServesReadOnly: true,
 				Address: auth.ForwardedAddress,
 			})
 			if err != nil {
@@ -188,7 +190,15 @@ func (f judgeDispatchFixture) answeredAsk(t *testing.T, issue, question string) 
 
 func judgeFixturePaths(issue, ask string) []string {
 	base := "/api/v1/issues/" + issue
-	return []string{base, base + "/artifacts/spec/text", "/api/v1/asks/" + ask}
+	return append([]string{base, base + "/artifacts/spec/text", "/api/v1/asks/" + ask}, slices.Collect(maps.Values(judgeV2Reads(issue, ask)))...)
+}
+
+func judgeV2Reads(issue, ask string) map[string]string {
+	return map[string]string{
+		"GET /api/v2/issues/{key}":           "/api/v2/issues/" + issue + "?exclude=artifacts",
+		"GET /api/v2/issues/{key}/artifacts": "/api/v2/issues/" + issue + "/artifacts?slug=spec&include=text",
+		"GET /api/v2/asks/{id}":              "/api/v2/asks/" + ask,
+	}
 }
 
 func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
@@ -401,6 +411,11 @@ func assertJudgeUsesPublicContentOnly(t *testing.T, broker *apitest.ContractRig,
 func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
+	started := time.Now()
+	if err := api.ServerBackgroundForTest(f.rig.Served).PrepareOpenAPI(); err != nil {
+		t.Fatalf("render the /api/v2 OpenAPI document before serving, as the dispatch command does: %v", err)
+	}
+	t.Logf("the server rendered its /api/v2 OpenAPI document in %s, before the first request for it", time.Since(started))
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge route scope", map[string]any{"spec": "# Scope"})
 	ask := f.answeredAsk(t, issue, "Does this route require a separate credential?")
 	account := f.issuer.MintMethod(t, apitest.ServiceTokenAudience)
@@ -426,6 +441,223 @@ func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	f.expectStatus(t, f.other, http.MethodGet, "/api/v2/me", http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, api.OpenAPIV2Path, http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, "/api/v1/issues/"+issue, http.StatusOK)
+}
+
+func TestTheJudgeReadsAnIssueItsSpecAndAnAskOnV2(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	const title, spec, question = "Judge v2 reads", "# Judge v2\n\nThe model may read this.", "May the judge read this on v2?"
+	issue := f.rig.Issue(t, apitest.BrokerTestProject, title, map[string]any{"spec": spec, "assignee": apitest.BrokerTestPerson})
+	ask := f.answeredAsk(t, issue, question)
+	read := func(t *testing.T, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := f.rig.Serve(f.Class(judgeFixtureService).Request(t, http.MethodGet, path, nil))
+		apitest.RequireTaken(t, "the judge reads "+path, response, http.StatusOK)
+		return response
+	}
+
+	for _, query := range []string{"", "?exclude=artifacts", "?%65xclude=artifact%73"} {
+		row := apitest.DecodeBody[struct{ Key, Title, Status, Assignee string }](t, read(t, "/api/v2/issues/"+issue+query))
+		if row.Key != issue || row.Title != title || row.Status == "" || row.Assignee != apitest.BrokerTestPerson {
+			t.Errorf("the issue read with %q answered %+v, want its key, title, status and assignee", query, row)
+		}
+	}
+	for _, query := range []string{"?slug=spec&include=text", "?include=text&slug=spec", "?%73lug=sp%65c&include=te%78t"} {
+		page := apitest.DecodeBody[struct {
+			Items []struct{ Slug, Markdown string }
+			Total int
+		}](t, read(t, "/api/v2/issues/"+issue+"/artifacts"+query))
+		if len(page.Items) != 1 || page.Total != 1 || page.Items[0].Slug != "spec" || strings.TrimSpace(page.Items[0].Markdown) != spec {
+			t.Errorf("the spec read with %q answered %+v, want the one document spec with its text", query, page)
+		}
+	}
+	answered := apitest.DecodeBody[struct {
+		ID       string
+		IssueKey string `json:"issue_key"`
+		State    string
+		Question string
+		Options  []struct{ Label string }
+		Answer   struct {
+			User     string
+			Selected []string
+		}
+	}](t, read(t, "/api/v2/asks/"+ask))
+	if answered.ID != ask || answered.IssueKey != issue || answered.State != "answered" || answered.Question != question ||
+		len(answered.Options) == 0 || answered.Answer.User != apitest.BrokerTestPerson || !slices.Equal(answered.Answer.Selected, []string{"Yes"}) {
+		t.Errorf("the ask read answered %+v, want the issue's question with its options and its answer", answered)
+	}
+}
+
+func TestTheJudgeReadsNoOtherDocumentNamedSpecOnV2(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge v2 names", map[string]any{"spec": "# Spec"})
+	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "# Notes"})
+	apitest.RequireTaken(t, "a second document", uploaded, http.StatusCreated)
+	notes := apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID
+	apitest.SeedExec(t, f.rig.Database, "name the second document spec", `update artifacts set name = 'spec' where id = $1`, notes)
+	for _, reader := range []struct {
+		name   string
+		client *http.Client
+		slugs  []string
+	}{{"another reader", f.other, []string{"spec", "notes-md"}}, {"the judge", f.judge, []string{"spec"}}} {
+		page := judgeFixtureRead[struct {
+			Items []struct{ Slug string }
+			Total int
+		}](t, f, reader.client, "/api/v2/issues/"+issue+"/artifacts?slug=spec&include=text")
+		var slugs []string
+		for _, item := range page.Items {
+			slugs = append(slugs, item.Slug)
+		}
+		if !slices.Equal(slugs, reader.slugs) || page.Total != len(reader.slugs) {
+			t.Errorf("slug=spec answered %s the documents %q and total %d, want the documents %q", reader.name, slugs, page.Total, reader.slugs)
+		}
+	}
+}
+
+func TestTheJudgeReadsNoMemberOfAnIssueOnV2ThatV1LeavesOut(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge v2 members", map[string]any{"spec": "# Spec"})
+	onV1 := judgeFixtureRead[map[string]json.RawMessage](t, f, f.judge, "/api/v1/issues/"+issue)
+	addedFor := func(client *http.Client) []string {
+		var added []string
+		for member := range judgeFixtureRead[map[string]json.RawMessage](t, f, client, "/api/v2/issues/"+issue) {
+			if _, answered := onV1[member]; !answered {
+				added = append(added, member)
+			}
+		}
+		slices.Sort(added)
+		return added
+	}
+	if added := addedFor(f.other); !slices.Contains(added, "unmet_blockers") || !slices.Contains(added, "eligible") {
+		t.Errorf("/api/v2 adds %q to another reader's issue, want eligible and unmet_blockers among them", added)
+	}
+	if added := addedFor(f.judge); len(added) != 0 {
+		t.Errorf("/api/v2 adds %q to the judge's issue, want nothing that /api/v1 leaves out", added)
+	}
+}
+
+func TestTheJudgeReadsNoNameOfAProjectDocumentInItsAskOnV2(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/artifacts", map[string]string{"name": "handbook.md", "content": "# Contents"})
+	apitest.RequireTaken(t, "a project document", uploaded, http.StatusCreated)
+	document := apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID
+	asked := f.rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts/"+document+"/asks", map[string]any{
+		"question": "May this go out?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	})
+	apitest.RequireTaken(t, "an ask on the project document", asked, http.StatusCreated)
+	ask := apitest.DecodeBody[struct{ ID string }](t, asked).ID
+	for _, read := range []struct {
+		name, path string
+		client     *http.Client
+		names      bool
+	}{
+		{"the judge on /api/v1", "/api/v1/asks/" + ask, f.judge, false},
+		{"another reader on /api/v2", "/api/v2/asks/" + ask, f.other, true},
+		{"the judge on /api/v2", "/api/v2/asks/" + ask, f.judge, false},
+	} {
+		body := string(judgeFixtureRead[json.RawMessage](t, f, read.client, read.path))
+		if !strings.Contains(body, "May this go out?") || strings.Contains(body, "handbook") != read.names {
+			t.Errorf("%s reads %s, want the question and names the document %t", read.name, body, read.names)
+		}
+	}
+}
+
+func judgeFixtureRead[T any](t *testing.T, f judgeDispatchFixture, client *http.Client, path string) T {
+	t.Helper()
+	response, err := client.Get(f.dispatch.BaseURL + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var body T
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s: got %d (%v), want %d and a JSON body", path, response.StatusCode, err, http.StatusOK)
+	}
+	return body
+}
+
+func TestTheJudgeIsRefusedEveryOtherQueryOfItsV2Reads(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge v2 queries", map[string]any{"spec": "# Spec"})
+	apitest.RequireTaken(t, "a second document", f.rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts",
+		map[string]string{"name": "notes.md", "content": "# Notes"}), http.StatusCreated)
+	ask := f.answeredAsk(t, issue, "Which queries answer this token?")
+	issuePath, artifactsPath, askPath := "/api/v2/issues/"+issue, "/api/v2/issues/"+issue+"/artifacts", "/api/v2/asks/"+ask
+	want := serviceTokenRefusal(t, f.rig.Served, judgeFixtureService)
+	const served, malformed = http.StatusOK, http.StatusBadRequest
+	for _, row := range []struct {
+		path, query string
+		reader      int
+	}{
+		{artifactsPath, "", served},
+		{artifactsPath, "?include=text", served},
+		{artifactsPath, "?slug=spec", served},
+		{artifactsPath, "?slug=&include=text", served},
+		{artifactsPath, "?slug=notes-md&include=text", served},
+		{artifactsPath, "?slug=notes.md&include=text", served},
+		{artifactsPath, "?slug=spec.md&include=text", served},
+		{artifactsPath, "?slug=spec%20&include=text", served},
+		{artifactsPath, "?slug=spec,notes-md&include=text", served},
+		{artifactsPath, "?slug=SPEC&include=text", served},
+		{artifactsPath, "?slug=spec&slug=notes-md&include=text", malformed},
+		{artifactsPath, "?slug=notes-md&slug=spec&include=text", malformed},
+		{artifactsPath, "?slug=spec&slug=spec&include=text", malformed},
+		{artifactsPath, "?slug=spec&%73lug=notes-md&include=text", malformed},
+		{artifactsPath, "?Slug=spec&include=text", malformed},
+		{artifactsPath, "?slug=spec&Slug=notes-md&include=text", malformed},
+		{artifactsPath, "?slug%20=spec&include=text", malformed},
+		{artifactsPath, "?slug[]=spec&include=text", malformed},
+		{artifactsPath, "?slug=spec;slug=notes-md&include=text", malformed},
+		{artifactsPath, "?slug=spec&include=text&x=%zz", malformed},
+		{artifactsPath, "?slug=spec&include=blocks", served},
+		{artifactsPath, "?slug=spec&include=text,blocks", served},
+		{artifactsPath, "?slug=spec&include=text&include=blocks", served},
+		{artifactsPath, "?slug=spec&include=text&include_deleted=true", served},
+		{artifactsPath, "?slug=spec&include=text&limit=1", served},
+		{artifactsPath, "?slug=spec&include=text&offset=1", served},
+		{artifactsPath, "?slug=spec&include=text&as_of=2026-01-01T00:00:00Z", malformed},
+		{artifactsPath, "?slug=spec&include=text&session=example-reader", served},
+		{issuePath, "?slug=spec&include=text", malformed},
+		{issuePath, "?session=example-reader", served},
+		{issuePath, "?include=blocks", served},
+		{issuePath, "?include=comment_count", served},
+		{issuePath, "?include=open_asks", served},
+		{issuePath, "?include=children", served},
+		{issuePath, "?include=progress", served},
+		{issuePath, "?include=design_gates", served},
+		{issuePath, "?include=reach", served},
+		{issuePath, "?include=referenced_by_count", served},
+		{issuePath, "?include=legion", served},
+		{issuePath, "?include=blocker_evidence", served},
+		{issuePath, "?include=plan_needs", served},
+		{issuePath, "?exclude=artifacts&include=legion", served},
+		{issuePath, "?exclude=artifacts&%69nclude=legion", served},
+		{issuePath, "?include=", malformed},
+		{issuePath, "?as_of=2026-01-01T00:00:00Z", malformed},
+		{askPath, "?session=example-reader", served},
+		{askPath, "?include=thread", served},
+		{askPath, "?include=mark", http.StatusForbidden},
+		{askPath, "?include=thread,mark", http.StatusForbidden},
+		{askPath, "?as_of=2026-01-01T00:00:00Z", malformed},
+		{askPath, "?as_of=no-time", malformed},
+	} {
+		target := row.path + row.query
+		f.expectStatus(t, f.other, http.MethodGet, target, row.reader)
+		response := f.rig.Serve(f.Class(judgeFixtureService).Request(t, http.MethodGet, target, nil))
+		refusal := apitest.GateRefusalOf(response)
+		if got := (*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want {
+			t.Errorf("GET %s answered the judge %+v, want %+v", target, got, want)
+		}
+	}
+	for _, path := range judgeV2Reads(issue, ask) {
+		f.expectStatus(t, f.other, http.MethodHead, path, http.StatusOK)
+		f.expectStatus(t, f.judge, http.MethodHead, path, http.StatusUnauthorized)
+		f.expectStatus(t, f.judge, http.MethodGet, path, http.StatusOK)
+	}
 }
 
 func serviceTokenRefusal(t *testing.T, served *api.ServerForTest, service string) api.HandlerRefusalForTest {
@@ -505,6 +737,9 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 					routeProbe{"GET /api/v1/issues/{key}", "/api/v1/issues/" + apitest.BrokerTestProject + "-1", nil},
 					routeProbe{"GET /api/v1/issues/{key}/artifacts/{slug}/text", "/api/v1/issues/" + apitest.BrokerTestProject + "-1/artifacts/spec/text", nil},
 					routeProbe{"GET /api/v1/asks/{id}", "/api/v1/asks/00000000-0000-0000-0000-000000000001", nil})
+				for name, path := range judgeV2Reads(apitest.BrokerTestProject+"-1", "00000000-0000-0000-0000-000000000001") {
+					routes = append(routes, routeProbe{name, path, nil})
+				}
 			} else {
 				routes = append(routes, routeProbe{"GET /api/v2/merge-bot/staging", "/api/v2/merge-bot/staging?day=2026-12-07&repo=cybermonklabs%2Flegion", nil})
 			}
@@ -648,12 +883,14 @@ func TestTheJudgeTokenIsRefusedOnEveryRouteButItsReadsAndCallerIntrospection(t *
 	f := newJudgeDispatchFixture(t)
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge route walk", map[string]any{"spec": "# Walk"})
 	ask := f.answeredAsk(t, issue, "Which routes answer this token?")
-	requireServiceTokenHeldToItsRoutes(t, f, judgeFixtureService, map[string]string{
+	own := judgeV2Reads(issue, ask)
+	maps.Copy(own, map[string]string{
 		"GET /api/v1/issues/{key}":                       "/api/v1/issues/" + issue,
 		"GET /api/v1/issues/{key}/artifacts/{slug}/text": "/api/v1/issues/" + issue + "/artifacts/spec/text",
 		"GET /api/v1/asks/{id}":                          "/api/v1/asks/" + ask,
 	})
-	text := testserver.IntrospectionRoute(t, testserver.ReadOnlyTable(), "GET /api/v1/issues/{key}/artifacts/{slug}/text")
+	requireServiceTokenHeldToItsRoutes(t, f, judgeFixtureService, own)
+	text := testserver.IntrospectionRoute(t, apptest.ReadOnlyTable(), "GET /api/v1/issues/{key}/artifacts/{slug}/text")
 	mux := http.NewServeMux()
 	mux.Handle(text.Method+" "+text.Pattern, api.ServerRouteHandlerForTest(f.rig.Served, text))
 	request := f.Class(judgeFixtureService).Request(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/other/text", nil)
@@ -706,7 +943,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 		return testserver.LayerVerdict{Passed: ran != 0, Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})}
 	}
 
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	if mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served)); mounted == 0 || len(table) < mounted {
 		t.Fatalf("the walk holds %d rows, want every one of the %d the server mounts", len(table), mounted)
 	}

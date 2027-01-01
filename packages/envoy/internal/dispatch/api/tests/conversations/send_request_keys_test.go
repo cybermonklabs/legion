@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveConversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,7 +82,7 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 	}
 	for login, wants := range map[string]map[string]string{"alice": aliceWants, "bob": bobWants} {
 		v1 := map[string]string{}
-		for _, read := range apitest.DecodeBody[[]api.AgentConversationReadForTest](t, conversations("/api/v1/agents/s1/messages", login)) {
+		for _, read := range apitest.DecodeBody[[]apiMoveConversations.AgentConversationReadForTest](t, conversations("/api/v1/agents/s1/messages", login)) {
 			v1[read.Message.ID] = gives(read.Message.SendRequestKey)
 			for _, reply := range read.Replies {
 				v1[reply.ID] = gives(reply.SendRequestKey)
@@ -92,7 +92,7 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 			t.Errorf("%s's v1 read gives the messages %v, want %v", login, v1, wants)
 		}
 		v2 := map[string]string{}
-		for _, item := range apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, conversations("/api/v2/agents/s1/messages", login)).Items {
+		for _, item := range apitest.DecodeBody[core.PageForTest[apiMoveConversations.AgentMessageV2ForTest]](t, conversations("/api/v2/agents/s1/messages", login)).Items {
 			v2[item.ID] = gives(item.SendRequestKey)
 			for _, reply := range item.Replies {
 				v2[reply.ID] = gives(reply.SendRequestKey)

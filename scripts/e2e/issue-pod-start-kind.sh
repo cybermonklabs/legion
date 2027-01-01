@@ -45,18 +45,38 @@ void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 
 remove_arm_volumes() {
   [ -n "$arm_volumes" ] || return 0
-  docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes" ||
+  if ! kind_sandbox_deadline 600 docker run --rm --name "issue-pod-start-volumes-$$" --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes"; then
+    kind_sandbox_remove_container "issue-pod-start-volumes-$$" || true
     echo "could not remove $arm_volumes, which the arm's volumes are in; remove it by hand" >&2
+    return 1
+  fi
+  if [ -e "$arm_volumes" ]; then
+    echo "$arm_volumes, which the arm's volumes are in, is still present; remove it by hand" >&2
+    return 1
+  fi
   arm_volumes=
 }
 
 cleanup() {
   local status=$? ended failed
+  trap '' INT TERM
   ended=$(run_status "$status")
-  [ -z "$cluster" ] || docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$ended" "$arm_evidence"
-  remove_arm_volumes
-  rm -rf "$work" || echo "could not remove the work directory $work" >&2
+  if [ -n "$cluster" ] && ! kind_sandbox_remove_container "$cluster-driver" && run_passed "$status"; then
+    check="the removal of container $cluster-driver"
+    status=1
+  fi
+  if ! kind_sandbox_teardown "$ended" "$arm_evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! remove_arm_volumes && run_passed "$status"; then
+    check="the removal of the arm's volumes in $arm_volumes"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   failed="$proof: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
   [ -z "$void_reason" ] || failed="$proof: VOID at $check after $((SECONDS - started))s: $void_reason (evidence: $evidence)"
   run_verdict "$status" "$proof: PASS in $((SECONDS - started))s (evidence: $evidence)" "$failed"
@@ -64,7 +84,7 @@ cleanup() {
 trap cleanup EXIT
 
 worker_image() {
-  kind_sandbox_worker_image "$1" ||
+  kind_sandbox_worker_image "$1" >/dev/null ||
     fail "No worker image for $1. Run gh workflow run release.yaml --ref main -f source_commit=$1 and wait for its test image publisher."
 }
 
@@ -279,8 +299,8 @@ run_arm() {
   pass
 
   begin "$arm-teardown"
-  kind_sandbox_teardown 0 "$arm_evidence"
-  remove_arm_volumes
+  kind_sandbox_teardown 0 "$arm_evidence" || fail "the teardown of kind cluster $cluster failed"
+  remove_arm_volumes || fail "the arm's volumes in $arm_volumes are not removed; the cleanup at exit tries again"
   note "deleted kind cluster $cluster and the arm's volumes"
   pass
 }
@@ -312,14 +332,16 @@ begin arms
 head=$(git -C "$root" rev-parse HEAD)
 base=$(merge_base_with_main "$root" "$head" "$work") || fail "git could not read the merge base of main and $head from origin"
 [ "$base" != "$head" ] || fail "$head is its own merge base with main, so the base arm and the head arm would run one commit"
-base_image=$(worker_image "$base")
-head_image=$(worker_image "$head")
+worker_image "$base"
+base_image=$kind_sandbox_image
+worker_image "$head"
+head_image=$kind_sandbox_image
 note "head $head runs $head_image"
 note "base $base, the merge base of main and the head, runs $base_image"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
 pass
 
 run_arm base "$base" "$base_image"

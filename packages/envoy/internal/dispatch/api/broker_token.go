@@ -2,17 +2,11 @@ package api
 
 import (
 	"context"
-	"errors"
 
 	"net/http"
-	"reflect"
 
-	"time"
-
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -25,8 +19,16 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		timed.Name(core.CredentialBrokerToken, nil, r)
-		actor, human, err := s.BrokerTokenActor(r)
+		var actor model.Actor
+		var human bool
+		err := s.AskCredential(r, func() (err error) {
+			actor, human, err = s.BrokerTokenActor(r)
+			return err
+		})
 		timed.Stop()
+		if err == nil {
+			core.HoldCaller(r.Context(), actor, human)
+		}
 		decided := core.ResolvedCaller{Actor: actor, Human: human, Err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, decided)))
 	}
@@ -41,65 +43,12 @@ func (s *server) trackBrokerSocketKept(handler http.HandlerFunc) http.HandlerFun
 	}
 }
 
-func (s *server) callerStillResolves(r *http.Request) error {
-	if _, presented := ciphertoken.Presented(r); presented {
-		return s.BrokerTokenCheck(r)
-	}
-	_, _, err := s.OptionalActor(r)
-	return err
-}
-
-func (s *server) brokerTokenStillLive(r *http.Request) error {
-	kept, _ := r.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
-	var from time.Time
-	if kept != nil {
-		from = kept.Get()
-	}
-	if from.IsZero() {
-		from = s.Clock().Now()
-	}
-	return s.brokerTokenLiveFrom(r, kept, from)
-}
-
-func (s *server) brokerTokenLiveFrom(r *http.Request, kept *core.BrokerSocketKept, from time.Time) error {
-	if s.Deps.BrokerTokens == nil {
-		return core.ErrNoBrokerConfigured()
-	}
-	window := s.Deps.CredentialCheck
-	if window <= 0 {
-		window = defaultCredentialCheck
-	}
-	checkCtx, cancel := s.Clock().WithDeadline(r.Context(), from.Add(window))
-	defer cancel()
-
-	_, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
-	if err == nil {
-		if kept != nil {
-			kept.Set(nextKept)
-		}
-		return nil
-	}
-	if errors.Is(err, ciphertoken.ErrBrokerUnreachable) && errors.Is(checkCtx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
-		return errCheckPastBound
-	}
-	return err
-}
-
-func (s *server) recheckBrokerWriter(r *http.Request, q core.Queryer, prior model.Actor) error {
+func (s *server) callerResolvesAgain(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); !presented {
-		return nil
+		return s.CallerStillResolves(r)
 	}
-	if s.Deps.BrokerTokens == nil || prior.Credential == nil {
-		return core.ErrNoBrokerConfigured()
-	}
-	caller, err := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
-	if err != nil {
-		return s.VerifyRefusal(err)
-	}
-	if !reflect.DeepEqual(core.BrokerSessionActor(caller), prior) {
-		return core.Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
-	}
-	return core.CheckBrokerSessionAssignment(r.Context(), q, caller)
+	defer core.AuthTimeOf(r.Context()).Span()()
+	return s.AskCredential(r, func() error {
+		return s.BrokerCallerStands(r.Context(), r.Context(), s.Deps.Store.Pool, r)
+	})
 }
-
-const brokerResultsWriterPrefix = "ci-results:"
