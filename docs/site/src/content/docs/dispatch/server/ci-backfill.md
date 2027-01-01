@@ -22,10 +22,16 @@ Run it:
   A head whose record holds no row is left to the full run:
   a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
-Run one backfill at a time.
-A run that is started again goes on where the last one stopped, because it does not read a whole head again.
+- with `--needed` once an hour after `ci-lane serve`, and once with `--needed=all`, as [The commits that issues need](#the-commits-that-issues-need) says.
 
-The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
+One backfill runs at a time.
+Each form but `--compare` holds a lock in the database for as long as it runs.
+A second one reads nothing, prints `ci-backfill: another backfill runs, so this run reads nothing` and exits 2, or 0 with `--needed`, whose next hour does its work.
+The lock ends with the process, so a run that dies does not hold up the next one.
+A run that is started again goes on where the last one stopped, because it does not read a whole head again.
+So where a commit cannot wait for a full run that still reads old heads, stop that run, read the commit with [`--head`](#reading-one-commit), and start the full run again.
+
+The command refuses to start, in each form but `--compare`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
 It exits 2 and names the time after which it starts.
 
 ## The order, and when a run is complete
@@ -71,7 +77,7 @@ These do not prevent it, and the run names each commit:
 
 - the head has more than 10 pages of statuses (`ci-backfill: head's status list stopped at 10 pages: <owner/name> <sha>`).
 
-With `--statuses-only` or `--head` the run records no full backfill.
+With `--statuses-only`, `--needed` or `--head` the run records no full backfill.
 
 GitHub's list of a commit's workflow runs gives only the newest attempt of a run that was started again.
 So the run also reads each earlier attempt of such a run, and which check runs the newest attempt holds.
@@ -84,6 +90,32 @@ It takes the 40 digits of the commit and no other flag, and it permits nothing.
 Use it after the switch where an issue cannot close because a check reads unread: at a commit that the full run named as not whole, and at a commit that no run listed, such as the merged commit of an issue that was closed during the backfill and is opened again.
 A commit that is whole is not read again.
 What GitHub no longer holds, such as a commit in a deleted repository, this cannot repair either: the check then needs a result that a person or an agent records.
+
+## The commits that issues need
+
+An issue can come to need a commit that merged before the record began, for example when somebody links an old pull request to it or opens it again.
+The record holds nothing of that commit, so its checks read unread and the issue cannot close.
+No event comes for it, and the repair of lost objects starts only from an object that the record holds.
+
+`envoy-dispatch ci-backfill --needed` reads these commits as a full run does, at the same [pace](#the-pace).
+It takes the newest commit that each open issue merged in each repository, and reads those of them that only a backfill can read: the record holds nothing of the commit, or holds it only from before the activation, as where an earlier run stopped at it.
+It reads no head of an open pull request, and no commit whose record began after the activation, because events and the [repair](/legion/dispatch/server/ci-repair/) finish those.
+
+Run it once an hour.
+Until Dispatch answers from its record (`ci-lane serve`) it reads nothing, says so and exits 0.
+It exits 1 if it could not read a commit, and the next run reads that commit again.
+A commit that GitHub does not hold, or holds no CI for, is no failure; the run names it each time, with the issues that need it:
+
+```
+ci-backfill: head still not whole: <owner/name> <sha>: GitHub answers not found (needed by <KEY>)
+ci-backfill: GitHub holds no CI for: <owner/name> <sha> (needed by <KEY>)
+```
+
+`envoy-dispatch ci-backfill --needed=all` also reads the commits of the closed issues whose Verification document has a check that CI proves (`ci_check`), after those of the open issues.
+A closed issue's page reads its results from the same record, and a full run leaves out a commit that merged more than 30 days ago.
+Run it once for an activation, before `ci-lane serve` or right after it: it does not wait for `ci-lane serve`.
+
+Both take no other flag.
 
 ## Starting a run
 
@@ -116,6 +148,8 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
 - `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name;
+
+- `--needed` or `--needed=all` alone, to read [the commits that issues need](#the-commits-that-issues-need);
 
 - `--head <owner/name>@<sha>` alone, to [read one commit](#reading-one-commit);
 
@@ -163,7 +197,7 @@ At the end it prints its last line:
 ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: limit <limit>; <owner>: limit <limit>
 ```
 
-`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they had come to read whole since the listing.
+`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads; with `--needed`, the merged commits that issues need), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they had come to read whole since the listing.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 A full run reads the status list to its end, and `--statuses-only` until it has seen every context the record holds at the head, or to its end where the record holds none, both at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
 

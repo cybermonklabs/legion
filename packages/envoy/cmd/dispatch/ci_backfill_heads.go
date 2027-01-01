@@ -12,10 +12,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const backfillMergedWithin = 30 * 24 * time.Hour
+
+type backfillScope int
+
+const (
+	backfillEveryHead backfillScope = iota
+	backfillStatuses
+	backfillNeededByOpen
+	backfillNeededByAll
+)
 
 type backfillHead struct {
 	repo, sha string
@@ -24,6 +35,13 @@ type backfillHead struct {
 }
 
 func (h backfillHead) needed() bool { return h.open || len(h.issues) > 0 }
+
+func (h backfillHead) neededBy() string {
+	if len(h.issues) == 0 {
+		return ""
+	}
+	return " (needed by " + strings.Join(h.issues, ", ") + ")"
+}
 
 func (h backfillHead) key() string { return strings.ToLower(h.repo) + "@" + h.sha }
 
@@ -45,24 +63,26 @@ const backfillAllHeads = `select repo, head_sha, turn = 1 from (
 
 const backfillOpenHeads = `select repo, head_sha, true from pull_request_heads where state = 'open' order by 1, 2`
 
-func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool, now time.Time) (owed, listed []backfillHead, err error) {
-	query, args := backfillAllHeads, []any{now.Add(-backfillMergedWithin)}
-	if statusesOnly {
-		query, args = backfillOpenHeads, nil
+const backfillOpenIssues = `select key from issues where closed_at is null order by key`
+
+// document_blocks does not store which checks CI proves, so only the document's text tells.
+var backfillClosedIssues = `select i.key from issues i join artifacts a on a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `
+	where i.closed_at is not null and (select ` + dispatchversions.TextOf("v") + ` from artifact_versions v
+		where v.artifact_id = a.id order by v.number desc limit 1) like '%ci_check=%' order by i.key`
+
+func listBackfillHeads(ctx context.Context, pool *store.Pool, scope backfillScope, now time.Time) (owed, listed []backfillHead, err error) {
+	var candidates []backfillHead
+	switch scope {
+	case backfillEveryHead:
+		candidates, err = storedHeads(ctx, pool, backfillAllHeads, now.Add(-backfillMergedWithin))
+	case backfillStatuses:
+		candidates, err = storedHeads(ctx, pool, backfillOpenHeads)
 	}
-	rows, err := pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list the heads: %w", err)
 	}
-	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backfillHead, error) {
-		var h backfillHead
-		return h, row.Scan(&h.repo, &h.sha, &h.open)
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("list the heads: %w", err)
-	}
-	if !statusesOnly {
-		needed, err := headsOpenIssuesNeed(ctx, pool)
+	if scope != backfillStatuses {
+		needed, err := headsIssuesNeed(ctx, pool, backfillOpenIssues)
 		if err != nil {
 			return nil, nil, fmt.Errorf("list the merged commits that open issues need: %w", err)
 		}
@@ -71,6 +91,13 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 			later = len(candidates)
 		}
 		candidates = slices.Insert(candidates, later, needed...)
+	}
+	if scope == backfillNeededByAll {
+		needed, err := headsIssuesNeed(ctx, pool, backfillClosedIssues)
+		if err != nil {
+			return nil, nil, fmt.Errorf("list the merged commits that closed issues need: %w", err)
+		}
+		candidates = append(candidates, needed...)
 	}
 	places := map[string]int{}
 	for _, h := range candidates {
@@ -82,9 +109,14 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 		listed = append(listed, h)
 	}
 	for _, h := range listed {
-		owes, _, err := backfillOwed(ctx, pool, h, statusesOnly)
+		owes, held, err := backfillOwed(ctx, pool, h, scope == backfillStatuses)
 		if err != nil {
 			return nil, nil, err
+		}
+		// The events and the repair finish a record that began after the activation. Only a backfill
+		// fills an empty one, or finishes one that a stopped run began.
+		if scope == backfillNeededByOpen || scope == backfillNeededByAll {
+			owes = !held.Known || waitsForCover(held)
 		}
 		if owes {
 			owed = append(owed, h)
@@ -93,10 +125,21 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 	return owed, listed, nil
 }
 
-// headsOpenIssuesNeed asks the reader that an issue's results ask, so a pull request that is an issue's
+func storedHeads(ctx context.Context, pool *store.Pool, query string, args ...any) ([]backfillHead, error) {
+	rows, err := pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (backfillHead, error) {
+		var h backfillHead
+		return h, row.Scan(&h.repo, &h.sha, &h.open)
+	})
+}
+
+// headsIssuesNeed asks the reader that an issue's results ask, so a pull request that is an issue's
 // by a link alone counts here as it does there.
-func headsOpenIssuesNeed(ctx context.Context, pool *store.Pool) ([]backfillHead, error) {
-	rows, err := pool.Query(ctx, `select key from issues where closed_at is null order by key`)
+func headsIssuesNeed(ctx context.Context, pool *store.Pool, issues string) ([]backfillHead, error) {
+	rows, err := pool.Query(ctx, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -136,15 +179,21 @@ func headsOpenIssuesNeed(ctx context.Context, pool *store.Pool) ([]backfillHead,
 	return heads, nil
 }
 
-func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statusesOnly bool) (owed, known bool, err error) {
-	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
+func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statusesOnly bool) (owed bool, head cievents.Head, err error) {
+	head, err = cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
-		return false, false, err
+		return false, cievents.Head{}, err
 	}
 	if statusesOnly {
-		return head.Known && !head.Whole(), head.Known, nil
+		return head.Known && !head.Whole(), head, nil
 	}
-	return !head.Known || !head.Whole(), head.Known, nil
+	return !head.Known || !head.Whole(), head, nil
+}
+
+func waitsForCover(head cievents.Head) bool {
+	return slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+		return gap.Reason == cievents.GapHeadBeforeActivation || gap.Reason == cievents.GapBeforeActivation
+	})
 }
 
 func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[string]bool, error) {

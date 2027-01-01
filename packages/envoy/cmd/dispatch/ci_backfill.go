@@ -41,17 +41,30 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-backfill [--hours HH-HH] [--statuses-only]")
+		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --needed[=all]")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --head OWNER/REPO@SHA")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --compare")
 		fmt.Fprintln(errOut, "Reads the CI of each head whose record holds no row or is not whole and publishes it on the CI lane.")
 		fmt.Fprintln(errOut, "It permits ci-lane serve once it has read the head of every open pull request, and for each open issue the newest commit that it merged in each repository.")
 		fmt.Fprintln(errOut, "Opens DATABASE_URL, NATS as the server does, and signs as the App DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64 name.")
-		fmt.Fprintln(errOut, "Run one backfill at a time.")
+		fmt.Fprintln(errOut, "One backfill runs at a time: a second one reads nothing and exits 2, or 0 with --needed.")
 		fmt.Fprintln(errOut, "With --compare it writes nothing, and names each place where the record of an open pull request's head differs from GitHub.")
 		flags.PrintDefaults()
 	}
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
 	statusesOnly := flags.Bool("statuses-only", false, "read only the status lists of the open pull requests' current heads whose record holds a row and is not whole, after a recorded lane gap")
+	scope := backfillEveryHead
+	flags.BoolFunc("needed", "read only the merged commits that open issues need and that only a backfill can read, and nothing before ci-lane serve; with --needed=all also those of closed issues with a check that CI proves, and before ci-lane serve too; permits nothing, and takes no other flag", func(value string) error {
+		switch value {
+		case "true":
+			scope = backfillNeededByOpen
+		case "all":
+			scope = backfillNeededByAll
+		default:
+			return errors.New("want --needed or --needed=all")
+		}
+		return nil
+	})
 	var head *backfillHead
 	flags.Func("head", "read this commit alone, however old it is, as `OWNER/REPO@SHA`; permits nothing, and takes no other flag", func(value string) error {
 		named := backfillHeadPattern.FindStringSubmatch(value)
@@ -74,9 +87,12 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: unexpected argument %q\n", flags.Arg(0))
 		return 2
 	}
-	if (*compare || head != nil) && flags.NFlag() > 1 {
-		fmt.Fprintln(errOut, "ci-backfill: --head OWNER/REPO@SHA and --compare each take no other flag")
+	if (*compare || head != nil || scope != backfillEveryHead) && flags.NFlag() > 1 {
+		fmt.Fprintln(errOut, "ci-backfill: --needed, --head OWNER/REPO@SHA and --compare each take no other flag")
 		return 2
+	}
+	if *statusesOnly {
+		scope = backfillStatuses
 	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
 	if databaseURL == "" {
@@ -146,7 +162,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	publisher := &lanerepair.Publisher{Bus: natsClient}
 	run := &ciBackfillRun{
 		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
-		statusesOnly: *statusesOnly, onlyHead: head, calls: calls.Load, out: out, err: errOut,
+		scope: scope, onlyHead: head, calls: calls.Load, out: out, err: errOut,
 		lane: backfillLane{
 			durable: lanerepair.AnswersDurable,
 			fill:    publisher.AnswersFill,

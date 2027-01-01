@@ -362,7 +362,7 @@ func TestOneCommitIsReadByHand(t *testing.T) {
 	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 2 {
 		t.Errorf("ci-lane serve exited %d after a run with --head, want 2:\n%s", code, served.String())
 	}
-	for _, args := range [][]string{{"--head", ""}, {"--head", named}, {"--head", backfillRepo + "@abc"}, {"--head", backfillRepo + "@" + named, "--statuses-only"}} {
+	for _, args := range [][]string{{"--head", ""}, {"--head", named}, {"--head", backfillRepo + "@abc"}, {"--head", backfillRepo + "@" + named, "--statuses-only"}, {"--needed", "--statuses-only"}} {
 		if code, out := rig.run(args...); code != 2 || !strings.Contains(out, "OWNER/REPO@SHA") {
 			t.Errorf("ci-backfill %v exited %d, want 2 with the form it takes:\n%s", args, code, out)
 		}
