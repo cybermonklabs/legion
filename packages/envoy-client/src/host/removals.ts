@@ -228,10 +228,13 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     );
   const standingByName = (topic: string, session = open): readonly AskedFollow[] =>
     standing(topic, session).filter(({ names }) => names.includes(interestOf(topic)));
-  const keptBy = ({ keeps }: AskedFollow, session = open): readonly string[] =>
-    [...keeps].flatMap(([topic, asked]) => {
+  const keptBy = (
+    { keeps }: AskedFollow,
+    session = open
+  ): readonly (readonly [topic: string, leftAt: number])[] =>
+    [...keeps].filter(([topic, leftAt]) => {
       const { followed, removed } = wishFor(topic, session);
-      return Math.max(followed, removed) > asked ? [] : [topic];
+      return Math.max(followed, removed) <= leftAt;
     });
   const sparedBy = ({ named, askedAt = Number.POSITIVE_INFINITY }: AskedUnfollow): Spares => {
     const names = new Set(named.map(interestOf));
@@ -310,10 +313,12 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
           ),
         end() {
           session.waiting.delete(asked);
-          return keptBy(asked, session).filter((topic) => {
-            const heirs = standingByName(topic, session);
-            for (const { keeps } of heirs) keeps.set(topic, turn);
-            return heirs.length === 0;
+          return keptBy(asked, session).flatMap(([topic, leftAt]) => {
+            const heirs = standing(topic, session).filter(
+              ({ turn, names }) => turn > leftAt || names.includes(interestOf(topic))
+            );
+            for (const { keeps } of heirs) keeps.set(topic, leftAt);
+            return heirs.length === 0 ? [topic] : [];
           });
         },
       };
@@ -359,10 +364,12 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     isAwaitedByName: (topic) => standingByName(topic).length > 0,
     leaveToWaiting(topics) {
       for (const topic of topics) {
+        for (const { keeps } of open.waiting) keeps.delete(topic);
         for (const { keeps } of standingByName(topic)) keeps.set(topic, turn);
       }
     },
-    leftToWaiting: () => [...open.waiting].flatMap((follow) => keptBy(follow)),
+    leftToWaiting: () =>
+      [...open.waiting].flatMap((follow) => keptBy(follow)).map(([topic]) => topic),
     returned(row) {
       const { lateCallsUntil } = open;
       const left = new Set<string>();

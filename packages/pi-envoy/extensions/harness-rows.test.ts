@@ -1939,6 +1939,96 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
+  test.each([
+    [
+      "stays with a wide follow from after that unfollow",
+      [
+        ["follow", "named", ISSUE],
+        ["unfollow", "", `${ISSUE}.>`],
+        ["follow", "wide", `${ISSUE}.>`],
+        ["stop", "named", ""],
+      ],
+      STAYS,
+    ],
+    [
+      "stays with the last of two wide follows from after it",
+      [
+        ["follow", "named", ISSUE],
+        ["unfollow", "", `${ISSUE}.>`],
+        ["follow", "wide", `${ISSUE}.>`],
+        ["follow", "last", `${ISSUE}.>`],
+        ["stop", "named", ""],
+        ["stop", "wide", ""],
+      ],
+      STAYS,
+    ],
+    [
+      "ends once a second unfollow came after each wide follow and each one that names it is stopped",
+      [
+        ["follow", "named", ISSUE],
+        ["unfollow", "", `${ISSUE}.>`],
+        ["follow", "wide", `${ISSUE}.>`],
+        ["follow", "named-again", ISSUE],
+        ["stop", "named", ""],
+        ["follow", "last", `${ISSUE}.>`],
+        ["unfollow", "", `${ISSUE}.>`],
+        ["stop", "wide", ""],
+        ["stop", "named-again", ""],
+      ],
+      GONE,
+    ],
+  ] as const)(
+    "a topic that an unfollow of its wide form left to a follow which is stopped then %s",
+    async (_what, steps, end) => {
+      const sessionID = `ses_rows_heirs_${steps.length}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 174 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      try {
+        await acted(scheduler, host, "follow-wide", () =>
+          host.tool("envoy_subscribe", { topics: [`${ISSUE}.>`] })
+        );
+        const opening = listener.holdNext(
+          ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+          "before-apply"
+        );
+        const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+        await opening.reached;
+        const calls: Promise<unknown>[] = [first];
+        const stops = new Map<string, AbortController>();
+        for (const [at, [what, call, topic]] of steps.entries()) {
+          if (what === "stop") {
+            stops.get(call)?.abort(new Error("stopped by the person"));
+            await scheduler.settle();
+            continue;
+          }
+          const stop = new AbortController();
+          stops.set(call, stop);
+          const { pending } = await act(scheduler, host, `${what}-${at}`, () =>
+            what === "follow"
+              ? host.tool("envoy_subscribe", { topics: [FIRST, topic] }, stop.signal)
+              : host.tool("envoy_unsubscribe", { topics: [topic] })
+          );
+          calls.push(pending);
+        }
+        opening.release();
+        await scheduler.settled("the calls", Promise.allSettled(calls));
+        await scheduler.settle();
+        expect(await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`])).toEqual({
+          [ISSUE]: end,
+          [`${ISSUE}.>`]: end,
+        });
+      } finally {
+        await scheduler.settled("the shutdown", host.shutdown());
+      }
+    }
+  );
+
   test("a fork does not take along a topic that an unfollow left to a follow which still waited", async () => {
     const sessionID = "ses_rows_left_to_a_fork";
     const fork = `${sessionID}_fork`;
