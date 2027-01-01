@@ -294,10 +294,9 @@ func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor)
 // RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
 // read resolves what the caller sees itself, and leaves out nothing while every project is public.
 func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
-	missing := core.Errorf(apicode.GoingRunNotFound, "%s", goingRunMissingWords)
 	var started goingrun.Run
 	if json.Unmarshal(stored, &started) != nil || uuid.Validate(started.ID) != nil {
-		return missing
+		return goingRunNotFound()
 	}
 	ctx := r.Context()
 	caller, _, admitted := core.AdmittedCallerOf(r)
@@ -309,12 +308,7 @@ func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
 		return err
 	}
 	person.Credential = caller.Credential
-	defer core.AuthTimeOf(ctx).Span()()
-	if _, err := goingrun.Read(ctx, s.Deps.Store.Pool, started.ID, person); errors.Is(err, pgx.ErrNoRows) {
-		return missing
-	} else {
-		return err
-	}
+	return s.ownGoingRun(ctx, started.ID, person)
 }
 
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
