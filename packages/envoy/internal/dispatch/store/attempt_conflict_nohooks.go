@@ -12,14 +12,22 @@ type attemptConflict struct{}
 
 type transactionConflict struct{}
 
-func (*Attempt) faulted(sql string, args []any) (string, []any) { return sql, args }
+func (*attemptConflict) faulted(sql string, args []any) (string, []any) { return sql, args }
 
-func (*Attempt) faultedBatch(batch *pgx.Batch) *pgx.Batch { return batch }
+func (*attemptConflict) faultedBatch(batch *pgx.Batch) *pgx.Batch { return batch }
 
-func (*transactionState) faulted(sql string, args []any) (string, []any) { return sql, args }
+func faultedOpening(_ context.Context, batch *pgx.Batch) *pgx.Batch { return batch }
 
-func (*transactionState) faultedBatch(batch *pgx.Batch, _ []Class) *pgx.Batch { return batch }
+func (*transactionConflict) faulted(_ *transactionState, sql string, args []any) (string, []any) {
+	return sql, args
+}
 
-func (*transactionState) faultCommit(context.Context, bool) error { return nil }
+func (*transactionConflict) faultedBatch(_ *transactionState, batch *pgx.Batch, _ []Class) *pgx.Batch {
+	return batch
+}
 
-func (*classedTx) faultCopy(context.Context) error { return nil }
+func (*transactionConflict) faultedCommit(_ *transactionState, commit func(context.Context, bool) error) func(context.Context, bool) error {
+	return commit
+}
+
+func (*transactionConflict) faultedCopy(_ *transactionState, tx pgx.Tx) pgx.Tx { return tx }
