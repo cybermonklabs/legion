@@ -70,7 +70,7 @@ func TestAnEndDecidedOnARunTheClaimNoLongerHoldsEndsNothing(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(StateIdle)
-			decided := RequestEnd{Reason: "the run the end was decided on ends"}.Of(h.claim())
+			decided := decidedEnd(h, "the run the end was decided on ends")
 			endTheDecidedRun(t, h, tc.tree)
 			startTheNextRun(t, h)
 			after := h.claim()
@@ -87,7 +87,7 @@ func TestAnEndDecidedOnARunTheClaimNoLongerHoldsEndsNothing(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(StateIdle)
-			decided := RequestEnd{Reason: "the run the end was decided on ends"}.Of(h.claim())
+			decided, generation := decidedEnd(h, "the run the end was decided on ends"), h.claim().Generation
 			endTheDecidedRun(t, h, tc.tree)
 			started, cut, finish := holdStarts(t, h)
 			spawned := make(chan error, 1)
@@ -109,13 +109,13 @@ func TestAnEndDecidedOnARunTheClaimNoLongerHoldsEndsNothing(t *testing.T) {
 			if err := testwait.ReceiveWithin(t, helperWait(t), "the new run's start", "the runtime was released", spawned); err != nil {
 				t.Fatalf("the start of the run after the end's = %v, want it run to its end", err)
 			}
-			if c := h.claim(); c.State != StateLaunching || c.Tree != tc.tree || c.Generation != decided.run.generation+1 || h.m.stoppedAStart() {
+			if c := h.claim(); c.State != StateLaunching || c.Tree != tc.tree || c.Generation != generation+1 || h.m.stoppedAStart() {
 				t.Fatalf("the claim is %s at generation %d in tree %s, want the run after the end's launching at generation %d in tree %s and no start stopped",
-					c.State, c.Generation, c.Tree, decided.run.generation+1, tc.tree)
+					c.State, c.Generation, c.Tree, generation+1, tc.tree)
 			}
 		})
 	}
-	t.Run("the end reaches a start that has not yet written its generation and began after the end's run ended", func(t *testing.T) {
+	t.Run("the end reaches a start that began a run after the end's run ended and has not yet reached the runtime", func(t *testing.T) {
 		t.Parallel()
 		h := newBareHarness(t)
 		type begun struct {
@@ -131,6 +131,7 @@ func TestAnEndDecidedOnARunTheClaimNoLongerHoldsEndsNothing(t *testing.T) {
 				return
 			}
 			ended := h.m.Handle(ctx, RequestEnd{Claim: h.token, Reason: "another stop ends the run first"})
+			h.m.beginRun(h.m.Published().Issue) // a new start, as StartTaskProcess begins one before it is startable
 			starting, ends := h.m.startable(h.ctx)
 			gap <- begun{starting, ends, ended, len(h.calls("Stop"))}
 		}
@@ -139,7 +140,7 @@ func TestAnEndDecidedOnARunTheClaimNoLongerHoldsEndsNothing(t *testing.T) {
 		}
 		h.start(queuedClaim())
 		h.reach(StateIdle)
-		decided := RequestEnd{Reason: "the run the end was decided on ends"}.Of(h.claim())
+		decided := decidedEnd(h, "the run the end was decided on ends")
 		armed.Store(true)
 		err := h.m.Handle(h.ctx, decided)
 		var again begun
@@ -153,18 +154,18 @@ func TestAnEndDecidedOnARunTheClaimNoLongerHoldsEndsNothing(t *testing.T) {
 			t.Fatalf("the other stop of the end's run = %v, want it done", again.ended)
 		}
 		if !errors.Is(err, ErrEndOutdated) {
-			t.Fatalf("the end that met a start of the generation after its own = %v, want ErrEndOutdated", err)
+			t.Fatalf("the end that met a start of a run after its own = %v, want ErrEndOutdated", err)
 		}
 		if cause := context.Cause(again.starting); cause != nil {
-			t.Fatalf("the end cut short, by %v, a start that had not written its generation; want that start in flight", cause)
+			t.Fatalf("the end cut short, by %v, a start of a run after its own; want that start in flight", cause)
 		}
 		if c := h.claim(); c.State != StateQueued || len(h.calls("Stop")) != again.stops {
 			t.Fatalf("the claim is %s with %d more stops, want it queued by the other stop and nothing more stopped", c.State, len(h.calls("Stop"))-again.stops)
 		}
 	})
-	// An end decided on a run still cuts a start that replaces that run while it goes on, as every end did before ends
-	// named their run, so the run's next process gets no turn before the end.
-	t.Run("the end reaches a start that has not yet written its generation and replaces the end's run", func(t *testing.T) {
+	// An end decided on a run still cuts a start that replaces that run while it goes on, a relaunch, which begins no
+	// run of its own, so the run's next process gets no turn before the end.
+	t.Run("the end reaches a start that replaces the end's run", func(t *testing.T) {
 		t.Parallel()
 		h := newBareHarness(t)
 		var armed atomic.Bool
@@ -182,7 +183,7 @@ func TestAnEndDecidedOnARunTheClaimNoLongerHoldsEndsNothing(t *testing.T) {
 		}
 		h.start(queuedClaim())
 		h.reach(StateIdle)
-		decided := RequestEnd{Reason: "the run the end was decided on ends"}.Of(h.claim())
+		decided := decidedEnd(h, "the run the end was decided on ends")
 		armed.Store(true)
 		err := h.m.Handle(h.ctx, decided)
 		var starting context.Context
@@ -207,14 +208,14 @@ func TestAnEndDecidedOnTheRunARelaunchReplacesEndsTheRelaunch(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.reach(StateIdle)
-		decided := RequestEnd{Reason: "the run ends"}.Of(h.claim())
+		decided, generation := decidedEnd(h, "the run ends"), h.claim().Generation
 		finish, _, dying := startInTheRuntime(t, h)
 		finish()
 		if err := testwait.ReceiveWithin(t, helperWait(t), "the relaunch decision", "the runtime was released", dying); err != nil {
 			t.Fatalf("the relaunch = %v, want its process started", err)
 		}
 		relaunched := h.claim()
-		if relaunched.State != StateLaunching || relaunched.Locator == nil || relaunched.Generation == decided.run.generation {
+		if relaunched.State != StateLaunching || relaunched.Locator == nil || relaunched.Generation == generation {
 			t.Fatalf("after the relaunch the claim is %s at generation %d with process %+v; want a new process launching, so this case tests something",
 				relaunched.State, relaunched.Generation, relaunched.Locator)
 		}
@@ -229,7 +230,7 @@ func TestAnEndDecidedOnTheRunARelaunchReplacesEndsTheRelaunch(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.reach(StateIdle)
-		decided := RequestEnd{Reason: "the run ends"}.Of(h.claim())
+		decided := decidedEnd(h, "the run ends")
 		h.rt.OnResume = func(context.Context) error { return errors.New("the runtime refused the relaunch") }
 		h.rt.OnSpawn = h.rt.OnResume
 		relaunch := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
@@ -248,7 +249,7 @@ func TestAnEndDecidedOnTheRunTheClaimHoldsEndsIt(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.reach(StateIdle)
-		if err := h.m.Handle(h.ctx, RequestEnd{Reason: "the run ends"}.Of(h.claim())); err != nil {
+		if err := h.m.Handle(h.ctx, decidedEnd(h, "the run ends")); err != nil {
 			t.Fatalf("the end of the run it was decided on = %v, want it done", err)
 		}
 		h.wantState(StateQueued)
@@ -258,14 +259,7 @@ func TestAnEndDecidedOnTheRunTheClaimHoldsEndsIt(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
 		_, cut, dying := startInTheRuntime(t, h)
-		inFlight := h.m.Published()
-		h.m.startMu.Lock()
-		inFlight.Generation = h.m.startGeneration // the view publishes the start's generation once the start lets the lock go
-		h.m.startMu.Unlock()
-		if inFlight.Generation < 2 {
-			t.Fatalf("the start in flight names generation %d, want the one it wrote after the first run's", inFlight.Generation)
-		}
-		decided := RequestEnd{Reason: "the run ends"}.Of(inFlight)
+		decided := decidedEnd(h, "the run ends")
 		ended := make(chan error, 1)
 		go func() { ended <- h.m.Handle(h.ctx, decided) }()
 		testwait.ReceiveWithin(t, helperWait(t), "the launch cancellation", "the end did not cut the start it was decided on", cut)

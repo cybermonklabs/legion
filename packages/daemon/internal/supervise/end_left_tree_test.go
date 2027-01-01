@@ -25,12 +25,13 @@ func (s *placedStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 
 // decidedEnd is an end a sender decides on now, naming what it read of the claim's run.
 func decidedEnd(h *harness, reason string) RequestEnd {
-	return RequestEnd{Reason: reason, CutsTurn: true}.Of(h.m.Published())
+	issue := h.m.Published().Issue
+	return RequestEnd{Claim: h.token, Reason: reason, CutsTurn: true}.Seen(issue, h.m.RunSeen(issue))
 }
 
 // startFor records a start row of issue at row on the claim, as a start of issue that names the claim a team shares.
 func startFor(ctx context.Context, h *harness, issue string, row int64) error {
-	return h.m.StartedBy(ctx, row, nil)
+	return h.m.StartedFor(ctx, issue, row, nil)
 }
 
 func movedHarness(t *testing.T) (*harness, RequestEnd) {
@@ -153,7 +154,8 @@ func TestAStartOfAnotherIssueOnASharedClaimLeavesTheEndOfItsOwnIssue(t *testing.
 
 // TestAnEndDecidedAfterATaskLaunchBeganCutsItAtOnce decides an end after a task launch of the claim began and before
 // the launch reached the runtime. The launch is the run the end was decided on, so the end cuts it and ends the
-// claim at once, with no wait and no second look.
+// claim at once, with no wait and no second look. The runtime answers a cut launch as the real one does, with the
+// cut, so the launch starts no process.
 func TestAnEndDecidedAfterATaskLaunchBeganCutsItAtOnce(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -177,8 +179,8 @@ func TestAnEndDecidedAfterATaskLaunchBeganCutsItAtOnce(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestEnd{Claim: h.token, Reason: "the run before the launch ends"})
 	h.wantState(StateQueued)
-	starts := func() int { return len(h.calls("Spawn")) + len(h.calls("Resume")) }
-	before := starts()
+	h.rt.OnSpawn = func(ctx context.Context) error { return ctx.Err() }
+	h.rt.OnResume = h.rt.OnSpawn
 	armed.Store(true)
 	launched := make(chan error, 1)
 	go func() { launched <- h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil) }()
@@ -194,9 +196,9 @@ func TestAnEndDecidedAfterATaskLaunchBeganCutsItAtOnce(t *testing.T) {
 	}
 	letGo()
 	launchErr := testwait.ReceiveWithin(t, helperWait(t), "the task launch", "the launch was let go", launched)
-	if c := h.claim(); err != nil || launchErr == nil || starts() != before || !c.RunsNothing() {
-		t.Fatalf("the end decided after the launch began = %v, the launch = %v, with %d more starts at the runtime and the claim %s; want the end done, the launch cut before the runtime and the claim running nothing",
-			err, launchErr, starts()-before, c.State)
+	if c := h.claim(); err != nil || !errors.Is(launchErr, context.Canceled) || !c.RunsNothing() || c.Locator != nil {
+		t.Fatalf("the end decided after the launch began = %v, the launch = %v, with the claim %s at %v; want the end done, the launch cut and the claim running nothing",
+			err, launchErr, c.State, c.Locator)
 	}
 }
 
@@ -244,5 +246,28 @@ func TestAnEndThatCutAStartEndsNoStartThatFollowed(t *testing.T) {
 	if c := h.claim(); !errors.Is(err, ErrEndOutdated) || c.State != StateWorking || len(h.calls("Stop"))+len(h.calls("Release")) != ends {
 		t.Fatalf("the end = %v, with the claim %s at generation %d after %d more stops or releases; want it refused as outdated (%v) and the turn of the start that followed going on",
 			err, c.State, c.Generation, len(h.calls("Stop"))+len(h.calls("Release"))-ends, ErrEndOutdated)
+	}
+}
+
+// TestAStopDecidedAfterAStartRowEndsTheLaunchThatRowStarted records a start row on a claim that runs nothing, decides
+// an end after that row, and then launches the claim, as the start row's spawn does. The launch begins no run of its
+// own: it is the launch the start row's run owes. So the end, decided on that run, ends the launched process.
+func TestAStopDecidedAfterAStartRowEndsTheLaunchThatRowStarted(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	if err := startFor(h.ctx, h, h.m.Published().Issue, 1000); err != nil {
+		t.Fatalf("record the start row: %v", err)
+	}
+	decided := decidedEnd(h, "the stop was decided after the start row")
+	h.reach(StateReady)
+	stops := len(h.calls("Stop"))
+	err := h.m.Handle(h.ctx, decided)
+	if c := h.claim(); err != nil || !c.RunsNothing() || len(h.calls("Stop")) == stops {
+		t.Fatalf("the end decided after the start row = %v, with the claim %s after %d more stops; want it done and the launch the row started ended",
+			err, c.State, len(h.calls("Stop"))-stops)
 	}
 }

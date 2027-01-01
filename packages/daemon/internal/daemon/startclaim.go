@@ -16,7 +16,7 @@ import (
 )
 
 func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, row record.OutboxRow, issue record.Issue,
-	payload record.SuperviseRequest, work supervise.StartWork) (finished bool, err error) {
+	payload record.SuperviseRequest, work supervise.StartWork, seen runsSeen) (finished bool, err error) {
 	held := machine.Claim()
 	if !((payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent)) {
 		return false, nil
@@ -39,7 +39,7 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 		return false, nil
 	}
 	reason := fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
-	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Reason: reason, StartRow: fence}.Of(held))
+	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Claim: held.Token, Reason: reason, StartRow: fence}.Seen(issue.Key, seen.of(held.Token)))
 	if err != nil {
 		return false, err
 	}
@@ -74,10 +74,13 @@ func (r *outbox) startSuperseded(ctx context.Context, row record.OutboxRow, issu
 	return r.owedRowDropped(ctx, issue.Key, payload)
 }
 
+// endClaim sends request and answers the claim it left. An end refused because the claim is in its turn, or because
+// the claim began a later run after the end was decided (supervise.ErrEndOutdated), leaves the claim running, which
+// the caller reads in the answer.
 func endClaim(ctx context.Context, machine *supervise.Machine, request supervise.RequestEnd) (supervise.Claim, error) {
 	err := machine.Handle(ctx, request)
 	var refused *supervise.RefusedError
-	if err != nil && !errors.Is(err, supervise.ErrInTurn) && !errors.As(err, &refused) {
+	if err != nil && !errors.Is(err, supervise.ErrInTurn) && !errors.Is(err, supervise.ErrEndOutdated) && !errors.As(err, &refused) {
 		return supervise.Claim{}, fmt.Errorf("end the session of claim %s (%s): %w", request.Claim, request.Reason, err)
 	}
 	// The published claim, read after the end without the machine's lock, so a start that takes the machine next does

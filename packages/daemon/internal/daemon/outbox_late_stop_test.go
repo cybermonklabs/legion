@@ -53,8 +53,15 @@ func (s *issueReadHook) Issue(ctx context.Context, tx pgx.Tx, key string) (*reco
 // stopElsewhereAfterRead runs the stop a start makes of its issue's claims in other trees (stopElsewhereWhile), with
 // meanwhile between the start's reads and that stop.
 func stopElsewhereAfterRead(ctx context.Context, runner *outbox, issue record.Issue, meanwhile func()) error {
+	seen := runner.readRuns(issue.Key)
 	meanwhile()
-	return runner.stopElsewhereWhile(ctx, issue, nil)
+	return runner.stopElsewhereWhile(ctx, issue, seen, nil)
+}
+
+// stopElsewhereRead is a start's stop of the issue's workers in other trees (stopElsewhere) with the runs of the
+// issue's claims read at the call, as a start row reads them right before it reads the issue it is handed.
+func (r *outbox) stopElsewhereRead(ctx context.Context, issue record.Issue) error {
+	return r.stopElsewhere(ctx, issue, r.readRuns(issue.Key))
 }
 
 func lateStopIssue(key, tree string, generation uint64) record.Issue {
@@ -292,19 +299,20 @@ func TestALateStopOfTheTreeAnIssueLeftLeavesTheWorkerInItsNewTree(t *testing.T) 
 		stop func(t *testing.T, runner *outbox) error
 	}{
 		{"a start that stops the issue's workers elsewhere", func(t *testing.T, runner *outbox) error {
-			return runner.stopElsewhereWhile(t.Context(), record.Issue{Key: key, Tree: key}, nil)
+			return runner.stopElsewhereWhile(t.Context(), record.Issue{Key: key, Tree: key}, runner.readRuns(key), nil)
 		}},
 		{"a stop written for the old tree", func(t *testing.T, runner *outbox) error {
 			return runner.execute(t.Context(), mustOutboxRow(t, key, record.SuperviseRequest{Op: "end_session", Tree: oldTree,
 				Role: claim.RoleImplementer, Generation: 1, Reason: "the stop was written before the tree changed", CutsTurn: true}, time.Now()))
 		}},
 	}
+	// No case waits: the stop was decided before the worker's run in its new tree began, and that refusal is final.
 	moves := []struct {
 		name, tree string
 		waits      bool
 	}{
 		{"it is in the issue's tree", key, false},
-		{"the issue moved twice, and it is in a third tree", thirdTree, true},
+		{"the issue moved twice, and it is in a third tree", thirdTree, false},
 	}
 	for _, sender := range senders {
 		for _, move := range moves {
