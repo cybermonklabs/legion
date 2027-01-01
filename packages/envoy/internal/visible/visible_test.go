@@ -85,7 +85,6 @@ func plain(t *testing.T, subject, source string) Copy {
 	return on(subject, envelope(t, subject, source, "a text"))
 }
 
-// longPreview is a preview of an answered post at its full length, which a small copy leaves out.
 var longPreview = strings.Repeat("é", 160)
 
 func directMessage(t *testing.T, to string) []byte {

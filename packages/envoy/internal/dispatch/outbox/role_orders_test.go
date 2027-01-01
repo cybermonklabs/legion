@@ -307,6 +307,9 @@ var orderLimits = []struct {
 	{"after a lost answer the next try reached the role's next holder, and the attempt names that one alone, so the earlier holder has the post and cannot reply", orderCounts{}, func(o order, wrong string) bool {
 		return o.answerLost() && (o.then == thenGives || o.then == thenReads) && o.next == nextLateReply && strings.HasSuffix(wrong, "its reply is refused with 403")
 	}},
+	{"a session without the mode can reply to a post whose lost answer and later refusal ended it: the comment then says that Dispatch does not know whether it arrived, and the reply shows that it did", orderCounts{ofMessages: 2, besideFollowerLost: 2, besideRouteLost: 2, beforeFollowerLost: 2, beforeRouteLost: 2, endedFollowerLost: 2, endedRouteLost: 2}, func(o order, wrong string) bool {
+		return o.answerLost() && o.read == readsNoMode && o.next == nextLateReply && wrong == "a comment says that Dispatch does not know whether it arrived, and its attempts ended sent"
+	}},
 	{"a session that is away while the mention is kept for its role gets no copy, and none later where the role goes to another session", orderCounts{besideFollower: 6}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.reader == aFollows && o.then == thenGives && wrong == "a misses the comment"
 	}},
