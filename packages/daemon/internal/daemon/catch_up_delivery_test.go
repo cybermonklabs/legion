@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -272,6 +273,47 @@ func TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued(t *te
 	left := keptDecisions(t, d.pool, d.records, "LEGION-1")
 	if len(left) != 1 || left[0].Ref != later || left[0].ClaimedBy != 0 {
 		t.Fatalf("kept after the publish = %s, want %s alone, unclaimed: the publish forgets what its row named and nothing else", keptRefs(left), later)
+	}
+}
+
+func TestACatchUpDoesNotPublishAnAnswerTakenBackAfterItWasQueued(t *testing.T) {
+	t.Parallel()
+	d := newCatchUpDelivery(t)
+	const root, ask = "LEGION-1", "ask-withdrawn"
+	const withdrawn, stands = "dispatch://LEGION-1/ask/ask-withdrawn", "dispatch://LEGION-1/ask/ask-stands"
+	answeredAt := time.Date(2026, 10, 23, 17, 0, 4, 0, time.UTC)
+	d.write(t, "keep the person's answer", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root, Ref: withdrawn,
+			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: answeredAt, Seq: 4})
+	})
+	keepDecision(t, d.pool, d.records, root, stands, answeredAt)
+	keptCatchUp(t, d.pool, d.records, root, 1, d.now)
+	rows := catchUpRows(t, d.pool, root)
+	before := keptDecisions(t, d.pool, d.records, root)
+	if len(rows) != 1 || len(before) != 2 || !slices.ContainsFunc(before, func(decision record.ParkedDecision) bool {
+		return decision.Ref == withdrawn && decision.ClaimedBy == rows[0].ID
+	}) {
+		t.Fatalf("the queued catch-up did not claim the answer: rows=%+v, decisions=%+v", rows, before)
+	}
+
+	raw := issueEvent(root, 5, "ask.opened", alice, map[string]any{"id": ask, "kind": "question", "state": "open",
+		"withdrawn_answer": map[string]any{"actor": alice, "at": answeredAt, "text": "Earlier answer"}})
+	fact, unread, err := intake.DecodeDispatchEvent("LEGION", root, raw)
+	if err != nil || fact == nil || len(unread) != 0 {
+		t.Fatalf("decode the take-back: fact=%+v, unread=%q, err=%v", fact, unread, err)
+	}
+	applyFact(t, d.pool, "dispatch", "late-take-back", fact, d.runner.engine)
+	after := keptDecisions(t, d.pool, d.records, root)
+	_, published := d.deliver(t)
+	if len(published) != 1 || published[0].CatchUp == nil {
+		t.Fatalf("published %+v, want one catch-up", published)
+	}
+	decided := published[0].CatchUp.Decided
+	if strings.Contains(decided, withdrawn) || !strings.Contains(decided, stands) {
+		t.Errorf("published catch-up names %q, want only %s", decided, stands)
+	}
+	if len(after) != 1 || after[0].Ref != stands {
+		t.Errorf("kept after the take-back = %+v, want only %s", after, stands)
 	}
 }
 
