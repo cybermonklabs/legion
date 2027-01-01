@@ -35,7 +35,7 @@ func newFilterLostRig(t *testing.T, mode consumernames.Mode, topics ...string) *
 	url := testnats.URL(t)
 	if mode == consumernames.ModeFresh {
 		admin := testnats.Connect(t, url)
-		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 2}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 	}
