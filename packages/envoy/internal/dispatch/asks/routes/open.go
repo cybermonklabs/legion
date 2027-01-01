@@ -60,7 +60,7 @@ type AskPictureInput struct {
 // that will be uploaded before it.
 type CreateAskV2Input struct {
 	CreateAskInput
-	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the ask, for a dry run (the query dry_run=true): each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload as the upload itself would be refused, and checks the question with every picture's line. A write that names any upload here is 400 INVALID_ASK."`
+	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the ask, for a dry run (the query dry_run=true): each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload where the upload itself would be refused, with the code of its case (400 INVALID_INPUT, or 400 CAP_EXCEEDED for a name past its bound), and checks the question with every picture's line. A write that names any upload here is 400 INVALID_ASK."`
 }
 
 // AskWriteQuery is the query of the /api/v2 ask writes. dry_run checks the write, with the image

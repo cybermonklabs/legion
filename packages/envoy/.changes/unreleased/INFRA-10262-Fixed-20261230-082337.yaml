@@ -13,7 +13,10 @@ body: |-
   target. The write routes `POST /api/v2/issues/{key}/asks`, `POST /api/v2/artifacts/{id}/asks`
   and `PATCH /api/v2/asks/{id}` take a dry run, `?dry_run=true`: Dispatch checks the request as
   the write would, stores nothing, and answers 204 with no body. A dry run takes an `uploads` list
-  with the file name of each planned upload and checks the address that the upload will get. Send
+  with the file name of each planned upload and checks the address that the upload will get. A
+  planned upload that the upload would refuse as invalid, or whose name stands for a document of
+  another kind or an issue's plan or Verification document, is `400 INVALID_INPUT` naming
+  `uploads`, and a name past the bound of a new artifact's name is `400 CAP_EXCEEDED`. Send
   it without an Idempotency-Key. Each route in `GET /api/v2` names the query keys it takes in a new
   `query` member. The CLI sends a new ask with pictures, an edit that changes the pictures, and an
   edit that changes the reference with no new question only to a server whose matching write

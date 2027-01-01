@@ -223,14 +223,15 @@ func askDryRunKey(r *http.Request) (core.KeyedRoute, bool) {
 }
 
 // askDryRunRefusals are the refusals that a dry run of an ask write adds to the write's: those of
-// the image uploads it plans.
+// the image uploads it plans. A planned upload that the upload route holds invalid, or whose name
+// stands for a document of another kind or an issue's role document, is a value that its member does
+// not take, the case ValueInvalid; a name past its bound is ValuePastBound, which every ask write
+// declares.
 func askDryRunRefusals(write []apicode.Refusal) []apicode.Refusal {
 	return append(write,
-		apicode.Refusal{Condition: apicode.UploadInvalid, Code: apicode.InvalidArtifact},
-		apicode.Refusal{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
+		apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		apicode.Refusal{Condition: apicode.UploadRetired, Code: apicode.DocumentRetired},
 		apicode.Refusal{Condition: apicode.DecisionsName, Code: apicode.DecisionsAreNodes},
-		core.RoleDocumentNameRefusal,
 	)
 }
 
@@ -241,8 +242,11 @@ var askDryRunAnswer = core.RouteAnswer{Status: http.StatusNoContent}
 const askDryRunText = "With the query dry_run=true the route checks the write as it would check it now, with " +
 	"image uploads planned before it in uploads, each {name, size, mime, header} and one more picture after pictures, " +
 	"in order: Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses it " +
-	"as the upload would be refused, and checks the question with every picture's line. It answers the refusal the " +
-	"write or an upload would meet, or 204 with no body when every check passes, and stores nothing. A dry run " +
+	"where the upload would be refused, and checks the question with every picture's line. An upload that the upload " +
+	"route would refuse as invalid, or whose name stands for a document of another kind or an issue's plan or " +
+	"Verification document, is 400 INVALID_INPUT naming uploads, and a name past the bound of a new artifact's name " +
+	"or reference key is 400 CAP_EXCEEDED. It answers the refusal the write or an upload would meet, " +
+	"or 204 with no body when every check passes, and stores nothing. A dry run " +
 	"holds no Idempotency-Key or invocation step and names no write recipients: a repeat checks again, and a " +
 	"Prefer for recipients leaves its answer 204. A write whose uploads names any upload, without dry_run=true, " +
 	"is 400 INVALID_ASK. "

@@ -3,6 +3,7 @@ package documents
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -25,9 +26,37 @@ var _ = apiasks.DeclarePicturePlanner(func(s *core.Server, ctx context.Context, 
 // planAskPictures gives each image upload on owner, in order, the picture its upload would store:
 // the address that the upload would get once the uploads before it are stored (as
 // FileUploadDestination assigns it, and NextArtifactSlug against every stored reference key),
-// captioned by its file name. An upload that the upload route would refuse is refused as that route
-// refuses it.
+// captioned by its file name. An upload that the upload route would refuse is refused where that
+// route refuses it, with the code of the refusal's case (plannedUploadRefusal).
 func (s *Server) planAskPictures(ctx context.Context, q core.Queryer, owner core.Owner, uploads []askroutes.AskPictureUpload) ([]askroutes.AskPictureInput, error) {
+	pictures, err := s.planEachAskPicture(ctx, q, owner, uploads)
+	return pictures, plannedUploadRefusal(err)
+}
+
+// plannedUploadRefusal answers the refusal of a planned upload with the code of the case that many
+// /api/v2 routes meet, as the ask write routes declare it (askDryRunRefusals): a name or reference
+// key past the bound of a new artifact's is a value past its bound, 400 CAP_EXCEEDED; an upload
+// the upload route holds invalid, or a name that stands for a document of another kind or an
+// issue's role document, is a value that its member does not take, 400 INVALID_INPUT. Each names
+// uploads and keeps the upload route's words. The upload route keeps its own codes.
+func plannedUploadRefusal(err error) error {
+	var refused *apicode.Refused
+	if !errors.As(err, &refused) {
+		return err
+	}
+	switch refused.Code {
+	case apicode.InvalidArtifact, apicode.ArtifactKindMismatch, apicode.ArtifactRoleName:
+	default:
+		return err
+	}
+	code := apicode.InvalidInput
+	if errors.Is(refused, documentkit.ErrNewArtifactPastBound) {
+		code = apicode.CapExceeded
+	}
+	return core.InputErrorf("uploads", code, "%s", refused.Message)
+}
+
+func (s *Server) planEachAskPicture(ctx context.Context, q core.Queryer, owner core.Owner, uploads []askroutes.AskPictureUpload) ([]askroutes.AskPictureInput, error) {
 	target := core.ArtifactTarget{IssueKey: owner.IssueKey}
 	if target.IssueKey == nil {
 		project, err := s.AskReads().In(q).OwnerProject(ctx, owner.IssueKey, owner.ArtifactID)
@@ -41,10 +70,10 @@ func (s *Server) planAskPictures(ctx context.Context, q core.Queryer, owner core
 	for index, upload := range uploads {
 		header, err := base64.StdEncoding.DecodeString(upload.Header)
 		if err != nil {
-			return nil, core.InputErrorf("uploads", apicode.InvalidArtifact, "picture upload header must be base64-encoded")
+			return nil, core.InputErrorf("uploads", apicode.InvalidInput, "picture upload header must be base64-encoded")
 		}
 		if upload.Size < 0 || len(header) > min(upload.Size, 512) {
-			return nil, core.InputErrorf("uploads", apicode.InvalidArtifact, "picture upload header must fit within the file and use at most 512 bytes")
+			return nil, core.InputErrorf("uploads", apicode.InvalidInput, "picture upload header must fit within the file and use at most 512 bytes")
 		}
 		input, err := FormUploadInput(documentkit.JsonArtifactUpload{Name: upload.Name}, &core.UploadFile{ContentType: upload.MIME, Content: header})
 		if err != nil {
@@ -55,7 +84,7 @@ func (s *Server) planAskPictures(ctx context.Context, q core.Queryer, owner core
 			return nil, err
 		}
 		if kind != "image" {
-			return nil, core.InputErrorf("uploads", apicode.InvalidArtifact, "%q must upload as a PNG, JPEG, GIF or WebP image", upload.Name)
+			return nil, core.InputErrorf("uploads", apicode.InvalidInput, "%q must upload as a PNG, JPEG, GIF or WebP image", upload.Name)
 		}
 		destination, err := s.FileUploadDestination(ctx, q, target, input, kind, planned)
 		if err != nil {
