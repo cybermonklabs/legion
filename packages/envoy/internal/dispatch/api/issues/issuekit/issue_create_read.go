@@ -66,7 +66,7 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 	}
 	callerProject := caller.CallerProject
 	if core.ProjectKeyPattern.MatchString(input.Project) {
-		if err := core.RequireCreateProject(ctx, q, caller.Caller, callerProject, input.Project); err != nil {
+		if err := core.RequireCreateProject(ctx, q, caller, input.Project); err != nil {
 			return IssueCreate{}, err
 		}
 	}

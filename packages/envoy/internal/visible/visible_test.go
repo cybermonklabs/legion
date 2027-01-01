@@ -877,6 +877,103 @@ func TestOneStoredCopyIsJudgedByTheRightsOfEachMoment(t *testing.T) {
 	}
 }
 
+func protectedBy(t *testing.T, data []byte, list string) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(data, &item); err != nil {
+		t.Fatal(err)
+	}
+	before, event, targeted := strings.Cut(item.Payload, `"event":{`)
+	if !targeted {
+		t.Fatalf("the payload %s holds no event beside a delivery", item.Payload)
+	}
+	return envelope(t, item.Topic, item.Source, before+`"event":{"`+contracts.ProtectedProjectsField+`":`+list+`,`+event)
+}
+
+func TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt(t *testing.T) {
+	t.Parallel()
+	private := PrivateList{State: ListWhole, Projects: []string{"HIDE", "PRIV", "SEAL"}}
+	unread := frameprojects.ErrProtectedProjectsUnread
+	const two, one, public, broken = `["HIDE","PRIV"]`, `["PRIV"]`, `["PUB"]`, `"HIDE"`
+	for _, form := range []struct {
+		name string
+		data []byte
+	}{
+		{"message", directMessage(t, reads)},
+		{"post", directPost(t, reads, nil)},
+	} {
+		for _, row := range []struct {
+			name      string
+			reader    Reader
+			list      PrivateList
+			protected string
+			want      Answer
+			err       error
+		}{
+			{"no-list-to-an-agent-of-a-hidden-project", full("HIDE"), private, "", Whole, nil},
+			{"each-project-in-the-rights", full("HIDE", "PRIV"), private, two, Cut, nil},
+			{"only-the-first-in-the-rights", full("HIDE"), private, two, Withheld, nil},
+			{"only-the-second-in-the-rights", full("PRIV"), private, two, Withheld, nil},
+			{"one-project-that-is-not-in-the-rights", full("HIDE"), private, one, Withheld, nil},
+			{"a-project-that-is-not-private-yet", full("HIDE"), private, public, Cut, nil},
+			{"private-projects-not-read", full("HIDE"), listNotRead, two, NotNow, nil},
+			{"private-projects-not-read-each-in-the-rights", full("HIDE", "PRIV"), listNotRead, two, Cut, nil},
+			{"rights-not-read", rightsUnread(), private, two, NotNow, nil},
+			{"limited-each-project-in-the-rights", limited("HIDE", "PRIV"), private, two, Cut, nil},
+			{"limited-a-project-that-is-not-private-yet", limited("HIDE"), private, public, Withheld, nil},
+			{"unreadable-list", full("HIDE", "PRIV"), private, broken, Withheld, unread},
+			{"unreadable-list-every-private-project-in-the-rights", full("HIDE", "PRIV", "SEAL"), private, broken, Withheld, unread},
+			{"unreadable-list-while-no-project-is-private", full("HIDE"), PrivateList{State: ListWhole}, broken, Withheld, unread},
+			{"unreadable-list-rights-not-read", rightsUnread(), private, broken, Withheld, unread},
+			{"unreadable-list-limited", limited("HIDE", "PRIV", "SEAL"), private, broken, Withheld, unread},
+			{"unreadable-list-private-projects-not-read", full("HIDE", "PRIV", "SEAL"), listNotRead, broken, Withheld, unread},
+		} {
+			t.Run(form.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				data := form.data
+				if row.protected != "" {
+					data = protectedBy(t, data, row.protected)
+				}
+				copied := on(ownSubject, data)
+				got := Judge(row.reader, row.list, copied)
+				requireShown(t, got, row.want, row.err, nil, []string{contracts.ProtectedProjectsField})
+				if got.Data != nil && !bytes.Equal(got.Data, form.data) {
+					t.Errorf("the text is %s, want the message without the list: %s", got.Data, form.data)
+				}
+				facts := RecordedFacts{OriginFamily: copied.OriginFamily()}
+				facts.Projects, facts.ProjectErr = copied.ProjectFacts(row.reader)
+				want := row.want
+				if want == Cut {
+					want = Whole
+				}
+				if row.protected == broken {
+					if answer, err := JudgeHandOff(reads, row.list, copied); answer != Withheld || !errors.Is(err, unread) {
+						t.Errorf("a daemon in the session's place gets answer %d, error %v, want %d, %v", answer, err, Withheld, unread)
+					}
+				}
+				if recorded, err := JudgeRecorded(row.reader, row.list, facts); recorded != want || !errors.Is(err, row.err) {
+					t.Errorf("the record %+v gives answer %d, error %v, want %d, %v", facts, recorded, err, want, row.err)
+				}
+			})
+		}
+	}
+}
+
+func TestEachHolderOfARoleIsJudgedByTheProjectsThatProtectItsCopy(t *testing.T) {
+	t.Parallel()
+	event := issueEvent("PUB", "comment.created", `{"id":"c1","body":"a plain reply"}`)
+	listing := strings.Replace(event, `{`, `{"`+contracts.ProtectedProjectsField+`":["PRIV"],`, 1)
+	copied := on(roleLane, envelope(t, roleLane, "dispatch", listing))
+	first := Judge(full("PUB", "PRIV"), privListed, copied)
+	requireShown(t, first, Cut, nil, []string{"a plain reply"}, []string{contracts.ProtectedProjectsField})
+	if want := envelope(t, roleLane, "dispatch", event); !bytes.Equal(first.Data, want) {
+		t.Errorf("the first holder gets %s, want %s", first.Data, want)
+	}
+	requireShown(t, Judge(full("PUB"), privListed, copied), Withheld, nil, nil, nil)
+	unread := on(roleLane, envelope(t, roleLane, "dispatch", strings.Replace(listing, `["PRIV"]`, `{"projects":["PRIV"]}`, 1)))
+	requireShown(t, Judge(full("PUB", "PRIV"), PrivateList{State: ListWhole}, unread), Withheld, frameprojects.ErrProtectedProjectsUnread, nil, nil)
+}
+
 func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 	t.Parallel()
 	private := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}
@@ -894,7 +991,7 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		standIn  []string
 		object   func(event map[string]any) map[string]any
 	}{
-		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys, nil, func(event map[string]any) map[string]any { return event }},
+		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys, []string{contracts.ProtectedProjectsField}, func(event map[string]any) map[string]any { return event }},
 		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys, []string{"payload_omitted"}, func(event map[string]any) map[string]any { return event["payload"].(map[string]any) }},
 	} {
 		written := jsonFieldsOf(part.of)
@@ -920,7 +1017,7 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		}
 		for _, key := range part.accepted {
 			if _, writes := written[key]; !writes && !slices.Contains(part.standIn, key) {
-				t.Errorf("%s: a direct message may hold the key %q, which neither %s nor model.StandInFrame writes", part.name, key, part.of)
+				t.Errorf("%s: a direct message may hold the key %q, which neither %s nor what Dispatch adds to a copy of it writes", part.name, key, part.of)
 			}
 		}
 	}
