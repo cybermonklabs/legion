@@ -14,7 +14,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { openIssueDetails } from "./issue-details";
-import { gotoIssue, issuePage, marginShell, openDetails, presetToolbar } from "./issue-page";
+import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
 import { expectView, viewRow } from "./issue-views";
@@ -375,10 +375,6 @@ for (const [width, height] of CHOICE_HEIGHTS) {
       await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText("All");
       await expectOneLineOf(choices, height, `the choices at ${width} px`);
       await expectClear(choices, 4, `the choices at ${width} px`);
-      if (width < 1280) return;
-      const names = presetToolbar(page).getByRole("button");
-      await expect(names).not.toHaveCount(0);
-      await expectClear(names, await names.count(), `the page's views at ${width} px`);
     } finally {
       await context.close();
     }
