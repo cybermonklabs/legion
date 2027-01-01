@@ -2909,11 +2909,7 @@ fi
 	}
 }
 
-// Not parallel: the discovery timeout is a package global.
 func TestRetirementPreAdmissionTimeoutDoesNotSuppressAnotherView(t *testing.T) {
-	oldTimeout := retirementDiscoveryTimeout
-	retirementDiscoveryTimeout = 2 * time.Second
-	t.Cleanup(func() { retirementDiscoveryTimeout = oldTimeout })
 	for _, timeout := range []bool{false, true} {
 		t.Run(fmt.Sprintf("timeout=%t", timeout), func(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
@@ -2924,14 +2920,24 @@ func TestRetirementPreAdmissionTimeoutDoesNotSuppressAnotherView(t *testing.T) {
 			receipt := retirePendingFile(visible, checkout)
 			t.Setenv("R160_VIEW_TIMEOUT", fmt.Sprint(timeout))
 			other := visible
+			fake := clocktest.New(time.Now())
+			other.retirementClock = fake
 			other.CodeGraph = lifecycleCLI(t, `
 [ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$*" = 'status --json' ] || exit 11
 : > tried-discovery
 [ "$R160_VIEW_TIMEOUT" = false ] || exec sleep 30
 printf '{"indexPath":"%s","mode":"unknown","state":"unknown"}\n' "$LIFECYCLE_INDEX_PATH"
 `)
-			err := other.GC(t.Context(), strings.Repeat("a", 64))
-			if timeout && !errors.Is(err, context.DeadlineExceeded) || !timeout && err != nil {
+			collected := make(chan error, 1)
+			go func() { collected <- other.GC(t.Context(), strings.Repeat("a", 64)) }()
+			if timeout {
+				awaitRetirementState(t, "the first view starts its discovery", func() (string, bool) {
+					_, err := os.Stat(filepath.Join(checkout, "tried-discovery"))
+					return fmt.Sprint(err), err == nil
+				})
+				fake.Advance(retirementDiscoveryTimeout)
+			}
+			if err := awaitRetirementPass(t, "the first view's collection", collected); timeout && !errors.Is(err, context.DeadlineExceeded) || !timeout && err != nil {
 				t.Fatalf("first view discovery timeout=%t: %v", timeout, err)
 			}
 			lifecycleExists(t, filepath.Join(checkout, "tried-discovery"), true)
@@ -3414,11 +3420,15 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","conten
 	lifecycleExists(t, pending, false)
 }
 
+// TestRetirementResumeRejectsMissingAliasWithReusedDatabaseNumber gives the unlink receipt's
+// database the device and inode number of an unrelated file, the state the kernel leaves when it
+// reuses the freed number. The kernel can give a freed number to any process that creates a file
+// on that filesystem, so the test does not wait for the kernel to give it back to this test.
 func TestRetirementResumeRejectsMissingAliasWithReusedDatabaseNumber(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
 	db := filepath.Join(index, legacyDatabase)
-	before, err := os.Lstat(db)
-	if err != nil {
+	var before unix.Stat_t
+	if err := unix.Lstat(db, &before); err != nil {
 		t.Fatal(err)
 	}
 	var original unix.Statx_t
@@ -3439,38 +3449,30 @@ func TestRetirementResumeRejectsMissingAliasWithReusedDatabaseNumber(t *testing.
 	if err := os.Remove(hold); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	directory, err := os.Open(index)
-	if err != nil {
+	unrelated := filepath.Join(index, "unrelated")
+	if err := os.WriteFile(unrelated, []byte("unrelated payload"), 0600); err != nil {
 		t.Fatal(err)
-	}
-	if err := errors.Join(unix.Syncfs(int(directory.Fd())), directory.Close()); err != nil {
-		t.Fatal(err)
-	}
-	var unrelated string
-	for n := range 1024 {
-		candidate := filepath.Join(index, fmt.Sprintf("unrelated-%d", n))
-		if err := os.WriteFile(candidate, []byte("unrelated payload"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Lstat(candidate)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if os.SameFile(before, info) {
-			unrelated = candidate
-			break
-		}
-	}
-	if unrelated == "" {
-		t.Fatalf("UNKNOWN: the fixture filesystem did not reuse the retired database inode for any of 1024 unrelated files")
 	}
 	var reused unix.Statx_t
 	if err := unix.Statx(unix.AT_FDCWD, unrelated, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BTIME, &reused); err != nil || reused.Mask&unix.STATX_BTIME == 0 {
-		t.Fatalf("UNKNOWN: reused database birth evidence unavailable, mask 0x%x, error %v", reused.Mask, err)
+		t.Fatalf("UNKNOWN: unrelated file birth evidence unavailable, mask 0x%x, error %v", reused.Mask, err)
 	}
-	t.Logf("actual inode reuse birth times: original %d.%09d mask 0x%x, replacement %d.%09d mask 0x%x",
-		original.Btime.Sec, original.Btime.Nsec, original.Mask, reused.Btime.Sec, reused.Btime.Nsec, reused.Mask)
-	t.Logf("kernel reused the unlinked database device and inode for %s while the recovery alias was absent", filepath.Base(unrelated))
+	if reused.Btime == original.Btime {
+		t.Fatalf("premise: the unrelated file has the database's birth time %d.%09d", original.Btime.Sec, original.Btime.Nsec)
+	}
+	record, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removal := record.Removals[filepath.Base(index)]
+	if len(removal.Files) == 0 || removal.Files[0].Name != legacyDatabase || removal.Files[0].Identity != (retirementIdentity{uint64(before.Dev), before.Ino}) {
+		t.Fatalf("premise: the unlink receipt does not record the original database first: %+v", removal.Files)
+	}
+	removal.Files[0].Identity = retirementIdentity{unix.Mkdev(reused.Dev_major, reused.Dev_minor), reused.Ino}
+	record.Removals[filepath.Base(index)] = removal
+	if err := writeJSONFile(pending, record); err != nil {
+		t.Fatal(err)
+	}
 	var log bytes.Buffer
 	c.Log = &log
 	if err := c.retryPendingRetirements(t.Context()); err != nil {

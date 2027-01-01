@@ -71,6 +71,12 @@ _RETIREMENT_MATRIX = anchored(["TestRetirementIdentityMatrix"])
 
 _RETIREMENT_ROUTES = "^TestRetirement(Route|Verdict)"
 
+_RETIREMENT_OWNER = "^TestRetirementOwner"
+
+_RETIREMENT_QUEUE = "^TestRetirement(Budgets|Collector|Collects|Commands|Enqueue|FirstEnqueue|Hour|PreAdmission|Processes|Queue|Reports|Restart|Retries|RetryHour|Serves)"
+
+_RETIREMENT_RULINGS = "^TestR[0-9]"
+
 _TEST_TOOLS = [
     "git",
     "jj",
@@ -164,7 +170,13 @@ go_test_part(
         "-test.run",
         _RETIREMENT_TESTS,
         "-test.skip",
-        _RETIREMENT_MATRIX + "|" + _RETIREMENT_ROUTES,
+        "|".join([
+            _RETIREMENT_MATRIX,
+            _RETIREMENT_ROUTES,
+            _RETIREMENT_OWNER,
+            _RETIREMENT_QUEUE,
+            _RETIREMENT_RULINGS,
+        ]),
     ],
     deadline = 60,
     shared = True,
@@ -191,6 +203,45 @@ go_test_part(
     args = [
         "-test.run",
         _RETIREMENT_MATRIX,
+    ],
+    deadline = 60,
+    shared = True,
+    tools = _TEST_TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "codegraphbases_retirement_owner_test",
+    of = "codegraphbases_test",
+    args = [
+        "-test.run",
+        _RETIREMENT_OWNER,
+    ],
+    deadline = 60,
+    shared = True,
+    tools = _TEST_TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "codegraphbases_retirement_queue_test",
+    of = "codegraphbases_test",
+    args = [
+        "-test.run",
+        _RETIREMENT_QUEUE,
+    ],
+    deadline = 60,
+    shared = True,
+    tools = _TEST_TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "codegraphbases_retirement_rulings_test",
+    of = "codegraphbases_test",
+    args = [
+        "-test.run",
+        _RETIREMENT_RULINGS,
     ],
     deadline = 60,
     shared = True,

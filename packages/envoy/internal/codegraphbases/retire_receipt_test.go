@@ -299,17 +299,26 @@ func awaitRetirementLog(t *testing.T, what string, log *retirementSyncLog, line 
 
 func awaitRetirementAttemptEnd(t *testing.T, pending string) {
 	t.Helper()
-	awaitRetirementState(t, "the attempt to release its receipt lock", func() (string, bool) {
-		lock, err := os.Open(pending + ".lock")
+	awaitRetirementState(t, "the attempt to release its receipt lock, read from this process's descriptors without taking the lock", func() (string, bool) {
+		var lock unix.Stat_t
+		if err := unix.Stat(pending+".lock", &lock); err != nil {
+			return err.Error(), false
+		}
+		descriptors, err := os.ReadDir("/proc/self/fd")
 		if err != nil {
 			return err.Error(), false
 		}
-		defer lock.Close()
-		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			_ = unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+		for _, descriptor := range descriptors {
+			var open unix.Stat_t
+			if unix.Stat(filepath.Join("/proc/self/fd", descriptor.Name()), &open) != nil || open.Dev != lock.Dev || open.Ino != lock.Ino {
+				continue
+			}
+			info, err := os.ReadFile(filepath.Join("/proc/self/fdinfo", descriptor.Name()))
+			if err == nil && strings.Contains(string(info), "\nlock:") {
+				return "descriptor " + descriptor.Name() + " holds the receipt lock", false
+			}
 		}
-		return fmt.Sprint(err), err == nil
+		return "no descriptor of this process holds the receipt lock", true
 	})
 }
 
