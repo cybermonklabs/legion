@@ -100,7 +100,7 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		if _, present := sessions[row.SessionID]; !present {
 			sessions[row.SessionID] = Session{
 				SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen,
-				State: StateUnresponsive, Roles: []string{},
+				State: StateUnresponsive, Roles: []string{}, FromRecord: true,
 			}
 		}
 	}
@@ -161,7 +161,7 @@ func (d *Direct) running(ctx context.Context, sessionID string) (Session, native
 		if !present {
 			found = resolvedSession(read)
 		}
-		found.State, found.LastSeen = read.State, max(found.LastSeen, read.LastSeen)
+		found.State, found.LastSeen, found.FromRecord = read.State, max(found.LastSeen, read.LastSeen), read.FromRecord
 		return found, record, nil
 	case read.State == listenerwire.ResolvedUnknown && present:
 		return found, record, nil
@@ -221,7 +221,10 @@ func (d *Direct) readSend(ctx context.Context, sessionID string) (listenerwire.R
 }
 
 func resolvedSession(read listenerwire.ResolvedSession) Session {
-	found := Session{SessionID: read.SessionID, Title: read.Title, Capabilities: read.Capabilities, LastSeen: read.LastSeen, State: read.State}
+	found := Session{
+		SessionID: read.SessionID, Title: read.Title, Capabilities: read.Capabilities, LastSeen: read.LastSeen, State: read.State,
+		FromRecord: read.FromRecord,
+	}
 	found.normalize(read.SessionID)
 	return found
 }

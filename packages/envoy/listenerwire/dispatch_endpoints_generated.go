@@ -138,6 +138,7 @@ type ResolvedSession struct {
 	Capabilities []string `json:"capabilities"`
 	LastSeen     int64    `json:"last_seen"`
 	Handoff      bool     `json:"handoff"`
+	FromRecord   bool     `json:"from_record"`
 }
 
 // SendsResolveAnswer is generated from SendsResolveAnswerSchema.
@@ -372,13 +373,14 @@ var liveMoveRegistrationShape = bodyShape{kind: bodyObject, required: []string{"
 	"registration_principal": {kind: bodyString},
 }}
 
-var resolvedSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "state", "title", "capabilities", "last_seen", "handoff"}, fields: map[string]bodyShape{
+var resolvedSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "state", "title", "capabilities", "last_seen", "handoff", "from_record"}, fields: map[string]bodyShape{
 	"session_id":   {kind: bodyString, least: 1},
 	"state":        {kind: bodyWord, words: []string{"\"live\"", "\"unresponsive\"", "\"stopped\"", "\"gone\"", "\"unknown\""}},
 	"title":        {kind: bodyString},
 	"capabilities": {kind: bodyArray, items: &bodyShape{kind: bodyString}},
 	"last_seen":    {kind: bodyInteger},
 	"handoff":      {kind: bodyBoolean},
+	"from_record":  {kind: bodyBoolean},
 }}
 
 var sendsResolveAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{

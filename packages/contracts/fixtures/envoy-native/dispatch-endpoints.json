@@ -917,7 +917,8 @@
           "title": "work",
           "capabilities": ["steer"],
           "last_seen": 1766000000000,
-          "handoff": false
+          "handoff": false,
+          "from_record": false
         }
       }
     },
@@ -933,7 +934,8 @@
           "title": "",
           "capabilities": [],
           "last_seen": 0,
-          "handoff": true
+          "handoff": true,
+          "from_record": false
         }
       }
     },
@@ -1257,7 +1259,8 @@
           "title": "work",
           "capabilities": ["steer"],
           "last_seen": 1766000000000,
-          "handoff": false
+          "handoff": false,
+          "from_record": false
         }
       }
     },
@@ -1272,7 +1275,8 @@
           "state": "live",
           "title": "work",
           "capabilities": ["steer"],
-          "last_seen": 1766000000000
+          "last_seen": 1766000000000,
+          "from_record": false
         }
       }
     },

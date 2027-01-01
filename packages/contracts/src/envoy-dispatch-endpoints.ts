@@ -180,6 +180,7 @@ export const ResolvedSessionSchema = /* @__PURE__ */ lazySchema("ResolvedSession
     capabilities: z.array(z.string()),
     last_seen: z.number().int().min(0),
     handoff: z.boolean(),
+    from_record: z.boolean(),
   })
 );
 

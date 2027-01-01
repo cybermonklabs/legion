@@ -244,7 +244,7 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 		}
 		resolved.State = verdict.viewState()
 		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
-		resolved.LastSeen = recordedLastSeen(target.entry, target.known)
+		resolved.LastSeen, resolved.FromRecord = recordedLastSeen(target.entry, target.known), true
 	default:
 		if target.entry.UpdatedAt != 0 {
 			resolved.State = listenerwire.ResolvedGone

@@ -44,7 +44,7 @@ func untimed(sessions []Session) []map[string]any {
 	for _, found := range sessions {
 		shown = append(shown, map[string]any{
 			"id": found.SessionID, "title": found.Title, "dir": found.Dir, "machine": found.MachineID, "host": found.Host, "label": found.MachineLabel,
-			"place": found.TmuxPlace, "roles": found.Roles, "capabilities": found.Capabilities, "state": found.State,
+			"place": found.TmuxPlace, "roles": found.Roles, "capabilities": found.Capabilities, "state": found.State, "from_record": found.FromRecord,
 		})
 	}
 	slices.SortFunc(shown, func(a, b map[string]any) int { return strings.Compare(a["id"].(string), b["id"].(string)) })
@@ -160,7 +160,7 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		}, map[string]string{twoRoles: twoRoles, live: live, unknown: live, unfit: live}},
 		{"SessionIncludingStopped", func(ctx context.Context, directory Directory, id string) string {
 			found, err := directory.SessionIncludingStopped(ctx, id)
-			return answered(t, []any{found.SessionID, found.Title, found.Capabilities, found.State}, err)
+			return answered(t, []any{found.SessionID, found.Title, found.Capabilities, found.State, found.FromRecord}, err)
 		}, map[string]string{live: `"live"`, stopped: `"stopped"`, running: `"unresponsive"`, agent: notFound + ", its daemon takes it", unknown: notFound}},
 		{"LiveMoveRegistration", func(ctx context.Context, directory Directory, id string) string {
 			registration, err := directory.LiveMoveRegistration(ctx, id)
