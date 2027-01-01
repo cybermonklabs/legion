@@ -39,7 +39,26 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	posts, err := RowSecurityDirectPostMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range posts {
+		path := "migrations/" + migration.Name + ".up.sql"
+		rendered[path] = true
+		matchContentMigration(t, path, migration.Up)
+	}
 	requireNoOtherContentFile(t, rendered)
+	for name, render := range map[string]func() (string, error){
+		"20270101023020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
+		"20270101023050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+	} {
+		sql, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		matchContentMigration(t, "migrations/"+name+".up.sql", sql)
+	}
 	matchContentMigration(t, "migrations/20261229080405_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
 	for _, stage := range []struct {
 		name string
@@ -56,7 +75,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}},
 		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 		{"20261229080307_check_result_supersession_keys", RowSecuritySupersessionsSQL, RowSecuritySupersessionsDownSQL},
-		{"20261229080519_content_key_lookups", func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) }, func() (string, error) {
+		{"20261229080519_content_key_lookups", func() (string, error) { return RowSecurityKeyLookupSQL(beforeDirectPosts(RowSecurityClasses)) }, func() (string, error) {
 			return RowSecurityKeyLookupDownSQL(), nil
 		}},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
@@ -120,7 +139,7 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 		files = os.DirFS(".")
 	}
 	var held []string
-	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step} {
+	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
 		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
 		if err != nil {
 			t.Fatal(err)

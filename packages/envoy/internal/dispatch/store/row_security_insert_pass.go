@@ -88,7 +88,7 @@ func insertPassSQL(classes RowSecurityList) (string, error) {
 
 // RowSecurityInsertPassSQL renders the propagations of insertPassTables, whose inserts look for no earlier row.
 func RowSecurityInsertPassSQL() (string, error) {
-	sql, err := insertPassSQL(contentNewestRegistry())
+	sql, err := insertPassSQL(contentBeforeDirectPosts())
 	return triggersAtOnce(insertPassHead + sql), err
 }
 
