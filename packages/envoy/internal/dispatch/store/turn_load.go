@@ -106,14 +106,38 @@ func (q *turnQueue) leaveOwners(t *turn) {
 // transaction (Pool.BeginInTurn). The claim is in this process's memory alone. It lasts as long as the
 // write's turn, also past LeaveOwners, and it is the claim of the TurnLoad with the same Owner and Key.
 // Outside an opening it does nothing.
-func ClaimDocument(tx pgx.Tx, owner Owner, document string) error {
+//
+// A write of several documents names them all in one call. It then has its place at each from its first
+// try on: with a call for each, it would not have asked yet for those after the first busy one, and
+// later writes of them would go first.
+func ClaimDocument(tx pgx.Tx, owner Owner, documents ...string) error {
+	return ClaimDocumentsOf(tx, OwnerDocuments{Owner: owner, Documents: documents})
+}
+
+// OwnerDocuments names documents of one owner for ClaimDocumentsOf.
+type OwnerDocuments struct {
+	Owner     Owner
+	Documents []string
+}
+
+// ClaimDocumentsOf is ClaimDocument for a write that changes documents of several owners.
+func ClaimDocumentsOf(tx pgx.Tx, owners ...OwnerDocuments) error {
+	var locks []turnLock
+	for _, of := range owners {
+		for _, document := range of.Documents {
+			locks = append(locks, turnLock{owner: of.Owner, load: document})
+		}
+	}
 	turn := openingTurn(tx)
 	switch {
 	case turn == nil:
 		return nil
 	case turn.busy:
 		return errTurnBusy
-	case !turn.writer.queue.claim(turn.writer.turn, []turnLock{{owner: owner, load: document}}, turnExclusive, false, turn.reached):
+	case len(locks) == 0:
+		return nil
+	}
+	if !turn.writer.queue.claim(turn.writer.turn, locks, turnExclusive, false, turn.reached) {
 		turn.busy = true
 		return errTurnBusy
 	}

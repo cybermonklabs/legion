@@ -94,7 +94,7 @@ var (
 
 func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, core.PriorityInvalidRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, core.PriorityInvalidRefusal,
 		core.LabelsInvalidRefusal,
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
@@ -115,7 +115,7 @@ var (
 
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
 		core.EnvoyUnreachableRefusal, apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 	}, more...)
 }

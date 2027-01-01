@@ -44,7 +44,6 @@ internal/dispatch/api/inbox.(*Server).writeMarksIn
 internal/dispatch/api/inbox.(*Server).writeUserIssueState
 internal/dispatch/api/issues.(*Server).addLensFindingFrom
 internal/dispatch/api/issues.(*Server).appendTestEvent
-internal/dispatch/api/issues.(*Server).claimWrite
 internal/dispatch/api/issues.(*Server).commitRunReport
 internal/dispatch/api/issues.(*Server).invokeLensFrom
 internal/dispatch/api/issues.(*Server).planStatusChangeUnderLocks

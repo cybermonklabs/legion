@@ -5,6 +5,7 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,11 +14,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const crossProjectRaceRounds = 8
@@ -203,7 +209,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 						responses <- patchBlockers(link.issue, []string{link.target})
 					}()
 				}
-				apitest.WaitForDatabaseLocks(t, gate, len(writes))
+				waitForQueuedWrites(t, database, gate, len(writes))
 				for _, link := range committed {
 					if _, err := gate.Exec(context.Background(), `
 						insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)
@@ -977,4 +983,16 @@ func answerOrNone(value *bool) string {
 		return "none"
 	}
 	return strconv.FormatBool(*value)
+}
+
+func waitForQueuedWrites(t *testing.T, database *store.Store, holder pgx.Tx, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d writes to wait behind the held lock (those at a lock, and those in memory)", want), func() ([2]int, bool) {
+		atLock, err := storetest.LockWaiters(context.Background(), holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inMemory := database.Pool.WritersInMemoryForTest()
+		return [2]int{atLock, inMemory}, atLock > 0 && atLock+inMemory >= want
+	})
 }
