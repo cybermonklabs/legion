@@ -89,6 +89,8 @@ type claimRole struct {
 	prompt  string
 	app     appauth.AppRole
 	commits bool
+	// servesAs is runtime.SpawnSpec.ServesAs.
+	servesAs claim.Role
 }
 
 func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(claim.Role) runtime.Backend,

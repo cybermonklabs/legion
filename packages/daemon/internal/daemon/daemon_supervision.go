@@ -228,7 +228,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			return ordered && run.Generation == generation
 		},
 		TaskByCommand: func(c supervise.Claim) bool {
-			configured := p.agentProgramRole != nil && p.agentProgramRole(c.Role)
+			configured := p.agentProgramRole != nil && p.agentProgramRole(c.ServedRole())
 			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
 		},
 		WorkerEvent:             p.workerEvent,
