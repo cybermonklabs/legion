@@ -1044,7 +1044,9 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				route{name: "GET /api/v1/issues/{key}/references direction=in by windows", path: v1 + "?direction=in", windows: true},
 				route{name: "GET /api/v1/issues/{key}/references direction=out by windows", path: v1 + "?direction=out", windows: true})
 		}
-		routes = append(routes, route{name: "GET /api/v2/issues/{key}/reference-summary", path: "/api/v2/issues/" + key + "/reference-summary"})
+		for _, query := range []string{"", "?mentions=false"} {
+			routes = append(routes, route{name: "GET /api/v2/issues/{key}/reference-summary" + query, path: "/api/v2/issues/" + key + "/reference-summary" + query})
+		}
 		for _, relation := range []string{"links", "linked_from", "members", "members,links,linked_from", "mentions_out", "mentions_in"} {
 			routes = append(routes, route{
 				name: "GET /api/v2/issues/{key}/references relation=" + relation, path: "/api/v2/issues/" + key + "/references?relation=" + relation,
