@@ -1066,7 +1066,8 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		}
 	}
 	if parts.Children {
-		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
+		statement, arguments := issueChildrenRead(ctx, key)
+		first.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueChildren(rows)
 			read.Children = scanned
 			return err
@@ -1255,35 +1256,52 @@ func scanIssuePullRequest(row pgx.Row) (*IssuePullRequest, error) {
 	return &pullRequest, nil
 }
 
-var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s
+var (
+	issueChildrenStatement          = issueChildrenNow(``, ``)
+	issueChildrenStatementAtCut     = issueChildrenAtCut(``, ``)
+	seenIssueChildrenStatement      = issueChildrenNow(`, project_key`, access.ProjectClause("s.project_key", "$2"))
+	seenIssueChildrenStatementAtCut = issueChildrenAtCut(`, c.project_key`, access.ProjectClause("s.project_key", "$2"))
+)
+
+func issueChildrenNow(project, seen string) string {
+	return issueChildrenSelect(`issues where parent_key = $1`, `subtree s
 			join lateral (
-				select key, status, updated_at
+				select key, status, updated_at`+project+`
 				from issues where parent_key = s.key
 				offset 0
 			) i on true`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
-
-var issueChildrenStatementAtCut = issueChildrenSelect(
-	issuekit.IssueCandidateChildren(`$1`, `c.key, c.status, c.updated_at`, `c`),
-	`subtree s
-			cross join lateral `+issuekit.IssueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
-	`rollup r
-		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
-	``)
-
-func issueChildrenStatementAt(ctx context.Context) string {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return issueChildrenStatementAtCut
-	}
-	return issueChildrenStatement
+		`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, seen)
 }
 
-func issueChildrenSelect(children, step, answers, answered string) string {
+func issueChildrenAtCut(project, seen string) string {
+	columns := `c.key, c.status, c.updated_at` + project
+	return issueChildrenSelect(
+		issuekit.IssueCandidateChildren(`$1`, columns, `c`),
+		`subtree s
+			cross join lateral `+issuekit.IssueCandidateChildren(`s.key`, columns, `i`),
+		`rollup r
+		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
+		``, seen)
+}
+
+func issueChildrenRead(ctx context.Context, key string) (string, []any) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return core.HeldStatement(ctx, issueChildrenStatementAtCut, seenIssueChildrenStatementAtCut, key)
+	}
+	return core.HeldStatement(ctx, issueChildrenStatement, seenIssueChildrenStatement, key)
+}
+
+func issueChildrenSelect(children, step, answers, answered, seen string) string {
+	walked, stepped, counted := ``, ``, ``
+	if seen != `` {
+		walked, stepped, counted = `, project_key`, `, i.project_key`, `
+			where `+seen
+	}
 	return `
 		with recursive subtree as (
-			select key as root, key, 1 as depth, status, updated_at from ` + children + `
+			select key as root, key, 1 as depth, status, updated_at` + walked + ` from ` + children + `
 			union
-			select s.root, i.key, s.depth + 1, i.status, i.updated_at
+			select s.root, i.key, s.depth + 1, i.status, i.updated_at` + stepped + `
 			from ` + step + `
 			where s.depth < ` + core.ParentDepthCapSQL + `
 		), rollup as (
@@ -1291,7 +1309,7 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 			       count(distinct s.key) as total,
 			       count(distinct s.key) filter (where s.status = 'done') as done,
 			       max(s.updated_at) as active_at
-			from subtree s
+			from subtree s` + counted + `
 			group by s.root
 		)
 		select i.key, i.title, i.status, r.done, r.total, r.active_at,
