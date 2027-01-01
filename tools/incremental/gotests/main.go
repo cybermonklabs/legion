@@ -7,6 +7,10 @@
 // so the process itself says which of them ran (package flags). Go's own packages say which files, directories, links and variables it asked
 // for, from its first statement to its last, and which programs it started. What a process has to run again for is in package groups.
 //
+// What the compiler decides in a function counts as its code, such as which variables it puts on the heap: that can change with a function
+// that nobody runs (flags.Decided). A process of a program with C or assembly of the project's own is kept only while the built program is the
+// same file.
+//
 // For each package there is a unit "program <package>", which says what the test program is made of, and one for each process of tests, by
 // the package and the first test in it. So an edit that changes nothing in a program but a comment ends there.
 //

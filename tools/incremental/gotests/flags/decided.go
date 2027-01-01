@@ -2,7 +2,6 @@ package flags
 
 import (
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,39 +43,52 @@ func Compile(b *analysis.Binary) []string {
 // ownFile is how the names of the files begin that stand beside the copies.
 const ownFile = "zz_legion_"
 
-var (
-	message = regexp.MustCompile(`^(\S.*\.go):(\d+):(?:\d+:)? (.+)$`)
-	onHeap  = regexp.MustCompile(`^moved to heap: | escapes to heap$| does not escape$|^zero-copy `)
-	inlined = regexp.MustCompile(`^inlining call to |devirtualizing `)
-)
-
 // Decided reads what the go command printed while it built the program in the directory dir.
 func Decided(said, dir string) []Decision {
 	// A part is what the compiler said of one package. The go command prints them in any order.
+	// A large program has some hundred thousand lines.
 	var parts []string
-	for line := range strings.Lines(said) {
-		if strings.HasPrefix(line, "# ") || len(parts) == 0 {
-			parts = append(parts, "")
+	for said != "" {
+		end := strings.Index(said, "\n# ") + 1
+		if end == 0 {
+			end = len(said)
 		}
-		parts[len(parts)-1] += line
+		parts = append(parts, said[:end])
+		said = said[end:]
 	}
 	slices.Sort(parts)
 	var all []Decision
-	for line := range strings.Lines(strings.Join(parts, "")) {
-		found := message.FindStringSubmatch(strings.TrimSuffix(line, "\n"))
-		if found == nil || strings.HasPrefix(filepath.Base(found[1]), ownFile) {
+	for _, part := range parts {
+		all = decidedIn(all, part, dir)
+	}
+	return all
+}
+
+// decidedIn adds what stands in one part.
+func decidedIn(all []Decision, part, dir string) []Decision {
+	var last Decision
+	for line := range strings.Lines(part) {
+		// file.go:line:column: text
+		name, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), ".go:")
+		at, text, ok := strings.Cut(rest, ": ")
+		inlines := strings.HasPrefix(text, "inlining call to ") || strings.Contains(text, "devirtualizing ")
+		if !ok || !inlines && !strings.HasPrefix(text, "moved to heap: ") && !strings.HasPrefix(text, "zero-copy ") &&
+			!strings.HasSuffix(text, " escapes to heap") && !strings.HasSuffix(text, " does not escape") {
 			continue
 		}
-		inlines := inlined.MatchString(found[3])
-		if !inlines && !onHeap.MatchString(found[3]) {
+		at, _, _ = strings.Cut(at, ":")
+		one := Decision{File: last.File, Named: name + ".go", Text: text, Inlines: inlines}
+		if one.Named != last.Named {
+			if one.File = one.Named; !filepath.IsAbs(one.File) {
+				one.File = filepath.Join(dir, one.File)
+			}
+		}
+		last = one
+		if strings.HasPrefix(filepath.Base(name), ownFile) {
 			continue
 		}
-		one := Decision{File: found[1], Named: found[1], Text: found[3], Inlines: inlines}
-		if !filepath.IsAbs(one.File) {
-			one.File = filepath.Join(dir, one.File)
-		}
-		// It is a number, so it can only be too large. Then it is in no declaration.
-		one.Line, _ = strconv.Atoi(found[2])
+		// What has no line is in no declaration.
+		one.Line, _ = strconv.Atoi(at)
 		all = append(all, one)
 	}
 	return all
