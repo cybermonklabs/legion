@@ -1196,7 +1196,7 @@ func resolveConsumerNames(file fileConfig) error {
 	}
 	raw := *file.ConsumerNames
 	if raw == "fresh" {
-		return errors.New("consumer_names: fresh is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write consumer_names: fixed, or remove the key")
+		return errors.New("consumer_names: fresh is not supported: the daemon names each durable consumer by its fixed name alone, and has no fresh names. Write consumer_names: fixed, or remove the key")
 	}
 	return fmt.Errorf("consumer_names must be 'fixed' (got %q)", raw)
 }

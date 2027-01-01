@@ -1288,7 +1288,7 @@ What each part is for:
   With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
   The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
   An absent key or one with no value (null) uses the default.
-  The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+  The loader refuses `fresh`: the daemon names each durable consumer by its fixed name alone, and has no fresh names.
   Write `consumer_names: fixed`, or remove the key.
   An empty string or any other value is refused.
   `legion state` reports `fixed` as `settings.consumer_names`.

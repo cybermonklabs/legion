@@ -1697,7 +1697,7 @@ The daemon uses these fixed consumer names.
 The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
 No daemon release opens `legion-go-<token>-answers` yet.
 In `legion.yaml`, `consumer_names` accepts only `fixed`; an absent key or one with no value (null) uses that default.
-The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+The loader refuses `fresh`: the daemon names each durable consumer by its fixed name alone, and has no fresh names.
 Write `consumer_names: fixed`, or remove the key.
 An empty string or any other value is refused.
 

@@ -21,7 +21,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
@@ -229,7 +228,6 @@ func printState(name, address string, body []byte, asJSON bool, stdout, stderr i
 	if line := keptVolumesLine(state.KeptVolumes); line != "" {
 		fmt.Fprintln(stdout, line)
 	}
-	fmt.Fprintln(stdout, consumerNamesLine(state.Settings))
 	for _, line := range consumerLines(state.Consumers, state.Daemon.StartedAt, time.Now()) {
 		fmt.Fprintln(stdout, line)
 	}
@@ -695,14 +693,6 @@ func webhookAppLines(gaps []api.WebhookAppGapView) []string {
 		lines[i] = "webhook App missing on " + gap.Repo + ": " + gap.Reason
 	}
 	return lines
-}
-
-func consumerNamesLine(settings api.Settings) string {
-	mode := settings.ConsumerNames
-	if mode == "" {
-		mode = consumernames.ModeFixed
-	}
-	return "durable consumer names: " + string(mode)
 }
 
 func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []string {

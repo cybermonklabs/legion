@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The daemon has no fresh consumer names: it names each durable consumer by its fixed name alone. Plain `legion state` no longer prints the line `durable consumer names: fixed`. `consumer_names: fresh` in legion.yaml is still refused, and the refusal now says that the daemon has no fresh names. An absent key, a key with no value and `fixed` load as before, and the daemon API's `settings.consumer_names` still reads `fixed`.
+time: 2027-01-01T18:30:17Z
+custom:
+  Issue: INFRA-4015

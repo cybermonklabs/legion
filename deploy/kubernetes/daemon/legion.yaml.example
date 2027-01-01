@@ -36,9 +36,6 @@ pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daem
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
-consumer_names: fixed                  # fixed is the only value; an absent key or null uses it too.
-                                       # fresh is refused: the database pool refuses the statements
-                                       # outside a transaction it needs; use fixed or remove the key.
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
