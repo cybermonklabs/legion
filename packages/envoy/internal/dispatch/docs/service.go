@@ -227,6 +227,7 @@ type Service struct {
 	residentBytes       atomic.Int64
 	metered             roomMetrics
 	blockIndexMetered   blockIndexMetrics
+	scopes              scopeMetrics
 	appendFigures       roomAppendFigures
 	holdTimings         holdTimings
 	settlementWakeups   atomic.Uint64
@@ -635,6 +636,7 @@ func New(deps Deps) *Service {
 		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	service.blockIndexMetered.register(deps.Metrics)
+	service.scopes.register(deps.Metrics)
 	transport := deps.Rooms
 	if transport == nil {
 		transport = roombus.Unreachable()

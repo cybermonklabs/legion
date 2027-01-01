@@ -50,7 +50,7 @@ func (s *Service) stampedText(ctx context.Context, q store.Queryer, artifactID s
 	if read, err = readDocumentStamp(ctx, q, artifactID); err != nil {
 		return read, renderedDocument{}, false, err
 	}
-	rendered, hasState, err = s.renderedRead(ctx, artifactID)
+	rendered, hasState, err = s.indexedDocument(ctx, artifactID)
 	return read, rendered, hasState, err
 }
 

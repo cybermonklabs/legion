@@ -107,6 +107,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	working := s.stillWorkingIn(ctx)
 	again := false
 	prepare := func() (rebuiltDocument, error) {
+		schema := pmdoc.ServedSchema()
 		if again {
 			var err error
 			if text, err = s.readRebuildText(ctx, tx, artifactID, judged.head); err != nil {
@@ -179,7 +180,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err != nil {
 			return rebuiltDocument{}, err
 		}
-		tree = made.rendered.tree
+		tree, made.rendered.schema = made.rendered.tree, schema
 		if markdown != nil {
 			if err := refuseWrittenBlocks(ctx, tx, artifactID, tree, stored, made.rendered.offsets); err != nil {
 				return rebuiltDocument{}, err
@@ -244,7 +245,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{tree: tree, markdown: canonical, offsets: offsets}, actor, &versionWrite{
+	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{
+		tree: tree, markdown: canonical, offsets: offsets, schema: rebuilt.rendered.schema,
+		again: func() (renderedTree, error) {
+			return renderStorable(ctx, tx, artifactID, func() (*pmdoc.Node, error) { return stateTree(rebuilt.seed) })
+		},
+	}, actor, &versionWrite{
 		authors: actorSlice(capture.authors),
 		capture: &capture,
 	})
