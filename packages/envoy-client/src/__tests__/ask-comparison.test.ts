@@ -97,7 +97,7 @@ interface Server {
 const judged =
   (verdict: Record<string, unknown>): Answer =>
   ({ body }) =>
-    Response.json({ id: body.comparison, ...verdict });
+    Response.json({ id: body["comparison"], ...verdict });
 
 const passed = judged({ outcome: "passed" });
 
@@ -115,8 +115,10 @@ function created(comparison?: Record<string, unknown>, advice?: Record<string, u
     Response.json(
       {
         ...storedAsk(),
-        question: body.question,
-        ...(comparison === undefined ? {} : { comparison: { id: body.comparison, ...comparison } }),
+        question: body["question"],
+        ...(comparison === undefined
+          ? {}
+          : { comparison: { id: body["comparison"], ...comparison } }),
         ...(advice === undefined ? {} : { advice }),
       },
       { status: 201 }
@@ -202,7 +204,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
   let ended = false;
   const command: Promise<Outcome> = executeDispatchTool({
     tool: "dispatch_ask",
-    args: args.project === undefined ? { issue: ISSUE, question: QUESTION, ...args } : args,
+    args: args["project"] === undefined ? { issue: ISSUE, question: QUESTION, ...args } : args,
     cwd: directory,
     host: "omp",
     sessionId: SESSION,
@@ -258,7 +260,7 @@ describe("a likely repeat", () => {
   test("is refused with the earlier answer, and no question is created", async () => {
     const asked = await asking({ compare: repeat(MATCH) });
 
-    const id = String(asked.tries[0]?.body.comparison);
+    const id = String(asked.tries[0]?.body["comparison"]);
     expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4/);
     expect(asked.text).toBe(
       `Not asked: a person may already have answered this. No question was created and nobody was notified.
@@ -396,7 +398,7 @@ describe("a question that no earlier answer settles", () => {
     });
     expect(asked.creates.map(({ at }) => at)).toEqual([1_500]);
     expect(newFields(asked.creates[0]?.body)).toEqual({
-      comparison: asked.tries[0]?.body.comparison,
+      comparison: asked.tries[0]?.body["comparison"],
     });
     expect(notCompared(asked.text)).toEqual([]);
     expect(asked.result?.refused).toBeUndefined();
@@ -467,7 +469,7 @@ describe("a comparison that was not made", () => {
       create: created({ outcome: "not_made", reason }),
     });
     expect(newFields(asked.creates[0]?.body)).toEqual({
-      comparison: asked.tries[0]?.body.comparison,
+      comparison: asked.tries[0]?.body["comparison"],
     });
     expect(notCompared(asked.text)).toEqual([`${NOT_COMPARED}${words}`]);
   });
@@ -496,7 +498,7 @@ describe("a comparison that was not made", () => {
     });
     expect(asked.creates.map(({ at }) => at)).toEqual([15_400]);
     expect(newFields(asked.creates[0]?.body)).toEqual({
-      comparison: asked.tries[0]?.body.comparison,
+      comparison: asked.tries[0]?.body["comparison"],
     });
   });
 });
@@ -668,7 +670,7 @@ describe("a comparison whose verdict the command did not hear", () => {
       expect(asked.tries).toHaveLength(1);
       expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
       expect(newFields(asked.creates[0]?.body)).toEqual({
-        comparison: asked.tries[0]?.body.comparison,
+        comparison: asked.tries[0]?.body["comparison"],
         unread: true,
       });
       expect(notCompared(asked.text)).toEqual([
@@ -746,7 +748,7 @@ describe("a picture in the question", () => {
   test("is not uploaded for a refused question", async () => {
     const asked = await asking({ compare: repeat(MATCH) }, args);
     expect(asked.result?.refused).toBe(true);
-    expect(asked.tries[0]?.body.question).toBe(args.question);
+    expect(asked.tries[0]?.body["question"]).toBe(args.question);
     expect(asked.sent.filter(({ path: target }) => target.endsWith("/artifacts"))).toEqual([]);
   });
 
@@ -757,6 +759,6 @@ describe("a picture in the question", () => {
       "artifacts",
       "asks",
     ]);
-    expect(asked.creates[0]?.body.question).not.toBe(args.question);
+    expect(asked.creates[0]?.body["question"]).not.toBe(args.question);
   });
 });
