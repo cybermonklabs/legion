@@ -169,8 +169,11 @@ def with_called(workflow, seen=None):
         return []
     seen.add(workflow)
     text = (SCRIPTS.parent / "workflows" / workflow).read_text()
-    called = re.findall(r"^\s*uses: \./\.github/workflows/([\w.-]+)\s*$", text, re.MULTILINE)
-    return [text, *(part for name in called for part in with_called(name, seen))]
+    calls = [job["uses"] for job in (yaml.safe_load(text).get("jobs") or {}).values() if "uses" in job]
+    local = [call for call in calls if call.startswith("./")]
+    if [call for call in local if not re.fullmatch(r"\./\.github/workflows/[\w.-]+", call)]:
+        raise AssertionError(f"{workflow} calls a local workflow this walk does not read: {local}")
+    return [text, *(part for call in local for part in with_called(call.rsplit("/", 1)[1], seen))]
 
 
 def trigger_matches(patterns, path):
