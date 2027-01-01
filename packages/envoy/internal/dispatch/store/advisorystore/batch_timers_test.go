@@ -552,9 +552,9 @@ func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
 // nothing counts as cancelled, and the recorder takes nothing, and where the backend ended, the
 // batch answers its fatal failure (SQLSTATE 57P01). In pgx's default mode the backend's end is also
 // run with pgx keeping the connection open on a fatal failure, as pgx does where a server
-// translates "FATAL": the same holds. In QueryExecModeExec a failure that arrives before any result
-// stops MultiResultReader.NextResult, whose Close, which pgx's reader calls, reads on to the
-// connection's end and closes it, so pgx hands the take that failure on a closed connection.
+// translates "FATAL": the same holds. In QueryExecModeExec pgx hands the take no fatal failure that
+// arrives before any result on an open connection: MultiResultReader.Close reads on to the
+// connection's end, which replaces the failure, and closes it.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestATakeFirstInAPgxBatchThatNeverAnsweredItObservesNoWait(t *testing.T) {
