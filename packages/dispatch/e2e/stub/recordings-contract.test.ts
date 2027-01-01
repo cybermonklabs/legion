@@ -1233,6 +1233,30 @@ describe("every committed recording answers what the generated contract declares
     expect(kept(normalise(har, live), recordedOrigin).sort()).toEqual(kept(har, live).sort());
   });
 
+  test("a read that each load of the page sends alike is kept once", () => {
+    const load = (id: string, purpose: string): HarEntry => ({
+      request: {
+        headers: [
+          { name: "Dispatch-Web-Browser", value: id },
+          { name: "Dispatch-Web-Read", value: purpose },
+          { name: "Dispatch-Web-Tab", value: id },
+        ],
+        method: "GET",
+        url: `${recordedOrigin}/auth/whoami`,
+      },
+      response: {
+        content: { mimeType: "application/json", text: "{}" },
+        headers: [],
+        status: 200,
+      },
+    });
+    const { entries } = normalise(
+      { log: { entries: [load("first", "initial"), load("second", "interactive")] } },
+      recordedOrigin
+    ).log;
+    expect(entries.map(({ request }) => request.headers)).toEqual([[]]);
+  });
+
   test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
     const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
     const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {

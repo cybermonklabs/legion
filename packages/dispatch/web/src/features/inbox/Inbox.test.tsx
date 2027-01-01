@@ -6096,7 +6096,7 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
   const reads = listThreads(1);
   const opened = spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {}));
   answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   const { queryClient, unmount } = renderInbox("/?group=none");
   try {

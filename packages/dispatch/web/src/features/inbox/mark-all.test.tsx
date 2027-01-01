@@ -522,7 +522,7 @@ test("a stopped press reads the list again rather than saying nothing was marked
   jest.useFakeTimers();
   const user = userOnFakeClock();
   answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   const reread = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
     page.limit === 1

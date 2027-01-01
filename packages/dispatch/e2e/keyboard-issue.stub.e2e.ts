@@ -16,12 +16,20 @@ import { onBody, openIssue } from "./keyboard-issue";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses({
-  project: "stub",
-  request:
-    "PUT //stub/api/v1/me/documents/d0211aac-c2ce-4310-9e07-35c3c3d421ee/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
-  row: "the project List view roves with j/k and opens the focused row with Enter and o",
-});
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request:
+      "PATCH //stub/api/v2/me/marks body:9c74e08600cf6f30b15eff4a637d489178b77ff6844c9738e322f0341a4b19af",
+    row: "the project List view roves with j/k and opens the focused row with Enter and o",
+  },
+  {
+    project: "stub",
+    request:
+      "PATCH //stub/api/v2/me/marks body:45a3bedca08f20733664f2cddb8189c68e50a2307c732c095e6af531d8c37651",
+    row: "the project List view roves with j/k and opens the focused row with Enter and o",
+  }
+);
 
 const listTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

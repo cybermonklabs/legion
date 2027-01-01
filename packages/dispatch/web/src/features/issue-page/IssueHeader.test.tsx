@@ -793,7 +793,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
   const restore = stubHeader(issue);
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const putIssueState = spyOn(api, "putIssueState").mockRejectedValue(
-    new NetworkError("/api/v1/me/issues/CORE-1/state", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);

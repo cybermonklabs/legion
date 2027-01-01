@@ -323,7 +323,7 @@ test("Mark read keeps the focus while the mark is sent", async () => {
 
 test("a Mark read the reader stopped says what Retry does, not a message's words", async () => {
   answerThreadReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/threads/comment-1/read", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   mockCommentReads();
   const client = seeded([]);
@@ -354,7 +354,7 @@ test("a Mark read the reader stopped says what Retry does, not a message's words
 
 test("a Mark read's Retry marks what the stopped press marked, not the row's newer reply", async () => {
   const mark = answerThreadReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/threads/comment-1/read", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   mockCommentReads();
   const client = seeded([]);
