@@ -41,8 +41,9 @@ type Tied struct {
 
 // TieToAsk ends the comparison of a question that tx creates and names the question in its row, or
 // writes a row of its own where the create names no comparison that can be ended. It refuses
-// nothing, and an error leaves tx as it was. A create that names no comparison and does not force one
-// writes no row, and the answer is nil. The caller gives the answer to LogTied once tx is committed.
+// nothing, and an error leaves tx as it was, except a failed release of its savepoint, which can fail
+// tx. A create that names no comparison and does not force one writes no row, and the answer is nil.
+// The caller gives the answer to LogTied once tx is committed.
 func (c *Comparisons) TieToAsk(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
 	if !tie.Force && tie.Comparison == "" {
 		return nil, nil
