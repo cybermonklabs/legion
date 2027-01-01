@@ -300,8 +300,7 @@ const legacyTaskPullsNeedingRepositoryProof = `
 		where p.number = h.number and p.issue_key = h.issue_key and p.state in ('open', 'merged')
 		  and p.pull_repository_id = h.pull_repository_id and p.pull_request_id = h.pull_request_id
 		  and p.attribution_complete
-		order by p.event_at desc nulls last, p.checked_at desc nulls last,
-		         (p.base_ref <> '') desc, p.repo collate "C" limit 1)
+		order by ` + store.BoundPullObservationOrder + ` limit 1)
 	  and (` + store.PullRequestRepositoryProof + `) is null`
 
 const legacyTaskPullRepositorySubject = `

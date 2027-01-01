@@ -380,9 +380,7 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		r.VerifyLeases = lease
 		r.passClock, r.now, r.VerifyPace = paced, paced.Now, VerifyRequestPace
 		r.GitHub = h.github.clientAt("https://github.test", r.Limits, githubapp.WithHTTPClient(&http.Client{Transport: calls}))
-		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
-			t.Fatalf("mint the installation token process %d's answers share: %v", i, err)
-		}
+		h.mintToken(r)
 		setBeforeAnswerWait(t, r, paced.answersWait)
 		setAfterTakenUp(t, r, paced.takenUp)
 	}

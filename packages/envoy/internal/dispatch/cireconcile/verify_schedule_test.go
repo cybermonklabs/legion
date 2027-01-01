@@ -767,9 +767,7 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 			}, nil
 		}
 		r.GitHub = h.github.clientAt(server.URL, nil, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
-		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
-			t.Fatalf("mint the installation token process %d's answers share: %v", i, err)
-		}
+		h.mintToken(r)
 		r.VerifyLeases, r.Limits = leases, nil
 		r.passClock, r.now, r.VerifyPace = sim, sim.Now, VerifyRequestPace
 		setBeforeAnswerWait(t, r, sim.answersWait)
@@ -1727,9 +1725,7 @@ func TestEightHeadsWithSlowPagesEachFinishWithinTheirOwnBudgets(t *testing.T) {
 	s.gitHub.latency = latency
 	r := s.processes[0]
 	r.GitHub = s.h.github.clientAt(s.gitHubAt, ratelimit.New(s.h.pool), githubapp.WithHTTPClient(&http.Client{Transport: smallPages{base: s.gitHub}}))
-	if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
-		t.Fatalf("mint the installation token the answers share: %v", err)
-	}
+	s.h.mintToken(r)
 	pulls := make([]fakePull, verifyAnswerConcurrency)
 	for i := range pulls {
 		pulls[i] = head(int64(9000 + i))
