@@ -24,6 +24,8 @@ const (
 const (
 	SnippetReadTimeout = 30 * time.Second
 	snippetClaimLease  = SnippetReadTimeout + 5*time.Second
+	// SnippetClaimPrefix begins the name of each claim's row in duty_holds.
+	SnippetClaimPrefix = "github-read:"
 )
 
 type RepositoryAuthority struct {
@@ -63,9 +65,13 @@ func Authority(ctx context.Context, q store.Queryer, repository string, reader R
 	return a, nil
 }
 
+// ReadClaim is one process's turn to ask GitHub about Repository. It began at StartedAt, on the
+// database's clock. Release or Publish ends it.
 type ReadClaim struct {
-	duty.Claim
 	Repository string
+	StartedAt  time.Time
+	held       duty.Claim
+	replaces   *time.Time
 }
 
 func CacheKey(parts ...string) string {
@@ -76,14 +82,18 @@ func CacheKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// Claim takes the turn of key. It reads which stored visibility an answer of this turn may replace
+// before it takes the turn, so a visibility that another read stores later is not that one.
 func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadClaim, bool, error) {
 	c, won := ReadClaim{Repository: repository}, false
 	err := store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
-		if err := execOn(ctx, q, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
+		err := q.QueryRow(ctx, `with started as (insert into github_repository_generations (repository) values ($1) on conflict do nothing)
+			select (select validated_at from github_repository_visibility where repository = $1)`, repository).Scan(&c.replaces)
+		if err != nil {
 			return err
 		}
-		var err error
-		c.Claim, won, err = duty.TakeClaim(ctx, q, "github-read:"+key, snippetClaimLease)
+		c.held, won, err = duty.TakeClaim(ctx, q, SnippetClaimPrefix+key, snippetClaimLease)
+		c.StartedAt = c.held.StartedAt
 		return err
 	})
 	return c, won && err == nil, err
@@ -91,17 +101,8 @@ func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadC
 
 func Release(ctx context.Context, pool *store.Pool, c ReadClaim) error {
 	return store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
-		return c.End(ctx, q)
+		return c.held.End(ctx, q)
 	})
-}
-
-func execOn(ctx context.Context, q store.Queryer, sql string, args ...any) error {
-	rows, err := q.Query(ctx, sql, args...)
-	if err != nil {
-		return err
-	}
-	rows.Close()
-	return rows.Err()
 }
 
 type File struct {
@@ -157,6 +158,12 @@ type Publication struct {
 	ResolvedAt   time.Time
 }
 
+// Publish stores what the read under c learned and ends c. It answers false and stores nothing where
+// the read has to begin again: c was lost, or the visibility that the read learned cannot be stored.
+// A visibility that contradicts the stored one replaces it only where the stored one stood before c
+// was taken; of two reads that overlap, nobody can say which answer is the newer. An answer from
+// before the repository's generation moved is not stored either, and a file goes without it only
+// where that answer is public.
 func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publication) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -165,7 +172,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 	defer tx.Rollback(ctx)
 	published := false
 	err = store.AsOwner(ctx, tx, OwnerPublishesSnippetRead, func(tx pgx.Tx) error {
-		err := c.Check(ctx, tx)
+		err := c.held.Check(ctx, tx)
 		if errors.Is(err, duty.ErrHoldLost) {
 			return nil
 		}
@@ -176,16 +183,23 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 		if err := tx.QueryRow(ctx, `select generation from github_repository_generations where repository = $1 for update`, c.Repository).Scan(&generation); err != nil {
 			return err
 		}
+		if generation != result.Generation && result.Decision != nil && result.Decision.Visibility != Public {
+			return c.held.End(ctx, tx)
+		}
 		if generation == result.Generation {
 			if result.Decision != nil {
-				_, err = tx.Exec(ctx, `insert into github_repository_visibility as v
+				stored, err := tx.Exec(ctx, `insert into github_repository_visibility as v
 					(repository, repository_id, visibility, generation, validated_at) values ($1, $2, $3, $4, $5)
 					on conflict (repository) do update set repository_id = excluded.repository_id, visibility = excluded.visibility,
-					generation = excluded.generation, validated_at = excluded.validated_at
-					where v.generation < excluded.generation or (v.generation = excluded.generation and v.validated_at <= excluded.validated_at)`,
-					c.Repository, result.RepositoryID, string(result.Decision.Visibility), generation, result.Decision.DecidedAt)
+					generation = excluded.generation, validated_at = greatest(v.validated_at, excluded.validated_at)
+					where v.generation < excluded.generation or v.validated_at = $6
+					or (v.repository_id, v.visibility) = (excluded.repository_id, excluded.visibility)`,
+					c.Repository, result.RepositoryID, string(result.Decision.Visibility), generation, result.Decision.DecidedAt, c.replaces)
 				if err != nil {
 					return err
+				}
+				if stored.RowsAffected() == 0 {
+					return c.held.End(ctx, tx)
 				}
 				_, err = tx.Exec(ctx, `update github_repository_generations set repository_id = nullif($2::bigint, 0) where repository = $1`, c.Repository, result.RepositoryID)
 				if err != nil {
@@ -259,16 +273,16 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 				}
 			}
 		}
-		if err := c.End(ctx, tx); err != nil {
+		if err := c.held.End(ctx, tx); err != nil {
 			return err
 		}
 		published = true
 		return nil
 	})
-	if err != nil || !published {
+	if err != nil {
 		return false, err
 	}
-	return true, tx.Commit(ctx)
+	return published, tx.Commit(ctx)
 }
 
 func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {

@@ -40,8 +40,8 @@ type snippetRows struct{ claims, decisions, proofs, files, refs int }
 func countSnippetRows(t *testing.T, ctx context.Context, q store.Queryer) snippetRows {
 	t.Helper()
 	var rows snippetRows
-	if err := q.QueryRow(ctx, `select (select count(*) from duty_holds where name like 'github-read:%'), (select count(*) from github_repository_visibility),
-		(select count(*) from github_reader_proofs), (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`).
+	if err := q.QueryRow(ctx, `select (select count(*) from duty_holds where name like $1), (select count(*) from github_repository_visibility),
+		(select count(*) from github_reader_proofs), (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`, SnippetClaimPrefix+"%").
 		Scan(&rows.claims, &rows.decisions, &rows.proofs, &rows.files, &rows.refs); err != nil {
 		t.Fatal(err)
 	}

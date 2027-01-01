@@ -187,8 +187,8 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	result.Proof.MadeAt = late.StartedAt
 	exec(t, database, `update github_repository_generations set generation = 1 where repository = $1`, repo)
 	exec(t, database, `update github_connections set token_generation = token_generation + 1`)
-	if ok, err := Publish(t.Context(), database.Pool, late, result); err != nil || !ok {
-		t.Fatalf("late publication: %v %v", ok, err)
+	if ok, err := Publish(t.Context(), database.Pool, late, result); err != nil || ok {
+		t.Fatalf("late publication: %v %v, want it not stored", ok, err)
 	}
 	reader.Key.TokenGeneration++
 	a, err := Authority(t.Context(), database.Pool, repo, reader)
@@ -301,7 +301,7 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 	if winners != 1 {
 		t.Fatalf("claim winners = %d, want 1", winners)
 	}
-	exec(t, database, `update duty_holds set expires_at = now() where name = 'github-read:file'`)
+	exec(t, database, `update duty_holds set expires_at = now() where name = $1`, SnippetClaimPrefix+"file")
 	publication := Publication{Files: []File{{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "new"}}}
 	if ok, err := Publish(t.Context(), database.Pool, first, publication); err != nil || ok {
 		t.Fatalf("a claimant past its lease published: %v %v", ok, err)
