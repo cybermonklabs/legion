@@ -44,7 +44,7 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 	for _, event := range events {
 		written := slices.Contains(updated, event.event.ID)
 		for _, subject := range event.outcome.reached {
-			if written && (holds || !slices.Contains(event.outcome.batched, subject)) {
+			if written && (holds || !slices.Contains(event.outcome.whileHeld, subject)) {
 				continue
 			}
 			session, ok := subjectnames.AgentSession(subject)

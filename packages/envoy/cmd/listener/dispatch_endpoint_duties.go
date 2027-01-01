@@ -169,11 +169,11 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return unknown()
 	case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
 		return "", nil, err
-	case target.hasEntry && !target.holdsProject(request.Project):
+	case target.namesProjects() && !target.holdsProject(request.Project):
 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
 	}
 	var read legionEntryRead
-	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, read: &read}
+	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, connectedOnly: request.ConnectedOnly, read: &read}
 	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
 		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
 	}
@@ -182,7 +182,8 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return "", nil, d.refusedSend(err)
 	}
 	if decision.wakeOwed {
-		reportAgentWake(d, logger, request.SessionID, bus.MsgIDKey(request.Envelope), read)
+		woken, agent := target.away.woken(request.SessionID, read)
+		reportAgentWake(d, logger, woken, bus.MsgIDKey(request.Envelope), agent)
 	}
 	switch decision.outcome {
 	case "":
@@ -233,11 +234,17 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	case errors.Is(err, bus.ErrRefused):
 	case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
 		return "", nil, err
-	case target.hasEntry && !target.holdsProject(request.Project):
+	case target.namesProjects() && !target.holdsProject(request.Project):
 		answer.Outcome = listenerwire.DispatchOutcomeOutsideProjects
 		return answer.Outcome, answer, nil
 	case target.hasEntry:
 		resolved.State = string(target.state)
+	case target.onNewPath():
+		if resolved.State = sessionStateStopped; target.away.runs {
+			resolved.State = string(target.state)
+		}
+		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
+		resolved.LastSeen, resolved.FromRecord = recordedLastSeen(target.entry, target.known), !target.away.runs
 	case target.recorded:
 		heard, probeErr := d.probeOf(request.SessionID)(readCtx)
 		verdict := judgeSession(sessionReading{heard: heard})
@@ -247,6 +254,8 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 		resolved.State = verdict.viewState()
 		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
 		resolved.LastSeen, resolved.FromRecord = recordedLastSeen(target.entry, target.known), true
+	case target.away.path == pathNotKnown:
+		return "", nil, target.away.err
 	default:
 		if target.entry.UpdatedAt != 0 {
 			resolved.State = listenerwire.ResolvedGone
@@ -302,11 +311,12 @@ func successorsForDispatch(ctx context.Context, d *listenerDeps, logger *logging
 }
 
 func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
-	if d.known == nil || d.known.Unreadable() {
-		return "", nil, session.ErrKnownSessionsUnavailable
-	}
-	if d.known.BucketMissing() {
+	records := d.known.Look()
+	if records.BucketMissing() {
 		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
+	}
+	if err := records.Err(); err != nil && !errors.Is(err, kvwatch.ErrRefilling) {
+		return "", nil, err
 	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
 	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive())...)
@@ -319,7 +329,7 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	}
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	running, err := listedWithoutEntry(readCtx, d, d.known.Look(), nil, held, d.sessions.GoneIDs(), query, entries, nil)
+	running, err := listedWithoutEntry(readCtx, d, records, nil, held, d.sessions.GoneIDs(), query, entries, nil)
 	if err != nil {
 		return "", nil, err
 	}

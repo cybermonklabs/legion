@@ -33,8 +33,6 @@ const streamNames = "$JS.API.STREAM.NAMES"
 
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
-var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
-
 func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 	for _, allow := range grant.Publish {
 		meet, ok := natsgrant.SubjectsMeet(allow, pattern)
@@ -45,27 +43,37 @@ func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 	return false
 }
 
-// Dispatch reads the control store at its leader alone: its grant publishes the stream's info and
-// its stored-message get, which no deny of it refuses; no entry of its publish, less its denies,
-// reaches the stream's direct get, $JS.API.DIRECT.GET.ENVOY_CONTROL or a subject under it; and no
-// other entry names the stream.
-func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
-	for _, id := range []string{"example-dispatch", "example-hub"} {
-		grant := natsgrant.Dispatch(id, storeWords)
-		for _, read := range controlReads {
-			require.True(t, publishes(grant, read), "Dispatch(%q) does not publish %s", id, read)
-		}
-		for _, get := range []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"} {
-			require.False(t, allowsSomeOf(grant, get), "Dispatch(%q) publishes a subject of %s", id, get)
-		}
-		var named []string
-		for _, entry := range grant.Publish {
-			if slices.Contains(strings.Split(entry, "."), "ENVOY_CONTROL") {
-				named = append(named, entry)
+func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
+	t.Parallel()
+	const infoOfTheRemovedPrivacyAnswer = "$JS.API.STREAM.INFO.KV_envoy_privacy_answer"
+	stores := map[string]bool{}
+	for _, step := range []natslayout.Step{natslayout.StepContainment, natslayout.StepNative} {
+		layout, err := natslayout.Declared(step, natslayout.Inputs{})
+		require.NoError(t, err)
+		for _, account := range layout.StoreAccounts() {
+			for _, stream := range account.JetStream.Streams {
+				stores[stream] = true
 			}
 		}
-		require.Equal(t, controlReads, named, "Dispatch(%q)'s entries that name the control store", id)
 	}
+	outside := map[string][]string{}
+	for name, grant := range grantTable(t) {
+		for _, entry := range grant.Publish {
+			tokens := strings.Split(entry, ".")
+			switch tokens[0] {
+			case "$KV":
+				tokens = []string{"KV_" + tokens[1]}
+			case "$O":
+				tokens = []string{"OBJ_" + tokens[1]}
+			}
+			if slices.ContainsFunc(tokens, func(token string) bool {
+				return (strings.HasPrefix(token, "ENVOY_") || strings.HasPrefix(token, "KV_") || strings.HasPrefix(token, "OBJ_")) && !stores[token]
+			}) {
+				outside[name] = append(outside[name], entry)
+			}
+		}
+	}
+	require.Equal(t, map[string][]string{"Topology()": {infoOfTheRemovedPrivacyAnswer}}, outside, "the rights on a store that no layout holds")
 }
 
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
@@ -1242,6 +1250,12 @@ func operatorReleased() []string {
 		publish = append(publish, "$JS.API.STREAM.INFO.KV_"+b)
 	}
 	return append(publish,
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*",
+		"$KV.envoy_fanout.sign.*",
 		"envoy.catchup.v1.report.operator",
 		"envoy.catchup.v1.give_again.operator",
 		"envoy.catchup.v1.set_place.operator",
@@ -1316,7 +1330,6 @@ func operatorHeld() []string {
 		"notifications.envoy.mailbox.hold.barrier",
 		"notifications.envoy.mailbox.role.hold.barrier",
 		"notifications.envoy.agentinput.cut",
-		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$KV.envoy_role_leases.accounts.moved",
 	)
 }
@@ -1339,7 +1352,8 @@ func TestOperatorIsExactly(t *testing.T) {
 		}
 		require.Equal(t, natsgrant.Permissions{Publish: want, Subscribe: inbox}, got, "Operator(%s)", phase)
 	}
-	require.Equal(t, natsgrant.Permissions{Publish: operatorPrepare(), Subscribe: inbox}, natsgrant.HeldClientsOperator())
+	heldClients := slices.DeleteFunc(operatorPrepare(), func(call string) bool { return call == "$KV.envoy_fanout.sign.*" })
+	require.Equal(t, natsgrant.Permissions{Publish: heldClients, Subscribe: inbox}, natsgrant.HeldClientsOperator())
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
 		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},

@@ -1,0 +1,376 @@
+package records
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/oldlog"
+	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/slice"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+const sessionReads = 16
+
+// State reads the rows and the loss values; *state.State is one.
+type State interface {
+	slice.Losses
+	ReadRow(ctx context.Context, slice int, session string) (native.FanoutRow, uint64, error)
+}
+
+// Config is what a Reader reads from. Records and LogLists give a store for one call each, on the servers of
+// the session records and on those of the log.
+type Config struct {
+	Records, LogLists func() (*stores.Store, error)
+	Log               *look.StreamLeader
+	State             State
+}
+
+// Reader gives a slice the entries that it starts from (slice.Entries), and a walk back through old lists
+// what it reads (oldlog.Stores).
+type Reader struct{ cfg Config }
+
+// New reads nothing.
+func New(cfg Config) *Reader { return &Reader{cfg: cfg} }
+
+// UnreadError names the sessions of a slice for which Entries misses an entry, each with the cause.
+type UnreadError struct{ Sessions map[string]error }
+
+func (e *UnreadError) Error() string {
+	return fmt.Sprintf("records: the lists of %d sessions cannot be read: %v", len(e.Sessions), errors.Join(slices.Collect(maps.Values(e.Sessions))...))
+}
+
+// Unread are the sessions.
+func (e *UnreadError) Unread() []string { return slices.Sorted(maps.Keys(e.Sessions)) }
+
+var errNoRecord = errors.New("records: the log holds a list of the session, and neither its record nor its row names one")
+
+// stored is an entry of a session. It is open where the record does not tell which entry stands before it.
+type stored struct {
+	slice.StoredList
+	logID string
+	open  bool
+}
+
+func (s stored) listed() oldlog.Listed {
+	return oldlog.Listed{Entry: s.Entry, LogID: s.logID, Before: s.Origin.Before, From: s.Origin.From}
+}
+
+func (r *Reader) recorded(ctx context.Context, session string) (entries []stored, hasRecord bool, err error) {
+	store, err := r.cfg.Records()
+	if err != nil {
+		return nil, false, err
+	}
+	record, held, err := store.ReadListCopy(ctx, session)
+	hasRecord = record.Value.Data != nil
+	if err != nil && hasRecord {
+		err = fmt.Errorf("%w: the record of %s: %w", oldlog.ErrListUnreadable, session, err)
+	}
+	if err != nil {
+		return nil, hasRecord, err
+	}
+	written := record.Value.StoredAt.UnixMilli()
+	for _, of := range []struct{ entry, before *stores.FinishedList }{{held.Newest, held.Before}, {held.Before, nil}} {
+		if of.entry == nil {
+			continue
+		}
+		entry, err := finished(session, of.entry, of.before, written)
+		if err != nil {
+			return nil, true, fmt.Errorf("%w: the record of %s: %w", oldlog.ErrListUnreadable, session, err)
+		}
+		entry.logID = held.LogID
+		entries = append(entries, entry)
+	}
+	return entries, hasRecord, nil
+}
+
+func finished(session string, entry, before *stores.FinishedList, written int64) (stored, error) {
+	list, err := listentry.DecodeList(entry.List)
+	if err != nil {
+		return stored{}, err
+	}
+	s := stored{StoredList: slice.StoredList{Raw: entry.List, Origin: originOf(list)}}
+	if s.Entry, err = entryOf(session, list); err != nil {
+		return stored{}, err
+	}
+	s.Entry.Seq, s.Entry.WriteID = entry.Seq, entry.Write
+	if entry.LoggedAt != written {
+		s.Entry.StoredAt = entry.LoggedAt * 1e6
+	}
+	switch {
+	case entry.Count == 1:
+	case before != nil && before.Count+1 == entry.Count:
+		s.Entry.WriteBefore, s.Origin.Before = before.Write, before.Seq
+	default:
+		s.open = true
+	}
+	return s, nil
+}
+
+// atNumber reads an entry from the log, and gives nats.ErrMsgNotFound where no message stands. A message that is
+// no list names no session.
+func (r *Reader) atNumber(ctx context.Context, seq uint64) (slice.StoredList, error) {
+	m, err := r.cfg.Log.Get(ctx, seq)
+	if err != nil {
+		return slice.StoredList{}, err
+	}
+	list, err := slice.DecodeList(Decoder{}, m)
+	if err != nil {
+		return slice.StoredList{}, fmt.Errorf("%w: message %d: %w", oldlog.ErrListUnreadable, seq, err)
+	}
+	return list, nil
+}
+
+// closed finds out which entry stands before one whose record does not say it. Where the log has ended the entry by
+// its age, the one before it has ended too: the number right below then stands for it.
+func (r *Reader) closed(ctx context.Context, s stored) (stored, error) {
+	if !s.open {
+		return s, nil
+	}
+	s.open = false
+	list, err := r.atNumber(ctx, s.Entry.Seq)
+	switch {
+	case err == nil && list.Entry.Session == s.Entry.Session && list.Entry.WriteID == s.Entry.WriteID:
+		s.StoredList = list
+	case err == nil, errors.Is(err, nats.ErrMsgNotFound):
+		s.Origin.Before = s.Entry.Seq - 1
+	default:
+		return s, err
+	}
+	return s, nil
+}
+
+func (r *Reader) before(ctx context.Context, s stored) (before stored, stands bool, err error) {
+	if s.Entry.WriteBefore == "" {
+		return stored{}, false, nil
+	}
+	list, err := r.atNumber(ctx, s.Origin.Before)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return stored{}, false, nil
+	}
+	return stored{StoredList: list, logID: s.logID}, err == nil && list.Entry.Session == s.Entry.Session && list.Entry.WriteID == s.Entry.WriteBefore, err
+}
+
+func (r *Reader) inRow(ctx context.Context, session, logID string) ([]stored, error) {
+	row, err := r.Row(ctx, session)
+	if err != nil || row.List == nil || row.List.LogID != logID {
+		return nil, err
+	}
+	list, err := r.atNumber(ctx, row.List.LogSeq)
+	if err == nil && (list.Entry.Session != session || list.Entry.WriteID != row.List.WriteID) || errors.Is(err, nats.ErrMsgNotFound) {
+		return nil, nil
+	}
+	return []stored{{StoredList: list, logID: logID}}, err
+}
+
+func (r *Reader) upTo(ctx context.Context, session string, log look.Ancestry, place uint64) (lists []slice.StoredList, known bool, err error) {
+	entries, known, err := r.recorded(ctx, session)
+	if err == nil && !known {
+		entries, err = r.inRow(ctx, session, log.Now.String())
+		known = len(entries) > 0
+	}
+	if err != nil {
+		return nil, known, err
+	}
+	entries = slices.DeleteFunc(entries, func(s stored) bool {
+		of, _ := look.ParseIdentity(s.logID)
+		through, counts := log.Bound(of)
+		return !counts || s.Entry.Seq > through
+	})
+	for i := 0; i < len(entries); i++ {
+		if entries[i], err = r.closed(ctx, entries[i]); err != nil {
+			return lists, known, err
+		}
+		lists = append(lists, entries[i].StoredList)
+		if entries[i].Entry.Seq <= place {
+			break
+		}
+		if i+1 < len(entries) {
+			continue
+		}
+		before, stands, err := r.before(ctx, entries[i])
+		if err != nil {
+			return lists, known, err
+		}
+		if stands {
+			entries = append(entries, before)
+		}
+	}
+	return lists, known, nil
+}
+
+type onceRead struct {
+	once  sync.Once
+	lists []slice.StoredList
+	known bool
+	err   error
+}
+
+// Entries implements slice.Entries. A session that can be read by no try comes in an *UnreadError.
+func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64) ([]slice.StoredList, error) {
+	log, err := r.Ancestry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if log.Now.String() != logID {
+		return nil, slice.ErrStoreChanged
+	}
+	index, err := r.cfg.LogLists()
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := index.ListedSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	reads, unread := map[string]*onceRead{}, map[string]error{}
+	read := func(ctx context.Context, name string) *onceRead {
+		mu.Lock()
+		one := reads[name]
+		if one == nil {
+			one = &onceRead{}
+			reads[name] = one
+		}
+		mu.Unlock()
+		one.once.Do(func() { one.lists, one.known, one.err = r.upTo(ctx, name, log, place) })
+		return one
+	}
+	gets, at := errgroup.WithContext(ctx)
+	gets.SetLimit(sessionReads)
+	for _, session := range sessions {
+		if topology.FanoutSliceOf(session) != of {
+			continue
+		}
+		gets.Go(func() error {
+			names, err := r.Leads(at, session)
+			var failed []error
+			if err != nil {
+				failed = append(failed, err)
+			}
+			for _, name := range append(names, session) {
+				switch one := read(at, name); {
+				case one.err != nil:
+					failed = append(failed, one.err)
+				case name == session && !one.known:
+					failed = append(failed, errNoRecord)
+				}
+			}
+			for _, err := range failed {
+				if !errors.Is(err, oldlog.ErrListUnreadable) && !errors.Is(err, errNoRecord) {
+					return err
+				}
+			}
+			if len(failed) > 0 {
+				mu.Lock()
+				defer mu.Unlock()
+				unread[session] = errors.Join(failed...)
+			}
+			return nil
+		})
+	}
+	if err := gets.Wait(); err != nil {
+		return nil, err
+	}
+	var lists []slice.StoredList
+	for _, one := range reads {
+		lists = append(lists, one.lists...)
+	}
+	if len(unread) > 0 {
+		return lists, &UnreadError{Sessions: unread}
+	}
+	return lists, nil
+}
+
+// Row implements oldlog.Stores.
+func (r *Reader) Row(ctx context.Context, session string) (native.FanoutRow, error) {
+	row, _, err := r.cfg.State.ReadRow(ctx, topology.FanoutSliceOf(session), session)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return native.FanoutRow{}, nil
+	}
+	return row, err
+}
+
+// Recorded implements oldlog.Stores.
+func (r *Reader) Recorded(ctx context.Context, session string) ([]oldlog.Listed, error) {
+	entries, _, err := r.recorded(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	listed := make([]oldlog.Listed, len(entries))
+	for i, entry := range entries {
+		if entry, err = r.closed(ctx, entry); err != nil {
+			return nil, err
+		}
+		listed[i] = entry.listed()
+	}
+	return listed, nil
+}
+
+// Leads implements oldlog.Stores with the names that the session replaced, and with those that these replaced.
+func (r *Reader) Leads(ctx context.Context, session string) ([]string, error) {
+	store, err := r.cfg.Records()
+	if err != nil {
+		return nil, err
+	}
+	names := []string{session}
+	for i := 0; i < len(names); i++ {
+		record, held, err := store.ReadReplaced(ctx, names[i])
+		if err != nil && record.Value.Data != nil {
+			err = fmt.Errorf("%w: the names that %s replaced: %w", oldlog.ErrListUnreadable, names[i], err)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range held.Sessions {
+			if !slices.Contains(names, name.Session) {
+				names = append(names, name.Session)
+			}
+		}
+	}
+	return names[1:], nil
+}
+
+// Marked implements oldlog.Stores.
+func (r *Reader) Marked(session string, mark native.FanoutBehind) (route.ListEntry, error) {
+	list, err := listentry.DecodeList(mark.List)
+	if err != nil {
+		return route.ListEntry{}, fmt.Errorf("records: the list in the mark of %s: %w", session, err)
+	}
+	entry, err := entryOf(session, list)
+	entry.WriteID = mark.ListWriteID
+	return entry, err
+}
+
+// Entry implements oldlog.Stores. It names no log identity, since the walk asks for numbers of the present one.
+func (r *Reader) Entry(ctx context.Context, seq uint64) (oldlog.Listed, error) {
+	list, err := r.atNumber(ctx, seq)
+	return stored{StoredList: list}.listed(), err
+}
+
+// First implements oldlog.Stores.
+func (r *Reader) First(ctx context.Context) (uint64, error) {
+	info, err := r.cfg.Log.Info(ctx)
+	return info.First, err
+}
+
+// Ancestry implements oldlog.Stores.
+func (r *Reader) Ancestry(ctx context.Context) (look.Ancestry, error) {
+	return slice.ReadLogAncestry(ctx, r.cfg.Log, r.cfg.State)
+}
+
+var (
+	_ slice.Entries = (*Reader)(nil)
+	_ oldlog.Stores = (*Reader)(nil)
+)
