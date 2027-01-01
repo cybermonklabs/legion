@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -726,6 +727,135 @@ func TestARefreshQueuedBehindARevokeIsRefused(t *testing.T) {
 	}
 	if n := activeTokens(t, rig, credentialID); n != 0 {
 		t.Fatalf("active tokens of the revoked login = %d, want 0", n)
+	}
+}
+
+// post sends body as Dispatch's page does, and fails unless the broker answers 200.
+func post(ctx context.Context, rig *ciphertest.Rig, path, contentType, body string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rig.URL+path, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+rig.UIToken)
+	req.Header.Set("Content-Type", contentType)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if answer, err := io.ReadAll(resp.Body); err != nil || resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("POST %s = %d %s (%v), want 200", path, resp.StatusCode, answer, err)
+	}
+	return nil
+}
+
+// refused refreshes with tok, and fails unless the broker answers invalid_grant.
+func (m *deviceMachine) refused(tok *oauth2.Token) error {
+	_, err := m.refresh(tok)
+	var re *oauth2.RetrieveError
+	if !errors.As(err, &re) || re.ErrorCode != "invalid_grant" {
+		return fmt.Errorf("the refresh answers %v, want invalid_grant", err)
+	}
+	return nil
+}
+
+// usedRefreshTokens is a login that has refreshed twice, whose first two refresh tokens are past their
+// grace: each of these counts as reused when it comes again.
+func usedRefreshTokens(t *testing.T, rig *ciphertest.Rig) (m *deviceMachine, oldest, older, latest *oauth2.Token, credentialID string) {
+	t.Helper()
+	m, oldest, credentialID = approvedLogin(t, rig)
+	older, err := m.refresh(oldest)
+	if err != nil {
+		t.Fatalf("the first refresh: %v", err)
+	}
+	if latest, err = m.refresh(older); err != nil {
+		t.Fatalf("the second refresh: %v", err)
+	}
+	if _, err := rig.Store.Pool.Exec(testwait.Context(t), `update oauth_refresh_tokens set grace_until = now() - interval '1 second' where grace_until is not null`); err != nil {
+		t.Fatal(err)
+	}
+	return m, oldest, older, latest, credentialID
+}
+
+func TestARefreshTokenAndAnEndOfItsLoginNeverBlockEachOther(t *testing.T) {
+	t.Parallel()
+	const theLogin = `select 1 from launcher_credentials where id = $1 for no key update`
+	const itsToken = `select 1 from oauth_access_tokens where credential_id = $1 and active for no key update`
+	type login struct {
+		rig                   *ciphertest.Rig
+		m                     *deviceMachine
+		oldest, older, latest *oauth2.Token
+		id                    string
+	}
+	revoke := func(ctx context.Context, l login) error {
+		return post(ctx, l.rig, "/v1/launcher-credentials/"+l.id+"/revoke-by-approver", "application/json", `{"approver":"`+l.rig.Operator+`"}`)
+	}
+	account := func(ctx context.Context, l login) error {
+		return post(ctx, l.rig, "/v1/person-subjects/revoke", "application/json", fmt.Sprintf(
+			`{"person":%q,"issuer":%q,"subject":%q,"holder_subject":%q,"session_generation":1}`,
+			l.rig.Operator, googleIssuer, accountOf(l.rig.Operator).Subject, holderOf(l.rig.Operator).Subject))
+	}
+	oldest := func(_ context.Context, l login) error { return l.m.refused(l.oldest) }
+	for name, c := range map[string]struct {
+		hold          string
+		first, second func(ctx context.Context, l login) error
+	}{
+		"a used token behind the revoke of its login": {theLogin, revoke, oldest},
+		"a used token behind the end of the account":  {itsToken, account, oldest},
+		"a used token behind another used one":        {theLogin, func(_ context.Context, l login) error { return l.m.refused(l.older) }, oldest},
+		"a refresh behind the end of the account":     {itsToken, account, func(_ context.Context, l login) error { return l.m.refused(l.latest) }},
+		"a revoked token behind the end of the account": {itsToken, account, func(ctx context.Context, l login) error {
+			return post(ctx, l.rig, "/v1/oauth/revoke", "application/x-www-form-urlencoded", url.Values{
+				"token": {l.latest.RefreshToken}, "token_type_hint": {"refresh_token"}, "client_id": {oauthwire.ClientID},
+			}.Encode())
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			l := login{rig: ciphertest.NewRig(t)}
+			l.m, l.oldest, l.older, l.latest, l.id = usedRefreshTokens(t, l.rig)
+			first, second := storetest.InTurn(t, l.rig.Store.Pool, func() error { return c.first(ctx, l) }, func() error { return c.second(ctx, l) }, c.hold, l.id)
+			if first != nil || second != nil {
+				t.Errorf("the first: %v; the second: %v; want each to end as it does alone", first, second)
+			}
+			var revoked bool
+			if err := l.rig.Store.Pool.QueryRow(ctx, `select revoked_at is not null from launcher_credentials where id = $1`, l.id).Scan(&revoked); err != nil || !revoked {
+				t.Errorf("the login has ended: %t (%v), want true", revoked, err)
+			}
+			if n := activeTokens(t, l.rig, l.id); n != 0 {
+				t.Errorf("%d tokens of the login are live, want none", n)
+			}
+		})
+	}
+}
+
+// A trade that stores a token of the login shares the login's row until it ends.
+func TestALoginThatATradeSharesHoldsUpNoRefreshToken(t *testing.T) {
+	t.Parallel()
+	rig := ciphertest.NewRig(t)
+	m, oldest, _, latest, credentialID := usedRefreshTokens(t, rig)
+	ctx := testwait.Context(t)
+	trade, err := rig.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer trade.Rollback(ctx)
+	if _, err := trade.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, credential_id, expires_at)
+		values ('traded', 'traded', '{}', $1, now() + interval '10 minutes')`, credentialID); err != nil {
+		t.Fatalf("store a token of the login: %v", err)
+	}
+	if r := testwait.Receive(t, "the refresh to answer", refreshAsync(m, latest)); r.err != nil {
+		t.Errorf("the refresh while a trade shares the login: %v", r.err)
+	}
+	reused := make(chan error, 1)
+	go func() { reused <- m.refused(oldest) }()
+	if err := testwait.Receive(t, "the used token to answer", reused); err != nil {
+		t.Errorf("a used token while a trade shares the login: %v", err)
+	}
+	var actor string
+	if err := rig.Store.Pool.QueryRow(ctx, `select actor from audit where kind = 'launcher_credential.revoked' and detail->>'credential_id' = $1`, credentialID).Scan(&actor); err != nil || actor != "broker:refresh-token-reuse" {
+		t.Errorf("the login was ended by %q (%v), want broker:refresh-token-reuse", actor, err)
 	}
 }
 

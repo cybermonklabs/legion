@@ -402,6 +402,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return nil, false, err
 	}
 	notices.hideOrigins(ctx, deps)
+	event.item.Payload = event.protected.AddTo(event.item.Payload)
 	event.item.Topic = subjectnames.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
 	if !mayCarryIntents(event.event) {
