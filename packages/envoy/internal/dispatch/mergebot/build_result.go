@@ -801,10 +801,9 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 			}
 			run.canonical = true
 			for _, section := range e.CommandLine.Sections {
-				if section.Label != "command options" {
-					continue
+				if section.Label == "command options" {
+					run.commandOptions++
 				}
-				run.commandOptions++
 				for _, option := range section.Options.Options {
 					switch option.Name {
 					case "test_arg", "test_filter", "test_size_filters", "test_tag_filters", "test_lang_filters", "test_timeout_filters":
