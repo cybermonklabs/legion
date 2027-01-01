@@ -96,7 +96,6 @@ func loadMixReadItems(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSe
 				if queries, err = read.load(ctx, conn, s); err != nil {
 					return fmt.Errorf("%s for %s: %w", read.names, mount, err)
 				}
-				made[read] = queries
 			}
 			p.itemQueries[mount] = queries
 		}
