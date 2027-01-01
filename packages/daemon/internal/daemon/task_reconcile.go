@@ -414,7 +414,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		if err != nil {
 			return withReconcileErrors(err)
 		}
-		if reads || verifiedClose {
+		if reads {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, fromScanEnd); err != nil {
 				return withReconcileErrors(err)
 			}
