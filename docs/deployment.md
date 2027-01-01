@@ -660,7 +660,7 @@ Where GitHub refuses the guard's REST visibility read for a spent rate limit, th
 A caller with a bound of its own gives `legion gh` that deadline in `LEGION_GH_DEADLINE`, in Unix milliseconds (one that is unset, does not parse or has passed is no deadline, and gh is never handed it), and the capability report's `github` row gives it the end of its own 8 s.
 Where the real gh of a call whose output is the caller's, or the leak guard's own gh read, fails with `net/http: TLS handshake timeout`, `legion gh` writes one record line on its standard error, `legion-gh: tls handshake timeout recorded: host=<host> event=handshake_timeout …`, naming the host alone with a fresh Go and a `curl` handshake's phases to it (each probe bounded at 5 s), the process's CPU, gh's CPU for the call's real gh alone (the guard's read's record has none), and the cgroup's CPU quota, usage and process count, at most once a minute and, for the guard's read, once the call is over, changing neither the call's status nor what the guard allows; a role's command's standard error stays in the role's transcript and does not reach Cloud Logging (docs/kubernetes/the-deployments-capability-report.md, the capability report's `github` row, has every field).
 The leak guard's own gh read is recorded the same way, with `event=guard_bound`, where the guard's 8 s bound, and not a shorter one a caller's deadline made, stops it before GitHub sent any answer, since the real gh prints its timeout only at net/http's 10 s.
-That read goes on to `curl` after either event, so a record of it, a `guard_bound` one among them, can follow a call or a push that succeeded.
+That read goes on to `curl` after either event, so a record of it, a `guard_bound` one among them, can follow a call that succeeded.
 Outside a terminal, gh's standard error reaches the caller through a pipe `legion gh` copies on at once, so where gh's standard output and standard error are one file, a line gh writes to its standard error can come out in another order against its standard output.
 The real gh runs with `GH_PATH`
 naming the pane's wrapper, so the git gh runs itself (a clone, the fetch of a fork's parent, `pr
@@ -2733,7 +2733,7 @@ A clone with only that fetch rule and no retained initialization operation keeps
 An intentional `gc.auto=0` plus `maintenance.auto=false` on a positively identified old issue clone is indistinguishable from the old provisioning settings.
 In issue pods, reviewers have no separate contract-floor launch or delivery wait; a below-floor pod is kept for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 A role of type `review` that the issue's plan defines starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
-The ordinary credential routing, commit trailers and push leak checks remain unchanged.
+The ordinary credential routing and commit trailers remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
 Before the daemon sends a review task or a conflict notice to the reviewer, it compares the recorded head with the head the review process received.

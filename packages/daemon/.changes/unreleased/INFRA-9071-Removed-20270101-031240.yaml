@@ -8,7 +8,8 @@ body: |-
   supplies git includes (`LEGION_POD_GIT_INCLUDES`), so the push goes to its real destination. The
   jj wrapper's refusal of a push that would not run through the git wrapper now starts `legion jj
   wrapper: refusing the push:`. The worker image no longer takes the build argument
-  `LEAK_CHECK_READ_TARGET`, so the airlock read grant for a push's leak check goes too.
+  `LEAK_CHECK_READ_TARGET`, so the airlock read grant for a push's leak check, which INFRA-3663
+  added, goes too.
   `prepush_repositories` is retired: a `legion.yaml` that still sets it loads with one warning, and
   the daemon reads nothing from it. No pod gets `prepush-repositories.txt` any more; every role
   Secret keeps an empty `prepush-repositories` key, because a pod made by an earlier release
