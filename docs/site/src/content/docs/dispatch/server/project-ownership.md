@@ -21,7 +21,7 @@ The broker can give a session's name to another person, so a session can be tied
 So before a request makes another person the newest, Dispatch asks the broker who holds the name now (`session_held_by_another`), and refuses the request when it gets no answer.
 A proof writes a row if its person is absent from the session's newest rows, or shares their time with another person: a new newest row, or, while another person holds the name of a session that has a row, one just before the newest, once for each person.
 Where the credential does not prove the session that a request names, the person rule (`refuseSessionOfAnotherPerson`) refuses everyone while the newest time names different persons, and otherwise every person but the one it names; the session content rule reads every row for a limited member.
-For a full member it does not ask who the person is: while a project is private, a member who may not see it finds each agent that Dispatch has a record of, unless a record names that project, such as the list of a credential that the agent used.
+For a full member it does not ask who the person is: while a project is private, a member who may not see it finds each agent that Dispatch has a record of, unless a record names that project, such as the list of a credential that the agent used, also if that credential has lost the project.
 Migration `20261227200614_session_owners_from_graph` tied each session the graph had recorded as proved (its `alias_of` tuple to a person) to its person, dated at its newest such tuple; a newer graph proof by a previous owner makes that owner the session's newest row again.
 
 ### The agents of a private project
