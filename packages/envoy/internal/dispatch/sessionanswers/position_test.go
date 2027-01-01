@@ -22,6 +22,11 @@ func privateProjectFixture(t *testing.T) *answersFixture {
 	return f
 }
 
+// openProject adds the project OP, whose events every person may read.
+func (f *answersFixture) openProject() {
+	f.exec(`insert into projects (key, name, default_assignee) values ('OP', 'Open', 'alice')`)
+}
+
 func (f *answersFixture) hiddenSession() string {
 	const session = "session-placed-in-an"
 	f.exec(`insert into session_projects (session_id, project_key) values ($1, 'AN')`, session)

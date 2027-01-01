@@ -1549,12 +1549,13 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 	for _, history := range []int{512, 4096} {
 		t.Run(fmt.Sprintf("%d older events", history), func(t *testing.T) {
 			f := privateProjectFixture(t)
+			f.openProject()
 			ctx := t.Context()
 			since := f.now.Add(-7 * 24 * time.Hour)
 			hiddenAt, visibleAt := f.now.Add(-20*time.Minute), f.now.Add(-10*time.Minute)
 			f.exec(`
-				insert into events (seq, type, actor, payload, notify, created_at, published_at)
-				select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+				insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+				select 'OP', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
 				       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
 				from generate_series(1, $2::int) n
 				cross join lateral (
@@ -1564,10 +1565,10 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 			f.writeEvent(recipientsEvent{owner: issueOwner("AN-1"), eventType: "comment.created", actor: alice,
 				payload: map[string]any{"id": "hidden-comment"}, at: hiddenAt, publishedAt: &hiddenAt})
 			f.exec(`
-				insert into events (seq, type, actor, payload, notify, created_at, published_at)
-				values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"visible-comment"}', false, $1, $1),
-				       (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2, $2)
-			`, visibleAt, f.now)
+				insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+				values ('OP', $3::int + 1, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"visible-comment"}', false, $1, $1),
+				       ('OP', $3::int + 2, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2, $2)
+			`, visibleAt, f.now, history)
 			f.exec(`delete from event_recipients_catch_up`)
 			f.send()
 			if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications, event_recipients_catch_up`); err != nil {
@@ -1623,8 +1624,12 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 	const keyed = `from event_delivery_outstanding q
 			cross join lateral (
 				select e.* from event_delivery e where e.id = q.id offset 0
-			) e`
-	const flattened = `from event_delivery_outstanding q join event_delivery e on e.id = q.id`
+			) e
+			where `
+	// Only with the person's words as a test of the read, which implies the predicate of an index of
+	// the whole log, does each plan of the flattened lookup scan the history.
+	flattened := `from event_delivery_outstanding q join event_delivery e on e.id = q.id
+			where ` + personWords + ` and `
 	control := strings.Replace(positionQuery, keyed, flattened, 1)
 	if strings.Count(positionQuery, keyed)+strings.Count(positionQuery, flattened) != 1 {
 		t.Fatal("the position names neither one keyed nor one flattened unpublished event lookup")
@@ -1668,10 +1673,11 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 		for _, queued := range []int{0, 40} {
 			t.Run(fmt.Sprintf("%d published and %d queued", history, queued), func(t *testing.T) {
 				f := privateProjectFixture(t)
+				f.openProject()
 				ctx := t.Context()
 				f.exec(`
-					insert into events (seq, type, actor, payload, notify, created_at, published_at)
-					select 0, case when n % 10 = 0 then 'comment.created' else 'test.unnamed' end,
+					insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+					select 'OP', n, case when n % 10 = 0 then 'comment.created' else 'test.unnamed' end,
 					       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text),
 					       false, at, at
 					from generate_series(1, $2::int) n
@@ -1682,32 +1688,32 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 				f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, f.now.Add(time.Hour))
 				if queued > 0 {
 					f.exec(`
-						insert into events (seq, type, actor, payload, notify, created_at)
-						select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						select 'OP', $2::int + n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
 						       jsonb_build_object('id', gen_random_uuid()::text), false,
 						       $1::timestamptz - make_interval(mins => n)
 						from generate_series(1, 37) n
-					`, f.now)
+					`, f.now, history)
 					f.writeEvent(recipientsEvent{owner: issueOwner("AN-1"), eventType: "comment.created", actor: alice,
 						payload: map[string]any{"id": "hidden-unpublished"}, at: f.now.Add(-60 * time.Minute)})
 					f.exec(`
-						insert into events (seq, type, actor, payload, notify, created_at)
-						values (0, 'comment.created', '{"kind":"system","id":"test"}', '{}', false, $1),
-						       (0, 'test.unnamed', '{"kind":"user","id":"alice"}', '{}', false, $2)
-					`, f.now.Add(-70*time.Minute), f.now.Add(-75*time.Minute))
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						values ('OP', $3::int + 38, 'comment.created', '{"kind":"system","id":"test"}', '{}', false, $1),
+						       ('OP', $3::int + 39, 'test.unnamed', '{"kind":"user","id":"alice"}', '{}', false, $2)
+					`, f.now.Add(-70*time.Minute), f.now.Add(-75*time.Minute), history)
 				}
 				f.exec(`
-					insert into events (seq, type, actor, payload, notify, created_at, published_at)
-					values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{"pending":true}', false, $1, null),
-					       (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2, $2)
-				`, f.now.Add(-80*time.Minute), f.now)
+					insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+					values ('OP', $3::int + 40, 'comment.created', '{"kind":"user","id":"alice"}', '{"pending":true}', false, $1, null),
+					       ('OP', $3::int + 41, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2, $2)
+				`, f.now.Add(-80*time.Minute), f.now, history)
 				f.send()
 				horizon := f.newest(t)
 				if queued > 0 {
 					f.exec(`
-						insert into events (seq, type, actor, payload, notify, created_at)
-						values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"above-horizon"}', false, $1)
-					`, f.now.Add(-90*time.Minute))
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						values ('OP', $2::int + 42, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"above-horizon"}', false, $1)
+					`, f.now.Add(-90*time.Minute), history)
 					f.send()
 				}
 				if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications, event_recipients_catch_up`); err != nil {
