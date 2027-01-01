@@ -453,32 +453,49 @@ func (r carrierRig) deadline(t *testing.T) string {
 
 func TestTheCarrierKeepsAKeptQuestionKeptWhenARepeatOfItsKeyAnswers200(t *testing.T) {
 	t.Parallel()
-	rig := newCarrierRig(t)
-	rig.listener.mu.Lock()
-	rig.listener.kept = true
-	rig.listener.mu.Unlock()
-	rig.sendAsThisRelease(t)
-	rig.age(t, time.Hour)
-	rig.lapseAsRelease82(t)
-	kept := "definition " + rig.id + ": session " + carriedWriter + ": kept"
-	deadline := "; deadline " + rig.deadline(t) + "\n"
-	if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, kept+deadline) {
-		t.Fatalf("the first run exited %d, want 3 with %q: a kept copy is no delivery\n%s", code, kept+deadline, printed)
-	}
-	rig.listener.mu.Lock()
-	rig.listener.kept = false
-	rig.listener.mu.Unlock()
-	code, printed := rig.carry(t)
-	if code != 3 || !strings.Contains(printed, kept+": ") || !strings.Contains(printed, deadline) || strings.Contains(printed, ": delivered") {
-		t.Fatalf("the run whose send the listener answered 200 as a repeat of the kept copy (legion-envoy-v82.0.0 cmd/listener/stored_copy.go:150-157) exited %d, want 3 with the question still kept for %s with its deadline\n%s",
-			code, carriedWriter, printed)
-	}
-	if got := rig.read(t); got.Sent || !got.Owed {
-		t.Fatalf("after the repeat: %+v, want it owed and unsent while no take of its copy is proven", got)
-	}
-	sends, _ := rig.listener.taken()
-	if len(sends) != 2 || sends[0].IdempotencyKey != "definition:"+rig.id || sends[1].IdempotencyKey != sends[0].IdempotencyKey {
-		t.Fatalf("the listener took %+v, want two sends under the key definition:%s", sends, rig.id)
+	for _, row := range []struct {
+		name      string
+		forget    bool
+		duplicate string
+	}{
+		{"the listener answers the repeat as a duplicate of the copy it keeps", false, "duplicate true"},
+		{"the listener answers the repeat with no duplicate mark", true, "duplicate false"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCarrierRig(t)
+			rig.listener.mu.Lock()
+			rig.listener.kept = true
+			rig.listener.mu.Unlock()
+			rig.sendAsThisRelease(t)
+			rig.age(t, time.Hour)
+			rig.lapseAsRelease82(t)
+			kept := "definition " + rig.id + ": session " + carriedWriter + ": kept"
+			deadline := "; deadline " + rig.deadline(t) + "\n"
+			if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, kept+deadline) {
+				t.Fatalf("the first run exited %d, want 3 with %q: a kept copy is no delivery\n%s", code, kept+deadline, printed)
+			}
+			rig.listener.mu.Lock()
+			rig.listener.kept = false
+			if row.forget {
+				rig.listener.stored = nil
+			}
+			rig.listener.mu.Unlock()
+			envelope := "definition " + rig.id + ": envelope ev-carried-side-question, " + row.duplicate + "\n"
+			code, printed := rig.carry(t)
+			if code != 3 || !strings.Contains(printed, kept+": ") || !strings.Contains(printed, deadline) || !strings.Contains(printed, envelope) ||
+				strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": delivered") {
+				t.Fatalf("the run whose send the listener answered 200 (%s) after it kept the question's copy exited %d, want 3 with the question still kept for %s with its deadline and %q: only a take proves a kept copy delivered\n%s",
+					row.duplicate, code, carriedWriter, envelope, printed)
+			}
+			if got := rig.read(t); got.Sent || !got.Owed {
+				t.Fatalf("after the 200 answer (%s): %+v, want it owed and unsent while no take of its copy is proven", row.duplicate, got)
+			}
+			sends, _ := rig.listener.taken()
+			if len(sends) != 2 || sends[0].IdempotencyKey != "definition:"+rig.id || sends[1].IdempotencyKey != sends[0].IdempotencyKey {
+				t.Fatalf("the listener took %+v, want two sends under the key definition:%s", sends, rig.id)
+			}
+		})
 	}
 }
 
