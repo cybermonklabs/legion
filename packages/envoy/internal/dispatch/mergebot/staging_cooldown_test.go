@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -160,6 +161,7 @@ func deliverStagingPass(t *testing.T, r *stagingRig) {
 	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
 	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
 	r.readiness.Evaluation.PassAt = now
+	r.recordWindowRow(t, stagingRepo, r.readiness.Snapshot)
 	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
 	r.b.OnEvaluation(t.Context(), stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 }
@@ -263,6 +265,8 @@ func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
 			checks.Commit = head
 			readiness.Head, readiness.HeadChecks = head, &checks
 			pr.GitHubReadiness = &readiness
+			// The window's pass asks the git worker again at the new head.
+			mergewindowtest.SetGitClean(&pr, readiness.Base)
 			r.readiness.Snapshot.PullRequests[i] = pr
 		}
 	}

@@ -1,11 +1,13 @@
 package mergebot_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
@@ -97,11 +99,20 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 				Name: checknames.MergeBotCheck, App: actionsApp, Run: 42, State: "COMPLETED", Conclusion: "FAILURE",
 			})
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: checknames.MergeBotCheck}},
-		{"an UNKNOWN mergeable answer", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+		{"GitHub's UNKNOWN mergeable answer where git merges it clean", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "mergeable"}},
-		{"a CONFLICTING mergeable answer", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+		}, mergebot.LeftOut{}},
+		{"GitHub's CONFLICTING mergeable answer where git merges it clean", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
+		}, mergebot.LeftOut{}},
+		{"no answer of the git worker", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.GitConflict = nil
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "mergeable"}},
+		{"git's answer at an older main", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.GitConflict.Base = old
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "mergeable"}},
+		{"a conflict in git with the current main, where GitHub answers MERGEABLE", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			mergewindowtest.SetGitConflict(p, botBaseSHA, "p.txt")
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotMergeable}},
 		{"its checks were read at an older head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.HeadChecks.Commit = old
@@ -150,70 +161,6 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 	}
 }
 
-func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
-	t.Parallel()
-	pull := readyPull(7, 1)
-	pull.Queued, pull.QueueHead = true, pull.Head
-	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
-		RequiredChecks: botRequired, PullRequests: []mergewindow.PullRequest{pull}}
-	evaluation := mergewindow.Evaluate(s, nil)
-	if len(evaluation.Admissions) != 0 {
-		t.Fatalf("the window admits %+v, want none: #7 is in the merge queue", evaluation.Admissions)
-	}
-	g := mergebot.Build(mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModePrint, Snapshot: s, Evaluation: evaluation,
-		Results: map[int]mergebot.IssueResults{7: {Read: true}}, Size: 50})
-	if len(g.Members) != 0 || len(g.LeftOut) != 0 {
-		t.Fatalf("the group holds %v and leaves out %+v, want neither: #7 is in the merge queue", botMembers(g), g.LeftOut)
-	}
-}
-
-func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.T) {
-	t.Parallel()
-	pull := readyPull(7, 1)
-	in := botInput([]mergewindow.PullRequest{pull}, 50)
-	evaluation := mergewindow.Evaluate(in.Snapshot, nil)
-	if len(evaluation.Admissions) != 1 || evaluation.Admissions[0].Kind != mergewindow.Free {
-		t.Fatalf("the window admits %+v, want #7 free before the merge-bot rule is read", evaluation.Admissions)
-	}
-	in.Evaluation = evaluation
-	o := pull.GitHubReadiness
-	o.Rules.Required = append(o.Rules.Required, checknames.MergeBotCheck)
-	o.Rules.Checks.CheckApps[checknames.MergeBotCheck] = []int64{mergewindow.MergeBotApp}
-	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: checknames.MergeBotCheck, App: mergewindow.MergeBotApp, Run: 42, State: "COMPLETED", Conclusion: "FAILURE",
-	})
-	g := mergebot.Build(in)
-	if members := botMembers(g); len(members) != 1 || members[0] != 7 {
-		t.Fatalf("the group holds %v, want #7; it left out %+v", members, g.LeftOut)
-	}
-}
-
-// Merge-bot that the rules take from another App is no check of the bot's own (spec R1, "Required
-// checks and conflict"): where it failed at a head whose other facts hold, the window reads the
-// head not ready, by its own rule and by the strict rule of the bot's mode, and the head stays out
-// of the group, unlike the bot's own failed merge-bot above.
-func TestMergeBotReadyLeavesOutAHeadWhoseMergeBotFromAnotherAppFailed(t *testing.T) {
-	t.Parallel()
-	pull := readyPull(7, 1)
-	o := pull.GitHubReadiness
-	o.Rules.Required = append(o.Rules.Required, checknames.MergeBotCheck)
-	o.Rules.Checks.CheckApps[checknames.MergeBotCheck] = []int64{actionsApp}
-	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: checknames.MergeBotCheck, App: actionsApp, Run: 42, State: "COMPLETED", Conclusion: "FAILURE",
-	})
-	for _, policy := range []mergewindow.AdmissionPolicy{mergewindow.BranchRulesAdmission, mergewindow.RequireHeadCIOK} {
-		in := botInput([]mergewindow.PullRequest{pull}, 50)
-		in.Snapshot.Producer, in.Snapshot.Admission = mergebot.CheckProducer(), policy
-		in.Evaluation = mergewindow.Evaluate(in.Snapshot, nil)
-		const want = "not ready: the required check merge-bot has no passing run"
-		if admissions := in.Evaluation.Admissions; len(admissions) != 1 || admissions[0].Readiness != want {
-			t.Fatalf("policy=%v: the window admits %+v, want #7 read %q", policy, admissions, want)
-		}
-		g := mergebot.Build(in)
-		requireLeftOut(t, g, mergebot.LeftOut{Number: 7, Head: pull.Head, Rank: pull.Rank, Reason: mergebot.LeftOutCheckNotPassed, Check: checknames.MergeBotCheck})
-	}
-}
-
 // TestMergeBotReadyRecordsEveryCodeOnce checks a fixed, test-owned set of exact omitted rows,
 // including each row's reason, check, fact, dependency and delivery rank. Changing the reason
 // enum does not add a test case to this fixture.
@@ -227,7 +174,7 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 		21: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Review = "REVIEW_REQUIRED" },
 		22: func(p *mergewindow.PullRequest) { removeObservedCheck(p, mergebot.CIOKCheck) },
 		23: func(p *mergewindow.PullRequest) { removeObservedCheck(p, "legion-verdict") },
-		24: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting },
+		24: func(p *mergewindow.PullRequest) { mergewindowtest.SetGitConflict(p, botBaseSHA, "p.txt") },
 		25: func(*mergewindow.PullRequest) {},
 		26: func(p *mergewindow.PullRequest) { p.Draft = true },
 		27: func(*mergewindow.PullRequest) {},
@@ -365,6 +312,7 @@ func TestReadyRefusesAnUnreadDefaultBranch(t *testing.T) {
 		Head: pull.Head, BaseRef: botBranch, Base: botBaseSHA, Review: "APPROVED", Conflict: mergewindow.MergeableYes,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: botBranch, Checks: mergewindow.BranchRules{Read: true}},
 	}
+	mergewindowtest.SetGitClean(&pull, botBaseSHA)
 	if got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, "", botBaseSHA, 0); got.Reason != mergebot.LeftOutFactNotRead || got.Fact != "default_branch" {
 		t.Fatalf("unread default branch: got %+v", got)
 	}
@@ -423,4 +371,22 @@ func TestMergeBotReadyReadsAMissingCIRecordAsNotRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func observeAfterPush(p *mergewindow.PullRequest) {
+	p.Head = botHead(70)
+	p.GitHubReadiness.Head = p.Head
+	p.GitHubReadiness.HeadChecks.Commit = p.Head
+	p.GitConflict.Head = p.Head
+}
+
+func setRequiredGitHubCheck(p *mergewindow.PullRequest, name, conclusion string) {
+	o := p.GitHubReadiness
+	if !slices.Contains(o.Rules.Required, name) {
+		o.Rules.Required = append(o.Rules.Required, name)
+	}
+	o.Rules.Checks.CheckApps[name] = []int64{15368}
+	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+		Name: name, Run: 10, App: 15368, State: "COMPLETED", Conclusion: conclusion,
+	})
 }

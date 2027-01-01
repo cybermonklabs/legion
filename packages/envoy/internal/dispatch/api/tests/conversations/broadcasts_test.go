@@ -488,7 +488,8 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	}
 
 	refused := send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		api.ServerCreateBroadcastForTest(expired, w, testserver.WithAdmittedCaller(t, expired, r))
+		admitted := testserver.WithAdmittedCaller(t, expired, r)
+		api.ServerCreateBroadcastForTest(expired, w, core.RequestWithViewer(admitted, expired.RequestReader(admitted)))
 	}))
 	if refused.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(refused.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
@@ -516,6 +517,34 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	}
 	if len(created.Excluded) != 0 {
 		t.Fatalf("the retry's exclusions = %#v, want the refused send to have left none behind", created.Excluded)
+	}
+	testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
+}
+
+// The listener's read of a session with no entry within its gone horizon waits out the probe of
+// the session's relay subject, a second where a subscriber of it keeps silent, so a selection of
+// contracts.MaxBroadcastRecipients such sessions read eight at a time would spend thirteen of
+// those seconds against the resolution's five, and the send would be refused. The resolution reads
+// every selected session at once: the stand-in holds each read until all of them have arrived, as
+// the listener's probes hold them together, then answers each a stopped session, and the send is
+// a broadcast to every one. The server runs on a held clock, so neither the resolution's budget
+// nor a listener call's window ends a read the stand-in holds, and the reads' order alone decides
+// the answer; a read still held when the shared wait gives up is answered 503.
+func TestABroadcastReadsEverySelectedSessionAtOnce(t *testing.T) {
+	t.Parallel()
+	ids, rows := silentSessions(contracts.MaxBroadcastRecipients)
+	hold, arrived := heldUntilEveryReadArrives(t, len(ids))
+	listener, _ := apitest.NewBroadcastListener(t, rows, hold)
+	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+
+	response := apitest.PostBroadcast(t, handler, map[string]any{"body": "Status?", "delivery": "steer", "session_ids": ids}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("a send to %d silent sessions: status=%d body=%s, want 201; %d of their reads arrived at once",
+			len(ids), response.Code, response.Body.String(), arrived.Load())
+	}
+	created := apitest.DecodeBody[apitest.BroadcastResponse](t, response)
+	if got := sendTargets(created); len(got) != len(ids) || len(created.Excluded) != 0 {
+		t.Fatalf("the send's recipients = %d, exclusions = %#v; want all %d selected sessions", len(got), created.Excluded, len(ids))
 	}
 	testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
 }

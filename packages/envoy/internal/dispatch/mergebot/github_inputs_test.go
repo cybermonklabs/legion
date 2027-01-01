@@ -96,10 +96,10 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 			pins := map[string][]int64{"merge-bot": tc.pins}
 			p.GitHubReadiness = &mergewindow.GitHubReadiness{
 				Head: p.Head, Base: botBaseSHA, BaseRef: botBranch, Review: "APPROVED", Conflict: "MERGEABLE",
-				Rules:       &mergewindow.GitHubReadinessRules{Ref: botBranch, Required: required, Checks: mergewindow.BranchRules{Read: true, CheckApps: pins}},
-				HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: tc.runs},
-				MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-commit"},
+				Rules:      &mergewindow.GitHubReadinessRules{Ref: botBranch, Required: required, Checks: mergewindow.BranchRules{Read: true, CheckApps: pins}},
+				HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: tc.runs},
 			}
+			mergewindowtest.SetGitClean(&p, botBaseSHA)
 			got := mergebot.Ready(p, freeAdmission(p), acceptedIssueResults(), botBranch, botBaseSHA, 0)
 			if got.Ready != tc.want {
 				t.Errorf("Ready = %+v; want ready=%v", got, tc.want)

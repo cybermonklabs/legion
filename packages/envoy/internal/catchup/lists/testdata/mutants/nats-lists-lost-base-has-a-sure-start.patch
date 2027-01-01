@@ -1,0 +1,16 @@
+# nats-lists-lost-base-has-a-sure-start: the gap for a lost list says that it knows its start
+# package: ./internal/catchup/lists/
+# must fail: TestALostBaseIsNotedBeforeTheAnswer
+# package: ./internal/catchup/
+# must fail: TestTheOrdersOfListsThatTheLibraryKnows
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -64,7 +64,7 @@
+ 		k.settings.Found(ListNumberTooHigh, r.Session)
+ 	}
+ 	if d.Gap {
+-		r.owes = r.lost(d.GapSince, d.OpenStart)
++		r.owes = r.lost(d.GapSince, false)
+ 	}
+ 	r.Base, r.BaseWrite, r.BaseLost = d.Base, d.BaseWrite, d.BaseLost
+ 	if r.counts && r.Copy.Writing != nil && (d.Status == "take_over" || d.Status == "repair") {

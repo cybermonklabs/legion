@@ -301,6 +301,7 @@ func recordBotGroup(t *testing.T, r *stagingRig, mode string) mergebot.Group {
 	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
 	r.readiness.Evaluation.PassAt = now
 	r.readiness.Snapshot.GitHubReadinessCompleteAt = &now
+	r.recordWindowRow(t, stagingRepo, r.readiness.Snapshot)
 	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {

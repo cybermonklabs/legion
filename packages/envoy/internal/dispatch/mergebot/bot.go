@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // GitHubReads is the bot's read-only GitHub surface. Print mode uses only this surface, so it
@@ -255,7 +256,7 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 		b.dropped[repo] += count
 	}
 	b.nextEvaluation++
-	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e})
+	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: mergewindow.GitAnswersAt(s), evaluation: e})
 	b.mu.Unlock()
 	b.Wake()
 }
@@ -307,6 +308,7 @@ func (b *Bot) Run(ctx context.Context) {
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
+	ctx = store.WithBackgroundPass(ctx)
 	b.step.Lock()
 	defer b.step.Unlock()
 	b.mu.Lock()

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -12,15 +14,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type eligibilityAuditStore struct {
-	windowStore
+	store.Snapshots
 	legacy []string
 }
 
-func (s *eligibilityAuditStore) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := s.windowStore.BeginTx(ctx, opts)
+func (s *eligibilityAuditStore) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.Snapshots.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -31,6 +34,8 @@ type eligibilityAuditTx struct {
 	pgx.Tx
 	queries *[]string
 }
+
+func (tx eligibilityAuditTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx eligibilityAuditTx) audit(sql string) {
 	for _, legacy := range []string{"pull_request_reviews", "approval_check_name", "merge_window_code_owners", "pull_request_window_files"} {
@@ -76,8 +81,8 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	}
 	primeReadiness(t, r)
 
-	audit := &eligibilityAuditStore{windowStore: r.pool}
-	tx, err := audit.BeginTx(ctx, windowSnapshotTx)
+	audit := &eligibilityAuditStore{Snapshots: r.pool}
+	tx, err := audit.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +144,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	if p.Number != 7 || p.Head != "head-7" || s.BaseSHA != "base" {
 		t.Fatalf("observed the wrong pull request or base: %+v, base=%q", p, s.BaseSHA)
 	}
-	if got := mergewindow.GitHubAdmission(p, s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready {
+	if got := mergewindow.GitHubAdmission(gitAsGitHub(s).PullRequests[0], s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready {
 		t.Fatalf("the observed approval did not pass without local votes: %+v", got)
 	}
 	t.Run("retained_rows_do_not_change_snapshot", func(t *testing.T) {
@@ -179,7 +184,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 		if len(after.PullRequests) != 1 || !reflect.DeepEqual(p, after.PullRequests[0]) {
 			t.Fatalf("rollback rows changed the pull request sent to the evaluator: before %+v, after %+v", p, after.PullRequests)
 		}
-		if got := mergewindow.GitHubAdmission(after.PullRequests[0], after.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready || !got.Since.IsZero() {
+		if got := mergewindow.GitHubAdmission(gitAsGitHub(after).PullRequests[0], after.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready || !got.Since.IsZero() {
 			t.Fatalf("rollback rows changed readiness or supplied an approval time: %+v", got)
 		}
 	})

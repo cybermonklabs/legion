@@ -288,7 +288,7 @@ func (m *newsModel) settleFinals(row *newsModelRow, lagging bool) {
 		for _, id := range slices.Sorted(maps.Keys(a.ranAt)) {
 			spent := a.ranAt[id]
 			switch p := row.prompts[id]; {
-			case a.finalized[id] || p == nil || p.run != row.run:
+			case a.finalized[id] || a.lost[id] || p == nil || p.run != row.run:
 				delete(a.ranAt, id)
 			case lagging:
 			case a.token == m.claims.refusing && m.claims.spentCount() > spent:

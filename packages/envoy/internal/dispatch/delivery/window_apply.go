@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -60,6 +59,9 @@ const windowRepairOwedAgain = `on conflict (repo, number) do update set
 		else merge_window_repairs.reason end,
 	read_owed = true`
 
+const windowRepairOwed = `insert into merge_window_repairs (repo, number, reason, owed_at, read_owed)
+	values ($1, $2, $3, clock_timestamp(), true) ` + windowRepairOwedAgain
+
 type streamSeqKey struct{}
 
 func withStreamSeq(ctx context.Context, seq uint64) context.Context {
@@ -83,6 +85,9 @@ type windowSource struct {
 	// delivery is the GUID of a ruleset delivery, which keys the wake's journal entries
 	// (writeRulesetWake).
 	delivery string
+	// dispatchApp is Dispatch's own GitHub App, as the intake that applies the source knows it
+	// (readinessProducer).
+	dispatchApp int64
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
@@ -132,6 +137,13 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
 	}
+	switch envelope.GithubEvent {
+	case "issues", "issue_comment", "pull_request_review_comment", "sub_issues":
+		// The window reads no issue, comment or sub-issue change, so the body or marker the listener
+		// adds to one for ctx-memory is not decoded: the envelope is taken as one with no body, and a
+		// body the window could not decode records no gap, which would owe a read from GitHub.
+		return windowPayloadSource(repos, payload, fields), nil
+	}
 	malformed := func(err error) (windowSource, error) {
 		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
 		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
@@ -177,7 +189,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if err != nil {
 			return malformed(err)
 		}
-		p = windowPullRequestFields(event)
+		p = windowPullRequestFields(event, payload)
 	case "pull_request_review":
 		event, err := githubbody.ReviewOf(body)
 		if err != nil {
@@ -294,7 +306,7 @@ func windowTime(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]string {
+func windowPullRequestFields(event githubbody.PullRequestEvent, payload map[string]string) map[string]string {
 	pr := event.PullRequest
 	number := pr.Number
 	if number == 0 {
@@ -312,6 +324,17 @@ func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]strin
 	}
 	if pr.Head.Repo != nil {
 		p["head_repo"] = pr.Head.Repo.FullName
+	}
+	flatAt := envelopeTime(payload["updated_at"])
+	sameEvent := flatAt == nil && pr.UpdatedAt == nil ||
+		flatAt != nil && pr.UpdatedAt != nil && flatAt.Equal(*pr.UpdatedAt)
+	if payload["kind"] == "pr" && strings.EqualFold(payload["repo"], repo) && payload["number"] == p["number"] &&
+		payload["head_sha"] == p["head_sha"] && strings.EqualFold(payload["head_repo"], p["head_repo"]) && sameEvent {
+		p["pull_repository_id"], p["pull_request_id"] = payload["pull_repository_id"], payload["pull_request_id"]
+		p["updated_at"] = payload["updated_at"]
+		if pr.Head.Repo == nil {
+			p["head_repo_deleted"] = payload["head_repo_deleted"]
+		}
 	}
 	if pr.Stack != nil && pr.Stack.Number > 0 {
 		p["stack_number"] = strconv.FormatInt(pr.Stack.Number, 10)
@@ -403,6 +426,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	if err != nil {
 		return err
 	}
+	source.dispatchApp = in.dispatchApp
 	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
 		return nil
 	}
@@ -453,14 +477,15 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log 
 		err = applyWindowSourceTx(ctx, pool, runs, source, queueAt)
 	}
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
-		return &windowBaseMoveOwed{ref: branch, err: err}
+		return &windowBaseMoveOwed{ref: branch, uncertain: windowPushMoveUncertain(source.p), err: err}
 	}
 	return err
 }
 
 type windowBaseMoveOwed struct {
-	ref string
-	err error
+	ref       string
+	uncertain bool
+	err       error
 }
 
 func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
@@ -549,16 +574,7 @@ func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, er
 	if e.p["kind"] != "checks" || err != nil || number <= 0 || e.p["sha"] == "" {
 		return false, nil
 	}
-	err = tx.QueryRow(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false
-		returning true`,
-		e.repo, number, e.p["sha"], windowNames(mergewindow.UnreadState)).Scan(new(bool))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	return holdWindowFacts(ctx, tx, e.repo, number, e.p["sha"], false)
 }
 
 func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created bool) error {
@@ -587,9 +603,7 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 }
 
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
-	_, err := db.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, $2, $3, clock_timestamp(), true)
-		`+windowRepairOwedAgain, repo, number, reason)
+	_, err := db.Exec(ctx, windowRepairOwed, repo, number, reason)
 	return err
 }
 
@@ -612,14 +626,14 @@ func (in *Intake) windowLog() *slog.Logger {
 	return in.tuning.log
 }
 
-func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
-	return parkWindowEvents(ctx, pool, []string{repo}, number, reason, cause, baseRef)
+func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, move *windowBaseMoveOwed) (alreadyRecorded bool, err error) {
+	return parkWindowEvents(ctx, pool, []string{repo}, number, reason, cause, move)
 }
 
 // parkWindowEvents records, in one transaction that claims the delivery, what a parked delivery
 // leaves owed in each repository it names, repos in the order their positions lock (an
 // organization's ruleset wake names each repository of the organization the window reads).
-func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
+func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, number int, reason string, cause error, move *windowBaseMoveOwed) (alreadyRecorded bool, err error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -637,10 +651,11 @@ func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, num
 		if err != nil {
 			return false, err
 		}
-		if baseRef != "" {
+		if move != nil {
 			if _, err := tx.Exec(ctx, `
-				insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
-				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+				insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain) values ($1, $2, clock_timestamp(), $3)
+				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain`,
+				repo, move.ref, move.uncertain); err != nil {
 				return false, err
 			}
 		}
@@ -664,16 +679,13 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windo
 	} else {
 		_, source.number, _ = windowSubjectOf(in.windowRepos, subject)
 	}
-	baseRef := ""
 	var owed *windowBaseMoveOwed
-	if errors.As(window.err, &owed) {
-		baseRef = owed.ref
-	}
+	errors.As(window.err, &owed)
 	repos := source.wakes
 	if len(repos) == 0 {
 		repos = []string{source.repo}
 	}
-	alreadyRecorded, err := parkWindowEvents(ctx, in.pool, repos, source.number, reason, window.err, baseRef)
+	alreadyRecorded, err := parkWindowEvents(ctx, in.pool, repos, source.number, reason, window.err, owed)
 	return err == nil && !alreadyRecorded, err
 }
 

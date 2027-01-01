@@ -25,9 +25,13 @@ import (
 )
 
 const stagingRepo = "acme/widgets"
+const stagingTestLeg = "test-arm64 (1)"
 
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+	return []mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: stagingTestLeg, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+	}
 }
 
 func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
@@ -39,10 +43,11 @@ func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
 }
 func redStagingJobs() []mergebot.RunJob {
 	jobs := greenStagingJobs()
-	jobs[0].Conclusion = "failure"
-	jobs[2].Conclusion = "failure"
-	jobs[0].Steps, jobs[0].FailedSteps = 1, 1
-	jobs[2].Steps, jobs[2].FailedSteps, jobs[2].FailedInGroupsStep = 1, 1, true
+	for i := range jobs {
+		job := &jobs[i]
+		job.Conclusion, job.Steps, job.FailedSteps = "failure", 1, 1
+		job.FailedInGroupsStep = job.Name == stagingTestLeg
+	}
 	return jobs
 }
 
@@ -149,6 +154,11 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]merge
 		runs = append(runs, run)
 	}
 	return runs, nil
+}
+
+func (g *stagingReads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	runs, err := g.EventRuns(ctx, repo, sha, event)
+	return slices.DeleteFunc(runs, func(listed mergebot.StagingRun) bool { return listed.ID != run }), err
 }
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	g.mu.Lock()
@@ -309,6 +319,7 @@ func (r *stagingRig) nextGroup(t *testing.T) mergebot.Group {
 			if pr.Head == m.Head {
 				if o := pr.GitHubReadiness; baseMoved && o != nil && pr.BaseRef == s.DefaultBranch {
 					o.Base = s.BaseSHA
+					mergewindowtest.SetGitClean(pr, s.BaseSHA)
 				}
 				continue
 			}
@@ -338,9 +349,21 @@ func (r *stagingRig) nextGroup(t *testing.T) mergebot.Group {
 	}
 	r.group.PassAt = now
 	r.group.Judgement = storetest.Judgement(t, r.p, now)
+	r.recordWindowRow(t, repo, *s)
 	r.recordWindowDecision(t, repo, r.readiness.Evaluation.InputFingerprint, now, r.group.Judgement)
 	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, now
 	return r.group
+}
+
+// recordWindowRow records the window's repository row at the head of the default branch s holds, as
+// the window does beside the decision it records: a staging starts only where the row still holds
+// its group's base (StartStaging).
+func (r *stagingRig) recordWindowRow(t *testing.T, repo string, s mergewindow.Snapshot) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, $2, $3, '{}', now()) on conflict (repo) do update set base_sha = excluded.base_sha`, repo, s.DefaultBranch, s.BaseSHA); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (r *stagingRig) recordWindowDecision(t *testing.T, repo, input string, now time.Time, judgement int64) {
@@ -413,7 +436,7 @@ func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
 		})
 	}
 	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: "private-names", Run: 4, App: actionsApp, State: "COMPLETED", Conclusion: "SUCCESS",
+		Name: "check-metadata", Run: 4, App: actionsApp, State: "COMPLETED", Conclusion: "SUCCESS",
 	})
 }
 

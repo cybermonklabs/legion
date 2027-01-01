@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -50,6 +52,7 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LetRowsDiffer(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	seedBlockIndexIssue(t, store)
 
@@ -130,6 +133,8 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 	}
 }
 
+// TestTheAskBlockMigrationsOweEveryStoredAsk stores an ask before 20261101143211 and one between that migration and
+// its trigger, and reads both owed, at revision 0 and block 1, once the database is migrated to the head.
 func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

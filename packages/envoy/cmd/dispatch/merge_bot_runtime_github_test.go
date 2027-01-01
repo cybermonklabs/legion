@@ -413,10 +413,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
-	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
-		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	case path == runtimeCIResultsWorkflow("ci-results.yaml") || path == runtimeCIResultsWorkflow("ci-results-push.yaml"):
-		return encode(map[string]any{"state": "active"})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -459,6 +455,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		for _, run := range h.runs {
 			aid, _, b := h.artifact(run)
 			if aid == id {
+				h.stagingArtifactRead = true
 				return 200, b
 			}
 		}
@@ -570,7 +567,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				return http.StatusNotFound, []byte("unmodeled runtime GitHub pull subpath: " + r.URL.RequestURI())
 			}
 			head := p.Head
-			if h.scenario.Failure == "stale" {
+			if h.scenario.Failure == "stale" && h.stagingArtifactRead {
 				head = strings.Repeat("f", 40)
 			}
 			state, mergeCommit, mergedAt, base := "open", any(nil), any(nil), h.testMerge(number).recorded
@@ -965,12 +962,4 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"status": m.Status, "details": details})
 	return http.StatusOK, b
-}
-
-func runtimeCIResultsWorkflow(file string) string {
-	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file
-}
-
-func runtimeCIResultsListing(file string) string {
-	return runtimeCIResultsWorkflow(file) + "/runs"
 }

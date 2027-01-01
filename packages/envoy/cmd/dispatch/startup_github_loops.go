@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
@@ -51,10 +52,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	if mergeGroupCancel != nil {
 		cancelApp = boot.CancelApp.ID
 	}
-	var primaryApp int64
-	if appCfg != nil {
-		primaryApp = appCfg.ID
-	}
+	primaryApp := startup.dispatchApp()
 	rateScopes := newGitHubRateScopes(primaryApp, cancelApp)
 	gitHubCalls.OnInstallation(rateScopes.see)
 
@@ -93,7 +91,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		var endWatch func(time.Time)
 		go func() {
 			defer close(stopped)
-			endWatch = startup.runLegacyCIPolling(pollCtx, recordGitHubRead)
+			endWatch = startup.runCIPolling(pollCtx, recordGitHubRead)
 		}()
 		stopCIPolling = func() {
 			cancel()
@@ -135,7 +133,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithBranchRules(branchRules).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository).
+			WithDispatchApp(primaryApp)
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
@@ -144,6 +143,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
 		})
 	}
+	startup.waitMergeBot = func() {}
 	switch {
 	case !runner.allows(jobMergeWindowReconcile):
 	case readGitHub != nil && appCtx.GitHub() == nil && len(mergeWindow) > 0:
@@ -165,7 +165,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls),
 			githubapp.WithConditionalReads(startup.gitHubConditional)}
-		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
+		writer, err := openMergeBotWriter(ctx, clock.Real(), boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)
 			startup.exitBoot()
@@ -195,15 +195,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			publisher := &lanerepair.Publisher{Bus: natsClient}
 			bot.BuildTester.PublishTargetReports = publisher.PublishBuildTargetReports
 		}
-		startMergeBotLoop(bot, mergeWindow, func() {
-			runner.startJob(jobMergeBot, func() {
-				if bot.BuildTester != nil {
-					go bot.BuildTester.Watch(ctx, bot.Wake)
-				}
-				go bot.RunMainFailureRecords(ctx)
-				bot.Run(ctx)
-			})
-		})
+		startup.startMergeBot(ctx, bot, mergeWindow)
 		runner.startJob(jobMergeWindow, func() {
 			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
 		})
@@ -275,4 +267,9 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 
 func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
+}
+
+func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bot, repos []string) {
+	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos)
+	startup.waitMergeBot = func() { waitForJob(stopped) }
 }

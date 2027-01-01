@@ -3,12 +3,12 @@
 # must fail: TestAClusterLargerThanTheDeclaredServersIsRefused
 --- a/packages/envoy/natscensus/readers.go
 +++ b/packages/envoy/natscensus/readers.go
-@@ -236,7 +236,7 @@
- 				return nil, fmt.Errorf("%w: %q and %q are one server, %s", ErrPartial, other.server, js.server, js.ID)
- 			}
- 		}
--		if js.Meta.Size > len(servers) {
-+		if js.Meta.Size > len(servers) && js.server == "" {
- 			return nil, fmt.Errorf("%w: %q is in a cluster of %d JetStream servers, and %d are declared: %s",
- 				ErrPartial, js.server, js.Meta.Size, len(servers), quoted(servers))
- 		}
+@@ -77,7 +77,7 @@
+ // more JetStream servers than servers names, or an answer without a part that JSZ asks for.
+ // ErrServerSilent stands beside it where missing servers are the only problem.
+ func FindStoredReaders(servers []string, answers []JSZ, declared []Store) (StoredReaders, error) {
+-	return findStoredReaders(servers, answers, declared, len(servers))
++	return findStoredReaders(servers, answers, declared, math.MaxInt)
+ }
+ 
+ // FindStoredReadersOnRunning is FindStoredReaders for a caller that has seen that no other server than

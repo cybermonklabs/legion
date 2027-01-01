@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -229,12 +230,14 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Pass()
 	w.require(t, "7. Q's issue back above P's", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
-	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet.
+	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet. Q's
+	// own edit of s.txt now conflicts with main's, as Dispatch's git worker answers, so Q frees P,
+	// and Q's run only takes the summary of a conflict with main, which GitHub holds.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
 	h.ReadGitHubSweep()
 	h.Pass()
-	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)))
+	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)), patch(q2))
 
 	r := h.Commit(x.base, "r adds a file", map[string]string{"r.txt": "r\n"})
 	h.Issue("ACME-3", "ACME", 2, "0039")
@@ -541,6 +544,9 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	// These heads are not commits of the origin, so the git worker's answer that each merges
+	// with main stands in for the real worker's, which cannot fetch them.
+	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
@@ -720,6 +726,9 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			// These heads are not commits of the origin, so the git worker's answer that each merges
+			// with main stands in for the real worker's, which cannot fetch them.
+			h.AnswerGitForEveryHead(conflicts.VerdictClean)
 			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			h.Evaluator.Clock = h.Clock
@@ -965,6 +974,9 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			// These heads are not commits of the origin, so the git worker's answer that each merges
+			// with main stands in for the real worker's, which cannot fetch them.
+			h.AnswerGitForEveryHead(conflicts.VerdictClean)
 			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			h.Evaluator.Clock = h.Clock
@@ -1078,6 +1090,9 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 				t.Run(operation, func(t *testing.T) {
 					t.Parallel()
 					h := mergewindowtest.NewHarness(t, storetest.Open(t))
+					// These heads are not commits of the origin, so the git worker's answer that each merges
+					// with main stands in for the real worker's, which cannot fetch them.
+					h.AnswerGitForEveryHead(conflicts.VerdictClean)
 					h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 					h.Evaluator.Clock = h.Clock
 					w := &writes{h: h}
@@ -1764,9 +1779,21 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
+// baseRequest is whether req asks only whether each head merges with the request's base itself,
+// Protected being that base: the questions of each pull request's conflict with main, which a pass
+// asks first, in requests of their own (Evaluator.askBase), not questions of two pull requests.
+func baseRequest(req conflicts.Request) bool {
+	for _, q := range req.Questions {
+		if q.Protected != req.Base {
+			return false
+		}
+	}
+	return len(req.Questions) > 0
+}
+
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	conflictCalls, carryCalls, changed := 0, 0, false
+	baseCalls, conflictCalls, carryCalls, changed := 0, 0, 0, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/forward-merges" {
 			carryCalls++
@@ -1786,7 +1813,11 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		if req.FetchToken != "fake merge-window contents token" {
 			t.Errorf("worker received posting token %q", req.FetchToken)
 		}
-		conflictCalls++
+		if baseRequest(req) {
+			baseCalls++
+		} else {
+			conflictCalls++
+		}
 		out := conflicts.Response{}
 		for _, q := range req.Questions {
 			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Method: conflicts.MethodVersion})
@@ -1804,13 +1835,13 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		return s, nil
 	}
 	h.Pass()
-	if conflictCalls != 1 || carryCalls != 0 {
-		t.Fatalf("the first pass asked %d conflict and %d carry requests, want 1 and 0", conflictCalls, carryCalls)
+	if baseCalls != 1 || conflictCalls != 1 || carryCalls != 0 {
+		t.Fatalf("the first pass asked %d requests of the base, %d conflict and %d carry requests, want 1, 1 and 0", baseCalls, conflictCalls, carryCalls)
 	}
 	changed = true
 	h.Pass()
-	if conflictCalls != 1 || carryCalls != 0 {
-		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d, carries 0 -> %d", conflictCalls, carryCalls)
+	if baseCalls != 1 || conflictCalls != 1 || carryCalls != 0 {
+		t.Fatalf("unrelated wake repeated answered work: base 1 -> %d, conflicts 1 -> %d, carries 0 -> %d", baseCalls, conflictCalls, carryCalls)
 	}
 }
 
@@ -1846,120 +1877,200 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	}
 }
 
-func TestAKnownBaseConflictAsksTheWorkerNothing(t *testing.T) {
+// The conflict with main is the git worker's answer whatever GitHub answers: the pass asks the
+// worker one question of a pull request GitHub answers CONFLICTING, whether its head merges with
+// main, and a head that conflicts there is not ready, so the pass asks no question of its peers.
+func TestABaseConflictIsTheGitWorkersAnswer(t *testing.T) {
 	t.Parallel()
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
-		p := pull(1, issueAt("ACME", 30), atHead("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+		p := pull(1, issueAt("ACME", 30), atHead(head))
 		p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
+		p.GitConflict = nil
 		return window(p), nil
 	}
+	var mu sync.Mutex
+	var asked []conflicts.Question
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("a known conflicting pull request asked the worker %s", r.URL.Path)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		var req conflicts.Request
+		if r.URL.Path != "/v1/conflicts" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			t.Errorf("the pass asked the worker %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		asked = append(asked, req.Questions...)
+		mu.Unlock()
+		res := conflicts.Response{}
+		for _, q := range req.Questions {
+			res.Answers = append(res.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"p.txt"}, Method: conflicts.MethodVersion})
+		}
+		_ = json.NewEncoder(w).Encode(res)
 	}))
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Pass()
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []conflicts.Question{{Head: head, Protected: "base"}}; !slices.Equal(asked, want) {
+		t.Fatalf("the pass asked the worker %+v; want only whether #1 merges with main, %+v", asked, want)
+	}
 	posts := h.Posted()
 	if len(posts) != 1 || !strings.Contains(posts[0].Summary, "conflicts with main") {
-		t.Fatalf("known conflict: posts=%+v", posts)
+		t.Fatalf("a conflict with main in git: posts=%+v", posts)
 	}
 }
 
-// A mint refused when an expired token is renewed for patches must establish the same
-// repository-wide mint cooldown as a mint refused at the beginning of a pass.
-func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
-	requireDatabaseInCI(t)
+func tokensOnTheClock(t *testing.T) (*twoRepositories, time.Time) {
+	t.Helper()
 	x := newTwoRepositories(t)
-	h := x.h
-	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
-	h.Evaluator.Clock = h.Clock
-	recorder := &requestRecorder{}
-	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-	h.Pass()
-	x.w.since()
-	x.grow(mergewindowtest.Repo)
-	x.loading = func(repo string) {
-		if repo == "o/s" {
-			// The fake GitHub dates token expiry on the wall clock.
-			h.Clock.Set(time.Now().UTC().Add(59*time.Minute + 30*time.Second))
-			h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
-			x.loading = nil
+	x.h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	x.h.Evaluator.Clock = x.h.Clock
+	x.h.GitHub.DateTokensOn(x.h.Clock.Now)
+	return x, x.h.Clock.Now()
+}
+
+func (x *twoRepositories) seventySecondsLeft(start time.Time) {
+	x.h.Clock.Set(start.Add(58*time.Minute + 50*time.Second))
+	x.h.Exec(`update merge_window_repositories set read_at = $1`, x.h.Clock.Now())
+}
+
+func (x *twoRepositories) push(n int) string {
+	key := fmt.Sprintf("ACME-%d", n)
+	head := x.h.Commit(x.h.Origin.SHA("main"), key+" again", map[string]string{key + ".txt": "again\n"})
+	x.h.Push(n, head)
+	x.h.Approve(n, head)
+	x.h.Settle(n, head)
+	return head
+}
+
+func (x *twoRepositories) onceJudged(repo string, then func()) {
+	x.h.Evaluator.OnEvaluation = func(_ context.Context, judged string, _ mergewindow.Snapshot, _ mergewindow.Evaluation) {
+		if judged == repo {
+			x.h.Evaluator.OnEvaluation = nil
+			then()
 		}
 	}
-	refusedMints := func() int {
-		n := 0
-		for _, request := range recorder.requests() {
-			if request.method == http.MethodPost && strings.HasSuffix(request.path, "/access_tokens") && request.status == http.StatusBadGateway {
-				n++
-			}
-		}
-		return n
+}
+
+func (x *twoRepositories) firstToken(t *testing.T) string {
+	t.Helper()
+	posted := x.h.Posted()
+	k := slices.IndexFunc(posted, func(p mergewindowtest.PostedCheckRun) bool {
+		return p.Method == http.MethodPost && p.Head == x.heads[1]
+	})
+	if k < 0 {
+		t.Fatal("the first pass created no check at #1's head")
 	}
-	h.Pass()
-	if got := refusedMints(); got != 1 {
-		t.Fatalf("the patch renewal made %d refused Checks write mints, want 1", got)
-	}
-	// Changed input bypasses only the publication retry, not a refused mint's cooldown.
-	x.grow(mergewindowtest.Repo)
-	h.Clock.Advance(time.Second)
-	// A complete read after the long pass keeps this case outside the give-way exception.
-	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
+	return posted[k].Token
+}
+
+func (x *twoRepositories) attempts(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := x.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where repo = $1`, mergewindowtest.Repo).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	second := replica(h.Evaluator)
-	second.QueueCaps = h.Evaluator.QueueCaps
-	second.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-	second.Pass(t.Context())
-	if got := refusedMints(); got != 1 {
-		t.Fatalf("a fresh replica one second after a refused patch-renewal mint made %d refused Checks write mints, want 1 until the mint retry time", got)
+	return n
+}
+
+func (x *twoRepositories) writesSince(seen int, heads ...string) int {
+	n := 0
+	for _, p := range x.h.Posted()[seen:] {
+		if slices.Contains(heads, p.Head) {
+			n++
+		}
+	}
+	return n
+}
+
+func (x *twoRepositories) requireRefusedRenewal(t *testing.T, seen, attempts int, own ...string) {
+	t.Helper()
+	if got, other := x.writesSince(seen, own...), x.writesSince(seen, x.heads[3], x.heads[4]); got != 0 || other == 0 {
+		t.Fatalf("after the refused renewal the pass sent %d checks of o/r, want none, and %d of o/s, want some", got, other)
+	}
+	if got := x.attempts(t); got != attempts {
+		t.Fatalf("the refused renewal left o/r with %d check-write attempts, want the %d before the pass", got, attempts)
+	}
+	retryAt, mintRetryAt, _ := mintState(t, x.h)
+	if mintRetryAt == nil || !mintRetryAt.After(x.h.Clock.Now()) {
+		t.Fatalf("o/r's mint retry time after the refused renewal = %v, want one after %s", mintRetryAt, x.h.Clock.Now().Format(time.RFC3339Nano))
+	}
+	requireTime(t, "o/r's retry time after the refused renewal", retryAt, *mintRetryAt)
+}
+
+// A mint refused when a token in its last minute is renewed before a repository's first write of a
+// pass, a create or an update, sets the same repository-wide mint retry time as a mint refused at
+// the start of a pass, and leaves no attempt behind. Here o/r's token enters its last minute while
+// o/r is judged, after the pass has grouped its repositories, and GitHub refuses each new one: no
+// check of o/r goes out, o/s's checks do, and a fresh replica a second later mints no token for o/r
+// until the stored retry time.
+func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, first := range []string{"create", "update"} {
+		t.Run(first, func(t *testing.T) {
+			t.Parallel()
+			x, start := tokensOnTheClock(t)
+			h := x.h
+			h.Pass()
+			own := []string{x.heads[1], x.heads[2]}
+			if first == "create" {
+				own = append(own, x.push(1))
+			}
+			x.grow(mergewindowtest.Repo, "o/s")
+			x.seventySecondsLeft(start)
+			x.onceJudged(mergewindowtest.Repo, func() {
+				h.Clock.Advance(20 * time.Second)
+				h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
+			})
+			mints, attempts, seen := h.GitHub.CheckMints(mergewindowtest.Repo), x.attempts(t), len(h.Posted())
+			h.Pass()
+			if got := h.GitHub.CheckMints(mergewindowtest.Repo) - mints; got != 1 {
+				t.Fatalf("the renewal before o/r's first %s made %d Checks write mints, want 1", first, got)
+			}
+			x.requireRefusedRenewal(t, seen, attempts, own...)
+			x.grow(mergewindowtest.Repo)
+			h.Clock.Advance(time.Second)
+			h.Exec(`update merge_window_repositories set read_at = $1`, h.Clock.Now())
+			second := replica(h.Evaluator)
+			second.QueueCaps = h.Evaluator.QueueCaps
+			second.GitHub = h.GitHubClient()
+			second.Pass(t.Context())
+			if got := h.GitHub.CheckMints(mergewindowtest.Repo) - mints; got != 1 {
+				t.Fatalf("a fresh replica one second after the refused renewal before o/r's first %s made %d Checks write mints in all, want 1 until the mint retry time", first, got)
+			}
+		})
 	}
 }
 
-// A pass reads its check tokens before it judges, and one repository's judgement can outlast the
-// rest of another's token. Here o/r's token enters its last minute while o/s loads, so the pass
-// mints a fresh one and creates o/r's check with it. The fake GitHub dates token expiry on the wall
-// clock, an hour after the mint.
+// A pass reads its check tokens before it judges, and a judgement can outlast the rest of a token.
+// Here o/r's token enters its last minute while o/r is judged, after the pass has grouped its
+// repositories, so the pass mints a new token before it creates o/r's check at #1's new head.
 func TestTheFirstCreateOfAPassUsesATokenThatStillHolds(t *testing.T) {
+	t.Parallel()
 	requireDatabaseInCI(t)
-	x := newTwoRepositories(t)
+	x, start := tokensOnTheClock(t)
 	h := x.h
-	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
-	h.Evaluator.Clock = h.Clock
-	recorder := &requestRecorder{}
-	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-	creates := func() []string {
-		var tokens []string
-		for _, r := range recorder.requests() {
-			if r.method == http.MethodPost && r.path == "/repos/"+mergewindowtest.Repo+"/check-runs" {
-				tokens = append(tokens, r.token)
-			}
-		}
-		return tokens
-	}
 	h.Pass()
-	old := creates()
-	if len(old) == 0 {
-		t.Fatal("the first pass created no check in o/r")
-	}
-	head := h.Commit(h.Origin.SHA("main"), "ACME-1 again", map[string]string{"ACME-1.txt": "again\n"})
-	h.Push(1, head)
-	h.Approve(1, head)
-	h.Settle(1, head)
-	x.loading = func(repo string) {
-		if repo == "o/s" {
-			h.Clock.Set(time.Now().UTC().Add(59*time.Minute + 30*time.Second))
-			x.loading = nil
+	old := x.firstToken(t)
+	head := x.push(1)
+	x.seventySecondsLeft(start)
+	x.onceJudged(mergewindowtest.Repo, func() { h.Clock.Advance(20 * time.Second) })
+	seen := len(h.Posted())
+	h.Pass()
+	var created []mergewindowtest.PostedCheckRun
+	for _, p := range h.Posted()[seen:] {
+		if p.Method == http.MethodPost && p.Head == head {
+			created = append(created, p)
 		}
 	}
-	h.Pass()
-	got := creates()[len(old):]
-	if len(got) == 0 {
-		t.Fatal("the second pass created no check at #1's new head")
+	if len(created) != 1 {
+		t.Fatalf("the second pass created %d checks at #1's new head, want one", len(created))
 	}
-	if slices.Contains(got, old[0]) {
-		t.Fatalf("the second pass created %d checks in o/r with the token of the first pass, which ends within the minute", len(got))
+	if created[0].Token == old || !h.GitHub.Minted(created[0].Token) {
+		t.Fatalf("the second pass created o/r's check with the token of the first pass, which ends within the minute (%t), or with one the fake did not mint", created[0].Token == old)
 	}
 }
 
@@ -1979,38 +2090,33 @@ func (a *afterFirst) RoundTrip(request *http.Request) (*http.Response, error) {
 }
 
 // The writes of one pass can outlast a token too. Here o/r's token enters its last minute right
-// after the pass has updated the first of o/r's two checks, so the second carries a fresh one.
+// after the pass has updated the first of o/r's two checks, so the second carries a new one.
 func TestEveryUpdateOfAPassUsesATokenThatStillHolds(t *testing.T) {
+	t.Parallel()
 	requireDatabaseInCI(t)
-	x := newTwoRepositories(t)
+	x, start := tokensOnTheClock(t)
 	h := x.h
-	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
-	h.Evaluator.Clock = h.Clock
-	isUpdate := func(method, path string) bool {
-		return method == http.MethodPatch && strings.HasPrefix(path, "/repos/"+mergewindowtest.Repo+"/check-runs/")
-	}
-	recorder := &requestRecorder{}
-	var minted time.Time
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: &afterFirst{
-		next:  recorder,
-		match: func(r *http.Request) bool { return isUpdate(r.Method, githubtest.Path(r.URL.EscapedPath())) },
-		then:  func() { h.Clock.Set(minted.Add(59*time.Minute + time.Second)) },
+		next: http.DefaultTransport,
+		match: func(r *http.Request) bool {
+			return r.Method == http.MethodPatch && strings.HasPrefix(githubtest.Path(r.URL.EscapedPath()), "/repos/"+mergewindowtest.Repo+"/check-runs/")
+		},
+		then: func() { h.Clock.Set(start.Add(59*time.Minute + time.Second)) },
 	}}))
-	before := time.Now().UTC()
 	h.Pass()
-	minted = time.Now().UTC()
 	x.grow(mergewindowtest.Repo)
 	x.loading = func(repo string) {
 		if repo == "o/s" {
-			h.Clock.Set(before.Add(58*time.Minute + 55*time.Second))
+			h.Clock.Set(start.Add(58*time.Minute + 55*time.Second))
 			x.loading = nil
 		}
 	}
+	seen := len(h.Posted())
 	h.Pass()
 	var tokens []string
-	for _, r := range recorder.requests() {
-		if isUpdate(r.method, r.path) {
-			tokens = append(tokens, r.token)
+	for _, p := range h.Posted()[seen:] {
+		if p.Method == http.MethodPatch && (p.Head == x.heads[1] || p.Head == x.heads[2]) {
+			tokens = append(tokens, p.Token)
 		}
 	}
 	if len(tokens) != 2 {
@@ -2018,5 +2124,255 @@ func TestEveryUpdateOfAPassUsesATokenThatStillHolds(t *testing.T) {
 	}
 	if tokens[1] == tokens[0] {
 		t.Fatal("the second update carried the token of the first, which ends within the minute")
+	}
+}
+
+// A pass groups its repositories by the installation of each one's check token, and GitHub's
+// client forgets the installation of a token that has ended (TokenScope). So the pass reads each
+// token again where it groups the repositories and mints a new one there for a token that has
+// ended, and the repository stays in its installation's group: none of its checks goes out before
+// the other repositories of that installation are judged. Here o/r's token ends while o/r loads.
+// The evaluator takes a client of its own before that pass, as another process's would be, which
+// knows the installation of no token of the first pass.
+func TestAPassGroupsARepositoryWhoseTokenEndedWithItsInstallation(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x, start := tokensOnTheClock(t)
+	h := x.h
+	h.Pass()
+	head := x.push(1)
+	x.grow("o/s")
+	x.seventySecondsLeft(start)
+	h.Evaluator.GitHub = h.GitHubClient()
+	x.loading = func(repo string) {
+		if repo == mergewindowtest.Repo {
+			h.Clock.Advance(80 * time.Second)
+			x.loading = nil
+		}
+	}
+	seen, before := len(h.Posted()), -1
+	x.onceJudged("o/s", func() { before = len(h.Posted()) - seen })
+	h.Pass()
+	if before != 0 {
+		t.Fatalf("%d checks went out before o/s was judged (-1: it was not judged), want none", before)
+	}
+	if x.writesSince(seen, head) == 0 {
+		t.Fatal("the pass created no check at #1's new head")
+	}
+}
+
+// A repository whose check token has ended by the time the pass groups the repositories, while a
+// stored mint retry time holds its mint, is held until that time, as at the start of a pass: the
+// pass judges it no more, mints nothing for it and sends none of its checks, even when that time
+// ends during the pass. Here o/r's token ends while o/r loads, the retry time of another replica's
+// refused mint is stored to end two minutes after the token, and the first judgement of the pass
+// takes the clock past it. The next pass sends o/r's check with a new token.
+// Negative control: judging o/r in a group of its own, as before, mints its token once the retry
+// time has ended and sends its check before o/s is judged, and the test fails.
+func TestAPassHoldsARepositoryWhoseTokenEndedInsideAStoredMintRetry(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x, start := tokensOnTheClock(t)
+	h := x.h
+	h.Pass()
+	head := x.push(1)
+	x.grow("o/s")
+	x.seventySecondsLeft(start)
+	retry := start.Add(time.Hour + 2*time.Minute)
+	h.Exec(`update merge_window_passes set mint_retry_at = $2 where repo = $1`, mergewindowtest.Repo, retry)
+	x.loading = func(repo string) {
+		if repo == mergewindowtest.Repo {
+			h.Clock.Advance(80 * time.Second)
+			x.loading = nil
+		}
+	}
+	seen, before, moved := len(h.Posted()), -1, false
+	h.Evaluator.OnEvaluation = func(_ context.Context, judged string, _ mergewindow.Snapshot, _ mergewindow.Evaluation) {
+		if !moved {
+			moved = true
+			h.Clock.Set(retry.Add(time.Second))
+		}
+		if judged == "o/s" {
+			before = len(h.Posted()) - seen
+		}
+	}
+	mints := h.GitHub.CheckMints(mergewindowtest.Repo)
+	h.Pass()
+	h.Evaluator.OnEvaluation = nil
+	if before != 0 {
+		t.Fatalf("%d checks went out before o/s was judged (-1: it was not judged), want none", before)
+	}
+	if got := x.writesSince(seen, head, x.heads[2]); got != 0 {
+		t.Fatalf("the pass sent %d checks of o/r, whose token had ended inside the stored mint retry time when the pass grouped the repositories, want none", got)
+	}
+	if got := h.GitHub.CheckMints(mergewindowtest.Repo) - mints; got != 0 {
+		t.Fatalf("the pass made %d Checks write mints for o/r, want none", got)
+	}
+	_, mintRetryAt, _ := mintState(t, h)
+	requireTime(t, "o/r's mint retry time after the held pass", mintRetryAt, retry)
+	h.Exec(`update merge_window_repositories set read_at = $1`, h.Clock.Now())
+	h.Pass()
+	if x.writesSince(seen, head) == 0 {
+		t.Fatal("the pass after the stored mint retry time created no check at #1's new head")
+	}
+}
+
+// A pass marks the one give-way mint of an unread gap where it groups the repositories too, so a
+// token that ends between the start of the pass and the grouping gets that mint although a stored
+// mint retry time holds the repository's other mints, as a pass that starts without a token does.
+// Here o/r's token still holds seventy seconds when a pass starts long past the gap's bound, and
+// ends while o/r loads; another replica's refused mint has stored a retry time half an hour ahead,
+// and no replica has tried the gap's mint. Negative control: marking the give-way mint at the
+// start of the pass alone, as before, holds o/r at the grouping until the stored retry time, and
+// the test fails.
+func TestAPassGivesWayWithATokenThatEndedAfterItsStart(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	g := newGapWindow(t, 0)
+	h := g.h
+	h.GitHub.DateTokensOn(h.Clock.Now)
+	h.Pass()
+	requireHeads(t, "the first pass", g.w, g.held+" action_required")
+	h.Exec(`update merge_window_passes set mint_retry_at = $2 where repo = $1`, mergewindowtest.Repo, g.start.Add(time.Hour+30*time.Minute))
+	h.Clock.Set(g.start.Add(58*time.Minute + 50*time.Second))
+	load, loaded := h.Evaluator.Load, false
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		if !loaded {
+			loaded = true
+			h.Clock.Advance(80 * time.Second)
+		}
+		return load(ctx, repo, now)
+	}
+	mints := h.GitHub.CheckMints(mergewindowtest.Repo)
+	h.Pass()
+	if got := h.GitHub.CheckMints(mergewindowtest.Repo) - mints; got != 1 {
+		t.Fatalf("the pass made %d Checks write mints for o/r, whose token ended after the pass started, want the one give-way mint of the gap", got)
+	}
+	_, mintRetryAt, giveWaySince := mintState(t, h)
+	requireTime(t, "the gap whose give-way mint was tried", giveWaySince, g.read)
+	if mintRetryAt != nil {
+		t.Fatalf("the give-way mint that worked left the retry time %v, want none", mintRetryAt)
+	}
+}
+
+// A pass reads back each write of its own that got no clear answer before it plans the next writes
+// at that head, and that read needs a token that still holds too. Here GitHub answers o/r's create
+// at #1's new head with a 502, and in the next pass o/r's token enters its last minute while o/r
+// is judged, so the pass renews the token before the read. Where GitHub refuses the new token, the
+// pass reads nothing with the old one and writes nothing in o/r, which waits for the retry time of
+// the refused mint, and o/s's checks still go out.
+func TestAPassReadsBackAnUnclearWriteWithATokenThatStillHolds(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
+			t.Parallel()
+			x, start := tokensOnTheClock(t)
+			h := x.h
+			recorder := &requestRecorder{}
+			h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
+			h.Pass()
+			old := x.firstToken(t)
+			head := x.push(1)
+			h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+			h.Pass()
+			var unresolved int
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where repo = $1 and head_sha = $2 and unresolved`,
+				mergewindowtest.Repo, head).Scan(&unresolved); err != nil || unresolved != 1 {
+				t.Fatalf("the create at #1's new head left %d unresolved attempts (%v), want one", unresolved, err)
+			}
+			x.grow(mergewindowtest.Repo, "o/s")
+			x.seventySecondsLeft(start)
+			x.onceJudged(mergewindowtest.Repo, func() {
+				h.Clock.Advance(20 * time.Second)
+				if refused {
+					h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
+				}
+			})
+			requests, seen, attempts := len(recorder.requests()), len(h.Posted()), x.attempts(t)
+			h.Pass()
+			var reads, withOld int
+			for _, r := range recorder.requests()[requests:] {
+				if r.method != http.MethodGet || !strings.HasPrefix(r.path, "/repos/"+mergewindowtest.Repo+"/") || !strings.Contains(r.path, "/check-runs") {
+					continue
+				}
+				reads++
+				if r.token == old || !h.GitHub.Minted(r.token) {
+					withOld++
+				}
+			}
+			if !refused {
+				if reads == 0 || withOld != 0 {
+					t.Fatalf("the pass read o/r's check runs %d times, %d of them with the token of the first pass, which ends within the minute, or one the fake did not mint; want a read with a new token", reads, withOld)
+				}
+				return
+			}
+			if reads != 0 {
+				t.Fatalf("after GitHub refused a new token the pass read o/r's check runs %d times, %d of them with the token of the first pass, which ends within the minute; want no read", reads, withOld)
+			}
+			x.requireRefusedRenewal(t, seen, attempts, x.heads[1], x.heads[2], head)
+		})
+	}
+}
+
+// A pass reads back each head's writes that got no clear answer with a token that still holds at
+// that head, since the reads of many heads can outlast the rest of a token. Here GitHub answers
+// o/r's creates at two new heads with a 502, and in the next pass o/r's token enters its last
+// minute right after the pass has read back the first of the two heads, so the reads of the second
+// carry a new token. Negative control: one token for the reads of every head, as before, reads the
+// second head with the token that ends within the minute, and the test fails.
+func TestAPassRenewsItsTokenBeforeEachHeadItReadsBack(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x, start := tokensOnTheClock(t)
+	h := x.h
+	recorder := &requestRecorder{}
+	var armed atomic.Bool
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: &afterFirst{
+		next: recorder,
+		match: func(r *http.Request) bool {
+			return armed.Load() && r.Method == http.MethodGet && r.URL.Query().Get("filter") == "all" &&
+				strings.HasPrefix(githubtest.Path(r.URL.EscapedPath()), "/repos/"+mergewindowtest.Repo+"/commits/")
+		},
+		then: func() { h.Clock.Set(start.Add(59*time.Minute + time.Second)) },
+	}}))
+	h.Pass()
+	first := x.firstToken(t)
+	heads := []string{x.push(1), x.push(2)}
+	h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 2)
+	h.Pass()
+	var unclear int
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(distinct head_sha) from merge_window_post_attempts where repo = $1 and head_sha = any($2::text[]) and unresolved`,
+		mergewindowtest.Repo, heads).Scan(&unclear); err != nil || unclear != 2 {
+		t.Fatalf("the creates at the two new heads left unresolved attempts at %d of them (%v), want both", unclear, err)
+	}
+	x.grow(mergewindowtest.Repo)
+	x.seventySecondsLeft(start)
+	armed.Store(true)
+	requests := len(recorder.requests())
+	h.Pass()
+	var order []string
+	tokens := map[string][]string{}
+	for _, r := range recorder.requests()[requests:] {
+		rest, ok := strings.CutPrefix(r.path, "/repos/"+mergewindowtest.Repo+"/commits/")
+		if r.method != http.MethodGet || !ok || !strings.HasSuffix(rest, "/check-runs") {
+			continue
+		}
+		head := strings.TrimSuffix(rest, "/check-runs")
+		if _, read := tokens[head]; !read {
+			order = append(order, head)
+		}
+		tokens[head] = append(tokens[head], r.token)
+	}
+	if len(order) != 2 {
+		t.Fatalf("the pass read back %d heads of o/r, want the two new ones", len(order))
+	}
+	if slices.ContainsFunc(tokens[order[0]], func(token string) bool { return token != first }) {
+		t.Fatal("the pass read back the first head with a token other than the first pass's, which still had seventy seconds")
+	}
+	for _, token := range tokens[order[1]] {
+		if token == first || !h.GitHub.Minted(token) {
+			t.Fatalf("the pass read back the second head with the token it read the first with, which ends within the minute (%t), or with one the fake did not mint", token == first)
+		}
 	}
 }

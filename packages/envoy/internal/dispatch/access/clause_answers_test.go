@@ -3,8 +3,13 @@ package access
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestEveryClauseAnswersTrueOrFalseNeverNull asks each rule as the server does, and once more as a request whose policies
+// hide what its reader may not see: both get one answer.
 func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 	database := seedAccess(t)
 	ctx := context.Background()
@@ -28,9 +33,14 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"HiddenPrivateProjectClause over a private key":           HiddenPrivateProjectClause("'PRIV'", "$1"),
 		"HiddenSessionClause over a missing session":              HiddenSessionClause("null::text", "$1"),
 		"HiddenSessionClause over another session":                HiddenSessionClause("'session-of-nobody'", "$1"),
+		"UnfoundSessionClause over a missing session":             UnfoundSessionClause("null::text", "$1"),
+		"UnfoundSessionClause over another session":               UnfoundSessionClause("'session-of-nobody'", "$1"),
 		"PartyClause over no parties":                             PartyClause("null::text[]", "$1"),
 		"PartyClause over another's parties":                      PartyClause("array['person:dave@example.com', 'session:session-of-nobody']", "$1"),
 		"OpenClause":                                              OpenClause("$1"),
+		"SeesEveryRowClause":                                      SeesEveryRowClause("$1"),
+		"WorkflowWriterClause over no writer":                     WorkflowWriterClause("null::jsonb", "$1"),
+		"WorkflowWriterClause over a hidden project's daemon":     WorkflowWriterClause(`'{"kind":"session","id":"legion-daemon:OTHER"}'::jsonb`, "$1"),
 		"IssueProjectClause over a missing key":                   IssueProjectClause("null::text", "$1"),
 		"IssueProjectClause over no issue":                        IssueProjectClause("'NOPE-1'", "$1"),
 		"IssueKeyHiddenClause over a missing key":                 IssueKeyHiddenClause("null::text", "$1"),
@@ -39,6 +49,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"ProjectKeyHiddenClause over a missing key":               ProjectKeyHiddenClause("null::text", "$1"),
 		"ProjectKeyHiddenClause over no project":                  ProjectKeyHiddenClause("'NOPE'", "$1"),
 		"ProjectKeyHiddenClause over a hidden key":                ProjectKeyHiddenClause("'OTHER'", "$1"),
+		"MissesListedProjectClause over no list":                  MissesListedProjectClause("$1"),
+		"MissesListedProjectClause over a hidden key":             MissesListedProjectClause(`($1::jsonb || '{"lists": ["OTHER"]}')`),
 		"ItemOwnerClause over no owner":                           ItemOwnerClause("null::text", "null::uuid", "$1"),
 		"ItemOwnerClause over a missing document":                 ItemOwnerClause("null::text", "'00000000-0000-4000-8000-000000000000'::uuid", "$1"),
 		"ItemClause over no owner":                                ItemClause("unowned_row", "$1"),
@@ -46,6 +58,16 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"ItemClause over a missing document":                      ItemClause("unknown_document_row", "$1"),
 		"MessageClause over a message on no issue and of no node": MessageClause("message_row", "$1"),
 		"MessageClause over a message on a missing issue":         MessageClause("missing_issue_row", "$1"),
+		"AttemptClause over a message on no issue and of no node": AttemptClause("message_row", "$1"),
+		"AttemptClause over a message on a missing issue":         AttemptClause("missing_issue_row", "$1"),
+		"DeliveryClause over a missing target":                    DeliveryClause("null::text", "null::text", "$1"),
+		"DeliveryClause over a role of a hidden project":          DeliveryClause("'role:legion-other-tester'::text", "null::text", "$1"),
+		"DeliveryClause over a role of no project":                DeliveryClause("'role:reviewer'::text", "''::text", "$1"),
+		"ConversationClause over a message of no node":            ConversationClause("message_row", "$1"),
+		"ConversationClause over a message on a missing issue":    ConversationClause("missing_issue_row", "$1"),
+		"DirectEventClause over a post of no node":                DirectEventClause("'message.created'", "'00000000-0000-4000-8000-000000000001'", "$1"),
+		"DirectEventClause over a type that nobody knows":         DirectEventClause("'message.unheard'", "'00000000-0000-4000-8000-000000000001'", "$1"),
+		"DirectEventClause over no type and no post":              DirectEventClause("null::text", "null::text", "$1"),
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"ResultClause over a result on missing issues":            ResultClause("result_row", "$1"),
 		"StoreNodeClause over a hidden project":                   StoreNodeClause("node_of_a_hidden_project", "$1"),
@@ -66,12 +88,25 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		(select 'lens' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) unplaced_node,
 		(select 'lens' as kind, null::text as project_key, '{}'::text[] as parties, null::jsonb as made_by) node_of_empty_parties,
 		(select 'interaction' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) question_row`
+	requests := storetest.Request(t, database)
 	for viewerName, viewer := range viewers {
+		reader, err := ArgumentViewer([]byte(viewer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		asRequest := store.WithViewer(ctx, store.Viewer{Person: reader.Person, Sees: reader.Sees, Open: reader.Open})
 		for clauseName, clause := range clauses {
 			for _, form := range []string{clause, "not " + clause} {
 				var answer *bool
 				if err := database.Pool.QueryRow(ctx, `select `+form+rows, viewer).Scan(&answer); err != nil {
 					t.Fatalf("%s for %s: %v", clauseName, viewerName, err)
+				}
+				var asked *bool
+				if err := requests.Pool.QueryRow(asRequest, `select `+form+rows, viewer).Scan(&asked); err != nil {
+					t.Fatalf("%s for %s, asked by a request: %v", clauseName, viewerName, err)
+				}
+				if answer != nil && (asked == nil || *asked != *answer) {
+					t.Errorf("%s for %s answers a request otherwise than the server, which gets %t from `%.20s…`", clauseName, viewerName, *answer, form)
 				}
 				if answer == nil {
 					t.Errorf("%s for %s answers NULL as `%.20s…`: a negation of it passes no row and fails nothing", clauseName, viewerName, form)

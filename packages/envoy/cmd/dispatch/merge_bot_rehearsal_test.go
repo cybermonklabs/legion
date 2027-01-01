@@ -89,6 +89,7 @@ func TestMergeBotRehearsal1aGroupLandsWhole(t *testing.T) {
 		scenario.SquashTree = rehearsalTreeDrift
 	}
 	h := startMergeBotRuntime(t, "land", scenario)
+	h.releaseWholeGroup()
 	staging := h.acceptBuildPassForLanding()
 	landed, state := h.rehearsalLandingEnd(staging, h.bound(2*time.Minute))
 	h.assert("group-lands-whole", "rehearsal-1a", []string{"rehearsal-1a-skip-merge"}, state.whole(h, staging, landed), map[string]any{"landed": landed, "landing": state})
@@ -115,6 +116,7 @@ func rehearsalRestart(t *testing.T, at string) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "rehearsal-1e-" + at, BuildService: true, GitHub: kill.github})
 	first := h.process
 	kill.arm(first)
+	h.releaseWholeGroup()
 	staging := h.acceptBuildPassForLanding()
 	_, killed := testwait.Within[struct{}](kill.killed, h.bound(2*time.Minute))
 	merged, killedAt := kill.facts()

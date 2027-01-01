@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -88,6 +89,9 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	// These heads are not commits of the origin, so the git worker's answer that each merges
+	// with main stands in for the real worker's, which cannot fetch them.
+	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	head := func(digit string) string { return strings.Repeat(digit, 40) }
@@ -145,6 +149,9 @@ func postsTheClearingSuccessFirst(t *testing.T, recorded string) {
 	t.Helper()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	// These heads are not commits of the origin, so the git worker's answer that each merges
+	// with main stands in for the real worker's, which cannot fetch them.
+	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	unranked, ranked := strings.Repeat("a", 40), strings.Repeat("b", 40)
@@ -200,6 +207,9 @@ func TestEvaluatorPostOrderEndsTheInstallationsWritesAtARefusal(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	// These heads are not commits of the origin, so the git worker's answer that each merges
+	// with main stands in for the real worker's, which cannot fetch them.
+	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	base := h.Origin.SHA("main")
 	first := strings.Repeat("c", 40)
@@ -253,6 +263,27 @@ func unansweringWorker(t *testing.T) *conflicts.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "the worker is down", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	return conflicts.NewClient(server.URL, server.Client())
+}
+
+// baseOnlyWorker is a conflict worker that answers each head's conflict with main clean, which
+// every head here merges with, and every other request 503, so each question of two pull requests
+// a pass asks it stays unanswered.
+func baseOnlyWorker(t *testing.T) *conflicts.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if json.NewDecoder(r.Body).Decode(&req) != nil || !baseRequest(req) {
+			http.Error(w, "the worker is down", http.StatusServiceUnavailable)
+			return
+		}
+		out := conflicts.Response{Answers: []conflicts.Answer{}}
+		for _, q := range req.Questions {
+			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
+		}
+		_ = json.NewEncoder(w).Encode(out)
 	}))
 	t.Cleanup(server.Close)
 	return conflicts.NewClient(server.URL, server.Client())
@@ -334,7 +365,7 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 				}
 			}
 			if row.unanswered {
-				h.Evaluator.Worker = unansweringWorker(t)
+				h.Evaluator.Worker = baseOnlyWorker(t)
 			}
 			spendHourBut(t, h, 1)
 			h.Approve(2, x.q)
@@ -407,6 +438,9 @@ func TestEvaluatorKeepsWriteBudgetForAMergeGroupAfterAnUnreadRelabel(t *testing.
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	// These heads are not commits of the origin, so the git worker's answer that each merges
+	// with main stands in for the real worker's, which cannot fetch them.
+	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	head, group := strings.Repeat("a", 40), strings.Repeat("f", 40)
 	base := h.Origin.SHA("main")

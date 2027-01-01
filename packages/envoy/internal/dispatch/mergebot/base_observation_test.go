@@ -31,7 +31,7 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 	nextHead := w.h.Commit(w.head, "push another change to the pull request", map[string]string{"p.txt": "p2\n"})
 	w.h.Push(1, nextHead)
 	w.h.Approve(1, nextHead)
-	w.h.CI.Failed(nextHead, "pr-title", "private-names")
+	w.h.CI.Failed(nextHead, "pr-title")
 	w.h.Settle(1, nextHead)
 	w.h.Reconcile()
 	w.h.Pass()
@@ -72,12 +72,12 @@ func TestMergeBotChoosesAGroupOnTheLastReadBeforeAPushToTheBase(t *testing.T) {
 		t.Fatalf("after the base moved the last read chose no group with #1: %+v", groups)
 	}
 
-	w.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })
+	w.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.ReviewDecision = "REVIEW_REQUIRED" })
 	w.h.ReadGitHubSweep()
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	if got := w.groups(t); len(got) != 3 || got[2].BaseSHA != nextBase || len(got[2].Members) != 0 {
-		t.Fatalf("a conflict read on the current base did not replace the last read: %+v", got)
+		t.Fatalf("a review required read on the current base did not replace the last read: %+v", got)
 	}
 }
 

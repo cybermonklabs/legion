@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -129,6 +130,9 @@ func TestEvaluatorPostOrderCountsCappedPostsAsDeferred(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	// These heads are not commits of the origin, so the git worker's answer that each merges
+	// with main stands in for the real worker's, which cannot fetch them.
+	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Second))
 	h.Evaluator.Clock = h.Clock
 	w := &writes{h: h}

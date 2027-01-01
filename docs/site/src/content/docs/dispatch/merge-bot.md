@@ -64,6 +64,16 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
+- `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is 2 to 64
+  capital letters, digits and underscores, from a letter to a letter or digit. Any other entry
+  refuses startup, naming the setting and the entry. The bot of a named repository takes the
+  broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and
+  `<prefix>_LAND_WORKFLOWS` wherever the text below names `GITHUB_MERGE_BOT_STAGE`, its
+  `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS` profile, at startup and for
+  each write. So a test repository can hold grants that Legion's profiles do not, and Legion's
+  profiles can stay on Legion alone. Every repository posts `merge-bot` with
+  `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -135,9 +145,14 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 ## Readiness and issue acceptance
 
-A candidate needs GitHub's review decision, effective required checks, and conflict result at
-its current head and target base. After a push to the default branch the last read counts until a
-newer one replaces it. A queue entry alone does not satisfy this test. For a stacked
+A candidate needs GitHub's review decision and effective required checks at its current head and
+target base, and the answer of Dispatch's git worker that the head merges with the head of the
+default branch without a conflict. GitHub's own conflict result (`mergeable`) decides nothing:
+GitHub can keep a test merge on an older base for hours after another pull request merges. A
+missing answer, or one the worker gave with a cause or by another method, is not clean, and the
+pull request waits for it. After a push to the default branch the last read of GitHub's facts
+counts until a newer one replaces it; the git worker's answer counts only at the default branch's
+current head. A queue entry alone does not satisfy this test. For a stacked
 layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
 In Legion, `ci` tests the pull-request head merged into its base branch: the small tests that the comparison base's selector
 picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
@@ -155,21 +170,24 @@ and tells its issue, where it has one.
 
 GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and `CHANGES_REQUESTED`
 do not. An explicit null passes only when the effective rule requires no general approvals.
-It does not prove code-owner approval. Dispatch does not count votes or resolve code owners.
+It does not prove code-owner approval. Dispatch does not count votes or resolve code owners: it
+reads no review, CODEOWNERS file or team. An approval, a change request or a dismissal leaves the
+review decision unread until a read of GitHub that starts after its event.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a
 commit status in state `success`; a cancelled run does not pass. An App-pinned check needs a run from that App, not a commit status
-of the same name. When GitHub reports a required context on the current test merge, Dispatch uses
-that result rather than the result on the head. When the rules require the CI-OK job (`ci-ok` in
-Legion), the bot also requires a passing run from the pinned App on the pull request head; a
-passing run on the test merge cannot replace it.
+of the same name. Dispatch reads each required context at the pull request head only, never at
+GitHub's test merge. When the rules require the CI-OK job (`ci-ok` in Legion), the bot requires a
+passing run from the pinned App on the head.
 A required `Dispatch verification` passes only with a passing run from Dispatch's own App, the one
 `DISPATCH_APP_ID` names or else the one its key authenticates as, beside any App the rules pin; a
 run from another App or a commit status of that name does not pass. Where Dispatch has no GitHub
 App, a required `Dispatch verification` never passes.
-The bot omits only `merge-bot` from its own App, and only for admission. The required check still
-applies to the merge. A stale or incomplete observation does not admit a candidate.
+The bot omits `merge-bot` from its own App and `merge-window` from Dispatch's own App, which the
+window posts it with, and only for admission; the window's readiness omits them the same way, so a
+held pull request's own failed `merge-window` run does not make it unready. Both required checks
+still apply to the merge. A stale or incomplete observation does not admit a candidate.
 
 In every mode but off, the window publishes a verdict for each open pull request, draft or not.
 A draft holds nobody, and the window never admits it.
@@ -297,7 +315,11 @@ including its class prefix when present. The check still needs a `negative_contr
 Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
 The build-service bot takes eligible heads without a direct result for this staging check.
 Before the first merge, it requires a result from the accepted staging run for each applicable staging check.
-A failure, a missing result or a target absent from that run holds the member at its tested head.
+A failure, a missing result or a target absent from that run makes the member leave the landing
+alone as `check_not_proven`, with the check's ID as its test, and its issue is told. The stack
+layers above it leave too, as `layer_below_left`. The other members merge from the same staging
+commit with no new test, and the full run on `main` tests the tree they land. Later groups leave
+the member's head out until the head changes. Where no member stays, the landing fails.
 The bot records the checks it proved and compares them with the checks of each unit when it rereads readiness for that unit.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
@@ -323,16 +345,21 @@ In event serving the results routes, `?at=` included, read the same record as th
 
 ## Mergeability freshness
 
-The bot rejects a head GitHub reports as conflicting. `UNKNOWN`, null, or a
-missing conflict result does not admit a head. The observation must name the
-current head and the target branch. To choose a group, the last observation
-before a push to the default branch counts until a newer one replaces it. To
-land a member, and for a stacked layer, the observation must also name the
-target branch's current commit.
+The bot rejects a head that Dispatch's git worker answers conflicts with the head of the default
+branch. A missing answer, an answer with a cause, or one by another method does not admit a head,
+and GitHub's `mergeable`, whatever it answers, counts for nothing. The answer must name the current
+head and the head of the default branch the window judged at; for a stacked layer, it must name the
+head of the layer below too. The window asks the worker again at each new head of the default
+branch, so an answer at an older one admits nothing.
+
+A staging starts only where the window's repository row still holds the default branch head the
+group was judged at: a push since leaves the group waiting for a judgment of the new head. A
+staging's conclusion waits where the worker has not answered for a member's head at the current
+head of the default branch. After each merge of a landing, the landing waits for the window's
+judgment at the new head before it posts on or merges the next member.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
-There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
-asks GitHub again 5 seconds later. An observation on another head or target
+There is no per-process startup cutoff. A GitHub observation on another head or target
 branch cannot authorize work. A complete
 sweep can be of any age. Events keep each pull request’s facts current.
 
@@ -374,8 +401,10 @@ The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker 
 public API routes.
 
 Legion's `.github/workflows/ci.yaml` reports one required `ci` result on ready pull requests
-and on the bot's pushes to `automation/merge-bot/**`. On a pull request, `prepare-packages`
-can divide the tests among `package-part` jobs. On a staging push, both helpers must be skipped.
+and on the bot's pushes to `automation/merge-bot/**`. On a pull request from a fork or from
+Dependabot, and on any pull request while the repository variable `LEGION_PLAN_PULL_REQUESTS`
+is `true`, `prepare-packages` can divide the tests among `package-part` jobs; on any other pull
+request, both helpers skip. On a staging push, both helpers must be skipped.
 Only `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
@@ -632,8 +661,8 @@ its own result, and the group splits rather than runs again. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
-or `cancelled` is a test failure, but for four kinds of job: a setup-only one, `ci-ok` unless it timed out, the run's
-`private-names` job, and one that failed with no steps or no failed step (a lost runner). In particular, setup plus
+or `cancelled` is a test failure except for a setup-only job, `ci-ok` unless it timed out,
+and a job that failed with no steps or no failed step (a lost runner). In particular, setup plus
 `timed_out` work does not rerun as a setup-only failure.
 A `cancelled` job becomes `timed_out` only when an annotation matches GitHub's full
 `The job running on runner ... has exceeded the maximum execution time of N minutes.`
@@ -700,8 +729,9 @@ A layer cannot stay in a staging without the layer below it. When a staging ends
 departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
 of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
 leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
-landing stops and the staging is discarded. A `layer_below_left` departure keeps no head out of a later group:
-the layer goes in again once the layer below it does.
+landing stops and the staging is discarded. The bot writes that departure and the landing's failure
+in one transaction, so a stop between them leaves neither. A `layer_below_left` departure keeps no
+head out of a later group: the layer goes in again once the layer below it does.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a
@@ -1026,15 +1056,23 @@ and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stor
 
 ## Stored records and reports
 
-`merge_bot_groups` records changed proposals and their omissions. `merge_bot_judgements` fences
-each repository's accepted judgement. `merge_bot_outcomes` describes heads that left the queue.
+`merge_bot_groups` records changed proposals and their omissions.
+`merge_bot_marks` fences each repository's accepted judgement and stores separate outcome and staging claim rows.
+`merge_bot_outcomes` describes heads that left the queue.
 `merge_bot_run_causes` records failed run attempts independently of member outcomes.
 Its `base_runs` records the base run and attempt numbers used in the comparison.
-`merge_bot_queue_reads` stores exact queue membership.
+`merge_bot_queue_reads` stores exact queue membership and ordered entries, including each entry's state and held-verdict flag.
+The newest read with entries is the repository's current queue.
+Database compatibility writes keep the earlier judgement, claim and current-queue tables synchronized while an earlier build can serve; those tables remain until a later release proves the copies equal and no deployed build needs them.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read.
-`pull_request_window_facts.github_readiness` stores the observed head, target base and readiness;
-the ordinary mergeability fields remain for rollback.
+`pull_request_window_facts.github_readiness` stores the observed head, target base, GitHub's review
+decision, rules and head checks, and GitHub's own conflict result, which the decision journal and
+the task workflow read and no admission does. This release writes no test-merge checks, merge
+commit or pending-mergeability mark there, and a sweep that clears a pull request's evidence
+removes those an earlier release wrote. The
+loader stores no answer of the git worker: the window's pass asks for each answer at the head of
+the default branch it judges.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
@@ -1097,7 +1135,7 @@ The loop reads the staging it just advanced by repository and staging id, not by
 completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
 ordered by repository, ending time and id.
 
-All five routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
+All four routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
 UTC date in `YYYY-MM-DD` form.
 The [HTTP API reference](/legion/dispatch/reference/api/) describes each operation and its response.
 
@@ -1115,10 +1153,6 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
-- `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
-  including later phase updates. The bot creates no tree check; the route returns an empty list
-  when that day has none. Bound members contain only public pull-request identities, not private
-  issue rank fields.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
   unit row open at that day's start (written before it, and neither confirmed nor its failure
@@ -1373,7 +1407,6 @@ retains the collected evidence, including an unsuccessful check.
 - `goal` checks group timing, cancellations and new failures on exact landed trees. It reads a
   target that failed to build for a fault of the build service as unread, since the landed record
   holds no member change to show that no member reaches it.
-- `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the

@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,56 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
-
-type windowReadinessReviewRef struct {
-	Node   string `json:"node"`
-	Commit string `json:"commit"`
-}
-
-type windowReadinessReviewProof struct {
-	windowReadinessReviewRef
-	state string
-}
-
-type windowReadinessApproval struct {
-	windowReadinessReviewRef
-	ID int64     `json:"id"`
-	At time.Time `json:"at"`
-}
-
-func (a *windowReadinessApproval) proof() windowReadinessReviewProof {
-	return windowReadinessReviewProof{a.windowReadinessReviewRef, "APPROVED"}
-}
-
-type windowReadinessChangeRequest struct {
-	windowReadinessReviewRef
-	ID          int64                    `json:"id"`
-	Reviewer    string                   `json:"reviewer"`
-	ReviewerID  string                   `json:"reviewer_id,omitempty"`
-	At          time.Time                `json:"at"`
-	Replacement *windowReadinessApproval `json:"replacement,omitempty"`
-}
-
-func (w windowReadinessChangeRequest) replacedBy(reviews []windowReview) bool {
-	return slices.ContainsFunc(reviews, func(v windowReview) bool {
-		if !v.opinion() || v.State != "APPROVED" || v.DatabaseID == w.ID || !w.before(v.SubmittedAt, v.DatabaseID) {
-			return false
-		}
-		if w.ReviewerID != "" {
-			return v.Author.ID == w.ReviewerID
-		}
-		return strings.EqualFold(v.Author.Login, w.Reviewer)
-	})
-}
-
-func (w windowReadinessChangeRequest) before(at time.Time, id int64) bool {
-	return w.At.Before(at) || w.At.Equal(at) && w.ID < id
-}
-
-type windowReadinessReviewFences struct {
-	dismissals []windowReadinessReviewRef
-	requests   []windowReadinessChangeRequest
-}
 
 type windowReadinessStatus struct {
 	SHA         string    `json:"sha"`
@@ -151,20 +100,11 @@ func recentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, o *merge
 	if o == nil || o.Rules == nil {
 		return nil, nil
 	}
-	a, b := o.Head, o.MergeCommit
-	if b != "" && b < a {
-		a, b = b, a
-	}
-	if err := lockReadinessChecks(ctx, tx, repo, a); err != nil {
+	if err := lockReadinessChecks(ctx, tx, repo, o.Head); err != nil {
 		return nil, err
 	}
-	if b != "" && b != a {
-		if err := lockReadinessChecks(ctx, tx, repo, b); err != nil {
-			return nil, err
-		}
-	}
 	rows, err := tx.Query(ctx, `select witness from merge_window_readiness_check_runs
-		where repo = $1 and sha in ($2, $3) order by sha, name, app`, repo, a, b)
+		where repo = $1 and sha = $2 order by sha, name, app`, repo, o.Head)
 	if err != nil {
 		return nil, err
 	}
@@ -177,10 +117,7 @@ func recentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, o *merge
 		index[s.key()] = i
 	}
 	var changed map[windowReadinessCheckKey]windowReadinessStatus
-	for _, set := range []*mergewindow.GitHubReadinessChecks{o.HeadChecks, o.MergeChecks} {
-		if set == nil {
-			continue
-		}
+	if set := o.HeadChecks; set != nil {
 		for _, g := range set.Contexts {
 			if g.Run == 0 {
 				continue
@@ -228,127 +165,52 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
-// windowReadinessFence holds what review and status events said about a pull request until a
-// GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
-// no conflict result, which the readiness repair reads again with no event to come: Retries counts
-// such reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
-// again (windowReadinessRetry, windowConflictRetry). Pending is whether those reads lacked the
-// conflict result alone: the two kinds of wait share no count.
+// windowReadinessFence holds what status events said about a pull request's head until a GitHub
+// read proves it. A review event holds nothing here: it makes the review fact unread
+// (github_readiness_invalidated_at), and a read that started after it proves it
+// (storeReadinessSubject). Retry marks facts that a read left uncovered after an invalidation,
+// which the readiness repair reads again with no event to come: Retries counts such reads in a row,
+// and RetryAt, on the repair's clock, is the earliest time the repair reads them again
+// (windowReadinessRetry).
 type windowReadinessFence struct {
-	Head       string                         `json:"head,omitempty"`
-	Review     bool                           `json:"review,omitempty"`
-	Dismissals []windowReadinessReviewRef     `json:"dismissals,omitempty"`
-	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
-	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
-	Retry      bool                           `json:"retry,omitempty"`
-	Retries    int                            `json:"retries,omitempty"`
-	RetryAt    time.Time                      `json:"retry_at,omitzero"`
-	Pending    bool                           `json:"pending,omitempty"`
+	Head     string                  `json:"head,omitempty"`
+	Statuses []windowReadinessStatus `json:"statuses,omitempty"`
+	Retry    bool                    `json:"retry,omitempty"`
+	Retries  int                     `json:"retries,omitempty"`
+	RetryAt  time.Time               `json:"retry_at,omitzero"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {
 	if f.Head != head {
-		f.Head, f.Review, f.Statuses, f.Retries, f.RetryAt = head, false, nil, 0, time.Time{}
+		f.Head, f.Statuses, f.Retries, f.RetryAt = head, nil, 0, time.Time{}
 	}
 }
 
-func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, p windowGitHubPull, verified map[windowReadinessReviewProof]bool) {
-	f.atHead(o.Head)
-	if f.Review {
-		switch o.Review {
-		case "CHANGES_REQUESTED", "REVIEW_REQUIRED":
-			f.Review = false
-		default:
-			o.Review = ""
-		}
+func (f *windowReadinessFence) applyChecks(o *mergewindow.GitHubReadiness, recent []windowReadinessStatus, own mergewindow.AdmissionProducer) {
+	var apps map[string][]int64
+	if o.Rules != nil {
+		apps = o.Rules.Checks.CheckApps
 	}
-	f.Dismissals = slices.DeleteFunc(f.Dismissals, func(d windowReadinessReviewRef) bool {
-		return verified[windowReadinessReviewProof{d, "DISMISSED"}]
-	})
-	if o.Review != "APPROVED" && o.Review != "NONE" {
-		return
-	}
-	if len(f.Dismissals) != 0 || slices.ContainsFunc(f.Requests, func(w windowReadinessChangeRequest) bool {
-		return p.ReviewsUnread || (!verified[windowReadinessReviewProof{w.windowReadinessReviewRef, "DISMISSED"}] &&
-			(w.Replacement == nil || !verified[w.Replacement.proof()]) && !w.replacedBy(p.Reviews.Nodes))
-	}) {
-		o.Review = ""
-	}
-}
-
-func (f *windowReadinessFence) recordReview(p map[string]string) {
-	id, _ := strconv.ParseInt(p["review_id"], 10, 64)
-	proof := windowReadinessReviewRef{Node: p["review_node_id"], Commit: p["commit_id"]}
-	if p["action"] == "dismissed" {
-		switch {
-		case id <= 0 || proof.Node == "" || proof.Commit == "":
-			f.Review = true
-		case !slices.Contains(f.Dismissals, proof):
-			f.Dismissals = append(f.Dismissals, proof)
-		}
-		return
-	}
-	changes := strings.EqualFold(p["state"], "changes_requested")
-	at := envelopeTime(p["submitted_at"])
-	if id <= 0 || p["author"] == "" || at == nil {
-		f.Review = f.Review || changes
-		return
-	}
-	w := windowReadinessChangeRequest{windowReadinessReviewRef: proof,
-		ID: id, Reviewer: p["author"], ReviewerID: p["review_author_node_id"], At: *at}
-	i := slices.IndexFunc(f.Requests, func(old windowReadinessChangeRequest) bool {
-		if old.ReviewerID != "" && w.ReviewerID != "" {
-			return old.ReviewerID == w.ReviewerID
-		}
-		return strings.EqualFold(old.Reviewer, w.Reviewer)
-	})
-	if !changes {
-		if i >= 0 && proof.Node != "" && proof.Commit != "" {
-			request := &f.Requests[i]
-			old := request.Replacement
-			if id != request.ID && request.before(*at, id) &&
-				(old == nil || old.At.Before(*at) || old.At.Equal(*at) && old.ID < id) {
-				request.Replacement = &windowReadinessApproval{windowReadinessReviewRef: proof, ID: id, At: *at}
-			}
-		}
-		return
-	}
-	switch {
-	case i < 0:
-		f.Requests = append(f.Requests, w)
-	case f.Requests[i].before(w.At, w.ID):
-		if a := f.Requests[i].Replacement; a != nil && w.before(a.At, a.ID) {
-			w.Replacement = a
-		}
-		f.Requests[i] = w
-	}
-}
-
-func (f *windowReadinessFence) applyChecks(o *mergewindow.GitHubReadiness, recent []windowReadinessStatus) {
 	for _, s := range recent {
-		if (s.SHA == o.Head || s.SHA == o.MergeCommit) && s.requiredBy(o.Rules, nil, nil) {
+		if s.SHA == o.Head && s.requiredBy(o.Rules, nil, nil) && !s.countsForNothing(own, apps) {
 			f.rememberStatus(s)
 		}
 	}
+	// Required checks count at the head alone: a status the fence kept at another commit, as GitHub's
+	// test merge before they did, asks nothing of this read, nor does a result the admission counts
+	// for nothing, as a run of the window's own check.
 	remaining := f.Statuses[:0]
-	head, merge := o.HeadChecks, o.MergeChecks
+	head := o.HeadChecks
 	for _, want := range f.Statuses {
-		if want.SHA != o.Head && o.MergeCommit != "" && want.SHA != o.MergeCommit {
+		if want.SHA != o.Head || want.countsForNothing(own, apps) {
 			continue
 		}
 		if o.Rules != nil && !want.requiredBy(o.Rules, nil, nil) {
 			continue
 		}
 		remaining = append(remaining, want)
-		if o.Rules == nil {
-			continue
-		}
-		if want.SHA == o.Head {
-			if !want.answeredBy(head) {
-				o.HeadChecks = nil
-			}
-		} else if !want.answeredBy(merge) {
-			o.MergeChecks = nil
+		if o.Rules != nil && !want.answeredBy(head) {
+			o.HeadChecks = nil
 		}
 	}
 	f.Statuses = remaining
@@ -360,6 +222,20 @@ func (s windowReadinessStatus) requiredBy(rules *mergewindow.GitHubReadinessRule
 	}
 	pins := apps[s.Context]
 	return slices.Contains(required, s.Context) && (s.Run == 0 || len(pins) == 0 || slices.Contains(pins, s.App))
+}
+
+// countsForNothing is whether the admission counts s for nothing (AdmissionProducer.CountsForNothing)
+// under apps, the Apps the rules take each required check from: such a result, as a new run of the
+// window's own check, asks nothing of the checks read at the head.
+func (s windowReadinessStatus) countsForNothing(own mergewindow.AdmissionProducer, apps map[string][]int64) bool {
+	return own.CountsForNothing(s.Context, s.App, apps[s.Context])
+}
+
+// readinessProducer is the producer whose own checks the readiness facts leave out, as the
+// admission does whichever producer judges: merge-bot from MergeBotApp, and the window's check, by
+// either name, from dispatchApp, Dispatch's own App, from which the window posts it.
+func readinessProducer(dispatchApp int64) mergewindow.AdmissionProducer {
+	return mergewindow.AdmissionProducer{DispatchApp: dispatchApp}
 }
 
 func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks) bool {
@@ -409,8 +285,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		sha = p["head_sha"]
 		if number > 0 && sha != "" {
-			if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
-				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
+			if _, err := tx.Exec(ctx, windowFactsInsert, source.repo, number, sha); err != nil {
 				return err
 			}
 		}
@@ -440,7 +315,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
+			_, err := tx.Exec(ctx, `select pg_notify($2, '') where exists (`+windowReadinessLandingMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
 			return err
 		}
@@ -471,11 +346,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			case when proof.bootstrap and w.reviews_read then w.required_checks end,
 			case when proof.bootstrap and w.reviews_read then w.required_check_apps end
 		from pull_request_window_facts f
-		cross join lateral (
-			select f.github_readiness->>'head' as head,
-				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit
-		) as seen
-		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
+		cross join lateral (select f.github_readiness->>'head' as head) as seen
+		cross join lateral (select case when $5 = '' or $4 = seen.head
 			then f.github_readiness end as observation) v
 		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
 		cross join lateral (
@@ -488,7 +360,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		) proof
 		where f.repo = $1 and ($2 = 0 or f.number = $2)
 		and ($3 = '' or f.github_readiness->>'base_ref' = $3)
-		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
+		and ($4 = '' or $4 in (f.head_sha, seen.head))
 		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
 			case when proof.verified then v.observation->'rules'->'required' ? $5
 				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
@@ -547,7 +419,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		switch kind {
 		case "review":
-			h.f.recordReview(p)
 			if h.o != nil {
 				h.o.Review = ""
 				h.o.NonCandidate = false
@@ -563,22 +434,30 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				source.repo, h.number, h.head).Scan(&settlement, &view); err != nil {
 				return err
 			}
-			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view) {
+			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view, readinessProducer(source.dispatchApp)) {
 				continue
 			}
 			h.o.HeadChecks = nil
 		case "status":
 			s := *source.readinessStatus
+			// The observation is held only where the status names its head (seen.head), so a
+			// verified status is one at the head, where required checks count.
 			var rules *mergewindow.GitHubReadinessRules
 			var checks *mergewindow.GitHubReadinessChecks
 			if h.verified {
 				rules, checks = h.o.Rules, h.o.HeadChecks
-				if s.SHA != h.head {
-					checks = h.o.MergeChecks
-				}
 			}
 			known := h.verified || h.required != nil
 			if known && !s.requiredBy(rules, h.required, h.apps) {
+				continue
+			}
+			apps := h.apps
+			if rules != nil {
+				apps = rules.Checks.CheckApps
+			}
+			// A result the admission counts for nothing, as a run of the window's own check, asks
+			// nothing of the checks read at the head: the intake keeps neither it nor a read due.
+			if s.countsForNothing(readinessProducer(source.dispatchApp), apps) {
 				continue
 			}
 			// Keep the delivery while rules are unread, but only a known
@@ -587,21 +466,17 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if !h.f.rememberStatus(s) {
 				continue
 			}
-			if h.o != nil && invalidate {
-				if s.SHA == h.head {
-					h.o.HeadChecks = nil
-				} else {
-					h.o.MergeChecks = nil
-				}
+			if h.o != nil && invalidate && s.SHA == h.head {
+				h.o.HeadChecks = nil
 			}
 		case "push":
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
+				h.o.Conflict = "UNKNOWN"
 				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
+				h.o.Conflict, h.o.Review, h.o.HeadChecks = "UNKNOWN", "", nil
 				h.o.NonCandidate = false
 			}
 		}
@@ -615,93 +490,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if !changed {
 		return nil
 	}
-	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
+	_, err = tx.Exec(ctx, `select pg_notify($1, ''), pg_notify($2, '')`, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	return err
-}
-
-func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string, cost *windowPassCost) (map[int]windowReadinessReviewFences, error) {
-	if held, ok := cost.readinessReviewFences[repo]; ok {
-		return held, nil
-	}
-	rows, err := r.pool.Query(ctx, `select number, github_readiness_fence->'dismissals', github_readiness_fence->'change_requests'
-		from pull_request_window_facts where repo = $1 and github_readiness_fence ?| array['dismissals', 'change_requests']`, repo)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	held := make(map[int]windowReadinessReviewFences)
-	for rows.Next() {
-		var number int
-		var reviews windowReadinessReviewFences
-		if err := rows.Scan(&number, &reviews.dismissals, &reviews.requests); err != nil {
-			return nil, err
-		}
-		held[number] = reviews
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if cost.readinessReviewFences == nil {
-		cost.readinessReviewFences = make(map[string]map[int]windowReadinessReviewFences)
-	}
-	cost.readinessReviewFences[repo] = held
-	return held, nil
-}
-
-func (f windowReadinessReviewFences) reviewsToVerify(p windowGitHubPull) []windowReadinessReviewProof {
-	var proofs []windowReadinessReviewProof
-	for _, d := range f.dismissals {
-		proofs = append(proofs, windowReadinessReviewProof{d, "DISMISSED"})
-	}
-	for _, w := range f.requests {
-		if w.replacedBy(p.Reviews.Nodes) {
-			continue
-		}
-		d := windowReadinessReviewProof{w.windowReadinessReviewRef, "DISMISSED"}
-		if w.Node != "" && w.Commit != "" && !slices.Contains(proofs, d) {
-			proofs = append(proofs, d)
-		}
-		if w.Replacement != nil {
-			proofs = append(proofs, w.Replacement.proof())
-		}
-	}
-	return proofs
-}
-
-func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo windowRepo, p windowGitHubPull, decision string,
-	proofs []windowReadinessReviewProof, cost *windowPassCost) map[windowReadinessReviewProof]bool {
-	var witnessed map[windowReadinessReviewProof]bool
-	for _, d := range proofs {
-		var data struct {
-			Node *struct {
-				ID     string             `json:"id"`
-				State  string             `json:"state"`
-				Commit windowReadinessOID `json:"commit"`
-				Pull   struct {
-					Number int             `json:"number"`
-					Head   string          `json:"headRefOid"`
-					Review json.RawMessage `json:"reviewDecision"`
-					Repo   struct {
-						Name string `json:"nameWithOwner"`
-					} `json:"repository"`
-				} `json:"pullRequest"`
-			} `json:"node"`
-		}
-		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
-		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
-		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", err, "github_readiness_review")
-			continue
-		}
-		n := data.Node
-		if n != nil && n.ID == d.Node && n.State == d.state &&
-			n.Commit.OID == d.Commit && n.Pull.Number == p.Number && n.Pull.Head == p.Head &&
-			strings.EqualFold(n.Pull.Repo.Name, repo.gitHubName()) && windowReviewDecision(n.Pull.Review) == decision {
-			if witnessed == nil {
-				witnessed = make(map[windowReadinessReviewProof]bool)
-			}
-			witnessed[d] = true
-		}
-	}
-	return witnessed
 }

@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -259,7 +259,7 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 			}); err != nil {
 				t.Fatal(err)
 			}
-			r.b.Results = apiMoveDelivery.NewGateReader(core.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+			r.b.Results = apidelivery.NewGateReader(core.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
 			if tc.pass {
 				actor := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
 				if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
@@ -369,11 +369,8 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 			}
 			r.step(t)
 			if row.merged && len(g.merges()) == 1 {
-				r.readiness.Snapshot.BaseSHA = g.main
-				for i := range r.readiness.Snapshot.PullRequests {
-					r.readiness.Snapshot.PullRequests[i].GitHubReadiness.Base = g.main
-				}
-				r.step(t)
+				// The window's pass at the new main: its row, each member's facts and git answer.
+				r.landSteps(t, g, 1)
 			}
 			merged := len(g.merges()) == len(r.group.Members)
 			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
@@ -517,7 +514,7 @@ func ciGateStagingWithMembers(t *testing.T, eventCI bool, members int) (*staging
 		t.Fatalf("commit the Verification document: %v", err)
 	}
 	evidence := &failingGateCIRead{store: cievents.StoreReader{Queryer: r.p}}
-	r.b.Results = apiMoveDelivery.NewGateReader(core.Deps{
+	r.b.Results = apidelivery.NewGateReader(core.Deps{
 		Store: db, Docs: documents, Attributor: delivery.NewAttributor(),
 		StagedCI: true, CIEvidence: evidence, CIRecords: evidence,
 	}, nil).ResultsAt
@@ -892,6 +889,14 @@ func seedTaskReadiness(t *testing.T, r *stagingRig, issue string, tc taskReadine
 }
 
 func writeDocumentVersion(ctx context.Context, p *store.Pool, documents *docs.Service, document string, version int) error {
+	var replaced *model.EditPrecondition
+	if version > 1 {
+		_, token, err := documents.TextWithToken(ctx, document)
+		if err != nil {
+			return err
+		}
+		replaced = &model.EditPrecondition{Document: token}
+	}
 	tx, err := p.Begin(ctx)
 	if err != nil {
 		return err
@@ -900,7 +905,7 @@ func writeDocumentVersion(ctx context.Context, p *store.Pool, documents *docs.Se
 	joined, ledger := documents.Join(ctx, tx)
 	defer ledger.Discard()
 	text := fmt.Sprintf("# Design\n\nVersion %d of the document.\n", version)
-	if _, err := docs.WriteDocumentText(joined, documents, document, text, model.Actor{Kind: "user", ID: "alice"}, nil, version == 1, nil); err != nil {
+	if _, err := docs.WriteDocumentText(joined, documents, document, text, model.Actor{Kind: "user", ID: "alice"}, nil, version == 1, replaced); err != nil {
 		return err
 	}
 	return ledger.Commit(ctx)

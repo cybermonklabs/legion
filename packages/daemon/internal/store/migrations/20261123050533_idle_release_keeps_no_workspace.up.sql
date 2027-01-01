@@ -61,11 +61,9 @@
 -- together, on the way up and on the way back, since these tables hold every project's rows.
 -- internal/store's TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace runs these.
 --
--- A rollback to the release before takes the steps below, each in its window of the runbook
--- docs/kubernetes/the-ways-back-a-rollback-runs.md.
+-- A rollback to the release before takes the steps below.
 --
--- Before the runbook's step 2 stops the daemons, with this release still running, let the outbox
--- run dry of the rows the release before cannot read, and list the kept pods. A workspace check
+-- A workspace check
 -- that a left pod's close queued (an issue_bundle row whose payload names closeRoles), and one that
 -- a launcher reads (whose payload names launcher or close), is no row the release before can read,
 -- and nor is that close's suspend or issue_suspend, whose payload names turnStart, or the teardown
@@ -82,13 +80,13 @@
 -- runs those outbox rows, and a role pushes only while it runs, so both steps end before the
 -- daemons stop.
 --
--- With every daemon stopped, before the runbook's step 5 runs the ways back, read that drain count
+-- With every daemon stopped, before the ways back, read that drain count
 -- again: a daemon of this release can queue such a row between the read above and its stop, and no
 -- way back below removes it. Where it prints more than 0, start this release's daemon again, let
 -- the outbox run dry, stop every daemon, and read it again. Each restart in that loop can queue
 -- rows again, so no way back runs before the loop ends.
 --
--- With every daemon stopped, before the runbook's step 5 runs the ways back: the release before
+-- With every daemon stopped, before the ways back: the release before
 -- does not decode the notice kinds workspace-kept and workspace-taken, which a later release added
 -- with no migration of their own, so delete the unsent ones before the ways back, the copies queued
 -- for the controller among them:
@@ -100,7 +98,7 @@
 -- for the launcher's check rows and the workspace-kept notices, and run no way back of these
 -- migrations (this one, 20261125023041, 20261125023100 and 20261129151407).
 --
--- At the runbook's step 5, the ways back of these four migrations run in the grouped transaction
+-- the ways back of these four migrations run in the grouped transaction
 -- below. This header is the one place where that transaction and its full-crossing and
 -- partial-crossing rules are written: the headers of 20261125023041_idle_release_declines_told_pod,
 -- 20261125023100_pod_replacements and 20261129151407_pod_replacement_pause_hold name it here.
@@ -111,8 +109,8 @@
 -- 2. 20261125023100_pod_replacements.up.sql
 -- 3. 20261125023041_idle_release_declines_told_pod.up.sql
 -- 4. 20261123050533_idle_release_keeps_no_workspace.up.sql
--- Use only recorded migrations absent from the target release, as
--- docs/kubernetes/the-ways-back-a-rollback-runs.md selects them. Apply each block's inner condition
+-- Use only recorded migrations absent from the target release.
+-- Apply each block's inner condition
 -- before including it. Complete any prerequisite ways back before this group, as their headers
 -- require. Keep every daemon of the database stopped, before the earlier image is pinned. Put the
 -- selected blocks in a temporary SQL file, <group.sql>. Put BEGIN; before the first selected block.
@@ -120,7 +118,7 @@
 --   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -f <group.sql>
 -- once. If a statement fails, that invocation exits without committing the transaction. Correct the
 -- failure. Rerun the whole transaction rather than its remaining suffix. Do not run a grouped block
--- again at its separate printed position.
+-- again at its separate position.
 --
 -- A full crossing drops pod_replacements.pause_hold_id, pod_replacements and
 -- idle_release_declines.told_pod. It recreates workspace_bundles, empty, and drops
@@ -144,12 +142,11 @@
 --
 -- A rollback past 20261207034849_workspace_no_reader first takes the audit-table export steps in
 -- the header of 20261207034849_workspace_no_reader.up.sql. Its way back is in the last paragraph of
--- its migration's header and runs in the printed order
--- (docs/kubernetes/the-ways-back-a-rollback-runs.md), before the grouped transaction above drops
+-- its migration's header and runs
+-- before the grouped transaction above drops
 -- idle_release_declines.
 --
--- These migrations ask for nothing in the runbook's step 6, and nothing after its step 7 has
--- started the daemons of the release before. A bundle the earlier daemon saves after the rollback
+-- A bundle the earlier daemon saves after the rollback
 -- is dropped by that roll forward, so copy it out first as above, once a later upgrade comes.
 --
 -- create table public.workspace_bundles (issue text primary key, bundle bytea not null, size_bytes bigint not null, at timestamptz not null, head text not null, tips jsonb not null default '[]'::jsonb, bookmarks jsonb not null default '{}'::jsonb, release_id bigint not null check (release_id > 0), attempt_pod_uid text, attempt_at timestamptz, source_pod_uid text not null check (source_pod_uid <> ''), attempt_outcome text, constraint workspace_bundles_attempt_whole check ((attempt_pod_uid is null) = (attempt_at is null)), constraint workspace_bundles_attempt_outcome check (case when attempt_pod_uid is null then attempt_outcome is null else attempt_outcome in ('sent', 'refused_older') end));

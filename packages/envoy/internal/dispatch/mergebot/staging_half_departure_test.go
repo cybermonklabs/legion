@@ -76,6 +76,7 @@ func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	}
 	in.Repo, in.ID, in.Now, in.Mode, in.Size = stagingRepo, uuid.Must(uuid.NewV7()), now, mergebot.ModeStage, 4
 	in.Evaluation.Judgement, in.Evaluation.PassAt = storetest.Judgement(t, r.p, now), now
+	r.recordWindowRow(t, in.Repo, in.Snapshot)
 	r.recordWindowDecision(t, in.Repo, in.Evaluation.InputFingerprint, now, in.Evaluation.Judgement)
 	given := in.Results
 	in.Results = map[int]mergebot.IssueResults{}

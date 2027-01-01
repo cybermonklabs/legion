@@ -75,7 +75,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		if r.UserAgent() == "loadgen-preflight/1" {
 			preflightReads.Add(1)
 		}
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/me/inbox/dismiss" {
+		if r.Method == http.MethodPatch && r.URL.Path == "/api/v2/me/marks" {
 			dismissWrites.Add(1)
 		}
 		mux.ServeHTTP(w, r)
@@ -98,7 +98,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	a := newAPI(server.URL, agentToken, 1)
 	t.Cleanup(a.client.CloseIdleConnections)
 	writer := askSeedWriter{api: a}
-	if err := writer.request(t.Context(), "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": project, "name": "Preflight"}, nil); err != nil {
+	if err := writer.request(t.Context(), "POST", "/api/v2/projects", who{person: seedPerson}, map[string]any{"key": project, "name": "Preflight"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	sf := seedFile{Projects: []string{project}}
@@ -195,7 +195,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 					} `json:"pin"`
 				} `json:"node"`
 			}
-			if err := writer.request(t.Context(), "GET", "/api/v1/references?to="+url.QueryEscape(pinned), who{}, nil, &read); err != nil {
+			if err := writer.request(t.Context(), "GET", "/api/v2/references?to="+url.QueryEscape(pinned), who{}, nil, &read); err != nil {
 				t.Fatal(err)
 			}
 			switch {
@@ -230,7 +230,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	}
 	var dismissedReaders int
 	for _, c := range ids.Checks {
-		if c.Path != "/api/v1/me/replies?state=dismissed" {
+		if c.Path != "/api/v2/me/threads?state=dismissed" {
 			continue
 		}
 		observation, err := readSeedObservation(t.Context(), a, c)

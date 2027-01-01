@@ -155,12 +155,12 @@ type GitHub struct {
 	checkMintStatus, checkMintFailures             int
 	checkMintRetryAfter                            time.Duration
 	checkMints                                     map[string]int
+	tokenNow                                       func() time.Time
 	installations                                  map[string]int64
 
 	requiredChecks    []string
 	requiredCheckApps map[string][]int64
 	headRollups       map[string][]mergewindow.GitHubCheckEvidence
-	mergeRollups      map[[2]string][]mergewindow.GitHubCheckEvidence
 	reviewDue         map[int]bool
 	codeOwnerReview   bool
 	counter           *githubtest.Counter
@@ -349,6 +349,18 @@ func (g *GitHub) RefuseCheckMintsAfter(repo string, status int, wait time.Durati
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.checkMintRepo, g.checkMintStatus, g.checkMintRetryAfter, g.checkMintFailures = repo, status, wait, count
+}
+
+// DateTokensOn has the fake end each token it mints an hour after now, such as a test's fake
+// clock, in place of an hour after the wall clock.
+func (g *GitHub) DateTokensOn(now func() time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.tokenNow = now
+}
+
+func (g *GitHub) installationAnswer(id int64) map[string]any {
+	return map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}}
 }
 
 // Attempts counts writes received, including refused writes.
@@ -745,6 +757,7 @@ type Harness struct {
 	readsOnClock bool
 	readsHeads   bool
 	mergeBot     bool
+	gitAnswers   *gitAnswers
 }
 
 // Option configures a Harness NewHarness builds.
@@ -777,11 +790,12 @@ func ReadsHeads(mergeBot bool) Option {
 	return func(h *Harness) { h.readsHeads, h.mergeBot = true, mergeBot }
 }
 
-// NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
-func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
+// NewPublicationGitHub serves check writes without setting up a conflict-worker repository, and
+// answers a client of it with options.
+func NewPublicationGitHub(t *testing.T, options ...githubapp.Option) (*GitHub, *githubapp.Client) {
 	t.Helper()
 	gh := &GitHub{t: t, checks: "write", nextRun: 1000, runs: map[int64]string{}}
-	return gh, appClient(t, gh)
+	return gh, appClient(t, gh, options...)
 }
 
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
@@ -791,14 +805,15 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	t.Helper()
 	cieventstest.ServeForTest(t, database.Pool)
 	origin := NewOrigin(t)
-	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
+	answers := &gitAnswers{next: conflicts.NewHandler(t.TempDir(), origin.URL(), 4)}
+	worker := httptest.NewServer(answers)
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"},
 		requiredCheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}, checknames.MergeWindowCheck: {1}},
 		headRollups:       map[string][]mergewindow.GitHubCheckEvidence{},
-		mergeRollups:      map[[2]string][]mergewindow.GitHubCheckEvidence{}, reviewDue: map[int]bool{}}
+		reviewDue:         map[int]bool{}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}, observed: gh},
-		Clock: clocktest.Held(), heads: map[int]*headRow{}}
+		Clock: clocktest.Held(), heads: map[int]*headRow{}, gitAnswers: answers}
 	h.reader = h.CI
 	for _, option := range options {
 		option(h)
@@ -1004,14 +1019,8 @@ func (h *Harness) DeliverRuleset(org bool) {
 	}
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	for {
-		n, err := listener.WaitForNotification(wait)
-		if err != nil {
-			h.t.Fatalf("the ruleset delivery on %s woke no decision of %s: %v", e.Topic, Repo, err)
-		}
-		if n.Payload == Repo {
-			return
-		}
+	if _, err := listener.WaitForNotification(wait); err != nil {
+		h.t.Fatalf("the ruleset delivery on %s woke no decision of %s: %v", e.Topic, Repo, err)
 	}
 }
 
@@ -1090,6 +1099,14 @@ func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 // event that names no head repository leaves it unknown to Dispatch, never to GitHub.
 func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.t.Helper()
+	h.OpenOnGitHub(n, issue, head, headRef, baseRef, headRepo)
+	h.Deliver(h.pr(n, "opened"))
+	h.ReadGitHub(n)
+}
+
+// OpenOnGitHub gives the fake GitHub and later deliveries a pull request, leaving its opening
+// for the caller to record. OpenFrom also writes the opening through intake.
+func (h *Harness) OpenOnGitHub(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.mu.Lock()
 	h.heads[n] = &headRow{head: head, headRef: headRef, baseRef: baseRef, issue: issue, headRepo: headRepo}
 	h.mu.Unlock()
@@ -1097,8 +1114,6 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 		p.Head, p.HeadRef, p.BaseRef, p.Cross = head, headRef, baseRef, headRepo != Repo
 		p.ReviewDecision, p.Mergeable = "REVIEW_REQUIRED", mergewindow.MergeableYes
 	})
-	h.Deliver(h.pr(n, "opened"))
-	h.ReadGitHub(n)
 }
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
@@ -1495,7 +1510,7 @@ func (h *Harness) refresh() {
 // Pass runs one pass of the evaluator and answers when it says the next is due.
 func (h *Harness) Pass() time.Time {
 	h.t.Helper()
-	return h.Evaluator.Pass(h.t.Context())
+	return h.Evaluator.PassUnder(h.t.Context(), h.Evaluator.Pool, 2*time.Second)
 }
 
 // Posted is every create and patch the fake GitHub took, in order.
@@ -1675,7 +1690,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if id == 0 {
 			id = 1
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": g.installationPermissions()})
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/app/installations/") && strings.Count(path, "/") == 3:
 		// GitHub's read of an installation's grant, which the client makes where it knows the
 		// installation but not its grant: a repository-read token (the rules reader's) was minted
@@ -1685,10 +1700,17 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 			return
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": g.installationPermissions()})
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/") && strings.Count(path, "/") == 3:
 		repo := strings.TrimPrefix(path, "/repos/")
 		g.encode(w, http.StatusOK, map[string]any{"id": g.repositoryID(repo), "full_name": repo})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/app/installations/") && strings.Count(path, "/") == 3:
+		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/app/installations/"), 10, 64)
+		if err != nil || id <= 0 {
+			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
+		}
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
 		var grant struct {
 			RepositoryIDs []int64           `json:"repository_ids"`
@@ -1749,7 +1771,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.minted = map[string]bool{}
 		}
 		g.minted[token] = true
-		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
+		minted := time.Now()
+		if g.tokenNow != nil {
+			minted = g.tokenNow()
+		}
+		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": minted.Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.Contains(path, "/rules/branches/"):
@@ -1845,11 +1871,6 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
-}
-
-// installationPermissions is the fake App installation's grant. The caller holds g.mu.
-func (g *GitHub) installationPermissions() map[string]string {
-	return map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}
 }
 
 func (g *GitHub) latestCheckName(id int64) string {
@@ -2006,7 +2027,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			nodes[i] = g.node(p, body.Query)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
-			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+			"pullRequests": map[string]any{"totalCount": len(pulls), "pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
 		var nodes []any
 		for _, p := range g.sorted() {

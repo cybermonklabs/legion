@@ -387,6 +387,59 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	}
 }
 
+func TestMoveBlockBesideTheHolderThatItIsTheWholeOf(t *testing.T) {
+	t.Parallel()
+	const itself = `move anchor lies inside the moved block: block "p" is all that the list item "holder" holds, so the item moves with it`
+	for _, test := range []struct{ name, markdown, want, before string }{
+		{name: "an item among others", markdown: "- a\n- only\n- b\n", want: itself},
+		{name: "the first of an ordered list", markdown: "1. only\n2. b\n", want: itself},
+		{name: "a task", markdown: "- [ ] a\n- [x] only\n", want: itself},
+		{name: "an item of a nested list", markdown: "- a\n  - b\n  - only\n", want: itself},
+		{name: "an item in a quote", markdown: "> - only\n> - b\n", want: itself},
+		{name: "an item in a callout", markdown: ":::callout{#c1 kind=\"note\"}\n- a\n- only\n:::\n", want: itself},
+		{name: "the one item of a list", markdown: "- only\n\nAfter.\n", want: `outside Proof schema: the anchor list was emptied by moving block "p" out of it`},
+		{name: "a quote", markdown: "> only\n\nAfter.\n", want: `outside Proof schema: the anchor block was emptied by moving block "p" out of it`},
+		{name: "a callout", markdown: ":::callout{#holder kind=\"note\"}\nonly\n:::\n\nAfter.\n", want: `outside Proof schema: typed block "callout" content "block+" requires one or more blocks`},
+		{name: "a footnote definition", markdown: "Text[^1]\n\n[^1]: only\n", want: "Text[^1]\n\n[^1]: \n\nonly\n", before: "Text[^1]\n\nonly\n\n[^1]: \n"},
+	} {
+		for _, after := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, after %t", test.name, after), func(t *testing.T) {
+				t.Parallel()
+				doc := parseFixture(t, test.markdown)
+				Walk(doc, func(node *Node) bool {
+					if len(node.Children) == 1 && node.Children[0].Type == "paragraph" && TextContent(node) == "only" {
+						node.SetID("holder")
+						node.Children[0].SetID("p")
+					}
+					return true
+				})
+				holder, err := blockRange(doc, "holder")
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := cloneNode(doc)
+				out, err := MoveBlock(doc, "p", holder, after)
+				want := test.want
+				if !after && test.before != "" {
+					want = test.before
+				}
+				got := ""
+				if err != nil {
+					got = err.Error()
+				} else {
+					got = renderedMarkdown(t, out)
+				}
+				if got != want {
+					t.Errorf("the move answers %q, want %q", got, want)
+				}
+				if !doc.EqualWithBlockIDs(before) {
+					t.Errorf("the move changed the document it was given to %q", renderedMarkdown(t, doc))
+				}
+			})
+		}
+	}
+}
+
 func TestMoveBlockRejectsAListAnchorTheMoveEmpties(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, "- only\n\nAfter.\n")

@@ -31,8 +31,11 @@ var windowReadinessCheckArgs = "first:" + strconv.Itoa(windowReadinessCheckPageS
 
 var windowReadinessRollup = `{commit{oid} contexts(` + windowReadinessCheckArgs + `){` + windowReadinessRollupNodes + `}}`
 
+// windowReadinessSelection reads the checks at the head alone: required checks count at the head,
+// never at GitHub's test merge. The test merge's parents only say at which base GitHub's own
+// MERGEABLE was given, for the observation the decision journal and the task workflow read.
 var windowReadinessSelection = ` baseRef{target{oid}} readinessHead:statusCheckRollup` + windowReadinessRollup +
-	` potentialMergeCommit{oid parents(first:3){nodes{oid}} readinessMerge:statusCheckRollup` + windowReadinessRollup + `}`
+	` potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
 type windowReadinessOID struct {
 	OID string `json:"oid"`
@@ -43,22 +46,20 @@ type windowReadinessMerge struct {
 	Parents struct {
 		Nodes []windowReadinessOID `json:"nodes"`
 	} `json:"parents"`
-	Checks json.RawMessage `json:"readinessMerge"`
 }
 
+// windowReadinessMergeProjection is GitHub's test merge of a pull request, nil where GitHub gave
+// none or an answer that does not decode: it only says at which base GitHub's MERGEABLE was given.
 type windowReadinessMergeProjection struct {
-	present bool
-	commit  *windowReadinessMerge
-	err     error
+	commit *windowReadinessMerge
 }
 
 func (p *windowReadinessMergeProjection) UnmarshalJSON(raw []byte) error {
 	var commit *windowReadinessMerge
 	if err := json.Unmarshal(raw, &commit); err != nil {
-		*p = windowReadinessMergeProjection{present: true, err: err}
-		return nil
+		commit = nil
 	}
-	*p = windowReadinessMergeProjection{present: true, commit: commit}
+	*p = windowReadinessMergeProjection{commit: commit}
 	return nil
 }
 
@@ -89,37 +90,16 @@ func (r *WindowReconcile) readinessRules(ctx context.Context, repo windowReadine
 	}
 	started, err := r.windowClock(ctx)
 	if err != nil {
-		return windowReadinessRuleResult{err: err}
+		return windowReadinessRuleResult{err: windowReadFailure{err}}
 	}
 	begin := r.clock.Now()
 	cost.readinessRuleReads++
 	rules, err := r.readRules(ctx, repo.windowRepo, ref)
+	if err != nil {
+		err = windowReadFailure{err}
+	}
 	cost.readinessRuleTime += r.clock.Now().Sub(begin)
 	return cost.rememberReadinessRules(repo.windowRepo, ref, rules, err, started)
-}
-
-func (r *WindowReconcile) readinessClassicOff(ctx context.Context, repo windowRepo, ref string, cost *windowPassCost) bool {
-	key := windowReadinessRuleKey{repo.full, ref}
-	if off, ok := cost.readinessClassicOff[key]; ok {
-		return off
-	}
-	protected, err := r.readClassicProtection(ctx, repo, ref)
-	if err != nil {
-		r.logger.Warn("dispatch: classic branch protection unread, so only approvals at the head count", "repo", repo.full, "branch", ref, "error", err)
-	}
-	if cost.readinessClassicOff == nil {
-		cost.readinessClassicOff = make(map[windowReadinessRuleKey]bool)
-	}
-	cost.readinessClassicOff[key] = err == nil && !protected
-	return cost.readinessClassicOff[key]
-}
-
-func (r *WindowReconcile) readClassicProtection(ctx context.Context, repo windowRepo, ref string) (bool, error) {
-	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
-	if err != nil {
-		return false, err
-	}
-	return r.github.ClassicBranchProtection(ctx, token, repo.owner, repo.name, ref)
 }
 
 func windowReviewDecision(raw json.RawMessage) string {
@@ -176,7 +156,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 			} `json:"contexts"`
 		}
 		if err := json.Unmarshal(raw, &rollup); err != nil {
-			return nil, fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)
+			return nil, windowReadFailure{fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)}
 		}
 		if rollup.Commit.OID != sha {
 			return nil, fmt.Errorf("check rollup page %d answered commit %q, want %q", pageIndex+1, rollup.Commit.OID, sha)
@@ -257,9 +237,11 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
 		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
 			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
-			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
+			return nil, windowReadFailure{fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)}
 		}
-		raw = data.Repository.Commit.Checks
+		if raw = data.Repository.Commit.Checks; len(raw) == 0 || string(raw) == "null" {
+			return nil, fmt.Errorf("check rollup page %d answered no rollup", pageIndex+2)
+		}
 	}
 	return nil, fmt.Errorf("check rollup still has a continuation after %d pages", windowReadinessCheckPages)
 }
@@ -272,31 +254,21 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
-	if p.Mergeable == "CONFLICTING" && p.ReadinessBaseOID == base {
+	if p.Mergeable != "CONFLICTING" || p.ReadinessBaseOID == base {
 		out.RepositoryID, out.PullID = p.readinessPullIDs()
 	}
 	if p.ReviewRequests != nil {
 		out.OpenReviewRequests = p.ReviewRequests.TotalCount
 	}
-	projection := p.ReadinessMerge
-	merge := projection.commit
-	mergeRead := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
-		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
-	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
-	if mergeMatches {
-		out.MergeCommit = merge.OID
-	}
-	switch {
-	case p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches:
+	// GitHub's own conflict result, an observation that decides no admission: MERGEABLE counts as
+	// given at this base only where its test merge's parents are this base and head.
+	merge := p.ReadinessMerge.commit
+	mergeMatches := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
+		merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
+	if p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches {
 		out.Conflict = p.Mergeable
-	case p.Mergeable == "UNKNOWN":
-		out.MergeabilityPending = true
-	case p.Mergeable == "MERGEABLE":
-		staleBase := mergeRead && merge.Parents.Nodes[0].OID == p.ReadinessBaseOID && merge.Parents.Nodes[1].OID == p.Head
-		nullMerge := projection.present && merge == nil && projection.err == nil
-		out.MergeabilityPending = staleBase || nullMerge
 	}
-	if out.NonCandidate {
+	if out.NonCandidate && !repo.readsReviewCheckPolicy(p) {
 		return out
 	}
 	// GitHub answered the facts, its review decision among them, under the rules it applied when
@@ -322,12 +294,6 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness head checks", err, "github_readiness_head_checks")
 	} else if err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the Apps of the readiness head check runs", err, "github_readiness_head_checks")
-	}
-	if mergeMatches {
-		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.Required)
-		if err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness merge checks", err, "github_readiness_merge_checks")
-		}
 	}
 	return out
 }
@@ -394,7 +360,10 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
-func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
+// readinessChecksNotBehind is whether checks, read at the head, hold each required run that
+// Dispatch's CI record holds there, or a later one. A run the admission counts for nothing (own), as
+// one of the window's own check, is not behind.
+func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte, own mergewindow.AdmissionProducer) bool {
 	if checks == nil || rules == nil {
 		return true
 	}
@@ -408,6 +377,9 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 		}
 		apps := rules.Checks.CheckApps[run.Name]
 		if len(apps) > 0 && run.AppID != 0 && !slices.Contains(apps, int64(run.AppID)) {
+			continue
+		}
+		if own.CountsForNothing(run.Name, int64(run.AppID), apps) {
 			continue
 		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {

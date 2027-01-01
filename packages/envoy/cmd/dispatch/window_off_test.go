@@ -49,6 +49,7 @@ const (
 	windowOffConflictFile              = "shared.txt"
 	windowOffQueueState                = "AWAITING_CHECKS"
 	windowOffConflictAnswered          = "worker answered the conflict"
+	windowOffBaseAnswered              = "worker answered the heads against main"
 	windowOffContentsFetch             = "origin accepted a contents-token upload-pack"
 	windowOffReaderFetchDenied         = "origin denied a reader-token fetch"
 	windowOffReadinessRead             = "POST /graphql (readiness)"
@@ -85,6 +86,14 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		process, github, database := startWindowOffRun(t, false, false)
 		if evaluator, _ := windowLoops(t, process); evaluator {
 			t.Fatal("the merge-window evaluator ran with no repository named")
+		}
+		testwait.Eventually(t, "the delivery reconcile to complete a pass", func() bool {
+			return strings.Contains(process.Output.String(), "dispatch delivery: delivery is not configured")
+		})
+		for _, request := range github.requests(false) {
+			if strings.Contains(request, "/actions/workflows/.github/workflows/ci-results") && strings.HasSuffix(request, "/runs") {
+				t.Errorf("delivery reconcile listed a retired CI-results workflow: %s", request)
+			}
 		}
 		testwait.Until(t, "the metadata read to record the default branch", func() (withOutput[string], bool) {
 			var branch string
@@ -179,9 +188,10 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 					and peer.queued and peer.queue_head = $4 and peer.head_sha = $4, false),
 				coalesce(subject.head_sha = $3 and subject.github_readiness @> jsonb_build_object(
 					'head', $3::text, 'base', $2::text, 'base_ref', 'main', 'review', 'APPROVED',
-					'conflict', 'MERGEABLE', 'head_approvals', 1, 'all_approvals_current', true, 'merge_commit', $7::text,
+					'conflict', 'MERGEABLE',
+					'repository_id', 1, 'pull_id', 9007199254740993,
 					'rules', '{"ref":"main","required":["gate"],"checks":{"CheckApps":{"gate":[15368]},"MergeQueue":true}}'::jsonb)
-					and not (subject.github_readiness ?| array['repository_id', 'pull_id'])
+					and not subject.github_readiness ?| array['head_approvals', 'all_approvals_current', 'merge_commit', 'merge_checks', 'mergeability_pending']
 					and subject.github_readiness->'head_checks' = jsonb_build_object('commit', $3::text,
 						'contexts', jsonb_build_array(
 							jsonb_build_object('name', 'gate', 'app', 15368, 'run', 7001, 'state', 'COMPLETED',
@@ -192,7 +202,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 			left join pull_request_heads h on h.repo = b.repo and h.number = 8
 			left join pull_request_window_facts peer on peer.repo = b.repo and peer.number = 8
 			left join pull_request_window_facts subject on subject.repo = b.repo and subject.number = 7
-			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at, f.merge).
+			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at).
 			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness)
 		if err == nil && complete && windowBranch == "main" && base == f.base && !readiness && !reviewPublished {
 			g.publishBrokerReview(ctx, publisher)
@@ -204,7 +214,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		requests := g.requests(false)
 		seen := []string{
 			windowOffMetadataRead, windowOffQueueRead, "GET " + windowOffRepoPath + "/rules/branches/main",
-			windowOffReadinessRead, windowOffReaderFetchDenied, windowOffContentsFetch, windowOffConflictAnswered,
+			windowOffReadinessRead, windowOffReaderFetchDenied, windowOffContentsFetch, windowOffBaseAnswered, windowOffConflictAnswered,
 		}
 		missing := slices.DeleteFunc(seen, func(want string) bool { return slices.Contains(requests, want) })
 		if err == nil && metadataBranch == "main" && windowBranch == "main" && base == f.base &&
@@ -334,8 +344,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		"DISPATCH_GITHUB_API_BASE":                  githubtest.Server(t, githubtest.Spec{Handle: handler}),
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
-		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
-		"DISPATCH_PPROF_PORT":                       "0",
+		// Run the delivery reconcile at startup to include its requests in the probe.
+		"DISPATCH_TEST_RECONCILE_AT_START": "1",
+		"DISPATCH_PPROF_PORT":              "0",
 	}
 	if brokerRead {
 		podToken := comparisonPodToken("window-reader")
@@ -598,12 +609,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch label {
 	case "GET /app/installations", "GET /app/hook/deliveries":
 		window, answer = false, `[]`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
-		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml":
-		window, answer = false, `{"state":"active"}`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
@@ -623,6 +628,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		token := "ghs_window_read"
 		repositories := []map[string]any{}
+		// The merge window mints a token scoped to the repository.
 		window = len(grant.RepositoryIDs) != 0
 		if window {
 			token = "ghs_window_" + grant.Permissions["checks"] + grant.Permissions["contents"]
@@ -711,16 +717,15 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 			"startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:00Z","checkSuite":{"app":{"databaseId":15368}}}]}}`, sha, run, run)
 	}
 	pull := func(rollups bool) string {
-		withHead, withMerge := "", ""
+		withHead := ""
 		if rollups {
 			withHead = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `","readinessHead":` + rollup(windowOffHead, 7001)
-			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
 		}
 		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
 			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
 			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
 			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
-			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
+			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}}` + withHead + `}`
 	}
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
@@ -792,19 +797,18 @@ func (f *windowOffBrokerFixture) pull(number int, rollups bool) string {
 	if number == 8 {
 		head, ref, merge = f.peer, "queued", f.group
 	}
-	withHead, withMerge := "", ""
+	withHead := ""
 	if rollups {
 		withHead = fmt.Sprintf(`,"fullDatabaseId":"%d","repository":{"fullDatabaseId":"1"},"baseRefOid":%q,"readinessHead":%s`,
 			9007199254740993+int64(number-7), f.base, f.rollup(head, 7001+(number-7)*2))
-		withMerge = `,"readinessMerge":` + f.rollup(merge, 7002+(number-7)*2)
 	}
 	return fmt.Sprintf(`{"number":%d,"state":"OPEN","updatedAt":%q,"headRefOid":%q,"headRefName":%q,
 		"baseRefName":"main","baseRef":{"target":{"oid":%q}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":%t,
 		"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,"lastEditedAt":null,
 		"labels":{%s,"nodes":[]},"latestOpinionatedReviews":{%s,"nodes":[{"databaseId":%d,"state":"APPROVED",
 		"submittedAt":%q,"author":{"id":"alice-node","login":"alice"},"commit":{"oid":%q}}]},
-		"potentialMergeCommit":{"oid":%q,"parents":{"nodes":[{"oid":%q},{"oid":%q}]}%s}%s}`,
-		number, f.at, head, ref, f.base, number == 8, page, page, 700+number, f.at, head, merge, f.base, head, withMerge, withHead)
+		"potentialMergeCommit":{"oid":%q,"parents":{"nodes":[{"oid":%q},{"oid":%q}]}}%s}`,
+		number, f.at, head, ref, f.base, number == 8, page, page, 700+number, f.at, head, merge, f.base, head, withHead)
 }
 
 func (f *windowOffBrokerFixture) rollup(sha string, run int) string {
@@ -956,9 +960,35 @@ func (g *windowOffGitHub) startBrokerWorker(t *testing.T) string {
 		body, err := io.ReadAll(r.Body)
 		var request conflicts.Request
 		if err != nil || json.Unmarshal(body, &request) != nil || request.Repo != windowOffRepo ||
-			request.Base != f.base || request.FetchToken != windowOffContentsToken || !slices.Equal(request.Questions, []conflicts.Question{question}) {
-			t.Error("the window did not send the scoped Contents request for the exact repository, base and peer")
+			request.Base != f.base || request.FetchToken != windowOffContentsToken {
+			t.Error("the window did not send the scoped Contents request for the exact repository and base")
 			http.Error(w, "invalid conflict request", http.StatusBadRequest)
+			return
+		}
+		// The window's pass first asks whether each head merges with main (the base questions, whose
+		// protected head is main itself), then asks of the peer: each in a request of its own.
+		base := len(request.Questions) > 0 && !slices.ContainsFunc(request.Questions, func(q conflicts.Question) bool {
+			return q.Below != "" || q.Protected != f.base || q.Head != f.head && q.Head != f.peer
+		})
+		if !base && !slices.Equal(request.Questions, []conflicts.Question{question}) {
+			t.Errorf("the window asked %+v, want the base questions of #7 and #8 or the question of #7 against the peer", request.Questions)
+			http.Error(w, "invalid conflict request", http.StatusBadRequest)
+			return
+		}
+		if base {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, r)
+			var result conflicts.Response
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK || len(result.Answers) != len(request.Questions) ||
+				slices.ContainsFunc(result.Answers, func(a conflicts.Answer) bool { return a.Verdict != conflicts.VerdictClean }) {
+				t.Errorf("real conflict worker did not answer the base questions clean (status=%d, decode error=%t): %+v", response.Code, err != nil, result.Answers)
+			} else {
+				g.recordRequest(windowOffBaseAnswered, true)
+			}
+			w.Header().Set("Content-Type", response.Header().Get("Content-Type"))
+			w.WriteHeader(response.Code)
+			_, _ = w.Write(response.Body.Bytes())
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))

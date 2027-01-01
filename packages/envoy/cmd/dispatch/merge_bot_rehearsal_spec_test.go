@@ -118,18 +118,22 @@ var rehearsalSpecFaults = map[string]struct {
 }
 
 func init() {
-	// Under the fast setting, the landing makes the merge call of a member whose conflict fact it has
-	// not read, as a landing whose wait for the git worker's answer the fast setting skipped would.
-	// 1c's checks of that wait must then fail: the call comes with no clean answer of Dispatch's git
-	// worker for the member's head at the current main before it. The landing waits for such a member
-	// in landingMemberReady's case of an unread fact (land.go), so the control answers ready before
-	// that case. Where readiness holds no answer of the git worker (before t-readiness-git-worker,
-	// #20657), that unread fact is GitHub's UNKNOWN.
-	runtimeControls[specFastControl] = runtimeControl{"rehearsal-1c", "i-unknown", "server", []runtimeMutation{{runtimeBot + "land.go",
-		"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:",
-		"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable && b.Intervals == FastIntervals():\n\t\treturn checks, nil, nil\n" +
-			"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:"}}}
+	// Under the fast setting, the window admits a member with no answer of Dispatch's git worker
+	// whether its head merges with the current main, as a landing whose wait for that answer the
+	// fast setting skipped would, and the landing makes its merge call. 1c's checks of that wait
+	// must then fail: the call comes with no clean answer of the git worker for the member's head at
+	// the current main before it. With t-readiness-git-worker (#20657) the admission waits for that
+	// answer in GitHubAdmission's check of gitCleanAt (github_admission.go), and the window asks the
+	// git worker only of a pull request that waits there (baseAsks), so the control skips that check
+	// under the fast setting.
+	runtimeControls[specFastControl] = runtimeControl{"rehearsal-1c", "i-unknown", "server", []runtimeMutation{
+		{runtimeWindow + "github_admission.go", "\t\"fmt\"\n\t\"slices\"\n", "\t\"fmt\"\n\t\"os\"\n\t\"slices\"\n"},
+		{runtimeWindow + "github_admission.go", "\tif !pr.gitCleanAt(base) {", "\tif !pr.gitCleanAt(base) && os.Getenv(\"" + specFastSetting + "\") != \"1\" {"},
+	}}
 }
+
+// runtimeWindow is the merge window's package, which the server builds.
+const runtimeWindow = "packages/envoy/internal/dispatch/mergewindow/"
 
 // specRehearsalStart skips a case that the planted fault or control is not for, and stops a run
 // that cannot rehearse: a skip without the database would read as a pass.
@@ -1536,8 +1540,11 @@ func (r *specRun) firstStaging() mergebot.Staging {
 }
 
 // awaitFirstStaging is firstStaging, which reports a group that never staged in place of stopping.
+// It first lets the staging step that startMergeBotRuntime holds run, once the bot's group holds
+// every visible pull request (releaseWholeGroup): without the hold the bot can stage part first.
 func (r *specRun) awaitFirstStaging() (mergebot.Staging, bool) {
 	h := r.h
+	h.releaseWholeGroup()
 	var first mergebot.Staging
 	found := testwait.Holds(3*time.Minute, specPoll, func() bool {
 		h.alive()

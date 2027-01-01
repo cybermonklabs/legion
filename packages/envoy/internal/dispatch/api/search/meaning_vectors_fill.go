@@ -12,15 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var DefaultMeaningVectorsPacing = FillPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
+var DefaultMeaningVectorsPacing = duty.FillPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
 
 const meaningVectorsFillRetry = time.Minute
 
-func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
+func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing duty.FillPacing, retry time.Duration) {
 	runMeaningVectorsFillOn(ctx, clock.Real(), database, leases, pacing, retry)
 }
 
-func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
+func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing duty.FillPacing, retry time.Duration) {
 	retry = cmp.Or(retry, meaningVectorsFillRetry)
 	saidPaused := false
 	RunLeasedFill(ctx, c, leases, "meaning-vectors-fill", retry, FillLoop{

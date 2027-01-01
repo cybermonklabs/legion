@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -538,6 +539,7 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 	for range n {
 		s := &r.readiness.Snapshot
 		if s.BaseSHA != g.main {
+			before := s.BaseSHA
 			s.BaseSHA = g.main
 			stamp := time.Now().UTC()
 			for i := range s.PullRequests {
@@ -545,9 +547,9 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 				if o := p.GitHubReadiness; o != nil && p.BaseRef == s.DefaultBranch {
 					o.ReadAt = stamp
 					o.Base = g.main
-					if o.MergeChecks != nil {
-						o.MergeChecks.Commit = "test-merge-" + g.main + "-" + p.Head
-					}
+					// The window's pass at the new main asks the git worker again, as the reader
+					// reads GitHub's facts again: each member's answer is at the main it lands on.
+					mergewindowtest.SetGitClean(p, g.main)
 				}
 			}
 			s.GitHubReadinessCompleteAt = &stamp
@@ -555,6 +557,24 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 			e.InputFingerprint = "landing-fixture:" + g.main
 			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set completed=$2 where repo=$1`, r.group.Repo, e.InputFingerprint); err != nil {
 				t.Fatal(err)
+			}
+			// The window's repository row follows the push of main as the window applies a push
+			// that is no force push (delivery's recordWindowPush): base_sha moves from the main the
+			// landing left to the new one only where the row still holds the old. The bot reads a
+			// member's stored facts only at the main that row holds (LandingObservations).
+			moved, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
+				where repo = $1 and default_branch = $2 and base_sha = $4 and $4 <> ''`, r.group.Repo, s.DefaultBranch, g.main, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if moved.RowsAffected() != 1 {
+				// A second process of the same database (sweptProcess) sees the push after the window
+				// applied it: the row then already holds the new main.
+				var held string
+				if err := r.p.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1`, r.group.Repo).Scan(&held); err != nil || held != g.main {
+					t.Fatalf("the window's row of %s moved %d rows from %s to %s and holds %q (%v); want it moved, as the window applies the push",
+						r.group.Repo, moved.RowsAffected(), before, g.main, held, err)
+				}
 			}
 			if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&e.PassAt); err != nil {
 				t.Fatal(err)
@@ -1426,7 +1446,7 @@ func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
-	for _, kind := range []string{"moved", "closed", "merged", "private-names"} {
+	for _, kind := range []string{"moved", "closed", "merged", "missing required check"} {
 		t.Run(kind, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			switch kind {
@@ -1437,10 +1457,10 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 			case "merged":
 				g.pulls[1].merged, g.pulls[1].closed, g.pulls[1].mergeCommit = true, true, "someone-elses-merge"
 				g.commits["someone-elses-merge"] = mergebot.Commit{Tree: "someone-elses-tree", Parents: []string{"another-parent"}}
-			case "private-names":
+			case "missing required check":
 				o := r.readiness.Snapshot.PullRequests[0].GitHubReadiness
-				o.Rules.Required = append(o.Rules.Required, "private-names")
-				o.HeadChecks.Contexts = slices.DeleteFunc(o.HeadChecks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == "private-names" })
+				o.Rules.Required = append(o.Rules.Required, "check-metadata")
+				o.HeadChecks.Contexts = slices.DeleteFunc(o.HeadChecks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == "check-metadata" })
 			}
 			r.step(t)
 			if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingNotReady {

@@ -4,14 +4,15 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -94,7 +95,7 @@ func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *me
 	if err == nil && len(stored.Since)+len(missing) > 0 {
 		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing})
 	}
-	wake := v.waitForFacts(s, missing, now, cmp.Or(e.FactWait, GitHubReadBound))
+	wake := v.waitForFacts(missing, now, cmp.Or(e.FactWait, GitHubReadBound))
 	if err != nil {
 		m.log.Error("dispatch: merge window: keep the times facts are missing from", "error", err)
 		wake = sooner(wake, now.Add(time.Minute))
@@ -140,11 +141,7 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	return missing
 }
 
-func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
-		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
-		return time.Time{}
-	}
+func (v Evaluation) waitForFacts(missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
 	var wake time.Time
 	for i := range v.Heads {
 		h := &v.Heads[i]
@@ -249,7 +246,26 @@ func (e *Evaluator) undecided(ctx context.Context, lease *pgxpool.Conn, repo str
 	return ids, rows.Err()
 }
 
-func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time, judgement int64) error {
+// errBaseMoved is a pass's decisions refused because the head of the default branch moved after the
+// pass loaded its snapshot (member.loadedBase).
+var errBaseMoved = errors.New("the head of the default branch moved during the pass")
+
+// repositoryBase is the head of the default branch that repo's row holds, "" with no row.
+func repositoryBase(ctx context.Context, lease *pgxpool.Conn, repo string) (string, error) {
+	var base string
+	err := lease.QueryRow(ctx, `select base_sha from merge_window_repositories where lower(repo) = lower($1)`, repo).Scan(&base)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return base, err
+}
+
+// decide records a pass's decisions, the input it judged and its judgement, where the head of the
+// default branch the repository's row holds is still loadedBase, the one it held when the pass
+// loaded its snapshot; else it records nothing and answers errBaseMoved. The row stays locked
+// shared until the decisions commit, so a push of the default branch commits before them, and is
+// seen here, or after them, and the next pass judges the new head.
+func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, loadedBase, input string, decisions []decision, ids []int64, now time.Time, judgement int64) error {
 	numbers := make([]int32, len(decisions))
 	heads, verdicts, holders, mergeables := make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions))
 	peerReadUntil := make([]*time.Time, len(decisions))
@@ -268,6 +284,13 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var base string
+	if err := tx.QueryRow(ctx, `select base_sha from merge_window_repositories where lower(repo) = lower($1) for share`, repo).Scan(&base); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if base != loadedBase {
+		return errBaseMoved
+	}
 	if _, err := tx.Exec(ctx, `with next_decision as (
 			select n.*, n.verdict <> coalesce(p.verdict, 'free') as verdict_changed,
 				(p.peer_read_until is not null or n.peer_read_until is not null) and

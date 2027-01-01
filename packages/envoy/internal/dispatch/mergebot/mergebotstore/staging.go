@@ -161,7 +161,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement and j.judgement = $2
 			and coalesce(nullif(p.pending,''),p.completed) = d.input
 			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
-			join merge_bot_judgements j on j.repo=d.repo
+			join merge_bot_marks j on j.repo=d.repo and j.kind='judgement'
 			where d.repo=$1 for share of d,p,j`, staging.Repo, staging.HeldJudgement).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -176,6 +176,20 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 			return false, nil
 		}
 		if err != nil || latest != staging.Group {
+			return false, err
+		}
+		// The group is of the head of the default branch the window's repository row holds now:
+		// the window judged each member's conflict with that head (mergewindow.GitConflict), and a
+		// push of the default branch since leaves the group waiting for a judgment of the new head.
+		// The row stays locked shared until the start commits, so a push commits before the start,
+		// and is seen here, or after it.
+		var onBase bool
+		err = tx.QueryRow(ctx, `select base_sha = $2 from merge_window_repositories where lower(repo) = lower($1) for share`,
+			staging.Repo, staging.BaseSHA).Scan(&onBase)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || !onBase {
 			return false, err
 		}
 	}
@@ -418,7 +432,7 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 			}
 		}
 		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
-			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, delivery.MergeWindowRefreshChannel, repo); err != nil {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, delivery.MergeWindowRefreshChannel); err != nil {
 				return false, err
 			}
 		}
@@ -453,6 +467,5 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 	return err
 }
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+	return s.claimStep(ctx, repo, "staging", interval)
 }

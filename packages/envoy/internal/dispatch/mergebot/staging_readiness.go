@@ -69,7 +69,10 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		if pr.Head != member.Head {
 			continue
 		}
-		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
+		// In stage mode a member GitHub's merge queue holds at the staged head leaves the
+		// conclusion to the queue, but only where the window read that queue place: a stored place
+		// whose read failed (UnreadQueue) may be gone, and the member's readiness is then read.
+		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head && !mergewindow.QueuePlaceUnread(pr) {
 			continue
 		}
 		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef])
@@ -132,6 +135,12 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	}
 	s := &seen.snapshot
 	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
+		if (r.Reason == LeftOutNotJudged || r.Reason == LeftOutFactNotRead) && gitAnswerUnread(pr, s, base) {
+			// Dispatch's git worker gave no answer for the member's head at this main, the one
+			// fact it lacks: an unknown answer is no conflict, and the window asks again at its next
+			// pass, so the conclusion waits for the answer, as for a peer read.
+			return Readiness{}, nil, errPeerReadPending
+		}
 		return r, nil, nil
 	}
 	if !found && !peerPending {
@@ -146,6 +155,15 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		return Readiness{}, nil, errPeerReadPending
 	}
 	return r, results.GroupTargets, nil
+}
+
+// gitAnswerUnread is whether pr, judged without the window's admission, waits on Dispatch's git
+// worker's answer at base before any other fact (mergewindow.UnreadMergeability). The window asks
+// the worker only of a pull request it may admit, so a draft, a refused review or a fact not read
+// is pr's own reason, and no wait for an answer the window does not ask.
+func gitAnswerUnread(pr mergewindow.PullRequest, s *mergewindow.Snapshot, base string) bool {
+	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
+	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {

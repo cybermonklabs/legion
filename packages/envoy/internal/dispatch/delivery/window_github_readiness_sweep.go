@@ -41,8 +41,6 @@ const windowReadinessIdentity = `number ` + windowReadinessPullIDs + ` state hea
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
-const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
-
 func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases duty.Leases) {
 	wait := windowReadinessStartRetry
 	for {
@@ -105,7 +103,7 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 		start := r.clock.Now()
 		readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), windowReadinessSweepTimeout)
-		err = r.sweepGitHubReadinessRepository(readCtx, repo, &cost)
+		err = errors.Join(r.readMergedReviewChecks(readCtx, repo, &cost), r.sweepGitHubReadinessRepository(readCtx, repo, &cost))
 		cancel()
 		r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil,
 			"subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates, "rules_reads", cost.readinessRuleReads,
@@ -118,7 +116,7 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) (err error) {
+func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) error {
 	queue, err := r.readQueueForCoverage(ctx, repo, cost)
 	if err != nil {
 		return err
@@ -137,28 +135,19 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	candidates := make([]int, 0, windowReadinessCheckBatch)
 	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
 	uncovered := map[int]error{}
-	var failed []error
-	defer func() { err = errors.Join(append(failed, err)...) }()
 	readBatch := func(numbers []int, expected map[int]windowReadinessCensusHead) error {
 		missing, err := r.readReadinessBatch(ctx, scope, numbers, expected, cost)
 		maps.Copy(uncovered, missing)
-		_, wakeErr := r.pool.Exec(ctx, `select pg_notify($3, $1) where exists (select from pull_request_window_facts
+		_, wakeErr := r.pool.Exec(ctx, `select pg_notify($3, '') where exists (select from pull_request_window_facts
 			where repo = $1 and number = any($2::int[]) and github_readiness_fence->>'retry' = 'true')`,
 			repo.full, numbers, MergeWindowRefreshChannel)
-		err = errors.Join(err, wakeErr)
-		if readinessReadsEnd(ctx, err) {
-			return err
-		}
-		if err != nil {
-			failed = append(failed, fmt.Errorf("read the readiness of %v: %w", numbers, err))
-		}
-		return nil
+		return errors.Join(err, wakeErr)
 	}
 	census, err := r.readReadinessCensus(ctx, scope, cost, windowReadinessSubjectSelection, func(pulls []windowGitHubPull, started time.Time) error {
 		observations := make([]windowReadinessSubject, 0, len(pulls))
 		for _, p := range pulls {
 			cost.readinessSubjects++
-			if scope.candidate(p) {
+			if scope.candidate(p) || scope.readsReviewCheckPolicy(p) {
 				cost.readinessCandidates++
 				// The batch keeps the rules read before its facts (githubReadiness).
 				r.readinessRules(ctx, scope, windowReadinessRulesRef(p), cost)
@@ -226,9 +215,6 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			}
 		}
 	}
-	if len(failed) != 0 {
-		return readinessCoverageError(uncovered)
-	}
 	if err := readinessCoverageError(uncovered); err != nil {
 		_, stampErr := r.pool.Exec(ctx, `
 			with covered as (
@@ -236,8 +222,8 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				where repo = $1 and github_readiness_complete_at is null
 				returning repo)
 			update pull_request_window_facts f
-			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'non_candidate')
-					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null, 'merge_checks', null),
+			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'merge_commit' - 'merge_checks' - 'head_approvals' - 'all_approvals_current' - 'non_candidate')
+					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null),
 				github_readiness_invalidated_at = clock_timestamp()
 			from covered
 			where f.repo = covered.repo and f.number = any($3::int[]) and f.github_readiness is not null
@@ -339,8 +325,9 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 
 type windowReadinessRepo struct {
 	windowRepo
-	trunk        string
-	taskSubjects map[int]windowReadinessTaskSubject
+	trunk         string
+	taskSubjects  map[int]windowReadinessTaskSubject
+	mergedReviews map[int]*mergewindow.GitHubReadiness
 }
 
 type windowReadinessTaskSubject struct {
@@ -393,8 +380,7 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
-	if p.State != "OPEN" || p.Draft || p.Mergeable == "CONFLICTING" ||
-		(review != "APPROVED" && review != "NONE") || ref == "" {
+	if p.State != "OPEN" || p.Draft || (review != "APPROVED" && review != "NONE") || ref == "" {
 		return false
 	}
 	if ref == repo.trunk {
@@ -405,15 +391,23 @@ func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	return ok && task.head == p.Head && task.base == p.BaseRef
 }
 
+func (repo windowReadinessRepo) readsReviewCheckPolicy(p windowGitHubPull) bool {
+	task, ok := repo.taskSubjects[p.Number]
+	repositoryID, pullID := p.readinessPullIDs()
+	return ok && p.State == "OPEN" && p.Mergeable != "CONFLICTING" &&
+		windowReviewDecision(p.ReviewDecision) == "REVIEW_REQUIRED" && windowReadinessRulesRef(p) != "" &&
+		task.head == p.Head && task.base == p.BaseRef &&
+		repositoryID > 0 && pullID > 0 && task.repositoryID == repositoryID && task.pullID == pullID
+}
+
 type windowReadinessSubject struct {
 	pull    windowGitHubPull
 	started time.Time
 }
 
-func readinessReadsEnd(ctx context.Context, err error) bool {
-	_, limited := githubapp.AsRateLimit(err)
-	return limited || err != nil && ctx.Err() != nil
-}
+type windowReadFailure struct{ error }
+
+func (f windowReadFailure) Unwrap() error { return f.error }
 
 func readinessCoverageError(uncovered map[int]error) error {
 	if len(uncovered) == 0 {
@@ -463,8 +457,9 @@ func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowRea
 	var declared, fields strings.Builder
 	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
-		selection := windowReadinessIdentity + windowReadinessSelection +
-			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
+		// GitHub's review decision alone is the review fact: the read asks for no review
+		// (spec v190: "The reader reads no review, CODEOWNERS file or team").
+		selection := windowReadinessIdentity + windowReadinessSelection
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
 	}
 	var data windowDirectRead
@@ -479,16 +474,23 @@ func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowRea
 	observations := make([]windowReadinessSubject, 0, len(numbers))
 	missing = map[int]error{}
 	for i, number := range numbers {
-		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
+		alias := "p" + strconv.Itoa(i)
+		p := data.Repository.Pulls[alias]
 		if p == nil || p.Number != number || p.Refused != "" {
 			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
+			if failure := data.Repository.failures[alias]; failure != nil {
+				cost.leftUnreadError(repo.full, number, "GitHub refused the read of the pull request", windowReadFailure{failure}, "github_readiness_pull")
+			}
 			continue
+		}
+		if failure := data.Repository.stackFailures[alias]; failure != nil {
+			cost.leftUnreadError(repo.full, number, "GitHub refused the stack of the pull request", windowReadFailure{failure}, "github_readiness_stack")
 		}
 		if head, ok := expected[number]; ok && (p.State != "OPEN" || head != repo.censusHead(*p)) {
 			missing[number] = fmt.Errorf("the batch did not answer the listed pull request, head and target branch of #%d", number)
 			continue
 		}
-		if ref := windowReadinessRulesRef(*p); p.State == "OPEN" && ref != "" && repo.candidate(*p) {
+		if ref := windowReadinessRulesRef(*p); ref != "" && (repo.candidate(*p) || repo.readsReviewCheckPolicy(*p)) {
 			if _, read := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; !read {
 				r.readinessRules(ctx, repo, ref, cost)
 				late = append(late, number)
@@ -506,10 +508,6 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	if len(subjects) == 0 {
 		return nil, nil
 	}
-	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
-	if err != nil {
-		return nil, err
-	}
 	incomplete := map[int]error{}
 	for _, subject := range subjects {
 		p := subject.pull
@@ -522,92 +520,79 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			}
 		}
 		var observation *mergewindow.GitHubReadiness
-		var verified map[windowReadinessReviewProof]bool
-		if p.State == "OPEN" {
-			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
-			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
-				if !p.ReviewsUnread {
-					classicOff := false
-					if rules := observation.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
-						return v.State == "APPROVED" && v.Commit != nil && v.Commit.OID != p.Head
-					}) {
-						classicOff = r.readinessClassicOff(ctx, repo.windowRepo, rules.Ref, cost)
-					}
-					observation.HeadApprovals, observation.AllApprovalsCurrent = readinessApprovals(p, observation.Rules, classicOff)
-					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
-				}
+		if previous := repo.mergedReviews[p.Number]; previous != nil {
+			repositoryID, pullID := p.readinessPullIDs()
+			if p.State != "MERGED" || p.Head != previous.Head || p.BaseRef != previous.BaseRef ||
+				repositoryID != previous.RepositoryID || pullID != previous.PullID {
+				incomplete[p.Number] = fmt.Errorf("#%d did not answer the merged review's pull request and head", p.Number)
+				continue
 			}
+			next := *previous
+			next.ReadAt = subject.started
+			checks, err := r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, previous.Rules.Required)
+			if err != nil {
+				cost.leftUnreadError(repo.full, p.Number, "could not read the merged review's head checks", err, "github_readiness_head_checks")
+			} else {
+				next.HeadChecks = checks
+			}
+			observation = &next
+		} else if p.State == "OPEN" {
+			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 		}
-		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation, verified)
+		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation)
 		if err != nil {
 			return nil, err
 		}
 		if !covered {
 			if observation == nil {
 				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
-			} else if p.ReviewsUnread {
-				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
 			} else {
-				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
-					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
+				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, rules %t, head checks %t)",
+					p.Number, observation.Review, observation.Rules != nil, observation.HeadChecks != nil)
 			}
 		}
 	}
 	return incomplete, nil
 }
 
-func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool) (count int, allCurrent bool) {
-	anyCommit := rules != nil && !rules.Reviews.LastPushApproval && classicOff
-	approvals := make(map[string]bool)
-	allCurrent = true
-	for _, review := range p.Reviews.Nodes {
-		if review.State != "APPROVED" {
-			continue
-		}
-		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
-			return 0, false
-		}
-		if review.Commit.OID != p.Head && !anyCommit {
-			allCurrent = false
-			continue
-		}
-		approvals[strings.ToLower(review.Author.Login)] = true
-	}
-	return len(approvals), allCurrent && len(approvals) > 0
-}
-
+// covered is whether o holds every GitHub fact the window's readiness reads of p, so the read owes
+// no other. GitHub's conflict result and its test merge commit are none of them: Dispatch's git
+// worker answers the conflict at the current main (mergewindow.GitConflict), and the required
+// checks count at the head, so a test merge commit GitHub keeps on an older base, with its checks,
+// leaves p covered, and a pull request GitHub answers CONFLICTING, UNKNOWN or nothing owes the same
+// facts as any other. A Legion task subject GitHub answers CONFLICTING is covered only where the facts also name the
+// task's own head, base and pull request, which its evidence reads.
 func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
 	if p.State != "OPEN" {
 		return p.State == "CLOSED" || p.State == "MERGED"
-	}
-	switch p.Mergeable {
-	case "MERGEABLE", "CONFLICTING", "UNKNOWN":
-	default:
-		return false
 	}
 	if o == nil || o.Review == "" {
 		return false
 	}
 	if task, native := repo.taskSubjects[p.Number]; native && (p.Mergeable == "CONFLICTING" || o.Conflict == "CONFLICTING") {
 		repositoryID, pullID := p.readinessPullIDs()
-		return p.Mergeable == "CONFLICTING" && o.Conflict == "CONFLICTING" &&
-			o.Head == task.head && o.BaseRef == task.base && o.Base == p.ReadinessBaseOID &&
-			repositoryID > 0 && pullID > 0 && repositoryID == task.repositoryID && pullID == task.pullID &&
-			o.RepositoryID == repositoryID && o.PullID == pullID
+		if p.Mergeable != "CONFLICTING" || o.Conflict != "CONFLICTING" ||
+			o.Head != task.head || o.BaseRef != task.base || o.Base != p.ReadinessBaseOID ||
+			repositoryID <= 0 || pullID <= 0 || repositoryID != task.repositoryID || pullID != task.pullID ||
+			o.RepositoryID != repositoryID || o.PullID != pullID {
+			return false
+		}
 	}
-	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
+	if repo.readsReviewCheckPolicy(p) {
+		return o.Rules != nil && o.HeadChecks != nil
+	}
+	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" {
 		return true
 	}
 	ref := windowReadinessRulesRef(p)
 	if o.NonCandidate && ref != "" && repo.trunk != "" && ref != repo.trunk {
 		return true
 	}
-	return o.Rules != nil && o.HeadChecks != nil && (o.MergeabilityPending || o.Conflict == "MERGEABLE" && o.MergeChecks != nil)
+	return o.Rules != nil && o.HeadChecks != nil
 }
 
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,
-	o *mergewindow.GitHubReadiness, verified map[windowReadinessReviewProof]bool) (bool, error) {
+	o *mergewindow.GitHubReadiness) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -631,8 +616,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
-		on conflict do nothing`, repo.full, p.Number, p.Head); err != nil {
+	if _, err := tx.Exec(ctx, windowFactsInsert, repo.full, p.Number, p.Head); err != nil {
 		return false, err
 	}
 	var held *mergewindow.GitHubReadiness
@@ -656,15 +640,29 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds()).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &view, &viewVersion, &settled); err != nil {
 		return false, err
 	}
+	previous := repo.mergedReviews[p.Number]
+	if previous != nil {
+		if held == nil || held.Rules == nil || held.Head != previous.Head || held.BaseRef != previous.BaseRef ||
+			held.RepositoryID != previous.RepositoryID || held.PullID != previous.PullID || !held.ReadAt.Equal(previous.ReadAt) {
+			return false, tx.Commit(ctx)
+		}
+	} else if p.State == "MERGED" && held != nil && held.Rules != nil && held.Head == p.Head && held.BaseRef == p.BaseRef {
+		repositoryID, pullID := p.readinessPullIDs()
+		if repositoryID > 0 && pullID > 0 && held.RepositoryID == repositoryID && held.PullID == pullID {
+			return true, tx.Commit(ctx)
+		}
+	}
 	// A read is as old as its oldest part. A pass reads a branch's rules once and keeps them for each
 	// later batch (githubReadiness), so where an invalidation, a ruleset wake among them, came after
 	// that rules read, the read answers rules that may have changed: it stores nothing, and the
 	// facts stay owed to the readiness repair. A ruleset wake also fences the repository (settled):
 	// a read must start after the wake and the settle margin past it, since GitHub's rules endpoint
 	// can answer the old rules for a while after it sends the delivery, and a pull request whose
-	// facts row did not exist at the wake has no invalidation of its own.
+	// facts row did not exist at the wake has no invalidation of its own. A review event, a
+	// dismissal, an approval or a change request, invalidates the review fact the same way: a read
+	// that started after the event's receipt proves it, and the read asks for no review.
 	read := started
-	if o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
+	if previous == nil && o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
 		read = o.Rules.ReadAt
 	}
 	if invalidated != nil && !read.After(*invalidated) || settled != nil && !read.After(*settled) {
@@ -700,12 +698,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			fence = &windowReadinessFence{Head: o.Head}
 		}
 		if fence != nil {
-			if !newerHeld {
-				fence.apply(o, p, verified)
+			if !newerHeld && p.State == "OPEN" {
+				fence.atHead(o.Head)
 			}
-			fence.applyChecks(o, recent)
+			fence.applyChecks(o, recent, readinessProducer(r.dispatchApp))
 		}
-		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement, view) {
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement, view, readinessProducer(r.dispatchApp)) {
 			o.HeadChecks = nil
 		}
 	}
@@ -714,29 +712,21 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// it kept no rules, as where the rules read failed, or kept them and not all else, as where the
 	// check rollup answered another commit: the repair reads it again (Retry) with no event to come,
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
+	// GitHub's own conflict result owes no read: the git worker answers the conflict with main.
 	owed := invalidated != nil || settled != nil
-	pending := covered && o != nil && o.MergeabilityPending && !o.NonCandidate
-	if o != nil && (!covered && owed || pending) && fence == nil {
+	if o != nil && !covered && owed && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
 	if fence != nil {
-		wait := windowReadinessRetry
-		if pending {
-			wait = windowConflictRetry
-		}
-		if fence.Pending != pending || pending && (held == nil || held.Base != o.Base) {
-			fence.Retries = 0
-		}
-		fence.Pending = pending
-		fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+		fence.Retry = !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 		if fence.Retry {
 			fence.Retries++
-			fence.RetryAt = r.clock.Now().Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
+			fence.RetryAt = r.clock.Now().Add(windowReadinessRetry.Ceiling(fence.Retries)).Truncate(time.Microsecond)
 		} else {
 			fence.Retries, fence.RetryAt = 0, time.Time{}
 		}
 	}
-	if o != nil && o.BaseRef != "" && o.Base != "" {
+	if p.State == "OPEN" && o != nil && o.BaseRef != "" && o.Base != "" {
 		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
 		if err != nil {
 			return false, err

@@ -1,0 +1,14 @@
+# nats-account-gate-passes-an-address-of-another-pod: an address of the Service whose pod the StatefulSet does not declare is not asked.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRefusesAServerThatTheStatefulSetDoesNotDeclare/known_to_the_Service_alone
+--- a/packages/envoy/infra/accountgate/compare.go
++++ b/packages/envoy/infra/accountgate/compare.go
+@@ -46,7 +46,7 @@
+ 			}
+ 			i := slices.IndexFunc(servers, func(server natscensus.MonitoredServer) bool { return server.Name == name })
+ 			if i < 0 {
+-				i, servers = len(servers), append(servers, natscensus.MonitoredServer{Name: name})
++				continue
+ 			}
+ 			servers[i].URL = "http://" + net.JoinHostPort(address.IP, strconv.Itoa(port))
+ 		}

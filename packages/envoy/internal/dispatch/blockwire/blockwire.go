@@ -64,4 +64,4 @@ func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
 }
 
 var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects",
-	"changed_by_run", "has_kind", "triggered_by", "constrained_by", "prevented_by", "authored_by"}
+	"changed_by_run", "has_kind", "triggered_by", "constrained_by", "prevented_by", "authored_by", "needs"}

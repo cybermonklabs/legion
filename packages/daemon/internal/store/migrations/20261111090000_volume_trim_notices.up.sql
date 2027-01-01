@@ -39,11 +39,9 @@
 -- not the number of notices.
 -- The trimmer itself needs no statement either: runtime.kubernetes.volume_trim is a key an earlier
 -- loader refuses by name, so take the block out of legion.yaml before pinning that image, and a pod
--- of the earlier release's own worker image runs no trimmer at all. The runbook is
--- docs/kubernetes/the-ways-back-a-rollback-runs.md. The way back runs at the runbook's step 5, with
--- every daemon stopped. The key comes out of legion.yaml at the runbook's step 6, before its step 7
--- pins the earlier image. This migration asks for nothing before the runbook's step 2 stops the
--- daemons, and nothing after its step 7 has started the earlier daemons.
+-- of the earlier release's own worker image runs no trimmer at all.
+-- The way back runs, with
+-- every daemon stopped.
 --
 -- The second half of the way back, the delete of pod_volume_notices, is not bookkeeping. A pod the
 -- rollback leaves running keeps its trimmer and the identifier that trimmer minted, so without it

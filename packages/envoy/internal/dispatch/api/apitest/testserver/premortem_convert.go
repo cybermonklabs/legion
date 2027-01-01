@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -34,7 +35,7 @@ func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 	t.Helper()
 	rig := PremortemRig{ReasoningRig: NewReasoningRigOn(t, options), Capture: apitest.ReadPremortemCapture(t)}
 	project := strings.Split(rig.Issue, "-")[0]
-	other := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	other := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": "The issue whose check a risk names",
 		"spec": ":::requirement{#r9}\nEvery node kind has a predicate.\n:::\n",
 	}, "alice")
@@ -44,8 +45,8 @@ func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 	rig.OtherIssue = apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, other).Key
-	_, rig.CheckNode, _ = core.DecodeNodeAddressForTest(rig.Check)
-	_, rig.SecondCheckNode, _ = core.DecodeNodeAddressForTest(rig.SecondCheck)
+	_, rig.CheckNode, _ = graphkit.DecodeNodeAddressForTest(rig.Check)
+	_, rig.SecondCheckNode, _ = graphkit.DecodeNodeAddressForTest(rig.SecondCheck)
 	otherVerification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.OtherIssue, "verification.md",
 		apitest.CheckServing("k9", refs.BlockRef("dispatch://"+rig.OtherIssue+"/spec", "r9")))
 	rig.OtherIssueCheck = refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+otherVerification.Artifact.Slug, "k9")
@@ -80,27 +81,14 @@ func (r PremortemRig) PremortemMap() []documents.PremortemEntry {
 	return entries
 }
 
-func (r PremortemRig) Convert(entries []documents.PremortemEntry, dryRun bool) (documents.PremortemReport, error) {
+func (r PremortemRig) Convert(entries []documents.PremortemEntry, dryRun bool) documents.PremortemReport {
 	r.t.Helper()
-	ctx := context.Background()
-	tx, err := r.Database.Pool.Begin(ctx)
-	if err != nil {
-		r.t.Fatalf("begin the conversion: %v", err)
+	response := apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/artifacts/"+r.Slug+"/premortem-convert",
+		map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
+	if response.Code != http.StatusOK {
+		r.t.Fatalf("the conversion with dry_run %t: status=%d body=%s", dryRun, response.Code, response.Body.String())
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	report, events, err := documents.ConvertPremortem(ctx, tx, documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
-	if err != nil {
-		return documents.PremortemReport{}, err
-	}
-	retired := report.Lens.Address != nil && !report.AlreadyConverted
-	if (!retired && len(events) != 0) || (retired && (len(events) != 1 || events[0].Type != model.DocumentRetiredEventType)) {
-		r.t.Fatalf("the conversion answers the events %+v beside %+v, want the one document.retired of its retirement, and none where it retired nothing",
-			events, report)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		r.t.Fatalf("commit the conversion: %v", err)
-	}
-	return report, nil
+	return apitest.DecodeBody[documents.PremortemReport](r.t, response)
 }
 
 func (r PremortemRig) StoreCounts() [2]int {

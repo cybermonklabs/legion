@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -150,18 +151,17 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 			}
 		}()
 	}
-	gate := &duty.HeldLease{Leases: leases}
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
-			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
-			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
-			return next
+			return e.PassUnder(ctx, leases, duty.Jittered(2*time.Second))
 		}})
 }
 
-func (e *Evaluator) Pass(ctx context.Context) time.Time {
-	next := e.clock().Now().Add(2 * time.Second)
-	gate := &duty.HeldLease{Leases: e.Pool}
+// PassUnder runs one pass under the window's lease, which it takes on a connection of leases, and
+// answers when the next is due: retry from now where another process holds the lease.
+func (e *Evaluator) PassUnder(ctx context.Context, leases duty.Leases, retry time.Duration) time.Time {
+	next := e.clock().Now().Add(retry)
+	gate := &duty.HeldLease{Leases: leases}
 	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 	return next
 }
@@ -267,8 +267,9 @@ func sooner(a, b time.Time) time.Time {
 }
 
 type passCost struct {
-	heads, questions, answered, failed  int
-	created, patched, deferred, refused int
+	heads, questions, answered, failed      int
+	baseQuestions, baseAnswered, baseFailed int
+	created, patched, deferred, refused     int
 
 	kept, withheld, waiting int
 
@@ -340,12 +341,17 @@ type member struct {
 	fill             bool
 	judgement        int64
 	labelsSet        bool
+	// loadedBase is the head of the default branch the repository's row held just before the pass
+	// loaded its snapshot: a pass whose row holds another head when it records its decisions was
+	// overtaken by a push of the default branch, and decides nothing (errBaseMoved).
+	loadedBase string
 }
 
 func (m *member) logPass() {
 	cost := &m.cost
 	m.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
-		"unanswered", cost.failed, "created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
+		"unanswered", cost.failed, "base_questions", cost.baseQuestions, "base_answered", cost.baseAnswered,
+		"base_unanswered", cost.baseFailed, "created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "waiting_for_facts", cost.waiting, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
@@ -391,19 +397,24 @@ func (e *Evaluator) installations(lease *pgxpool.Conn, members []*member) []inst
 		if m.class != classDue {
 			continue
 		}
+		m.token = e.cachedRepoToken(m.repo, &e.checkTokens)
+		m.markGiveWayMint(m.state)
 		e.mu.Lock()
 		failed := e.mintFailures[m.repo]
 		e.mu.Unlock()
-		switch {
+		switch now := e.clock().Now(); {
 		case !strings.Contains(m.repo, "/"):
 			m.mintErr = errors.New("the repository is not owner/name")
 		case m.token != "":
-		case e.clock().Now().Before(failed.until) && m.mintGiveWaySince.IsZero():
+		case now.Before(failed.until) && m.mintGiveWaySince.IsZero():
 			m.mintErr, m.state.mintRetryAt = failed.err, failed.until
+		case now.Before(m.state.mintRetryAt) && m.mintGiveWaySince.IsZero():
+			m.class, m.wake = classHeld, sooner(m.wake, m.state.mintRetryAt)
+			continue
 		default:
 			e.mintCheckToken(lease, m, failed.tries)
 		}
-		if m.mintErr == nil {
+		if m.token != "" {
 			e.mu.Lock()
 			delete(e.permissionLogged, m.repo)
 			e.mu.Unlock()
@@ -476,6 +487,10 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		log.Error("dispatch: merge window: read the decision journal's undecided rows", "error", err)
 	}
 	m.undecided = undecided
+	if m.loadedBase, err = repositoryBase(ctx, lease, m.repo); err != nil {
+		log.Error("dispatch: merge window: read the head of the default branch", "error", err)
+		return
+	}
 	s, err := e.snapshot(ctx, m.repo, m.now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window", "error", err)
@@ -512,15 +527,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		build = connectionBuild()
 	}
 	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
-	if s.GiveWay && m.token == "" {
-		since := state.watched.Truncate(time.Microsecond)
-		if s.readAt != nil {
-			since = s.readAt.Truncate(time.Microsecond)
-		}
-		if !since.Equal(state.mintGiveWaySince) {
-			m.mintGiveWaySince = since
-		}
-	}
+	m.markGiveWayMint(state)
 	recordedInput := state.pending
 	if recordedInput == "" {
 		recordedInput = state.completed
@@ -559,6 +566,19 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	m.state = state
 }
 
+func (m *member) markGiveWayMint(state passState) {
+	if !m.snapshot.GiveWay || m.token != "" {
+		return
+	}
+	since := state.watched.Truncate(time.Microsecond)
+	if m.snapshot.readAt != nil {
+		since = m.snapshot.readAt.Truncate(time.Microsecond)
+	}
+	if !since.Equal(state.mintGiveWaySince) {
+		m.mintGiveWaySince = since
+	}
+}
+
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
@@ -592,6 +612,14 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
+	// The questions of the base come first, since the peer questions are of the pull requests the
+	// base's answers leave ready, and they may take half the worker's time at most: the peer questions
+	// keep the rest, and an unanswered question of the base is asked again at the next pass.
+	baseBy := started.Add(askTimeout / 2)
+	baseCtx, baseCancel := e.clock().WithDeadlineCause(workerCtx, baseBy, errPassDeadline)
+	s, baseAnswers, baseAsked := e.askBase(baseCtx, m.repo, fetch, baseBy, newWindow(s), &m.cost)
+	baseCancel()
+	m.snapshot = s
 	w := newWindow(s)
 	resultsUnread := false
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
@@ -605,6 +633,8 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
+	maps.Copy(answers, baseAnswers)
+	asked = asked && baseAsked
 	evaluation := w.evaluate(answers)
 	decisionAt := e.clock().Now()
 	peerWake, peerErr := boundPeerReads(ctx, lease, s, evaluation, decisionAt)
@@ -620,7 +650,14 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		m.judgement = evaluation.Judgement
 	}
 	decisions := decisionsOf(s, evaluation)
-	decisionErr := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	decisionErr := e.decide(ctx, lease, m.repo, m.loadedBase, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	if errors.Is(decisionErr, errBaseMoved) {
+		// Dispatch's git worker answered for the main the pass loaded, and main moved before the
+		// pass recorded what it judged: the pass records, hands the bot and publishes nothing, and
+		// the next pass judges the new main at once.
+		log.Info("dispatch: merge window: the default branch moved during the pass; judging again", "base", s.BaseSHA)
+		return nil, settle(e.clock().Now())
+	}
 	if decisionErr != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", decisionErr)
 		if !peerWake.IsZero() {
@@ -745,7 +782,7 @@ func fingerprintOf(build string, s Snapshot) string {
 		s.PullRequests[k].Rank.Priority = nil
 		s.PullRequests[k].Labels = nil
 		if observation := s.PullRequests[k].GitHubReadiness; observation != nil {
-			observed := observation.withoutReadTimes()
+			observed := observation.evidence()
 			s.PullRequests[k].GitHubReadiness = &observed
 		}
 	}
@@ -1296,7 +1333,13 @@ func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[strin
 	for k, v := range verdicts {
 		p.heads[k] = v.Head
 	}
-	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, p.token, p.heads, rows, p.now, reads)
+	held := func() string {
+		if e.renew(p); p.stopped {
+			return ""
+		}
+		return p.token
+	}
+	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, held, p.heads, rows, p.now, reads)
 	p.all = p.all && observed
 	p.creates, p.patches, p.cost.kept, p.cost.withheld, p.cost.waiting = planPosts(verdicts, rows, unread, stays)
 	p.left = len(p.creates) + len(p.patches)
@@ -1417,6 +1460,18 @@ func (e *Evaluator) patch(publications []*publication) {
 
 func (e *Evaluator) renew(p *publication) {
 	if p.stopped {
+		return
+	}
+	// The verdicts are of the main the pass loaded (member.loadedBase): where a push of the default
+	// branch moved it since, the publication stops, and the next pass judges the new main.
+	switch base, err := repositoryBase(p.ctx, p.lease, p.repo); {
+	case err != nil:
+		p.log.Error("dispatch: merge window: read the head of the default branch before a check write", "error", err)
+		p.stop(time.Time{})
+		return
+	case base != p.loadedBase:
+		p.log.Info("dispatch: merge window: the default branch moved before the pass published; judging again", "base", base)
+		p.stop(e.clock().Now())
 		return
 	}
 	if token := e.cachedRepoToken(p.repo, &e.checkTokens); token != "" {

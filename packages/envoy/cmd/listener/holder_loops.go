@@ -41,7 +41,7 @@ func (h *holderLoops) observeSessionConsumerEnds(ctx context.Context) func() {
 func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 	d := h.deps
 	done := []<-chan struct{}{
-		d.registry.StartReaper(ctx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), d.sessions, sessionID) }, sessionLastHeartbeat(d.sessions), 5*time.Minute, store.InterestReapGrace),
+		d.registry.StartReaper(ctx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), d.sessions, sessionID) }, sessionLastHeartbeat(ctx, d.sessions), 5*time.Minute, store.InterestReapGrace),
 		d.registry.StartRoleClaimReaper(ctx, func(sessionID string) bool { return roleHolderMayBeLive(h.logger, clock.Real(), d.sessions, sessionID) }, h.roleClaimReapInterval, h.sessionLive, h.sessionLive),
 		d.sessions.StartSessionReaper(ctx, h.sessionReapInterval, session.SessionReaper{
 			Client:              d.client,
@@ -50,12 +50,11 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 			Known:               d.known,
 			KnownWrites:         d.checkCounters.KnownSessionReapWrites,
 			DeleteConsumer: func(ctx context.Context, sessionID string) {
-				d.consumers.deleteConsumer(ctx, d, sessionID, nil)
+				d.consumers.deleteConsumer(ctx, d, sessionID, nil, nil)
 			},
 		}),
 		d.registry.StartInterestMarkerCollector(ctx, d.client.JS, 5*time.Minute),
-		startKeptRoleSweep(ctx, *d.delivery, roleWakeInterval,
-			sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)),
+		startKeptRoleSweep(ctx, *d.delivery),
 		startSessionConsumerSweep(ctx, clock.Real(), d.consumers, d, h.sweep,
 			h.sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), h.sessionConsumerSweepInterval)),
 	}

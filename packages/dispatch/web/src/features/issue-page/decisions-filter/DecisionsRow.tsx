@@ -1,6 +1,6 @@
+import { shortDay } from "@legion/design/forms";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import type { Actor, Artifact } from "../../../api/types";
 import {
   pageFocusedRow,
@@ -30,7 +30,6 @@ import {
   useRowOnScreen,
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
-import { shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";
 import { authorText, pageChrome } from "../page-structure";
@@ -197,7 +196,7 @@ export function DecisionsRow({
           {entry.parent === undefined ? null : <EntryParentLine parent={entry.parent} />}
           {statements.length === 0 ? null : (
             <p
-              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-5 ${pageQuietText}`}
+              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs ${pageQuietText}`}
               data-decision-informs=""
             >
               <span className="shrink-0" {...pageChrome}>
@@ -331,9 +330,7 @@ function Declined({
       className={`mt-1 flex min-w-0 flex-col ${own ? pageOwnWordsRule : ""}`}
       data-ask-declined=""
     >
-      <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
-      >
+      <p className={`flex min-w-0 flex-wrap items-center gap-x-2 text-xs ${pageQuietText}`}>
         <span className="inline-flex items-center gap-1" data-declined-by="">
           <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[by.kind]} />
           <span className={by.reader ? `font-semibold ${pageInkText}` : ""} {...authorText}>
@@ -370,7 +367,7 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
   }
   return (
     <p
-      className={`flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
+      className={`flex min-w-0 items-baseline gap-1 text-xs ${pageQuietText}`}
       data-node-parent-line=""
       data-parent-id={parent.id}
       data-parent-type={parent.type}
@@ -399,9 +396,7 @@ function Changed({
       data-change-id={change.id}
       data-decision-change=""
     >
-      <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
-      >
+      <p className={`flex min-w-0 flex-wrap items-center gap-x-2 text-xs ${pageQuietText}`}>
         <Link
           className="dispatch-inline-link underline decoration-page-hair underline-offset-[3px]"
           data-change-link=""

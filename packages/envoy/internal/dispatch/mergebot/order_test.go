@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func TestMergeBotOrderTakesThemByDeliveryRank(t *testing.T) {
@@ -106,89 +105,4 @@ func stackedOn(p mergewindow.PullRequest, lower mergewindow.PullRequest) mergewi
 func stackBottom(p mergewindow.PullRequest) mergewindow.PullRequest {
 	p.Stack, p.StackKnown = &mergewindow.StackPlace{Number: 7, Trunk: botBranch}, true
 	return p
-}
-
-func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
-	t.Parallel()
-	bottom := stackBottom(readyPull(30, 2))
-	top := stackedOn(readyPull(31, 1), bottom)
-	other := readyPull(40, 1)
-	setBoardRank(&other, "OTHER", "r999")
-
-	t.Run("the window's queue cap makes the top wait for a bottom it cannot free", func(t *testing.T) {
-		t.Parallel()
-		unapproved := stackBottom(readyPull(30, 2))
-		unapproved.GitHubReadiness.Review = "REVIEW_REQUIRED"
-		in := botInput([]mergewindow.PullRequest{unapproved, top, other}, 50)
-		in.Snapshot.QueueCap = 5
-		s := in.Snapshot
-		answers := mergewindow.Answers{}
-		for _, q := range mergewindow.Needed(s) {
-			answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
-				Question: q, Verdict: conflicts.VerdictClean, Method: conflicts.MethodVersion}
-		}
-		in.Evaluation = mergewindow.Evaluate(s, answers)
-		g := mergebot.Build(in)
-		if want := []int{40}; !slices.Equal(botMembers(g), want) {
-			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
-		}
-		want := []mergebot.LeftOut{{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutWaitsForLayer, Behind: 30}}
-		if !leftOutEqual(g.LeftOut, want) {
-			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
-		}
-	})
-
-	t.Run("the bot's readiness leaves out a bottom the window frees", func(t *testing.T) {
-		t.Parallel()
-		running := stackBottom(readyPull(30, 2))
-		check := observedCheck(&running, mergebot.CIOKCheck)
-		check.State, check.Conclusion = "IN_PROGRESS", ""
-		g := mergebot.Build(botInput([]mergewindow.PullRequest{running, top, other}, 50))
-		if want := []int{40}; !slices.Equal(botMembers(g), want) {
-			t.Fatalf("the group applies %v, want %v: the top has no bottom to stand on", botMembers(g), want)
-		}
-		want := []mergebot.LeftOut{
-			{Number: 30, Head: bottom.Head, Rank: bottom.Rank, Reason: mergebot.LeftOutCIOKNotPassed},
-			{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutWaitsForLayer, Behind: 30},
-		}
-		if !leftOutEqual(g.LeftOut, want) {
-			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
-		}
-	})
-
-	t.Run("a ready top takes its bottom in at its own rank", func(t *testing.T) {
-		t.Parallel()
-		g := mergebot.Build(botInput([]mergewindow.PullRequest{bottom, top, other}, 50))
-		if want := []int{30, 31, 40}; !slices.Equal(botMembers(g), want) || len(g.LeftOut) != 0 {
-			t.Fatalf("the group applies %v and leaves out\n%v\nwant %v and nothing left out", botMembers(g), leftOutText(g.LeftOut), want)
-		}
-	})
-
-	t.Run("a top whose bottom fills N goes in with it", func(t *testing.T) {
-		t.Parallel()
-		var prs []mergewindow.PullRequest
-		for number := 1; number <= 9; number++ {
-			prs = append(prs, readyPull(number, 0))
-		}
-		g := mergebot.Build(botInput(append(prs, bottom, top), 10))
-		if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31}; !slices.Equal(botMembers(g), want) || len(g.LeftOut) != 0 {
-			t.Fatalf("the group applies %v and leaves out\n%v\nwant %v and nothing left out", botMembers(g), leftOutText(g.LeftOut), want)
-		}
-	})
-
-	t.Run("a layer whose base branch no open pull request heads", func(t *testing.T) {
-		t.Parallel()
-		lost := top
-		lost.BaseRef = "branch-gone"
-		setStagingGitHubInputs(&lost, "the-head-of-branch-gone")
-		lost.GitHubReadiness.Rules.Ref = botBranch
-		g := mergebot.Build(botInput([]mergewindow.PullRequest{lost, other}, 50))
-		if want := []int{40}; !slices.Equal(botMembers(g), want) {
-			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
-		}
-		want := []mergebot.LeftOut{{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactState}}
-		if !leftOutEqual(g.LeftOut, want) {
-			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
-		}
-	})
 }

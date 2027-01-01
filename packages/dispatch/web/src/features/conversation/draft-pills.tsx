@@ -13,7 +13,7 @@ import { DraftNaming } from "../refs/agent-registry";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
-import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
+import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-queries";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
 import { documentSourceOf, readTextReferences, type TextSource } from "../refs/text-references";

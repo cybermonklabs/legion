@@ -49,7 +49,7 @@ func requireRunningWindowChecks(t *testing.T, ctx context.Context, pool *store.P
 	pr.GitHubReadiness.HeadChecks = &mergewindow.GitHubReadinessChecks{Commit: "h1", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "ci-ok", App: 15368, Run: 1, State: "IN_PROGRESS"},
 	}}
-	pr.GitHubReadiness.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: "merge-h1"}
+	pr = pr.WithGitClean()
 	if got := mergewindow.GitHubAdmission(pr, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); got.Ready || got.Failed != "ci-ok" || got.Reason != "the required check ci-ok is still running" {
 		t.Fatalf("observed pending ci-ok should refuse admission: %+v", got)
 	}
