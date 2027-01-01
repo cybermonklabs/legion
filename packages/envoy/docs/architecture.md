@@ -737,7 +737,9 @@ refuses it. The reapers and role resolution read the registry's state alone. Dis
 claim reads `GET /v1/registry/<id>` asked with `include=unresponsive`, so its holder check reads
 that probe too: a holder with no entry whose plugin answers stays `unresponsive`, and one whose
 probe fails is a read to try again, never an absent holder. A row either view builds from a
-session's known-session record says so (`from_record`).
+session's known-session record says so (`from_record`). Dispatch exempts a row with no
+capabilities from the mode check where it carries that field or its state is `stopped`, never for an
+empty `machine_id`, which a legacy entry can carry too.
 
 The list, registry read and send authorize the same known-session record snapshot that supplies
 their answer's metadata, delivery capabilities and `last_seen`: the `UpdatedAt` of an entry past

@@ -6,8 +6,8 @@
 # must fail: TestTheVerifierRefusesEachHoleAtNative/the-sessions-call-a-store
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -69,7 +69,6 @@
- 	serverCallAlias,
+@@ -63,7 +63,6 @@
+ 	exactCrossing,
  	callerShared,
  	writesAndAnswers,
 -	sessionServerCall,

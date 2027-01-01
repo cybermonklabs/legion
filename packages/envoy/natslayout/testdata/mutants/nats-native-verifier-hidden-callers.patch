@@ -4,10 +4,10 @@
 # must fail: TestTheVerifierRefusesEachHoleAtNative/mail-that-names-who-sends
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -66,7 +66,6 @@
+@@ -61,7 +61,6 @@
+ 	rightWithoutCrossing,
  	crossingWithoutRight,
  	exactCrossing,
- 	serverCallAlias,
 -	callerShared,
  	writesAndAnswers,
  	sessionServerCall,

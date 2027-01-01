@@ -3,13 +3,13 @@
 # must fail: TestTheNativeLayoutRendersItsGolden
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -139,9 +139,6 @@
+@@ -134,9 +134,6 @@
+ 		}
+ 		for _, i := range account.ServiceImports {
  			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
- 			if i.Alias != "" {
- 				imported = append(imported, Field{"to", i.Alias})
--			}
 -			if i.Share {
 -				imported = append(imported, Field{"share", true})
- 			}
+-			}
  			imports = append(imports, imported)
  		}
+ 		for _, i := range account.StreamImports {

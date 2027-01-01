@@ -75,6 +75,12 @@ func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any
 	return documents, nil
 }
 
+// IssueDocumentLive reports whether artifact is a document of issue that is neither retired nor deleted.
+func IssueDocumentLive(ctx context.Context, q store.Queryer, issue, artifact string) (live bool, err error) {
+	err = q.QueryRow(ctx, `select exists (select `+liveIssueDocuments+notRetired+` and a.id::text = $2)`, issue, artifact).Scan(&live)
+	return live, err
+}
+
 type lifecycleWriteContextKey struct{}
 
 func withLifecycleWrite(ctx context.Context) context.Context {
