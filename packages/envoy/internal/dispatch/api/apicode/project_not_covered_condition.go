@@ -4,4 +4,4 @@ package apicode
 // not name (a project-scoped caller's route, routeRow.ProjectScopedCallers), answered PROJECT_SCOPE
 // where the project check is reached, as that check answers a target outside the credential's
 // project.
-var ProjectNotCovered = Condition{"project not covered by the credential"}
+var ProjectNotCovered = shared("project not covered by the credential", ProjectScope)

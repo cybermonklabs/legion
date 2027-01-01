@@ -57,7 +57,7 @@ var (
 // DocumentNewerContentRefusal and DocumentOutsideSchemaRefusal, which the same read answers.
 func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,
-		apicode.Refusal{Condition: apicode.SelectedPlanVersionMissing, Code: apicode.NotFound},
+		apicode.Refusal{Condition: apicode.VersionMissing, Code: apicode.NotFound},
 		apicode.Refusal{Condition: apicode.SelectedPlanMalformed, Code: apicode.InvalidMarkdown},
 	)
 }
@@ -100,11 +100,11 @@ var (
 	AnsweredAskKeptRefusal       = apicode.Refusal{Condition: apicode.AnsweredAskBlockDropped, Code: apicode.AnsweredAskKept}
 	CiCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
 	CheckBranchesInvalidRefusal  = apicode.Refusal{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches}
-	DocumentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.DocumentPastSizeBound, Code: apicode.CapExceededTooLarge}
+	DocumentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.BodyTooLarge, Code: apicode.CapExceededTooLarge}
 
 	TargetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
 	QuoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
-	AnchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.AnchorDocumentMissing, Code: apicode.NotFound}
+	AnchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.NotFound}
 	EditLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
 )
 

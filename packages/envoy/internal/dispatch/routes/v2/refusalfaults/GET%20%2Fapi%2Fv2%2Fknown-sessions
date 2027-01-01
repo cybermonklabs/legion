@@ -1,0 +1,3 @@
+INVALID_LIMIT limit out of bounds
+INVALID_OFFSET offset out of bounds
+INVALID_QUERY known-session ids invalid

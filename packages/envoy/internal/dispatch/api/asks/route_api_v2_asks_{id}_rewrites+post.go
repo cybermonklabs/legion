@@ -51,7 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, plainRewriteBodyRefusal,
-			rewriteAskIDRefusal, {Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
+			rewriteAskIDRefusal, {Condition: apicode.AskMissing, Code: apicode.NotFound},
 		},
 	}
 })

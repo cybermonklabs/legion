@@ -1,7 +1,8 @@
 package apicode
 
 var (
-	AskMissing = Condition{"ask missing"}
+	AskMissing    = shared("ask missing", AskNotFound)
+	AnswerMissing = shared("answer missing", AnswerNotFound)
 )
 
 var (
@@ -23,11 +24,6 @@ var (
 var (
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
-)
-
-var (
-	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
-	QuestionSourceWithoutDocument = Condition{"question source on no document"}
 )
 
 var (

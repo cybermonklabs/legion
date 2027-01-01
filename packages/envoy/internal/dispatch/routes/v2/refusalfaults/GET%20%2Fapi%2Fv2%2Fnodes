@@ -1,0 +1,4 @@
+INVALID_LIMIT limit out of bounds
+INVALID_OFFSET offset out of bounds
+INVALID_PROJECT query project malformed
+INVALID_QUERY person unnamed

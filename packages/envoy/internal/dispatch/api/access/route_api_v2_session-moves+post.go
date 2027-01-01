@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SessionMoveRegistrationNonPerson, Code: apicode.SessionMoveNonPerson},
 			{Condition: apicode.JSONBodyNotJSON, Code: apicode.JSONContentType},
 			{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
-			{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
+			{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},
 		},
 		RefusalForm: core.RefusalProblem,
 	}

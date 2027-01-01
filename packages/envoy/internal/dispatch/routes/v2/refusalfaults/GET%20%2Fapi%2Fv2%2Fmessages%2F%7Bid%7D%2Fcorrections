@@ -1,0 +1,4 @@
+INVALID_LIMIT limit out of bounds
+INVALID_OFFSET offset out of bounds
+SESSION_REQUIRED direct conversation read with no session named
+THREAD_FORBIDDEN direct conversation read as a session outside it

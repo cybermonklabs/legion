@@ -1,0 +1,4 @@
+INVALID_LIMIT limit out of bounds
+INVALID_OFFSET offset out of bounds
+INVALID_QUERY session answers window invalid
+INVALID_SESSION_ID session id malformed

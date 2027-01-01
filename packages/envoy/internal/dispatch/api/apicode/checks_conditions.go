@@ -6,7 +6,7 @@ var (
 )
 
 var (
-	ResultMissing = Condition{"result missing"}
+	ResultMissing = shared("result missing", ResultNotFound)
 )
 
 var (
@@ -67,5 +67,4 @@ var (
 
 var (
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
-	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 )
