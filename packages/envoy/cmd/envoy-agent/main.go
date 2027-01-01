@@ -59,7 +59,7 @@ func settings(log *slog.Logger, role string) (beside.Settings, error) {
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }
 
 func login(session string) (http.RoundTripper, []bus.DialOption, error) {
-	subject, err := cipherclient.OwnKeyIdentity(os.Getenv, "envoy-agent")
+	subject, err := cipherclient.MachineIdentity(os.Getenv)
 	if err != nil {
 		return nil, nil, err
 	}
