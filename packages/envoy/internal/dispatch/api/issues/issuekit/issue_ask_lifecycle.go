@@ -54,12 +54,12 @@ func (s *Server) SweepClosedIssueAsks(ctx context.Context, issueKey string, with
 	}
 }
 
+const issueClosedQuery = `select closed_at is not null from issues where key = $1`
+
 func holdClosedIssue(issueKey string) func(context.Context, store.Tx) (bool, error) {
 	return func(ctx context.Context, tx store.Tx) (bool, error) {
 		var closed bool
-		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
-			select closed_at is not null from issues where key = $1
-		`, []any{issueKey}, &closed); err != nil {
+		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), issueClosedQuery, []any{issueKey}, &closed); err != nil {
 			return false, fmt.Errorf("lock the closed issue: %w", err)
 		}
 		if !closed {

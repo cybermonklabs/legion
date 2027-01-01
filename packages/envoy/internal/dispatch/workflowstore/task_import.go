@@ -240,8 +240,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 			if edge.Attempt == attempt.ID || attempts[edge.Attempt].ID == "" {
 				return answer, false, ErrTaskStale
 			}
-			if _, err := tx.Exec(ctx, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests)
-				values ($1, $2::uuid, $3::uuid, $4)`, w.Issue, attempt.ID, edge.Attempt, edge.Attests); err != nil {
+			if _, err := tx.Exec(ctx, insertAttemptInputSQL, w.Issue, attempt.ID, edge.Attempt, edge.Attests); err != nil {
 				return answer, false, err
 			}
 		}
@@ -385,6 +384,8 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 	}
 	return written, err
 }
+
+const insertAttemptInputSQL = `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, $4)`
 
 func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt TaskImportAttempt) error {
 	for _, launch := range attempt.Launches {
@@ -568,8 +569,7 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 		return answer, false, err
 	}
 	for _, edge := range inputs {
-		if _, err := tx.Exec(ctx, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests)
-			values ($1, $2::uuid, $3::uuid, $4)`, w.Issue, a.ID, edge.Attempt, edge.Attests); err != nil {
+		if _, err := tx.Exec(ctx, insertAttemptInputSQL, w.Issue, a.ID, edge.Attempt, edge.Attests); err != nil {
 			return answer, false, err
 		}
 	}

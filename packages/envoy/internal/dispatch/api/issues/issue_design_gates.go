@@ -83,7 +83,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	var issue string
-	err = lockFoundIssueAndRead(r.Context(), tx, key, `select key from issues where key = $1`, &issue)
+	err = lockFoundIssueAndRead(r.Context(), tx, key, issueKeyQuery, &issue)
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return

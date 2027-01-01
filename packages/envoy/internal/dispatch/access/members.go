@@ -138,7 +138,7 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		return model.Member{}, ErrMemberNotFound
 	}
 	var previous string
-	if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`, login).Scan(&previous); err != nil {
+	if err := tx.QueryRow(ctx, memberKindQuery, login).Scan(&previous); err != nil {
 		return model.Member{}, fmt.Errorf("read a member's kind: %w", err)
 	}
 	answer := model.Member{Email: login, MemberKind: string(kind)}

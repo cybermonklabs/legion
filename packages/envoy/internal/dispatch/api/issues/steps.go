@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -293,9 +294,11 @@ func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	return actor, false, ok
 }
 
+const assigneeQuery = `select assignee from issues where key = $1`
+
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
-	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
 		return fmt.Errorf("read the assignee of %s: %w", key, err)
 	}
 	if assignee == nil || model.CanonicalLogin(*assignee) != actor.ID {
@@ -317,9 +320,7 @@ func (s *Server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 	}
 	var project string
 	if err == nil {
-		err = tx.QueryRow(r.Context(), `
-		select project_key from issues where key = $1
-	`, key).Scan(&project)
+		project, err = issues.ProjectOf(r.Context(), tx, key)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))

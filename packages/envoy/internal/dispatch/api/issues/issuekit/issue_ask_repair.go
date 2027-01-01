@@ -44,9 +44,7 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 			Name: "issue-ask-repair", Subject: issueKey, Hold: -1,
 			Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 				fenced = docs.FenceTransactionSchema(ctx, tx)
-				lock, err = store.HoldOwnerAndRead(ctx, fenced, store.IssueOwner(issueKey), `
-					select closed_at is not null from issues where key = $1
-				`, []any{issueKey}, &closed)
+				lock, err = store.HoldOwnerAndRead(ctx, fenced, store.IssueOwner(issueKey), issueClosedQuery, []any{issueKey}, &closed)
 				if err != nil {
 					return fmt.Errorf("lock the issue: %w", err)
 				}
