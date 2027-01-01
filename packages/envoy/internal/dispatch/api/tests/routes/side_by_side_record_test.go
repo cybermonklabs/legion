@@ -468,9 +468,10 @@ func (rec *sideBySideRecording) socket(t *testing.T, open func()) {
 		open()
 		return
 	}
-	rec.replayOutside(t)
 	open()
-	rec.served(t, *rec.opened)
+	if err := rec.lines.Encode(*rec.opened); err != nil {
+		t.Errorf("write a request: %v", err)
+	}
 }
 
 // served writes the request once the server is idle. The rows that the server wrote are the
