@@ -200,6 +200,7 @@ func (f *orderFixture) relay(message orderMessage) *orderRelay {
 		frames:         map[string]*relayFrame{},
 		noticeFrames:   map[string]string{},
 		repositoryGaps: map[string]string{orderSessionID: ""},
+		term:           endlessTerm(),
 		cfg: listenerDeliveryHandlerConfig{publishDeadLetter: r.publishReceipt,
 			roleReceipts: f.roleReceipts},
 		wantedRead: func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 0 },

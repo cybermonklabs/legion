@@ -79,6 +79,11 @@ func (m *sessionRelays) followLocked(term *relayTerm) bool {
 	m.term = term
 	m.fenceLocked(term)
 	owned := term != nil
+	if owned && !m.owned.Load() {
+		if evidence := m.bindings.evidence(); evidence == nil || evidence.branch() != bindBranchSame {
+			m.looks.forgetAll()
+		}
+	}
 	m.framesMu.Lock()
 	changed := m.owned.Swap(owned) != owned
 	if changed && !owned {
