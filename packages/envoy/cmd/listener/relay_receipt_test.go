@@ -645,9 +645,9 @@ func TestAReceiptRefusedWhereAnotherSendCouldHaveDrawnTheRefusalIsSentAgainOrCou
 			m.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return row.err }
 			item, _, receiptID := owedFrame(role, receiptDaemon, holder, key, true)
 			acker := &countingAcker{}
-			frame := &relayFrame{run: &relayRun{sessionID: holder}, acker: acker, delivered: row.delivered, storedAt: time.Now(), item: item,
-				receipt: bus.KeptReceipt{ID: receiptID, Key: key, Role: role}}
-			m.settleOwedReceipt(t.Context(), frame)
+			owed := &relayRoleReceipt{owed: bus.KeptReceipt{ID: receiptID, Key: key, Role: role}, item: roleReceiptItem(item), storedAt: time.Now(), delivered: row.delivered}
+			frame := &relayFrame{run: &relayRun{sessionID: holder}, acker: acker, delivered: row.delivered, receipt: owed}
+			m.settleOwedReceipt(t.Context(), holder, nil, nil, owed, frame)
 			if acker.acks.Load() != row.acks || acker.naks.Load() != row.naks {
 				t.Fatalf("the receipt that failed with %v acked the frame %d times and gave it back %d times, want %d and %d", row.err, acker.acks.Load(), acker.naks.Load(), row.acks, row.naks)
 			}
