@@ -6,7 +6,7 @@ import {
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
 } from "@legion/contracts/agent-stream";
-import { grownWalk } from "@legion/pi-shared/grown-fold";
+import { grownFold } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
 import { fields } from "./transcript-messages";
 
@@ -37,6 +37,10 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+function finite(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 function snapshotPhases(raw: unknown): unknown[] | undefined {
   const entry = fields(raw);
   if (entry?.type === "custom" && entry.customType === "user_todo_edit") {
@@ -52,10 +56,16 @@ function snapshotPhases(raw: unknown): unknown[] | undefined {
   return Array.isArray(details.phases) ? details.phases : undefined;
 }
 
-function startsTurn(raw: unknown): boolean {
+function turnInput(raw: unknown): "person" | "custom" | undefined {
   const entry = fields(raw);
-  if (entry?.type === "custom_message") return entry.startedTurn === true;
-  return entry?.type === "message" && fields(entry.message)?.role === "user";
+  if (entry?.type === "custom_message") return entry.startedTurn === true ? "custom" : undefined;
+  return entry?.type === "message" && fields(entry.message)?.role === "user" ? "person" : undefined;
+}
+
+function reply(raw: unknown): unknown {
+  const entry = fields(raw);
+  const role = entry?.type === "message" ? fields(entry.message)?.role : undefined;
+  return role === "assistant" || role === "toolResult" ? role : undefined;
 }
 
 type Frame = Readonly<Record<string, unknown>>;
@@ -72,19 +82,25 @@ export function recordedEnd(job: unknown): RecordedEnd | undefined {
   return id === undefined || state === undefined ? undefined : { id, state };
 }
 
+type TimedEnd = RecordedEnd & { readonly at?: unknown; readonly took?: unknown };
+
 interface ChildRecord {
   readonly at: number;
   readonly turn: boolean;
   readonly activation: boolean;
   readonly starts: readonly Frame[];
-  readonly ends: readonly RecordedEnd[];
+  readonly ends: readonly TimedEnd[];
   readonly jobs?: object;
 }
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
 const jobEnds = readOnce((holder) =>
-  list(fields(fields(holder)?.details)?.jobs).flatMap((job) => recordedEnd(job) ?? [])
+  list(fields(fields(holder)?.details)?.jobs).flatMap((raw): TimedEnd[] => {
+    const end = recordedEnd(raw);
+    const job = fields(raw);
+    return end === undefined ? [] : [{ ...end, at: job?.settledAtMs, took: job?.durationMs }];
+  })
 );
 
 const taskChildren = readOnce((message) => {
@@ -104,7 +120,13 @@ const taskChildren = readOnce((message) => {
     const result = fields(raw);
     const id = text(result?.id);
     if (id === undefined) continue;
-    if (!starts.has(id)) starts.set(id, { id, agent: result?.agent, parentToolCallId });
+    starts.set(id, {
+      id,
+      agent: result?.agent,
+      parentToolCallId,
+      ...starts.get(id),
+      took: result?.durationMs,
+    });
     const status =
       result?.aborted === true ? "aborted" : result?.exitCode === 0 ? "completed" : "failed";
     const end = recordedEnd({ id, status });
@@ -113,9 +135,10 @@ const taskChildren = readOnce((message) => {
   return { starts: [...starts.values()], ends: [...ends.values()] };
 });
 
-function childRecord(raw: unknown): ChildRecord | undefined {
+function childRecord(raw: unknown, afterTool: boolean): ChildRecord | undefined {
   const entry = fields(raw);
-  const turn = startsTurn(raw);
+  const input = turnInput(raw);
+  const turn = input === "person" || (input === "custom" && !afterTool);
   const activation = entry?.type === "custom" && entry.customType === "session_activation";
   const message = entry?.type === "message" ? fields(entry.message) : undefined;
   const result = message?.role === "toolResult" ? message : undefined;
@@ -138,7 +161,15 @@ function childRecord(raw: unknown): ChildRecord | undefined {
   };
 }
 
-const childRecords = grownWalk(childRecord);
+const childRecords = grownFold<{ records: ChildRecord[]; afterTool: boolean }>(
+  () => ({ records: [], afterTool: false }),
+  (walk, raw) => {
+    const record = childRecord(raw, walk.afterTool);
+    if (record !== undefined) walk.records.push(record);
+    const role = reply(raw);
+    if (role !== undefined) walk.afterTool = role === "toolResult";
+  }
+);
 
 function planOf(phases: readonly unknown[]): AgentStreamPlanEntry[] {
   const entries: AgentStreamPlanEntry[] = [];
@@ -169,10 +200,18 @@ interface PlanSnapshot {
 
 export function latestPlan(branch: readonly unknown[]): PlanSnapshot {
   let followed = false;
+  let custom = false;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const phases = snapshotPhases(branch[index]);
+    const role = reply(branch[index]);
+    if (role !== undefined || phases !== undefined) {
+      followed ||= custom && role !== "toolResult";
+      custom = false;
+    }
     if (phases !== undefined) return { plan: planOf(phases), followed };
-    followed ||= startsTurn(branch[index]);
+    const input = turnInput(branch[index]);
+    followed ||= input === "person";
+    custom ||= input === "custom";
   }
   return { plan: [], followed: false };
 }
@@ -248,6 +287,7 @@ export class SessionSubagents {
     const turn = this.#turn;
     const turnRunning = this.#turnRunning;
     const children = new Map<string, AgentStreamSubagent>();
+    const recordedAt = new Map<string, number>();
     const noted = (row: AgentStreamSubagent | undefined) => {
       if (row !== undefined) children.set(row.id, row);
     };
@@ -265,19 +305,29 @@ export class SessionSubagents {
       if (record.turn) this.turnStarted();
       for (const start of record.starts) {
         const sessionFile = folder === undefined ? undefined : `${folder}${text(start.id)}.jsonl`;
-        noted(this.#start({ ...start, sessionFile }, record.at));
+        noted(this.#start({ ...start, sessionFile }, record.at - (finite(start.took) ?? 0)));
       }
       const jobs =
         record.jobs !== undefined && this.list().some(({ state }) => state === "running")
           ? jobEnds(record.jobs)
           : undefined;
-      for (const { id, state } of [...record.ends, ...(jobs ?? [])]) {
-        noted(this.#end(id, state, record.at));
+      for (const { id, state, at, took } of [...record.ends, ...(jobs ?? [])]) {
+        const row = this.#rows.get(id);
+        const started = row?.state === "running" ? row.startedAt : undefined;
+        const ran = started === undefined ? undefined : started + (finite(took) ?? Number.NaN);
+        noted(this.#end(id, state, Math.min(finite(at) ?? finite(ran) ?? record.at, record.at)));
+        recordedAt.set(id, record.at);
       }
     }
     for (const [id, known] of prior) {
       const row = this.#rows.get(id);
       if ((row ?? known).state === "running") this.#rows.set(id, known);
+      else if (
+        row !== undefined &&
+        (known.endedAt ?? Infinity) <= (recordedAt.get(id) ?? -Infinity)
+      ) {
+        this.#rows.set(id, { ...row, startedAt: known.startedAt, endedAt: known.endedAt });
+      }
     }
     for (const { id, sessionFile, status, createdAt } of host.values()) {
       if (status !== "running" || this.#rows.get(id)?.state === "running") continue;
@@ -470,7 +520,7 @@ export class SessionWork {
     const children = fork
       ? undefined
       : this.#attempt("read", () =>
-          this.#subagents.restore(childRecords(entries()), this.#deps.agents?.() ?? [])
+          this.#subagents.restore(childRecords(entries()).records, this.#deps.agents?.() ?? [])
         );
     this.publish(children);
   }

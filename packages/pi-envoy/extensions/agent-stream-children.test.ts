@@ -575,7 +575,7 @@ describe("subagents read again from the session's records", () => {
           }))
         ).toEqual([
           {
-            endedAt: at("08:47:06.834"),
+            endedAt: at("08:47:02.406") + 4396,
             id: "ChronicPerch",
             startedAt: at("08:47:02.406"),
             state: "completed",

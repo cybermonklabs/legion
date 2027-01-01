@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import type { AgentStreamSubagent } from "@legion/contracts/agent-stream";
 import { latestPlan, recordedEnd, SessionSubagents, SessionWork } from "./agent-stream-work";
 
@@ -190,6 +190,11 @@ describe("a session's to-do list and subagents together", () => {
       session.restore(() => [open, later], true);
       expect(published.at(-1)?.plan).toHaveLength(1);
     }
+    const { published, session } = work();
+    session.restore(() => [...finished, wake], true);
+    expect(published.at(-1)?.plan).toHaveLength(2);
+    session.restore(() => [...finished, wake, reply, person], true);
+    expect(published.at(-1)?.plan).toEqual([]);
   });
 
   test("a person's message after a finished list does not clear it at a watch before the next turn", () => {
@@ -498,6 +503,225 @@ describe("a session's to-do list and subagents together", () => {
       "a:completed",
     ]);
     expect(Object.fromEntries(reads)).toEqual({ "child job": 1, task: 1 });
+  });
+});
+
+describe("a session's subagents in each order its records reach the plugin", () => {
+  const t = Date.parse("2026-12-18T08:00:00.000Z");
+  const at = (ms: number) => ({ timestamp: new Date(t + ms).toISOString() });
+  const person = (ms: number) => ({
+    type: "message",
+    ...at(ms),
+    message: { role: "user", content: "Go." },
+  });
+  const answer = (ms: number) => ({
+    type: "message",
+    ...at(ms),
+    message: { role: "assistant", content: [], stopReason: "stop" },
+  });
+  const result = (ms: number, toolName: string, details: unknown) => ({
+    type: "message",
+    ...at(ms),
+    message: { role: "toolResult", toolName, toolCallId: `call-${toolName}`, details },
+  });
+  const input = (ms: number, customType: string, details: unknown = {}) => ({
+    type: "custom_message",
+    customType,
+    startedTurn: true,
+    ...at(ms),
+    details,
+  });
+  const spawned = (ms: number) =>
+    result(ms, "task", { progress: [{ id: "Scout", status: "pending" }] });
+  const ended = {
+    jobId: "Scout",
+    agentId: "Scout",
+    type: "task",
+    status: "completed",
+    durationMs: 10,
+  };
+  const synced = (ms: number) =>
+    result(ms, "task", { results: [{ id: "Scout", exitCode: 0, durationMs: 10 }] });
+  const activation = { type: "custom", customType: "session_activation", ...at(100_000) };
+  type Step = readonly [number, "turn" | "idle" | "started" | "completed"];
+  const cases: readonly {
+    readonly name: string;
+    readonly branch: readonly unknown[];
+    readonly live: readonly Step[];
+    readonly host: string;
+    readonly shown: string[];
+    readonly cold?: string[];
+    readonly restart?: string[];
+  }[] = [
+    {
+      name: "a notice taken while the run works, after a sync call's child ended",
+      branch: [person(0), synced(10), input(20, "envoy-message"), answer(30)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "completed"],
+        [30, "idle"],
+      ],
+      host: "idle",
+      shown: ["Scout:completed:0:10"],
+    },
+    {
+      name: "a job's end taken while the run works, with its run length and no settle time",
+      branch: [person(0), spawned(0), input(40, "async-result", { jobs: [ended] }), answer(50)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "completed"],
+        [50, "idle"],
+      ],
+      host: "idle",
+      shown: ["Scout:completed:0:10"],
+    },
+    {
+      name: "a wait written a minute after the child settled",
+      branch: [
+        person(0),
+        spawned(0),
+        result(60_000, "wait", { jobs: [{ ...ended, durationMs: 12, settledAtMs: t + 10 }] }),
+        answer(60_010),
+      ],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "completed"],
+        [60_010, "idle"],
+      ],
+      host: "idle",
+      shown: ["Scout:completed:0:10"],
+    },
+    {
+      name: "a wait written a minute after the child settled, with no settle time or run length",
+      branch: [
+        person(0),
+        spawned(0),
+        result(60_000, "wait", { jobs: [{ ...ended, durationMs: undefined }] }),
+        answer(60_010),
+      ],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "completed"],
+        [60_010, "idle"],
+      ],
+      host: "idle",
+      shown: ["Scout:completed:0:10"],
+      cold: ["Scout:completed:0:60000"],
+    },
+    {
+      name: "a job's end that wakes the idle session opens a turn that takes it",
+      branch: [person(0), spawned(0), answer(5), input(40, "async-result", { jobs: [ended] })],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [5, "idle"],
+        [10, "completed"],
+        [40, "turn"],
+      ],
+      host: "idle",
+      shown: ["Scout:completed:0:10"],
+    },
+    {
+      name: "a person's next prompt after the child ended",
+      branch: [person(0), synced(10), answer(20), person(30), answer(40)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "completed"],
+        [20, "idle"],
+        [30, "turn"],
+        [40, "idle"],
+      ],
+      host: "idle",
+      shown: [],
+    },
+    {
+      name: "a child that still runs",
+      branch: [person(0), spawned(0), answer(5)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [5, "idle"],
+      ],
+      host: "running",
+      shown: ["Scout:running:0:"],
+      restart: ["Scout:incomplete:0:100000"],
+    },
+  ];
+  const listed = (subagents: readonly AgentStreamSubagent[] | undefined) =>
+    subagents?.map(
+      ({ endedAt, id, startedAt, state }) =>
+        `${id}:${state}:${(startedAt ?? Number.NaN) - t}:${endedAt === undefined ? "" : endedAt - t}`
+    );
+  const opened = (host: string | undefined) => {
+    const published: AgentStreamSubagent[][] = [];
+    const agents =
+      host === undefined
+        ? []
+        : [
+            {
+              id: "Scout",
+              sessionFile: `${PARENT.slice(0, -6)}/Scout.jsonl`,
+              status: host,
+              createdAt: t,
+            },
+          ];
+    const session = new SessionWork({
+      publish: (_plan, subagents) => published.push([...subagents]),
+      sessionFile: () => PARENT,
+      failed: (_action, error) => {
+        throw error;
+      },
+      agents: () => agents,
+    });
+    return { published, session };
+  };
+
+  test("match the live list after a move within the session, a reload and a restart, save what only the live process knew", () => {
+    try {
+      const lists = cases.map(({ branch, host, live, name }) => {
+        setSystemTime(new Date(t));
+        const watched = opened(undefined);
+        watched.session.restore(() => [], true);
+        for (const [ms, step] of live) {
+          setSystemTime(new Date(t + ms));
+          if (step === "turn") watched.session.turnStarted(() => branch);
+          else if (step === "idle") watched.session.turnEnded();
+          else
+            watched.session.lifecycle(lifecycle("Scout", step, { parentToolCallId: "call-task" }));
+        }
+        const seen = listed(watched.published.at(-1));
+        setSystemTime(new Date(t + 100_000));
+        watched.session.restore(() => branch, false);
+        const moved = listed(watched.published.at(-1));
+        const reloaded = opened(host);
+        reloaded.session.restore(() => branch, true);
+        const restarted = opened(undefined);
+        restarted.session.restore(() => [...branch, activation], true);
+        return {
+          name,
+          live: seen,
+          tree: moved,
+          reload: listed(reloaded.published.at(-1)),
+          restart: listed(restarted.published.at(-1)),
+        };
+      });
+      expect(lists).toEqual(
+        cases.map(({ cold, name, restart, shown }) => ({
+          name,
+          live: shown,
+          tree: shown,
+          reload: cold ?? shown,
+          restart: restart ?? cold ?? shown,
+        }))
+      );
+    } finally {
+      setSystemTime();
+    }
   });
 });
 
