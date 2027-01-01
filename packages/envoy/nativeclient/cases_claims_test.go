@@ -1471,6 +1471,52 @@ func TestCase_K15_AReceiptIsSupersededBesideTheClaimByForce(t *testing.T) {
 	}
 }
 
+func TestCase_K3_AnOldLeaseIsBackOnceAReadHasFoundNone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		var old lease
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim && n == 2 {
+				r.svc.leases[reviewer] = &old
+			}
+			return nil
+		}
+		r.start(t)
+		after(20 * time.Second)
+		old = r.svc.leaseOf(reviewer)
+		r.svc.with(func() { delete(r.svc.leases, reviewer) })
+		r.svc.store(reviewer, "one")
+		after(85 * time.Second)
+
+		tenureReleased(t, r, reviewer, old.epoch)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+		l := r.svc.leaseOf(reviewer)
+		if l.epoch <= old.epoch {
+			t.Fatalf("the lease is %+v, want one above %d", l, old.epoch)
+		}
+		wantHeld(t, r, reviewer, l.epoch)
+		r.svc.store(reviewer, "two")
+		r.svc.push(reviewer)
+		after(time.Second)
+		wantTexts(t, r, reviewer, "one", "two")
+		if n := r.svc.unread(reviewer); n != 0 {
+			t.Errorf("%d messages are not confirmed", n)
+		}
+		released := r.svc.last(native.RoleCallVerbRelease, reviewer).At
+		for _, verb := range []string{native.RoleCallVerbCatchup, native.RoleCallVerbReceipt} {
+			for _, q := range r.svc.sent(verb, reviewer) {
+				if q.At.After(released) && q.Epoch != l.epoch {
+					t.Errorf("a %s goes under %d, and the role is held under %d", verb, q.Epoch, l.epoch)
+				}
+			}
+			if last := r.svc.last(verb, reviewer); last.Epoch != l.epoch {
+				t.Errorf("the last %s goes under %d, want %d", verb, last.Epoch, l.epoch)
+			}
+		}
+	})
+}
+
 func TestCase_K3_AnOldLookEndsNoNewHold(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -2600,15 +2646,15 @@ func TestCase_K9_AnOutageCoversTheEndOfTheLooks(t *testing.T) {
 					t.Errorf("the lease is %+v, want the late one after %d, and free", l, first)
 				}
 				tenureReleased(t, r, reviewer, first, l.epoch)
-				looks := len(r.svc.sent(native.RoleCallVerbRead, reviewer))
+				ended := time.Now()
 				after(10 * time.Minute)
-				tenureCount(t, r, native.RoleCallVerbRead, reviewer, looks)
+				slowLooks(t, r, reviewer, ended)
 			})
 		})
 	}
 }
 
-func TestCase_K9_ALookAfterTheTwelveMinutesIsTheLast(t *testing.T) {
+func TestCase_K9_ALookAfterTheTwelveMinutesIsTheLastQuickOne(t *testing.T) {
 	t.Parallel()
 	for _, notNow := range []int{0, 1} {
 		synctest.Test(t, func(t *testing.T) {
@@ -2634,10 +2680,12 @@ func TestCase_K9_ALookAfterTheTwelveMinutesIsTheLast(t *testing.T) {
 			after(time.Until(back))
 			r.svc.with(func() { r.svc.refuse = nil })
 			after(20 * time.Minute)
-			looks := slices.DeleteFunc(r.svc.sent(native.RoleCallVerbRead, reviewer), func(q request) bool { return q.At.Before(back) })
+			quick := back.Add(4 * time.Minute)
+			looks := slices.DeleteFunc(r.svc.sent(native.RoleCallVerbRead, reviewer), func(q request) bool { return q.At.Before(back) || q.At.After(quick) })
 			if len(looks) != 1+notNow {
 				t.Errorf("%d looks go out after the outage, want %d", len(looks), 1+notNow)
 			}
+			slowLooks(t, r, reviewer, quick)
 			if l := r.svc.leaseOf(reviewer); !l.free {
 				t.Errorf("the lease is %+v, want it given up", l)
 			}
