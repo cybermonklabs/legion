@@ -1101,7 +1101,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A change that breaks one of the two first writes the rows of that document's blocks.
   For a block with no such rows of its own, the document's `project` and `visibility` rows are the only record of what the block held in the past, so no change may delete or rewrite them.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
-  A new row of `graph_tuples` leaves out its writer, `who`, where the event that caused it is stored and has the same actor, and that event, the row's node and a node that the row points to are all of one project (`store.TupleWriterLeftOutSQL`).
+
+- A new row of `graph_tuples` leaves out its writer, `who`, where the event that caused it is stored and has the same actor, and that event, the row's node and a node that the row points to are all of one project (`store.TupleWriterLeftOutSQL`).
   Any other row keeps its writer, because a reader can be allowed to see the row and not the event.
   So read a row's writer through `store.TupleWriterSQL`, never from `who` alone.
   The event is then the only record of that writer, so no change may delete or rewrite an event that such a row names.
