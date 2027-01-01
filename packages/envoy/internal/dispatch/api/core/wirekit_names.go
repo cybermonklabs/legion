@@ -373,6 +373,10 @@ func IncludedPageLimitText(bounds routing.ListBounds, query any) string {
 	return wirekit.IncludedPageLimitText(bounds, query)
 }
 
+func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
+	return wirekit.InputErrorf(input, code, format, args...)
+}
+
 func IssueBelowForComment(commentProject string, key string) string {
 	return wirekit.IssueBelowForComment(commentProject, key)
 }

@@ -630,10 +630,6 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 
 var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
 
-func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
-	return apicode.RefuseInput(input, code, format, args...)
-}
-
 func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
