@@ -244,7 +244,9 @@ func shutdown(progress *stopProgress, server *http.Server, documentService *docs
 		progress.wait(step.name, step.wait)
 	}
 	progress.beginNamed(func() string { return stillOpen(drained, pool) })
-	if waitUntilIdle(drained, pool, probes) {
+	idle := waitUntilIdle(drained, pool, probes)
+	slog.Warn("PROBE the stop ends its wait", "idle", idle, "edits_still_queued", documentService.ProbeQueuedEdits(), "connections_in_use", pool.Use().InUse)
+	if idle {
 		progress.begin("events outbox")
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		progress.wait("registry entry", deregister)
