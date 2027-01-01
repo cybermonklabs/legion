@@ -30,14 +30,15 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
