@@ -198,7 +198,7 @@ func compareSecondAddresses(t *testing.T) {
 			}
 			answers := compare(false, "results", "read-only-cut")
 			if address.public.method != http.MethodGet {
-				admitted := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool {
+				admitted := slices.IndexFunc(capturedCallers(), func(kind capturedCaller) bool {
 					answer, sent := answers[kind.id]
 					return sent && answer.status < http.StatusBadRequest
 				})
@@ -208,7 +208,7 @@ func compareSecondAddresses(t *testing.T) {
 				if admitted < 0 {
 					t.Fatalf("no caller is admitted at %s, so none can send it without an Idempotency-Key", address.Name())
 				}
-				compare(true, capturedCallers[admitted].id)
+				compare(true, capturedCallers()[admitted].id)
 			}
 		})
 	}
