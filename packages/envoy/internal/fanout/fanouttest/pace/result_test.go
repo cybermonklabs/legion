@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,87 @@ func boundRun(a fanouttest.Arrangement) Result {
 
 func ledBy(server string) *fanouttest.Leads {
 	return &fanouttest.Leads{Streams: map[string]fanouttest.Lead{bus.Stream: {Leader: server}, native.MailboxStream: {Leader: server}}}
+}
+
+func onTwoSets(r *Result) {
+	log := &Servers{OfLog: true, SyncAlways: true, Apart: r.Servers.Apart, Wait: r.Servers.Wait, Disks: slices.Clone(r.Servers.Disks), Members: make([]fanouttest.MemberAbout, 3)}
+	of := func(stream, leader string) *fanouttest.Leads {
+		return &fanouttest.Leads{On: []string{stream}, Streams: map[string]fanouttest.Lead{stream: {Leader: leader}}}
+	}
+	log.Leads = &LeadRecord{Play: of(bus.Stream, "log-n2"), Window: of(bus.Stream, "log-n2"), End: of(bus.Stream, "log-n2")}
+	r.Servers.Leads = &LeadRecord{Server: "n1", Play: of(native.MailboxStream, "n1"), Window: of(native.MailboxStream, "n1"), End: of(native.MailboxStream, "n1")}
+	for i := range log.Members {
+		r.Limits.Cores["nats "+log.name(i)], r.Limits.Procs["nats "+log.name(i)] = "0-7", fanouttest.Procs{GOMAXPROCS: 8, Visible: 8}
+	}
+	r.LogServers = log
+}
+
+func TestSettleCountsTheLogsOwnServers(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		spoil func(*Result)
+		want  string
+		names string
+	}{
+		{"two sets that kept every bar", func(*Result) {}, Passed, ""},
+		{"a log's server that does not sync each write", func(r *Result) { r.LogServers.SyncAlways = false }, NoResult, "that the log's servers sync each write"},
+		{"a log whose leader does not wait", func(r *Result) { r.LogServers.Wait.Entries = 0 }, NoResult, "that the log's servers' leaders wait"},
+		{"a log's server without its cores", func(r *Result) { delete(r.Limits.Cores, "nats log-n3") }, NoResult, "nats log-n3"},
+		{"a log's server that ended", func(r *Result) { r.LogServers.Ended = []string{"log-n2: exit status 1"} }, Missed, "log-n2: exit status 1"},
+		{"a log's disk that nobody watched in the window", func(r *Result) { r.LogServers.Disks[2] = fanouttest.DiskTimes{} }, NoResult, "what log-n3's disk did in the window"},
+		{"a log whose leader nobody read after the play", func(r *Result) { r.LogServers.Leads.End = nil }, NoResult, "who led the log's stream after the replica's end"},
+		{"a log's machine without its CPU in a minute", func(r *Result) {
+			r.Servers.Apart, r.LogServers.Apart, r.Servers.Clocks = true, true, make([]fanouttest.ClockReading, 1)
+			r.LogServers.Members, r.LogServers.MemberMinutes = r.LogServers.Members[:1], [][]fanouttest.MinuteUse{{{}}}
+		}, NoResult, "the machine of log-n1's CPU in 1 of the window's 2 minutes"},
+	} {
+		r := boundRun(measuredArrangement)
+		onTwoSets(&r)
+		c.spoil(&r)
+		err := r.Settle(runProcesses)
+		if said := strings.Join(slices.Concat(r.NoResult, r.Failures), "; "); r.Outcome != c.want || (err == nil) != (c.want == Passed) || !strings.Contains(said, c.names) {
+			t.Errorf("%s: outcome %q with error %v for %q, want %q for %q", c.name, r.Outcome, err, said, c.want, c.names)
+		}
+	}
+}
+
+func TestTheSummaryShowsBothSetsApart(t *testing.T) {
+	r := boundRun(measuredArrangement)
+	r.Servers.Use = []fanouttest.PlaceUse{{Process: fanouttest.ProcessUse{Process: "loader"}}, {Process: fanouttest.ProcessUse{Process: "n1"}}}
+	r.Servers.Versions = []string{"nats-server v2, git commit a"}
+	r.Servers.Members = []fanouttest.MemberAbout{{Machine: "1", Program: fanouttest.File{SHA256: "one sum"}}}
+	r.Servers.Before = []fanouttest.SteadyWindow{{Disks: make([]fanouttest.SyncTimes, 3), LogDisks: []fanouttest.SyncTimes{{Syncs: 60, Median: 0.009, P99: 0.02}}}}
+	before, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(before), "log_servers") || strings.Contains(string(before), "of_log") {
+		t.Errorf("the record of one set names two: %v", err)
+	}
+	onTwoSets(&r)
+	r.LogServers.Versions = []string{"nats-server v2, git commit b"}
+	r.LogServers.Members[0] = fanouttest.MemberAbout{Machine: "2", Program: fanouttest.File{SHA256: "another sum"}}
+	r.LogServers.Use = []fanouttest.PlaceUse{{Process: fanouttest.ProcessUse{Process: "loader"}}, {Process: fanouttest.ProcessUse{Process: "log-n1", PeakCores: 4}}}
+	r.LogServers.ReadBytes, r.LogServers.StartsRead, r.Servers.StartsRead = []int64{3 << 20}, true, true
+	r.ServerCores, r.ServerCoresHigh = 5, 3
+	_ = r.Settle(runProcesses)
+	summary := Summarize(r)
+	for _, want := range []string{
+		"TWO SETS OF SERVERS: the log stands on log-n1 to log-n3, the mailboxes and fan-out's bucket on n1 to n3\n",
+		"log-n1: ", "git commit b, its program's sha256 another sum",
+		"servers: nats-server v2, git commit a; sync always true",
+		"the log's servers: nats-server v2, git commit b; sync always true",
+		"who led the log's stream, no server was to lead it:", "who led the streams, n1 was to lead them all:",
+		"read from the disk in the window: log-n1's process 3.0 MiB",
+		"A SERVER ABOVE 3 CORES IN ITS BUSIEST SECOND: log-n1 4.00\n",
+		"no server restarted between its start and the end of the run",
+		"disk of log-n2 in the window:", "all of the log's servers' disks together:",
+		"on the log's servers, of which nothing was wanted: median 9.00 ms, p99 20.00 ms over 60",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the summary lacks %q:\n%s", want, summary)
+		}
+	}
+	if n := strings.Count(summary, "  loader "); n != 1 {
+		t.Errorf("the summary shows the loader's use %d times, want once:\n%s", n, summary)
+	}
 }
 
 func TestSettleGivesEachRunItsOutcome(t *testing.T) {
