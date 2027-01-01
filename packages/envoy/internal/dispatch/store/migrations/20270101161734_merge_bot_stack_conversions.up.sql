@@ -3,7 +3,7 @@
 -- One row for each chain of pull requests made by hand that the merge bot made a GitHub stack of, in
 -- land mode, before any test group held the chain. A person can take such a stack apart again. The bot
 -- then makes no stack of that chain until one of its heads changes, also after a restart, so it reads
--- here whether it made a stack of exactly this chain before.
+-- here the chains that it made a stack of from the same bottom layer at the same head.
 --
 --   repo          the repository, in lower case.
 --   chain         the layers of the chain, bottom first, each at the head that the bot stacked:
@@ -11,7 +11,7 @@
 --                 or a layer more or less is another chain.
 --   chain_sha256  the SHA-256 of the text of chain as jsonb, which keys the row with repo, because the
 --                 chain of a tall stack is longer than an index row may be. A second record of a chain
---                 adds no row. A read compares chain too.
+--                 adds no row.
 --   stacked_at    when the bot recorded the stack.
 --
 -- Only the merge bot reads and writes the table, as the server's own login. No request does, so its

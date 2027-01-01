@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -34,5 +36,25 @@ func (s *Store) RecordStackConversion(ctx context.Context, repo string, chain []
 // StackConversions is each chain RecordStackConversion recorded in repo whose bottom layer is
 // bottom, at the same number and head, each bottom first.
 func (s *Store) StackConversions(ctx context.Context, repo string, bottom mergebot.Member) ([][]mergebot.Member, error) {
-	return nil, nil
+	rows, err := s.pool.Query(ctx, `select chain from merge_bot_stack_conversions
+		where repo = lower($1) and chain -> 0 = $2::jsonb
+		order by stacked_at, chain::text`, repo, stackLayerRow{Number: bottom.Number, Head: bottom.Head})
+	if err != nil {
+		return nil, fmt.Errorf("read the stacks that the merge bot made in %s: %w", repo, err)
+	}
+	chains, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]mergebot.Member, error) {
+		var layers []stackLayerRow
+		if err := row.Scan(&layers); err != nil {
+			return nil, err
+		}
+		chain := make([]mergebot.Member, len(layers))
+		for i, l := range layers {
+			chain[i] = mergebot.Member{Number: l.Number, Head: l.Head}
+		}
+		return chain, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the stacks that the merge bot made in %s: %w", repo, err)
+	}
+	return chains, nil
 }
