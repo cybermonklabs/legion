@@ -16,6 +16,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -157,7 +158,9 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
 		core.OutsideWriteMayStand(ctx)
-		writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
+		s.answerStop(ctx, w, r, sessionID, func() {
+			writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
+		})
 		return
 	case err != nil:
 		cause = "transport"
@@ -168,10 +171,12 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		cause = "unreadable"
 		core.OutsideWriteMayStand(ctx)
-		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
+		s.answerStop(ctx, w, r, sessionID, func() {
+			writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
+		})
 		return
 	}
-	core.PartialWriteRecipients(r.Context())
+	conversationkit.PartialWriteRecipients(r.Context())
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
@@ -182,12 +187,28 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
 		if err != nil {
 			recordError = true
-			s.WriteHandlerError(w, r, err)
+			s.answerStop(ctx, w, r, sessionID, func() { s.WriteHandlerError(w, r, err) })
 			return
 		}
 		response.Withdrawn = &withdrawn
 	}
-	core.WriteJSON(w, http.StatusOK, response)
+	s.answerStop(ctx, w, r, sessionID, func() { core.WriteJSON(w, http.StatusOK, response) })
+}
+
+func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
+	ctx, _, err := s.ViewerAfterWait(ctx)
+	var seen bool
+	if err == nil {
+		seen, err = s.SeesAgent(ctx, sessionID)
+	}
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	case !seen:
+		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
+	default:
+		answer()
+	}
 }
 
 const noStopResponder = "no session is listening for the stop request"
@@ -407,7 +428,7 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, core.MessageEvent(message, model.MessageWithdrawn, actor, model.MessageWithdrawnEventPayload{
+			changes = append(changes, conversationkit.MessageEvent(message, model.MessageWithdrawn, actor, model.MessageWithdrawnEventPayload{
 				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
 			}))
 			changeIDs = append(changeIDs, message.ID)
