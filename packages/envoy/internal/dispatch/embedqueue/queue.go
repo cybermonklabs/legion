@@ -220,6 +220,9 @@ func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, 
 		rows = texts
 	}
 	result := embedRows(ctx, deps, rows)
+	if result.err != nil {
+		return 0, 0, false, false, result.err
+	}
 	if len(result.permanent) > 0 {
 		_, blocked = retryRows(ctx, deps, result.permanent, true)
 	}
@@ -232,7 +235,7 @@ func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, 
 		}
 		blocked = unwritten || blocked
 	}
-	return settled + result.succeeded, len(rows) - result.succeeded, blocked, result.throttled, result.err
+	return settled + result.succeeded, len(rows) - result.succeeded, blocked, result.throttled, nil
 }
 
 type bisectResult struct {
@@ -263,15 +266,24 @@ func embedRows(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
 		}
 		reserveTokens(ctx, deps, group.tokens, limits.BackgroundTokensPerMinute)
 		vectors, err := deps.embedDocuments(ctx, texts)
-		var groupResult bisectResult
 		if err != nil {
-			groupResult = handleGroupFailure(ctx, deps, group.rows, err)
-		} else {
-			groupResult.succeeded, groupResult.permanent, groupResult.err = commitEmbeddings(ctx, deps, group.rows, vectors)
+			groupResult := handleGroupFailure(ctx, deps, group.rows, err)
+			if groupResult.err != nil {
+				return groupResult
+			}
+			result.succeeded += groupResult.succeeded
+			result.permanent = append(result.permanent, groupResult.permanent...)
+			result.retry = append(result.retry, groupResult.retry...)
+			result.throttled = result.throttled || groupResult.throttled
+			result.throttledGroups = append(result.throttledGroups, groupResult.throttledGroups...)
+			continue
 		}
-		if result = mergeBisectResults(result, groupResult); result.err != nil {
-			return result
+		committed, permanent, cErr := commitEmbeddings(ctx, deps, group.rows, vectors)
+		if cErr != nil {
+			return bisectResult{err: cErr}
 		}
+		result.succeeded += committed
+		result.permanent = append(result.permanent, permanent...)
 	}
 	return result
 }
@@ -305,7 +317,11 @@ func bisectSplit(ctx context.Context, deps Deps, rows []pendingRow) bisectResult
 	if left.err != nil {
 		return left
 	}
-	return mergeBisectResults(left, embedRows(ctx, deps, rows[mid:]))
+	right := embedRows(ctx, deps, rows[mid:])
+	if right.err != nil {
+		return right
+	}
+	return mergeBisectResults(left, right)
 }
 
 func mergeRows(a, b []pendingRow) []pendingRow {
@@ -328,7 +344,6 @@ func mergeBisectResults(left, right bisectResult) bisectResult {
 		retry:           mergeRows(left.retry, right.retry),
 		throttled:       left.throttled || right.throttled,
 		throttledGroups: slices.Concat(left.throttledGroups, right.throttledGroups),
-		err:             errors.Join(left.err, right.err),
 	}
 }
 
