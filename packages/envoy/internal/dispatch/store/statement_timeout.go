@@ -143,8 +143,6 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
 // instead, on a transaction and on a session alike, except the callers that still take through
 // store's helpers until they move to the registry: the take lifts the default by itself.
-// Send any other lock of a session, on a connection that holds no transaction, through
-// `ExecSessionLockWait`.
 // The move of the delivery changes (`DrainPending` in `internal/dispatch/delivery`) queues its lock
 // wait itself, in a pipeline that runs outside a transaction block and whose lock ends with it:
 // `SaveStatementTimeout`, `LiftDefaultStatementTimeout`, the statement of the registry's take
