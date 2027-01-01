@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -266,16 +265,11 @@ func (w *sightWalk) walkStatuses() {
 func (w *sightWalk) walkCheckIn() {
 	w.t.Helper()
 	issue, id := w.f.Hidden.Issue, w.f.PlantedIDs["check-in"][0]
-	path, name := "/api/v2/issues/"+issue, http.MethodPatch+" "+sightIssueV2
-	var due time.Time
-	if err := w.tour.Database.Pool.QueryRow(w.t.Context(), `select anchor_at + interval_hours * interval '1 hour' from check_ins where id = $1`, id).Scan(&due); err != nil {
-		w.t.Fatalf("read the due time of HIDDEN's check-in: %v", err)
-	}
-	reminder := map[string]any{"check_in_id": id, "due_at": due}
-	record := sightWrite{step: "the assigned session records its due reminder", method: http.MethodPatch, pattern: sightIssueV2,
-		path: path, body: map[string]any{"check_in_reminder": reminder}, sent: []string{issue, id}}
+	path := "/api/v2/issues/" + issue
+	record := sightWrite{step: "the assigned session records its due reminder", method: http.MethodPost, pattern: sightReminder,
+		path: path + "/check-in/reminders", body: map[string]any{"check_in_id": id}, sent: []string{issue, id}}
 	withoutAccess := record
-	withoutAccess.body = map[string]any{"check_in_reminder": reminder, "actor": map[string]any{"kind": "session", "id": testserver.SightHiddenAgentSession}}
+	withoutAccess.body = map[string]any{"check_in_id": id, "actor": map[string]any{"kind": "session", "id": testserver.SightHiddenAgentSession}}
 	withoutAccess.sent = append(slices.Clone(record.sent), testserver.SightHiddenAgentSession)
 	hidden := w.try(w.shared, "", withoutAccess)
 	absent := withoutAccess
@@ -287,7 +281,7 @@ func (w *sightWalk) walkCheckIn() {
 	for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
 		apitest.WantAccess(w.t, "record a reminder with the shared token", response, http.StatusNotFound, apicode.IssueNotFound)
 	}
-	w.judge.tells(w.routes[name], w.shared.who, apitest.SightCall{Target: record.path, Sent: withoutAccess.sent}, hidden, missing)
+	w.judge.tells(w.routes["POST "+sightReminder], w.shared.who, apitest.SightCall{Target: record.path, Sent: withoutAccess.sent}, hidden, missing)
 
 	other := sightCaller{agent: w.agentOf("session-of-control-for-another-check-in", apitest.SightControl, apitest.SightHidden)}
 	wrongSession := w.send(other, record)
@@ -297,12 +291,12 @@ func (w *sightWalk) walkCheckIn() {
 	}
 
 	recorded := w.try(w.hiddenAgent, "", record)
-	apitest.RequireTaken(w.t, record.step, recorded, http.StatusOK)
+	apitest.RequireTaken(w.t, record.step, recorded, http.StatusCreated)
 	receipt := apitest.DecodeBody[struct {
 		Reminder struct {
 			ID      string `json:"id"`
 			Message string `json:"message"`
-		} `json:"check_in_reminder"`
+		} `json:"reminder"`
 	}](w.t, recorded).Reminder
 	if receipt.ID == "" || !strings.Contains(receipt.Message, sightCheckInWord) {
 		w.t.Fatalf("HIDDEN's reminder receipt has no event id or planted prompt: %s", recorded.Body)

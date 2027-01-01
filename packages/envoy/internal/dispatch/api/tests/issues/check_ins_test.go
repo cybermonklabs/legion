@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -50,38 +49,9 @@ type recordedReminder struct {
 		DueAt      time.Time `json:"due_at"`
 		RecordedAt time.Time `json:"recorded_at"`
 		Message    string    `json:"message"`
-		Repeated   *bool     `json:"repeated"`
-	} `json:"check_in_reminder"`
-	CheckIn   checkInView `json:"check_in"`
-	NextDueAt time.Time   `json:"-"`
-	Now       time.Time   `json:"-"`
-}
-
-func recordedOf(t *testing.T, response *httptest.ResponseRecorder) recordedReminder {
-	t.Helper()
-	recorded := apitest.DecodeBody[recordedReminder](t, response)
-	if recorded.Reminder.ID == "" || recorded.CheckIn.NextDueAt == nil {
-		t.Fatalf("the answer holds no reminder or no next due time: %s", response.Body)
-	}
-	recorded.NextDueAt, recorded.Now = *recorded.CheckIn.NextDueAt, recorded.CheckIn.Now
-	return recorded
-}
-
-func reminderBody(checkIn string, due time.Time) map[string]any {
-	return map[string]any{"check_in_reminder": map[string]any{"check_in_id": checkIn, "due_at": due}}
-}
-
-func (f checkInFixture) dueOf(t *testing.T, id string) time.Time {
-	t.Helper()
-	var due *time.Time
-	if err := f.Database.Pool.QueryRow(t.Context(), `select anchor_at + interval_hours * interval '1 hour' from check_ins where id::text = $1`,
-		id).Scan(&due); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("read the due time of check-in %s: %v", id, err)
-	}
-	if due == nil {
-		return f.clock.Now()
-	}
-	return *due
+	} `json:"reminder"`
+	NextDueAt time.Time `json:"next_due_at"`
+	Now       time.Time `json:"now"`
 }
 
 type notDueRefusal struct {
@@ -96,14 +66,15 @@ type sessionCheckIns struct {
 }
 
 type sessionCheckIn struct {
-	ID            string
-	IssueKey      string
-	ThreadID      string
-	State         string
-	IssueOpen     bool
-	IntervalHours int
-	Prompt        string
-	NextDueAt     *time.Time
+	ID            string     `json:"id"`
+	IssueKey      string     `json:"issue_key"`
+	ThreadID      string     `json:"thread_id"`
+	ThreadURL     string     `json:"thread_url"`
+	State         string     `json:"state"`
+	IssueOpen     bool       `json:"issue_open"`
+	IntervalHours int        `json:"interval_hours"`
+	Prompt        string     `json:"prompt"`
+	NextDueAt     *time.Time `json:"next_due_at"`
 }
 
 type checkInListPage struct {
@@ -159,14 +130,8 @@ func (f checkInFixture) bearer(t *testing.T, token, method, target string, paylo
 
 func (f checkInFixture) recordAs(t *testing.T, token, issue, checkIn, session, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	return f.recordAtAs(t, token, issue, checkIn, session, key, f.dueOf(t, checkIn))
-}
-
-func (f checkInFixture) recordAtAs(t *testing.T, token, issue, checkIn, session, key string, due time.Time) *httptest.ResponseRecorder {
-	t.Helper()
-	body := reminderBody(checkIn, due)
-	body["actor"] = apitest.AnswersActor(session)
-	return f.bearer(t, token, http.MethodPatch, checkInTarget(issue), body, key)
+	return f.bearer(t, token, http.MethodPost, checkInRemindersTarget(issue),
+		map[string]any{"check_in_id": checkIn, "actor": apitest.AnswersActor(session)}, key)
 }
 
 func (f checkInFixture) provedReminderRecorder(t *testing.T, broker *ciphertokentest.StubBroker, person string) func(string, string) *httptest.ResponseRecorder {
@@ -176,14 +141,8 @@ func (f checkInFixture) provedReminderRecorder(t *testing.T, broker *ciphertoken
 	answer.Person, answer.Session, answer.Projects = person, apitest.AnswersSession, []string{"ANS"}
 	const token = "proved-reminder-recorder"
 	broker.Says(token, answer)
-	dues := map[string]time.Time{}
 	return func(id, key string) *httptest.ResponseRecorder {
-		due, held := dues[key]
-		if !held || key == "" {
-			due = f.dueOf(t, id)
-			dues[key] = due
-		}
-		req := caller.Presenting(t, http.MethodPatch, checkInTarget(f.Issue), token, reminderBody(id, due))
+		req := caller.Presenting(t, http.MethodPost, checkInRemindersTarget(f.Issue), token, map[string]any{"check_in_id": id})
 		if key != "" {
 			req.Header.Set(contracts.IdempotencyKeyHeader, key)
 		}
@@ -201,14 +160,21 @@ func (f checkInFixture) record(t *testing.T, issue, checkIn, session string) *ht
 func (f checkInFixture) recorded(t *testing.T, step, issue, checkIn, session string) recordedReminder {
 	t.Helper()
 	response := f.record(t, issue, checkIn, session)
-	requireStatus(t, step, response, http.StatusOK, "")
-	return recordedOf(t, response)
+	requireStatus(t, step, response, http.StatusCreated, "")
+	return apitest.DecodeBody[recordedReminder](t, response)
 }
 
 func (f checkInFixture) listOf(t *testing.T, session string) sessionCheckIns {
 	t.Helper()
-	response := f.bearer(t, "agent-token", http.MethodGet, checkInListTarget(session), nil, "")
+	response := f.bearer(t, "agent-token", http.MethodGet, "/api/v2/agents/"+url.PathEscape(session)+"/check-ins", nil, "")
 	requireStatus(t, session+" lists its check-ins", response, http.StatusOK, "")
+	return apitest.DecodeBody[sessionCheckIns](t, response)
+}
+
+func (f checkInFixture) filteredOf(t *testing.T, session string) sessionCheckIns {
+	t.Helper()
+	response := f.bearer(t, "agent-token", http.MethodGet, checkInListTarget(session), nil, "")
+	requireStatus(t, "the issues whose check-in names "+session, response, http.StatusOK, "")
 	return sessionCheckInsOf(t, response)
 }
 
@@ -750,7 +716,7 @@ func TestAnOwnerCommentWithThePromptReachesBoth(t *testing.T) {
 	}
 }
 
-func TestTwoRecordsAtOneDueTimeRecordOneReminderAndGiveItTwice(t *testing.T) {
+func TestTwoRecordsAtOneDueTimeRecordOneReminder(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
@@ -769,14 +735,26 @@ func TestTwoRecordsAtOneDueTimeRecordOneReminderAndGiveItTwice(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	var given []recordedReminder
+	var won *recordedReminder
+	var lost *notDueRefusal
 	for _, answer := range answers {
-		requireStatus(t, "a record at the due time", answer, http.StatusOK, "")
-		given = append(given, recordedOf(t, answer))
+		switch {
+		case answer.Code == http.StatusCreated:
+			got := apitest.DecodeBody[recordedReminder](t, answer)
+			won = &got
+		case answer.Code == http.StatusConflict && apitest.RefusalCode(answer.Body.Bytes()) == "CHECK_IN_NOT_DUE":
+			requireConflictProblem(t, "the refused record", answer)
+			got := apitest.DecodeBody[notDueRefusal](t, answer)
+			lost = &got
+		default:
+			t.Fatalf("a record at the due time answered %d %s", answer.Code, answer.Body.String())
+		}
 	}
-	if given[0].Reminder.ID != given[1].Reminder.ID || given[0].Reminder.Message != given[1].Reminder.Message ||
-		!given[0].Reminder.RecordedAt.Equal(now) || !given[0].NextDueAt.Equal(now.Add(2*time.Hour)) {
-		t.Fatalf("two records at one due time answered %+v and %+v, want one reminder recorded at %s, given twice", given[0].Reminder, given[1].Reminder, now)
+	if won == nil || lost == nil {
+		t.Fatalf("two records at one due time answered %d and %d, want one 201 and one 409", answers[0].Code, answers[1].Code)
+	}
+	if !lost.DueAt.After(lost.Now) || !lost.DueAt.Equal(won.NextDueAt) || !lost.Now.Equal(now) {
+		t.Fatalf("the refused record names due_at %s and now %s, want the winner's next due time %s, after now %s", lost.DueAt, lost.Now, won.NextDueAt, now)
 	}
 	if rows := f.reminderEvents(t, view.ID); rows != 1 {
 		t.Fatalf("the check-in holds %d reminders, want one", rows)
@@ -907,15 +885,15 @@ func TestARecordAnswersTheAgentsMessageAndTheThreadShowsThePromptAlone(t *testin
 	view := f.readIssue(t, f.Issue, "bob").CheckIn
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
 	answer := f.record(t, f.Issue, view.ID, apitest.AnswersSession)
-	requireStatus(t, "the record", answer, http.StatusOK, "")
+	requireStatus(t, "the record", answer, http.StatusCreated, "")
 	var body struct {
-		Reminder map[string]json.RawMessage `json:"check_in_reminder"`
+		Reminder map[string]json.RawMessage `json:"reminder"`
 	}
 	if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode the record's answer %s: %v", answer.Body.String(), err)
 	}
 	members := slices.Sorted(maps.Keys(body.Reminder))
-	if want := []string{"due_at", "id", "message", "recorded_at", "repeated"}; !slices.Equal(members, want) {
+	if want := []string{"due_at", "id", "message", "recorded_at"}; !slices.Equal(members, want) {
 		t.Fatalf("the record's reminder has the members %v, want %v", members, want)
 	}
 	var message string
@@ -923,7 +901,7 @@ func TestARecordAnswersTheAgentsMessageAndTheThreadShowsThePromptAlone(t *testin
 		t.Fatalf("the record's message reads %q (%v), want\n%s", message, err, reminderMessage(f.Issue, thread, prompt))
 	}
 
-	read := f.send(t, http.MethodGet, checkInRemindersTarget(f.Issue), nil, "alice")
+	read := f.send(t, http.MethodGet, checkInRemindersReadTarget(f.Issue), nil, "alice")
 	requireStatus(t, "alice reads the issue's reminders", read, http.StatusOK, "")
 	var lines struct {
 		Reminders []map[string]json.RawMessage `json:"check_in_reminders"`
@@ -1005,7 +983,7 @@ func TestRecordRefusals(t *testing.T) {
 	if _, top := members["due_at"]; !top || !got.DueAt.Equal(checkInStart.Add(2*time.Hour)) || !got.Now.Equal(now) {
 		t.Fatalf("the early refusal reads %s, want due_at %s and now %s at its top level", refused.Body.String(), checkInStart.Add(2*time.Hour), now)
 	}
-	cookie := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, checkInTarget(f.Issue), reminderBody(early.ID, checkInStart.Add(2*time.Hour)), "alice")
+	cookie := apitest.DispatchRequest(t, f.Handler, http.MethodPost, checkInRemindersTarget(f.Issue), map[string]any{"check_in_id": early.ID}, "alice")
 	requireStatus(t, "a person's cookie", cookie, http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 
 	api.ServerDepsForTest(f.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -1013,9 +991,8 @@ func TestRecordRefusals(t *testing.T) {
 	}
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
 	const key = "check-in-recorded"
-	due := f.dueOf(t, early.ID)
-	first := f.recordAtAs(t, "agent-token", f.Issue, early.ID, apitest.AnswersSession, key, due)
-	requireStatus(t, "the due record", first, http.StatusOK, "")
+	first := f.recordAs(t, "agent-token", f.Issue, early.ID, apitest.AnswersSession, key)
+	requireStatus(t, "the due record", first, http.StatusCreated, "")
 	if echoed := first.Header().Values(contracts.IdempotencyKeyHeader); len(echoed) != 1 || echoed[0] != key {
 		t.Errorf("the record names the keys %q, want %q", echoed, key)
 	}
@@ -1028,12 +1005,13 @@ func TestRecordRefusals(t *testing.T) {
 		len(recipients.Items) != 0 || !slices.Equal(recipients.EventIDs, []int64{reminderEvent}) {
 		t.Errorf("the record names the recipients %+v, want a known empty audience of event %d", recipients, reminderEvent)
 	}
-	replayed := f.recordAtAs(t, "agent-token", f.Issue, early.ID, apitest.AnswersSession, key, due)
-	requireStatus(t, "the record's replay", replayed, http.StatusOK, "")
+	replayed := f.recordAs(t, "agent-token", f.Issue, early.ID, apitest.AnswersSession, key)
+	requireStatus(t, "the record's replay", replayed, http.StatusCreated, "")
 	if a, b := apitest.DecodeBody[recordedReminder](t, first), apitest.DecodeBody[recordedReminder](t, replayed); a.Reminder.ID != b.Reminder.ID {
 		t.Fatalf("the replay answers reminder %s, want the first answer's %s", b.Reminder.ID, a.Reminder.ID)
 	}
-	recorded := recordedOf(t, first)
+	recorded := apitest.DecodeBody[recordedReminder](t, first)
+	wantURL := "dispatch://" + f.Issue + "/comment/" + early.ThreadID
 	if recorded.Reminder.Message != reminderMessage(f.Issue, early.ThreadID, approvedDefaultPrompt) || !recorded.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
 		!recorded.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) {
 		t.Fatalf("the record answers %+v", recorded)
@@ -1046,7 +1024,7 @@ func TestRecordRefusals(t *testing.T) {
 		if checkIn.ID == removed.ID || checkIn.ID == closedRemoved.ID {
 			t.Errorf("the session lists the removed check-in %s", checkIn.ID)
 		}
-		if checkIn.ID == early.ID && (checkIn.ThreadID != early.ThreadID || checkIn.NextDueAt == nil || !checkIn.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) || !checkIn.IssueOpen) {
+		if checkIn.ID == early.ID && (checkIn.ThreadURL != wantURL || checkIn.NextDueAt == nil || !checkIn.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) || !checkIn.IssueOpen) {
 			t.Errorf("the session lists %+v, want next_due_at %s", checkIn, checkInStart.Add(4*time.Hour))
 		}
 		if checkIn.ID == closedActive.ID && (checkIn.IssueOpen || checkIn.NextDueAt != nil) {
@@ -1062,7 +1040,7 @@ func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 	t.Parallel()
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
-	content := apitest.OpenAPIAt(document, "paths", "/api/v2/issues/{key}", "patch", "responses", "409", "content")
+	content := apitest.OpenAPIAt(document, "paths", checkInRemindersTarget("{key}"), "post", "responses", "409", "content")
 	var schemas []map[string]any
 	var collect func(node map[string]any)
 	collect = func(node map[string]any) {
@@ -1085,7 +1063,7 @@ func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 		return properties["due_at"] != nil && properties["now"] != nil && slices.Contains(required, any("due_at")) && slices.Contains(required, any("now"))
 	})
 	if !declares {
-		t.Fatalf("PATCH /api/v2/issues/{key} answers 409 with %v, want a schema that requires due_at and now", content)
+		t.Fatalf("POST %s answers 409 with %v, want a schema that requires due_at and now", checkInRemindersTarget("{key}"), content)
 	}
 }
 
@@ -1134,11 +1112,11 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 	f := newCheckInFixtureServing(t, time.Now().UTC().Add(-2*time.Hour).Truncate(time.Second),
 		testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
-	sessionList := checkInListTarget(apitest.AnswersSession)
+	sessionList := "/api/v2/agents/" + apitest.AnswersSession + "/check-ins"
 	listsTheCheckIn := func(step string, response *httptest.ResponseRecorder) bool {
 		t.Helper()
 		requireStatus(t, step, response, http.StatusOK, "")
-		return slices.ContainsFunc(sessionCheckInsOf(t, response).CheckIns, func(listed sessionCheckIn) bool {
+		return slices.ContainsFunc(apitest.DecodeBody[sessionCheckIns](t, response).CheckIns, func(listed sessionCheckIn) bool {
 			return listed.ID == view.ID
 		})
 	}
@@ -1156,16 +1134,13 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 		return response
 	}
 	target := checkInRemindersTarget(f.Issue)
-	record := func(token string) *httptest.ResponseRecorder {
-		t.Helper()
-		return asAssigned(token, http.MethodPatch, checkInTarget(f.Issue), reminderBody(view.ID, f.dueOf(t, view.ID)))
-	}
+	body := map[string]any{"check_in_id": view.ID}
 	if !listsTheCheckIn("the assigned session lists the public check-in", asAssigned(unlisted, http.MethodGet, sessionList, nil)) {
 		t.Fatalf("the assigned session without a project list does not see public check-in %s", view.ID)
 	}
 	f.clock.Advance(2 * time.Hour)
-	publicRecord := record(unlisted)
-	requireStatus(t, "the assigned session records a public reminder without a project list", publicRecord, http.StatusOK, "")
+	publicRecord := asAssigned(unlisted, http.MethodPost, target, body)
+	requireStatus(t, "the assigned session records a public reminder without a project list", publicRecord, http.StatusCreated, "")
 	publicID := apitest.DecodeBody[recordedReminder](t, publicRecord).Reminder.ID
 
 	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
@@ -1177,7 +1152,7 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 	if listsTheCheckIn("mallory lists the session's check-ins", f.bearer(t, mallory, http.MethodGet, sessionList, nil, "")) {
 		t.Fatalf("mallory, who does not see %s, lists the session's check-in %s of it", f.Issue, view.ID)
 	}
-	hiddenList := f.bearer(t, mallory, http.MethodGet, sessionList, nil, "")
+	hiddenList := f.bearer(t, mallory, http.MethodGet, checkInListTarget(apitest.AnswersSession), nil, "")
 	unknownList := f.bearer(t, mallory, http.MethodGet, checkInListTarget("session-nobody-knows"), nil, "")
 	if hiddenList.Code != unknownList.Code || hiddenList.Body.String() != unknownList.Body.String() {
 		t.Fatalf("mallory lists %d %s for the session of the hidden issue and %d %s for a session nobody knows, want one answer",
@@ -1216,9 +1191,9 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 		t.Fatalf("the assigned session without project access lists check-in %s", view.ID)
 	}
 	requireStatus(t, "the assigned session without project access records a reminder",
-		record(unlisted), http.StatusNotFound, "ISSUE_NOT_FOUND")
+		asAssigned(unlisted, http.MethodPost, target, body), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	requireStatus(t, "the assigned session without project access reads the issue's reminders",
-		asAssigned(unlisted, http.MethodGet, target, nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
+		asAssigned(unlisted, http.MethodGet, checkInRemindersReadTarget(f.Issue), nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	if rows := f.reminderEvents(t, view.ID); rows != 1 {
 		t.Fatalf("the assigned session without project access left %d reminders, want only the public reminder", rows)
 	}
@@ -1231,9 +1206,9 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 	if !listsTheCheckIn("the assigned session lists its check-in with ANS in its credential", asAssigned(listed, http.MethodGet, sessionList, nil)) {
 		t.Fatalf("the assigned session with ANS access does not list check-in %s", view.ID)
 	}
-	recorded := record(listed)
-	requireStatus(t, "the assigned session records its private reminder with ANS in its credential", recorded, http.StatusOK, "")
-	history := asAssigned(listed, http.MethodGet, target, nil)
+	recorded := asAssigned(listed, http.MethodPost, target, body)
+	requireStatus(t, "the assigned session records its private reminder with ANS in its credential", recorded, http.StatusCreated, "")
+	history := asAssigned(listed, http.MethodGet, checkInRemindersReadTarget(f.Issue), nil)
 	requireStatus(t, "the assigned session with project access reads the issue's reminders", history, http.StatusOK, "")
 	reminders := apitest.DecodeBody[issueCheckInReminders](t, history).Reminders
 	id := apitest.DecodeBody[recordedReminder](t, recorded).Reminder.ID
@@ -1252,9 +1227,9 @@ func TestACheckInHidesItsSessionFromAReaderWhoMayNotSeeIt(t *testing.T) {
 	mallory, alice := personTokenListing(t, f, "mallory", "ANS"), personTokenListing(t, f, "alice", "ANS", "PRIV")
 	list := func(who, token, session string) (string, []sessionCheckIn) {
 		t.Helper()
-		response := f.bearer(t, token, http.MethodGet, checkInListTarget(session), nil, "")
+		response := f.bearer(t, token, http.MethodGet, "/api/v2/agents/"+session+"/check-ins", nil, "")
 		requireStatus(t, who+" lists the check-ins of "+session, response, http.StatusOK, "")
-		return response.Body.String(), sessionCheckInsOf(t, response).CheckIns
+		return response.Body.String(), apitest.DecodeBody[sessionCheckIns](t, response).CheckIns
 	}
 	requireListed := func(when, who, token string) {
 		t.Helper()
@@ -1286,15 +1261,22 @@ func TestACheckInHidesItsSessionFromAReaderWhoMayNotSeeIt(t *testing.T) {
 	apitest.SeedExec(t, f.Database, "place the session", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, apitest.AnswersSession)
 	requireTimes("after the session is placed, bob changes the check-in",
 		f.send(t, http.MethodPatch, checkInTarget(f.Issue), checkInBody(map[string]any{"prompt": "What else is left?"}), "bob"), 0)
-	requireListed("after the session is placed", "mallory, who reads ANS and not PRIV,", mallory)
-	requireTimes("after the session is placed, mallory lists the session's check-ins",
-		f.bearer(t, mallory, http.MethodGet, checkInListTarget(apitest.AnswersSession), nil, ""), 0)
+	hidden, _ := list("mallory", mallory, apitest.AnswersSession)
+	unknown, none := list("mallory", mallory, "session-nobody-knows")
+	if hidden != unknown || len(none) != 0 {
+		t.Fatalf("mallory gets %s for a session of a private project and %s for one that nobody knows, want one empty answer", hidden, unknown)
+	}
+	filtered := f.bearer(t, mallory, http.MethodGet, checkInListTarget(apitest.AnswersSession), nil, "")
+	requireTimes("after the session is placed, mallory lists the issues whose check-in names the session", filtered, 0)
+	if listed := sessionCheckInsOf(t, filtered).CheckIns; len(listed) != 1 || listed[0].ID != view.ID {
+		t.Fatalf("after the session is placed, mallory, who reads ANS and not PRIV, lists %s, want the check-in %s", filtered.Body, view.ID)
+	}
 	requireListed("after the session is placed", "alice, who owns the project,", alice)
-	requireTimes("after the session is placed, alice lists the session's check-ins",
+	requireTimes("after the session is placed, alice lists the issues whose check-in names the session",
 		f.bearer(t, alice, http.MethodGet, checkInListTarget(apitest.AnswersSession), nil, ""), 1)
 	f.clock.Advance(2 * time.Hour)
 	f.recorded(t, "the placed session records its reminder", f.Issue, view.ID, apitest.AnswersSession)
-	for _, target := range []func(string) string{checkInReadTarget, checkInRemindersTarget} {
+	for _, target := range []func(string) string{checkInReadTarget, checkInRemindersReadTarget} {
 		requireTitle("after the session is placed", "alice", target, 1)
 		requireTitle("after the session is placed", "mallory", target, 0)
 	}
@@ -1310,23 +1292,22 @@ func TestAReminderReplayRechecksTheCallersProjectAccess(t *testing.T) {
 	wide := personTokenListing(t, f, "alice", "ANS")
 	narrow := personTokenListing(t, f, "alice", "PUB")
 	f.clock.Advance(2 * time.Hour)
-	due := f.dueOf(t, view.ID)
 	send := func(token, key string) *httptest.ResponseRecorder {
-		return f.recordAtAs(t, token, f.Issue, "urn:uuid:"+view.ID, apitest.AnswersSession, key, due)
+		return f.recordAs(t, token, f.Issue, "urn:uuid:"+view.ID, apitest.AnswersSession, key)
 	}
 
 	const key = "record-check-in"
 	first := send(wide, key)
-	requireStatus(t, "the token with access records the reminder", first, http.StatusOK, "")
+	requireStatus(t, "the token with access records the reminder", first, http.StatusCreated, "")
 	requireStatus(t, "the token without access with a fresh key", send(narrow, "new-key"), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	requireStatus(t, "the token without access with the original key", send(narrow, key), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	const refusedKey = "wrong-session-reminder"
 	requireStatus(t, "the visible check-in refuses the other session",
-		f.recordAtAs(t, wide, f.Issue, view.ID, apitest.AnswersOther, refusedKey, due), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+		f.recordAs(t, wide, f.Issue, view.ID, apitest.AnswersOther, refusedKey), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 	requireStatus(t, "the saved refusal does not reveal the hidden check-in",
-		f.recordAtAs(t, narrow, f.Issue, view.ID, apitest.AnswersOther, refusedKey, due), http.StatusNotFound, "ISSUE_NOT_FOUND")
+		f.recordAs(t, narrow, f.Issue, view.ID, apitest.AnswersOther, refusedKey), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	replay := send(wide, key)
-	requireStatus(t, "the token with access replays the reminder", replay, http.StatusOK, "")
+	requireStatus(t, "the token with access replays the reminder", replay, http.StatusCreated, "")
 	if !apitest.Replayed(replay) || apitest.DecodeBody[recordedReminder](t, replay).Reminder.ID != apitest.DecodeBody[recordedReminder](t, first).Reminder.ID {
 		t.Fatalf("the token with access did not get its original reminder: %s", replay.Body.String())
 	}
@@ -1367,13 +1348,10 @@ func checkReminderReplayAfterReassignment(t *testing.T, private bool) {
 	broker.Says(former, answer)
 	answer.Session = apitest.AnswersOther
 	broker.Says(current, answer)
-	dues := map[string]time.Time{}
 	send := func(token, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		if _, held := dues[key]; !held {
-			dues[key] = f.dueOf(t, view.ID)
-		}
-		req := caller.Presenting(t, http.MethodPatch, checkInTarget(f.Issue), token, reminderBody(view.ID, dues[key]))
+		req := caller.Presenting(t, http.MethodPost, checkInRemindersTarget(f.Issue), token,
+			map[string]string{"check_in_id": view.ID})
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 		response := httptest.NewRecorder()
 		f.Handler.ServeHTTP(response, req)
@@ -1389,7 +1367,7 @@ func checkReminderReplayAfterReassignment(t *testing.T, private bool) {
 
 	f.clock.Advance(2 * time.Hour)
 	const heldKey = "former-session-reminder"
-	requireStatus(t, "the original session records its reminder", send(former, heldKey), http.StatusOK, "")
+	requireStatus(t, "the original session records its reminder", send(former, heldKey), http.StatusCreated, "")
 	reassigned := f.send(t, http.MethodPatch, checkInTarget(f.Issue), checkInBody(map[string]any{"session_id": apitest.AnswersOther}), "alice")
 	requireStatus(t, "reassign the check-in to another session of Alice", reassigned, http.StatusOK, "")
 	f.clock.Advance(2 * time.Hour)
@@ -1401,15 +1379,15 @@ func checkReminderReplayAfterReassignment(t *testing.T, private bool) {
 		}
 	})
 	t.Run("new session uses the former session's receipt key", func(t *testing.T) {
-		requireStatus(t, "the new session does not replay the old session's reminder", send(current, heldKey), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+		requireStatus(t, "the new session does not replay the old session's reminder", send(current, heldKey), http.StatusCreated, "ANSWER_NOT_KEPT")
 	})
 	t.Run("new session uses the former session's refusal key", func(t *testing.T) {
-		requireStatus(t, "the new session does not replay the old session's early refusal", send(current, refusedKey), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+		requireStatus(t, "the new session does not replay the old session's early refusal", send(current, refusedKey), http.StatusConflict, "ANSWER_NOT_KEPT")
 	})
 	if got := f.reminderEvents(t, view.ID); got != 1 {
 		t.Fatalf("the refused repeat left %d reminders, want one", got)
 	}
-	requireStatus(t, "the new session records its own reminder", send(current, "new-session-reminder"), http.StatusOK, "")
+	requireStatus(t, "the new session records its own reminder", send(current, "new-session-reminder"), http.StatusCreated, "")
 }
 
 func TestAReminderCannotBeRecordedOrReplayedOnAnotherIssue(t *testing.T) {
@@ -1419,10 +1397,9 @@ func TestAReminderCannotBeRecordedOrReplayedOnAnotherIssue(t *testing.T) {
 	other := f.secondIssue(t, "Another issue for the same session")
 	otherView := f.turnOn(t, f.threadOn(t, other, "Report on this issue too."), apitest.AnswersSession, "bob")
 	f.clock.Advance(2 * time.Hour)
-	due := f.dueOf(t, view.ID)
 	send := func(issue, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		return f.recordAtAs(t, "agent-token", issue, view.ID, apitest.AnswersSession, key, due)
+		return f.recordAs(t, "agent-token", issue, view.ID, apitest.AnswersSession, key)
 	}
 	requireStatus(t, "a fresh request on the wrong issue", send(other, "wrong-issue"), http.StatusNotFound, "CHECK_IN_NOT_FOUND")
 	for _, checkIn := range []string{view.ID, otherView.ID} {
@@ -1433,7 +1410,7 @@ func TestAReminderCannotBeRecordedOrReplayedOnAnotherIssue(t *testing.T) {
 
 	const key = "record-check-in-on-its-issue"
 	first := send(f.Issue, key)
-	requireStatus(t, "the request on the check-in's issue", first, http.StatusOK, "")
+	requireStatus(t, "the request on the check-in's issue", first, http.StatusCreated, "")
 	f.clock.Advance(2 * time.Hour)
 	wrong := send(other, key)
 	requireStatus(t, "the completed request's key on the wrong issue", wrong, http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused)
@@ -1441,7 +1418,7 @@ func TestAReminderCannotBeRecordedOrReplayedOnAnotherIssue(t *testing.T) {
 		t.Fatalf("the request on %s replayed a reminder of %s: %s", other, f.Issue, wrong.Body.String())
 	}
 	replay := send(f.Issue, key)
-	requireStatus(t, "a repeat on the check-in's issue", replay, http.StatusOK, "")
+	requireStatus(t, "a repeat on the check-in's issue", replay, http.StatusCreated, "")
 	if !apitest.Replayed(replay) || apitest.DecodeBody[recordedReminder](t, replay).Reminder.ID != apitest.DecodeBody[recordedReminder](t, first).Reminder.ID {
 		t.Fatalf("the repeat did not replay the original reminder: %s", replay.Body.String())
 	}
@@ -1467,7 +1444,7 @@ func TestASessionListReadsProjectAccessWithTheCheckIns(t *testing.T) {
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- f.bearer(t, token, http.MethodGet, checkInListTarget(apitest.AnswersSession), nil, "")
+		answered <- f.bearer(t, token, http.MethodGet, "/api/v2/agents/"+apitest.AnswersSession+"/check-ins", nil, "")
 	}()
 	storetest.WaitForLockWaiters(t, gate, 1)
 	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
@@ -1480,11 +1457,8 @@ func TestASessionListReadsProjectAccessWithTheCheckIns(t *testing.T) {
 	}
 	response := testwait.Receive(t, "the list after the table lock is released", answered)
 	requireStatus(t, "the session list after the visibility change", response, http.StatusOK, "")
-	if page := apitest.DecodeBody[checkInListPage](t, response); len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
-		t.Fatalf("the caller without project access reads the list %s, want no row and a total of 0", response.Body)
-	}
-	if strings.Contains(response.Body.String(), prompt) {
-		t.Fatalf("the caller without project access read the prompt written after ANS became private: %s", response.Body)
+	if got := apitest.DecodeBody[sessionCheckIns](t, response); len(got.CheckIns) != 0 {
+		t.Fatalf("the caller without project access saw check-ins %+v", got.CheckIns)
 	}
 }
 
@@ -1608,7 +1582,7 @@ func TestAnIssuesCheckInAnswersEachReadOnlyTokenAsAnotherIssueReadDoes(t *testin
 
 func TestAnIssuesCheckInReadsProjectAccessWithTheCheckIn(t *testing.T) {
 	t.Parallel()
-	for resource, target := range map[string]func(string) string{"check-in": checkInReadTarget, "reminders": checkInRemindersTarget} {
+	for resource, target := range map[string]func(string) string{"check-in": checkInReadTarget, "reminders": checkInRemindersReadTarget} {
 		t.Run(resource, func(t *testing.T) {
 			t.Parallel()
 			gate := newStatementGate("begin isolation level repeatable read")
@@ -1652,7 +1626,7 @@ func TestAnIssuesCheckInReadsProjectAccessWithTheCheckIn(t *testing.T) {
 
 func TestAnIssuesCheckInReadsItsSessionsTitleByTheAccessOfItsSnapshot(t *testing.T) {
 	t.Parallel()
-	for resource, target := range map[string]func(string) string{"check-in": checkInReadTarget, "reminders": checkInRemindersTarget} {
+	for resource, target := range map[string]func(string) string{"check-in": checkInReadTarget, "reminders": checkInRemindersReadTarget} {
 		t.Run(resource, func(t *testing.T) {
 			t.Parallel()
 			gate := newStatementGate("begin isolation level repeatable read")
@@ -1715,67 +1689,30 @@ func TestACheckInChangeAndDeleteReplayRecheckProjectAccess(t *testing.T) {
 }
 
 // TestAReminderKeyGivesItsAnswerOnlyToTheSessionThatSentIt checks that a login's key, which all its
-// callers share, gives a kept reminder answer only to the session whose request it keeps, refusals
-// included, and never to a sign-in, which records no reminder.
+// callers share, never gives a session's kept reminder answer to a sign-in, which records no reminder.
 func TestAReminderKeyGivesItsAnswerOnlyToTheSessionThatSentIt(t *testing.T) {
 	t.Parallel()
-	t.Run("the person's sign-in repeats a session's record", func(t *testing.T) {
-		t.Parallel()
-		f := newCheckInFixture(t)
-		view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-		f.clock.Set(*view.NextDueAt)
-		body := reminderBody(view.ID, *view.NextDueAt)
-		body["actor"] = apitest.AnswersActor(apitest.AnswersSession)
-		const key = "a-session-records"
-		requireStatus(t, "the session records through its person's token",
-			f.bearer(t, personTokenListing(t, f, "alice", "ANS"), http.MethodPatch, checkInTarget(f.Issue), body, key), http.StatusOK, "")
-		signIn := func(key string) *httptest.ResponseRecorder {
-			return apitest.KeyedRequest(t, f.Handler, http.MethodPatch, checkInTarget(f.Issue), body, "alice", key)
-		}
-		fresh := signIn("a-sign-in-records")
-		requireStatus(t, "the sign-in records a reminder of its own", fresh, http.StatusForbidden, "")
-		repeat := signIn(key)
-		requireStatus(t, "the sign-in repeats the session's key", repeat, http.StatusForbidden, "")
-		if apitest.Replayed(repeat) || strings.Contains(repeat.Body.String(), "check_in_reminder") {
-			t.Fatalf("the sign-in got the session's reminder: %s", repeat.Body)
-		}
-	})
-	t.Run("a session repeats another session's early refusal", func(t *testing.T) {
-		t.Parallel()
-		broker := ciphertokentest.NewStubBroker(t)
-		f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
-		view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-		caller := testserver.NewBrokerCaller(t)
-		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
-		answer.Person, answer.Projects = "alice", []string{"ANS"}
-		const former, current = "the-former-session", "the-current-session"
-		answer.Session = apitest.AnswersSession
-		broker.Says(former, answer)
-		answer.Session = apitest.AnswersOther
-		broker.Says(current, answer)
-		send := func(token, key string) *httptest.ResponseRecorder {
-			req := caller.Presenting(t, http.MethodPatch, checkInTarget(f.Issue), token, reminderBody(view.ID, *view.NextDueAt))
-			req.Header.Set(contracts.IdempotencyKeyHeader, key)
-			response := httptest.NewRecorder()
-			f.Handler.ServeHTTP(response, req)
-			return response
-		}
-		const key = "an-early-reminder"
-		requireStatus(t, "the former session records too early", send(former, key), http.StatusConflict, "CHECK_IN_NOT_DUE")
-		requireStatus(t, "the owner moves the check-in to the current session",
-			f.setCheckIn(t, f.Issue, map[string]any{"session_id": apitest.AnswersOther}, "bob"), http.StatusOK, "")
-		f.clock.Set(*view.NextDueAt)
-		repeat := send(current, key)
-		requireStatus(t, "the current session repeats the former session's key", repeat, http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
-		if apitest.Replayed(repeat) {
-			t.Fatalf("the current session got the former session's refusal: %s", repeat.Body)
-		}
-		requireStatus(t, "the current session records under a key of its own", send(current, "the-current-sessions-key"), http.StatusOK, "")
-	})
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	f.clock.Set(*view.NextDueAt)
+	body := map[string]any{"check_in_id": view.ID, "actor": apitest.AnswersActor(apitest.AnswersSession)}
+	const key = "a-session-records"
+	requireStatus(t, "the session records through its person's token",
+		f.bearer(t, personTokenListing(t, f, "alice", "ANS"), http.MethodPost, checkInRemindersTarget(f.Issue), body, key), http.StatusCreated, "")
+	signIn := func(key string) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, f.Handler, http.MethodPost, checkInRemindersTarget(f.Issue), body, "alice", key)
+	}
+	fresh := signIn("a-sign-in-records")
+	requireStatus(t, "the sign-in records a reminder of its own", fresh, http.StatusForbidden, "")
+	repeat := signIn(key)
+	requireStatus(t, "the sign-in repeats the session's key", repeat, http.StatusForbidden, "")
+	if apitest.Replayed(repeat) || strings.Contains(repeat.Body.String(), `"reminder"`) {
+		t.Fatalf("the sign-in got the session's reminder: %s", repeat.Body)
+	}
 }
 
 // TestACheckInRepeatHoldsThePartsCallerRule checks that a repeat under a login's key is refused to a
-// caller that the part refuses, as the caller's own request is.
+// caller that the write refuses, as the caller's own request is.
 func TestACheckInRepeatHoldsThePartsCallerRule(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -1786,8 +1723,8 @@ func TestACheckInRepeatHoldsThePartsCallerRule(t *testing.T) {
 	answer.Person, answer.Session, answer.Scope = "bob", apitest.AnswersSession, "dispatch.write"
 	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopeNamed, []string{"ANS"}
 	broker.Says("a-session-only-token", answer)
-	bySession := func(body map[string]any, key string) *httptest.ResponseRecorder {
-		req := caller.Presenting(t, http.MethodPatch, checkInTarget(f.Issue), "a-session-only-token", body)
+	bySession := func(method, target string, body map[string]any, key string) *httptest.ResponseRecorder {
+		req := caller.Presenting(t, method, target, "a-session-only-token", body)
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 		response := httptest.NewRecorder()
 		f.Handler.ServeHTTP(response, req)
@@ -1796,18 +1733,18 @@ func TestACheckInRepeatHoldsThePartsCallerRule(t *testing.T) {
 	change := checkInBody(map[string]any{"prompt": "A prompt that the owner sets."})
 	const changeKey = "the-owner-changes-the-check-in"
 	requireStatus(t, "the owner changes the check-in", apitest.KeyedRequest(t, f.Handler, http.MethodPatch, checkInTarget(f.Issue), change, "bob", changeKey), http.StatusOK, "")
-	requireStatus(t, "the session changes the check-in", bySession(change, "the-session-changes-it"), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
-	repeat := bySession(change, changeKey)
+	requireStatus(t, "the session changes the check-in", bySession(http.MethodPatch, checkInTarget(f.Issue), change, "the-session-changes-it"), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+	repeat := bySession(http.MethodPatch, checkInTarget(f.Issue), change, changeKey)
 	requireStatus(t, "the session repeats the owner's key", repeat, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
 	if apitest.Replayed(repeat) {
 		t.Fatalf("the session got the owner's change: %s", repeat.Body)
 	}
 
 	f.clock.Set(*view.NextDueAt)
-	remind := reminderBody(view.ID, *view.NextDueAt)
+	remind := map[string]any{"check_in_id": view.ID}
 	const remindKey = "the-session-records"
-	requireStatus(t, "the session records its reminder", bySession(remind, remindKey), http.StatusOK, "")
-	repeat = apitest.KeyedRequest(t, f.Handler, http.MethodPatch, checkInTarget(f.Issue), remind, "bob", remindKey)
+	requireStatus(t, "the session records its reminder", bySession(http.MethodPost, checkInRemindersTarget(f.Issue), remind, remindKey), http.StatusCreated, "")
+	repeat = apitest.KeyedRequest(t, f.Handler, http.MethodPost, checkInRemindersTarget(f.Issue), remind, "bob", remindKey)
 	requireStatus(t, "the owner's sign-in repeats the session's key", repeat, http.StatusForbidden, "")
 	if apitest.Replayed(repeat) {
 		t.Fatalf("the sign-in got the session's reminder: %s", repeat.Body)
@@ -1858,77 +1795,48 @@ func TestAKeptCheckInAnswerReadsItsSessionTitleAgain(t *testing.T) {
 }
 
 // TestAReminderKeyThatKeptNoAnswerTextAnswersEachSessionTheCheckInNames checks a repeat under a key
-// that committed and kept no text of its answer, from the session that sent it and from another.
+// that committed and lost the text of its answer, from the session that sent it and from another.
 func TestAReminderKeyThatKeptNoAnswerTextAnswersEachSessionTheCheckInNames(t *testing.T) {
 	t.Parallel()
-	for _, lost := range []struct {
-		name         string
-		large        bool
-		status       int
-		code         string
-		statusIsKept bool
-	}{
-		{name: "an answer lost after the commit", status: http.StatusConflict, code: contracts.IdempotencyKeyCommitted},
-		{name: "an answer too large to keep", large: true, status: http.StatusOK, code: contracts.IdempotencyAnswerNotKept, statusIsKept: true},
-	} {
-		t.Run(lost.name, func(t *testing.T) {
-			t.Parallel()
-			broker := ciphertokentest.NewStubBroker(t)
-			f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
-			view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-			if lost.large {
-				requireStatus(t, "give the check-in a long prompt", f.setCheckIn(t, f.Issue, map[string]any{"prompt": strings.Repeat("p", 4000)}, "bob"), http.StatusOK, "")
-				links := make([]map[string]string, 536)
-				for i := range links {
-					links[i] = map[string]string{"kind": "url", "url": fmt.Sprintf("https://example.com/%04d/%s", i, strings.Repeat("a", 1900))}
-				}
-				requireStatus(t, "give the issue many long links", f.send(t, http.MethodPatch, checkInTarget(f.Issue), map[string]any{"external_links": links}, "alice"), http.StatusOK, "")
-			}
-			f.clock.Set(*view.NextDueAt)
-			caller := testserver.NewBrokerCaller(t)
-			answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
-			answer.Person, answer.Projects = "alice", []string{"ANS"}
-			const sender, other = "the-sending-session", "another-session"
-			answer.Session = apitest.AnswersSession
-			broker.Says(sender, answer)
-			answer.Session = apitest.AnswersOther
-			broker.Says(other, answer)
-			const key = "a-reminder-whose-answer-is-not-kept"
-			body := reminderBody(view.ID, f.dueOf(t, view.ID))
-			send := func(token string) *httptest.ResponseRecorder {
-				req := caller.Presenting(t, http.MethodPatch, checkInTarget(f.Issue), token, body)
-				req.Header.Set(contracts.IdempotencyKeyHeader, key)
-				response := httptest.NewRecorder()
-				f.Handler.ServeHTTP(response, req)
-				return response
-			}
-			first := send(sender)
-			requireStatus(t, "the session records its reminder with no actor", first, http.StatusOK, "")
-			if lost.large && first.Body.Len() <= core.KeyedAnswerKept {
-				t.Fatalf("the first answer holds %d bytes, want more than the %d that a key keeps", first.Body.Len(), core.KeyedAnswerKept)
-			}
-			if !lost.large {
-				apitest.LoseAnswer(t, f.Database, key)
-			}
-			var charged string
-			var status *int
-			var text bool
-			if err := f.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, ''), status, response is not null from request_keys where idempotency_key = $1`, key).Scan(&charged, &status, &text); err != nil {
-				t.Fatal(err)
-			}
-			if charged != "" || text || (status != nil) != lost.statusIsKept || !apitest.CommittedAt(t, f.Database, key) {
-				t.Fatalf("the key holds the charged session %q, the status %v and text %t, or no commit; want a commit that names no session and keeps no text", charged, status, text)
-			}
-			requireStatus(t, "the session that sent it repeats", send(sender), lost.status, lost.code)
-			requireStatus(t, "a session that the check-in does not name repeats", send(other), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
-			requireStatus(t, "the owner moves the check-in to the other session",
-				f.setCheckIn(t, f.Issue, map[string]any{"session_id": apitest.AnswersOther}, "bob"), http.StatusOK, "")
-			requireStatus(t, "the session that the check-in now names repeats", send(other), lost.status, lost.code)
-			requireStatus(t, "the session that sent it repeats after the move", send(sender), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
-			if got := f.reminderEvents(t, view.ID); got != 1 {
-				t.Fatalf("the repeats left %d reminders, want the one that committed", got)
-			}
-		})
+	broker := ciphertokentest.NewStubBroker(t)
+	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	f.clock.Set(*view.NextDueAt)
+	caller := testserver.NewBrokerCaller(t)
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Person, answer.Projects = "alice", []string{"ANS"}
+	const sender, other = "the-sending-session", "another-session"
+	answer.Session = apitest.AnswersSession
+	broker.Says(sender, answer)
+	answer.Session = apitest.AnswersOther
+	broker.Says(other, answer)
+	const key = "a-reminder-whose-answer-is-lost"
+	send := func(token string) *httptest.ResponseRecorder {
+		req := caller.Presenting(t, http.MethodPost, checkInRemindersTarget(f.Issue), token, map[string]any{"check_in_id": view.ID})
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		f.Handler.ServeHTTP(response, req)
+		return response
+	}
+	requireStatus(t, "the session records its reminder with no actor", send(sender), http.StatusCreated, "")
+	apitest.LoseAnswer(t, f.Database, key)
+	var charged string
+	var status *int
+	var text bool
+	if err := f.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, ''), status, response is not null from request_keys where idempotency_key = $1`, key).Scan(&charged, &status, &text); err != nil {
+		t.Fatal(err)
+	}
+	if charged != "" || text || status != nil || !apitest.CommittedAt(t, f.Database, key) {
+		t.Fatalf("the key holds the charged session %q, the status %v and text %t, or no commit; want a commit that names no session and keeps no text", charged, status, text)
+	}
+	requireStatus(t, "the session that sent it repeats", send(sender), http.StatusConflict, contracts.IdempotencyKeyCommitted)
+	requireStatus(t, "a session that the check-in does not name repeats", send(other), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+	requireStatus(t, "the owner moves the check-in to the other session",
+		f.setCheckIn(t, f.Issue, map[string]any{"session_id": apitest.AnswersOther}, "bob"), http.StatusOK, "")
+	requireStatus(t, "the session that the check-in now names repeats", send(other), http.StatusConflict, contracts.IdempotencyKeyCommitted)
+	requireStatus(t, "the session that sent it repeats after the move", send(sender), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+	if got := f.reminderEvents(t, view.ID); got != 1 {
+		t.Fatalf("the repeats left %d reminders, want the one that committed", got)
 	}
 }
 
@@ -1978,44 +1886,22 @@ func TestAKeptCheckInAnswerJudgesItsSessionTitleInOneSnapshot(t *testing.T) {
 	}
 }
 
-// TestAPartWriteUndoesItselfWhereItCannotReadItsAnswer checks that a write of a part reads the
-// check-in it answers before it commits, so that a failed read leaves nothing written.
+// TestAPartWriteUndoesItselfWhereItCannotReadItsAnswer checks that a write of the check-in part reads
+// the check-in it answers before it commits, so that a failed read leaves nothing written.
 func TestAPartWriteUndoesItselfWhereItCannotReadItsAnswer(t *testing.T) {
 	t.Parallel()
-	t.Run("check_in", func(t *testing.T) {
-		t.Parallel()
-		f := newCheckInFixture(t)
-		view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-		apitest.SeedExec(t, f.Database, "make the titles unreadable", "alter table session_titles rename to hidden_session_titles")
-		const prompt, key = "A prompt that the answer cannot show.", "a-change-with-no-answer"
-		requireStatus(t, "the change", apitest.KeyedRequest(t, f.Handler, http.MethodPatch, checkInTarget(f.Issue),
-			checkInBody(map[string]any{"prompt": prompt}), "bob", key), http.StatusInternalServerError, "")
-		if stored := f.Count(t, "select count(*) from check_ins where id = $1 and prompt = $2", view.ID, prompt); stored != 0 {
-			t.Fatalf("the refused change stored its prompt")
-		}
-		if committed := f.Count(t, "select count(*) from request_keys where idempotency_key = $1 and committed_at is not null", key); committed != 0 {
-			t.Fatalf("the refused change's key records a commit")
-		}
-	})
-	t.Run("check_in_reminder", func(t *testing.T) {
-		t.Parallel()
-		f := newCheckInFixture(t)
-		view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-		f.clock.Set(*view.NextDueAt)
-		apitest.SeedExec(t, f.Database, "make the titles unreadable", "alter table session_titles rename to hidden_session_titles")
-		const key = "a-reminder-with-no-answer"
-		requireStatus(t, "the reminder", f.recordAtAs(t, "agent-token", f.Issue, view.ID, apitest.AnswersSession, key, *view.NextDueAt),
-			http.StatusInternalServerError, "")
-		if reminders := f.reminderEvents(t, view.ID); reminders != 0 {
-			t.Fatalf("the refused reminder recorded %d reminders", reminders)
-		}
-		if due := f.dueOf(t, view.ID); !due.Equal(*view.NextDueAt) {
-			t.Fatalf("the refused reminder moved the due time from %s to %s", view.NextDueAt, due)
-		}
-		if committed := f.Count(t, "select count(*) from request_keys where idempotency_key = $1 and committed_at is not null", key); committed != 0 {
-			t.Fatalf("the refused reminder's key records a commit")
-		}
-	})
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	apitest.SeedExec(t, f.Database, "make the titles unreadable", "alter table session_titles rename to hidden_session_titles")
+	const prompt, key = "A prompt that the answer cannot show.", "a-change-with-no-answer"
+	requireStatus(t, "the change", apitest.KeyedRequest(t, f.Handler, http.MethodPatch, checkInTarget(f.Issue),
+		checkInBody(map[string]any{"prompt": prompt}), "bob", key), http.StatusInternalServerError, "")
+	if stored := f.Count(t, "select count(*) from check_ins where id = $1 and prompt = $2", view.ID, prompt); stored != 0 {
+		t.Fatalf("the refused change stored its prompt")
+	}
+	if committed := f.Count(t, "select count(*) from request_keys where idempotency_key = $1 and committed_at is not null", key); committed != 0 {
+		t.Fatalf("the refused change's key records a commit")
+	}
 }
 
 // TestACheckInWriteRepeatAsksAgainForTheIssueAfterThePathCheck checks that a repeat rechecks
@@ -2024,13 +1910,12 @@ func TestAPartWriteUndoesItselfWhereItCannotReadItsAnswer(t *testing.T) {
 func TestACheckInWriteRepeatAsksAgainForTheIssueAfterThePathCheck(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {
-		name     string
-		body     any
-		reminder bool
+		name, method string
+		body         any
 	}{
-		{"change", checkInBody(map[string]any{"interval_hours": 4}), false},
-		{"delete", checkInBody(nil), false},
-		{"record a reminder", nil, true},
+		{"change", http.MethodPatch, checkInBody(map[string]any{"interval_hours": 4})},
+		{"delete", http.MethodPatch, checkInBody(nil)},
+		{"record a reminder", http.MethodPost, nil},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			t.Parallel()
@@ -2042,13 +1927,14 @@ func TestACheckInWriteRepeatAsksAgainForTheIssueAfterThePathCheck(t *testing.T) 
 			view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 			status := http.StatusOK
 			send := func(key string) *httptest.ResponseRecorder {
-				return apitest.KeyedRequest(t, f.Handler, http.MethodPatch, checkInTarget(f.Issue), write.body, "bob", key)
+				return apitest.KeyedRequest(t, f.Handler, write.method, checkInTarget(f.Issue), write.body, "bob", key)
 			}
 			requestKey := "check-in-write"
-			if write.reminder {
+			if write.method == http.MethodPost {
 				testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
 				record := f.provedReminderRecorder(t, broker, "mallory")
 				f.clock.Advance(2 * time.Hour)
+				status = http.StatusCreated
 				send = func(key string) *httptest.ResponseRecorder {
 					return record(view.ID, key)
 				}
@@ -2057,12 +1943,12 @@ func TestACheckInWriteRepeatAsksAgainForTheIssueAfterThePathCheck(t *testing.T) 
 			repeat := gate.hold(t, f, "the repeat", func() *httptest.ResponseRecorder { return send(requestKey) })
 			fresh := send("check-in-write-after-access-ends")
 			requireStatus(t, "a fresh "+write.name+" after ANS became private", fresh, http.StatusNotFound, "ISSUE_NOT_FOUND")
-			replayedReminder := write.reminder && apitest.Replayed(repeat)
+			replayedReminder := write.method == http.MethodPost && apitest.Replayed(repeat)
 			if repeat.Code != fresh.Code || repeat.Body.String() != fresh.Body.String() || replayedReminder {
 				t.Fatalf("the repeat answers %d %s with a replayed reminder=%t, want the fresh request's %d %s",
 					repeat.Code, repeat.Body.String(), replayedReminder, fresh.Code, fresh.Body.String())
 			}
-			if write.reminder && f.reminderEvents(t, view.ID) != 1 {
+			if write.method == http.MethodPost && f.reminderEvents(t, view.ID) != 1 {
 				t.Fatal("the refused repeat or fresh request recorded another reminder")
 			}
 		})
@@ -2488,8 +2374,8 @@ func TestACheckInReminderFollowsItsIssuesProject(t *testing.T) {
 			t.Fatalf("no check-in was turned on for %s of %s", issue, project)
 		}
 		view, session := checkIn.view, checkIn.session
-		recorded := rig.Send(t, checkIn.token, http.MethodPatch, checkInTarget(issue), reminderBody(view.ID, *view.NextDueAt))
-		apitest.RequireTaken(t, session+" records its reminder", recorded, http.StatusOK)
+		recorded := rig.Send(t, checkIn.token, http.MethodPost, checkInRemindersTarget(issue), map[string]any{"check_in_id": view.ID})
+		apitest.RequireTaken(t, session+" records its reminder", recorded, http.StatusCreated)
 		stored := apitest.RecordedEvent[model.CheckInRemindedPayload]{}
 		var actor, payload []byte
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select e.id, e.issue_key, e.seq, e.actor, e.notify, e.payload

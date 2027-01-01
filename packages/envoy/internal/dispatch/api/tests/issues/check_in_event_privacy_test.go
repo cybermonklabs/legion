@@ -71,10 +71,10 @@ func TestACheckInOnAPublicIssueKeepsItsPrivateAgentsDetailsPrivate(t *testing.T)
 	view := checkInOf(t, turned)
 	rig.Deps.CheckInClock.(*checkins.OffsetClock).Set(3 * time.Hour)
 	writer := model.Actor{Kind: "session", ID: privateSession, Origin: &model.ActorOrigin{Cwd: privateOrigin}}
-	reminded := rig.Send(t, privateToken, http.MethodPatch, checkInTarget(issue), map[string]any{
-		"check_in_reminder": map[string]any{"check_in_id": view.ID, "due_at": view.NextDueAt}, "actor": writer,
+	reminded := rig.Send(t, privateToken, http.MethodPost, checkInRemindersTarget(issue), map[string]any{
+		"check_in_id": view.ID, "actor": writer,
 	})
-	requireStatus(t, "the assigned private agent records a reminder", reminded, http.StatusOK, "")
+	requireStatus(t, "the assigned private agent records a reminder", reminded, http.StatusCreated, "")
 	reminder, err := strconv.ParseInt(apitest.DecodeBody[recordedReminder](t, reminded).Reminder.ID, 10, 64)
 	if err != nil {
 		t.Fatalf("read the reminder's event ID: %v", err)

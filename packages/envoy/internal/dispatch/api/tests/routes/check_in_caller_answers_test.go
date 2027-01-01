@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -60,36 +59,6 @@ var checkInAddressAnswers = map[string]map[string]map[string]string{
 			"session-other": "200", "session-own": "200", "shared": "403 OAUTH_SCOPE_REQUIRED",
 		},
 	},
-	"POST /api/v2/issues/{key}/check-in/reminders": {
-		"": {
-			"account-entry": "404 ISSUE_NOT_FOUND", "approve-only": "403 APPROVE_ONLY_TOKEN",
-			"cookie": "403 CHECK_IN_OTHER_SESSION", "cookie-changed-login": "409 LOGIN_CHANGED",
-			"daemon": "403 CHECK_IN_OTHER_SESSION", "daemon-other": "404 ISSUE_NOT_FOUND", "iap": "403 CHECK_IN_OTHER_SESSION",
-			"job": "403 CHECK_IN_OTHER_SESSION", "none": "401 NO_IDENTITY", "outsider": "403 CHECK_IN_OTHER_SESSION",
-			"personal-noscope": "404 ISSUE_NOT_FOUND", "personal-person": "404 ISSUE_NOT_FOUND",
-			"personal-person-approve": "404 ISSUE_NOT_FOUND", "personal-person-login": "404 ISSUE_NOT_FOUND",
-			"read-only": "403 READ_ONLY_TOKEN", "read-only-cut": "403 READ_ONLY_TOKEN",
-			"restricted": "403 CHECK_IN_OTHER_SESSION", "results": "403 RESULTS_ONLY_TOKEN",
-			"service-account-listed": "401 UNAUTHORIZED", "service-account-unlisted": "401 UNAUTHORIZED",
-			"service-only": "403 SIGN_IN_REQUIRED", "service-only-login": "409 LOGIN_CHANGED",
-			"session-none": "401 BROKER_TOKEN_NOT_A_SESSION", "session-other": "403 CHECK_IN_OTHER_SESSION",
-			"session-own": "201", "shared": "404 ISSUE_NOT_FOUND",
-		},
-		"public": {
-			"account-entry": "403 CHECK_IN_OTHER_SESSION", "approve-only": "403 APPROVE_ONLY_TOKEN",
-			"cookie": "403 CHECK_IN_OTHER_SESSION", "cookie-changed-login": "409 LOGIN_CHANGED",
-			"daemon": "403 CHECK_IN_OTHER_SESSION", "daemon-other": "403 CHECK_IN_OTHER_SESSION",
-			"iap": "403 CHECK_IN_OTHER_SESSION", "job": "403 CHECK_IN_OTHER_SESSION", "none": "401 NO_IDENTITY",
-			"outsider": "403 CHECK_IN_OTHER_SESSION", "personal-noscope": "400 ACTOR_KIND", "personal-person": "400 ACTOR_KIND",
-			"personal-person-approve": "400 ACTOR_KIND", "personal-person-login": "400 ACTOR_KIND",
-			"read-only": "403 READ_ONLY_TOKEN", "read-only-cut": "403 READ_ONLY_TOKEN",
-			"restricted": "403 CHECK_IN_OTHER_SESSION", "results": "403 RESULTS_ONLY_TOKEN",
-			"service-account-listed": "401 UNAUTHORIZED", "service-account-unlisted": "401 UNAUTHORIZED",
-			"service-only": "403 SIGN_IN_REQUIRED", "service-only-login": "409 LOGIN_CHANGED",
-			"session-none": "401 BROKER_TOKEN_NOT_A_SESSION", "session-other": "403 CHECK_IN_OTHER_SESSION",
-			"session-own": "201", "shared": "400 ACTOR_KIND",
-		},
-	},
 }
 
 const (
@@ -100,7 +69,7 @@ const (
 	checkInOwnGate = "(b) the caller is refused either way: the PATCH refuses it as it refuses this caller's PATCH of the " +
 		"issue with any other body, since its own gate comes before the part, and the address checked the credential's " +
 		"scope first; neither refusal depends on the issue"
-	checkInCreated = "(c) a PATCH of an issue answers 200 where the address answered 201: the PUT for a check-in it turned on, the POST for a reminder it recorded"
+	checkInCreated = "(c) a PATCH of an issue answers 200 where the PUT answered 201 for a check-in it turned on"
 )
 
 // TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced sends each check-in write of a PATCH
@@ -126,12 +95,10 @@ func TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing.T
 	}
 	writes := []struct {
 		address string
-		person  bool
 		build   callerRequest
 	}{
-		{address: "PUT /api/v2/issues/{key}/check-in", person: true, build: callerTourWrite(step("a check-in turned on"), checkInPatch)},
-		{address: "DELETE /api/v2/issues/{key}/check-in", person: true, build: callerTourWrite(step("a check-in removed"), checkInPatch)},
-		{address: "POST /api/v2/issues/{key}/check-in/reminders", build: checkInReminderWrite},
+		{address: "PUT /api/v2/issues/{key}/check-in", build: callerTourWrite(step("a check-in turned on"), checkInPatch)},
+		{address: "DELETE /api/v2/issues/{key}/check-in", build: callerTourWrite(step("a check-in removed"), checkInPatch)},
 	}
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	for _, write := range writes {
@@ -142,7 +109,7 @@ func TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing.T
 				made := write.build(t, w, mount)
 				build := func(t *testing.T) callerBuilt {
 					built := made(t)
-					built.target.person = write.person
+					built.target.person = true
 					return built
 				}
 				answers := checkInAddressAnswers[write.address][server.projectsSetting()]
@@ -198,20 +165,6 @@ func checkInPatchMount(t *testing.T) callerMount {
 	}
 	t.Fatalf("no route of the table is %s", checkInPatch)
 	return callerMount{}
-}
-
-func checkInReminderWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
-	return w.writesBuild(mount, func(t *testing.T) callerSend {
-		t.Helper()
-		key, id := testserver.TourDueCheckInOf(t, w.tour, apitest.TourSession)
-		var due time.Time
-		if err := w.database.Pool.QueryRow(t.Context(), `select anchor_at + interval_hours * interval '1 hour' from check_ins where id = $1::uuid`,
-			id).Scan(&due); err != nil {
-			t.Fatalf("read the due time of the check-in %s: %v", id, err)
-		}
-		return callerSend{method: mount.method, target: "/api/v2/issues/" + key,
-			body: map[string]any{"check_in_reminder": map[string]any{"check_in_id": id, "due_at": due}}}
-	})
 }
 
 type checkInSent struct {

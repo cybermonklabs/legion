@@ -207,6 +207,23 @@ func TestAReminderLineKeepsTheTitleOfTheSessionItReminded(t *testing.T) {
 	}
 }
 
+func TestASessionListsItsCheckInsOldestFirst(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	var want, got []string
+	for _, title := range []string{"First", "Second", "Third", "Fourth"} {
+		issue := f.secondIssue(t, title+" issue")
+		want = append(want, f.turnOn(t, f.threadOn(t, issue, "Report here."), apitest.AnswersSession, "bob").ID)
+		f.clock.Advance(time.Minute)
+	}
+	for _, listed := range f.listOf(t, apitest.AnswersSession).CheckIns {
+		got = append(got, listed.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the session lists its check-ins %v, want the oldest first %v", got, want)
+	}
+}
+
 func TestTheCheckInFilterKeepsTheOrderOfTheIssueList(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
@@ -225,7 +242,7 @@ func TestTheCheckInFilterKeepsTheOrderOfTheIssueList(t *testing.T) {
 			want = append(want, item.Key)
 		}
 	}
-	for _, listed := range f.listOf(t, apitest.AnswersSession).CheckIns {
+	for _, listed := range f.filteredOf(t, apitest.AnswersSession).CheckIns {
 		got = append(got, listed.IssueKey)
 	}
 	if len(want) != len(mine) || !slices.Equal(got, want) {

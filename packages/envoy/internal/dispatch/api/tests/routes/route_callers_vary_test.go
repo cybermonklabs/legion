@@ -506,6 +506,16 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.served).OutageIssueProjects = prior }()
 			return v.Send(t, v.built.send.rekeyed(), v.built.target)
 		}},
+	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
+		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
+		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/check-in/reminders"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			v.Exec(t, `update check_ins set session_id = $2 where issue_key = $1 and state <> 'removed'`,
+				v.mount.pathValue(built.send.target, "{key}"), v.credentialActor(t, built).ID)
+			return v.Send(t, built.send, built.target)
+		}},
 }
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerReply {

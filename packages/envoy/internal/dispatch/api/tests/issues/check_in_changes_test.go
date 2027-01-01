@@ -89,7 +89,9 @@ func checkInTarget(issue string) string { return "/api/v2/issues/" + issue }
 
 func checkInReadTarget(issue string) string { return checkInTarget(issue) + "?include=check_in" }
 
-func checkInRemindersTarget(issue string) string {
+func checkInRemindersTarget(issue string) string { return checkInTarget(issue) + "/check-in/reminders" }
+
+func checkInRemindersReadTarget(issue string) string {
 	return checkInTarget(issue) + "?include=check_in_reminders"
 }
 
@@ -123,7 +125,7 @@ func (f checkInFixture) readIssue(t *testing.T, issue, as string) issueCheckIn {
 
 func (f checkInFixture) readReminders(t *testing.T, issue, as string) []checkInReminderLine {
 	t.Helper()
-	response := f.send(t, http.MethodGet, checkInRemindersTarget(issue), nil, as)
+	response := f.send(t, http.MethodGet, checkInRemindersReadTarget(issue), nil, as)
 	requireStatus(t, "read the issue's reminders", response, http.StatusOK, "")
 	return apitest.DecodeBody[issueCheckInReminders](t, response).Reminders
 }
@@ -534,11 +536,10 @@ func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 		}
 		f.clock.Advance(2 * time.Hour)
 		key := "record-" + view.ID
-		due := f.dueOf(t, view.ID)
-		first := f.recordAtAs(t, "agent-token", issue, view.ID, session, key, due)
-		requireStatus(t, name(session)+" records a reminder", first, http.StatusOK, "")
-		replayed := f.recordAtAs(t, "agent-token", issue, view.ID, session, key, due)
-		requireStatus(t, name(session)+" replays the reminder", replayed, http.StatusOK, "")
+		first := f.recordAs(t, "agent-token", issue, view.ID, session, key)
+		requireStatus(t, name(session)+" records a reminder", first, http.StatusCreated, "")
+		replayed := f.recordAs(t, "agent-token", issue, view.ID, session, key)
+		requireStatus(t, name(session)+" replays the reminder", replayed, http.StatusCreated, "")
 		if a, b := apitest.DecodeBody[recordedReminder](t, first), apitest.DecodeBody[recordedReminder](t, replayed); a.Reminder.ID != b.Reminder.ID {
 			t.Fatalf("%s replays reminder %s, want %s", name(session), b.Reminder.ID, a.Reminder.ID)
 		}
@@ -842,7 +843,7 @@ func TestAReminderWaitingForTheRowLockIsUnansweredByAnEarlierPost(t *testing.T) 
 	}
 	held.Commit(t)
 	response := testwait.Receive(t, "the reminder after release of the check-in row", answered)
-	requireStatus(t, "record the reminder after the post commits", response, http.StatusOK, "")
+	requireStatus(t, "record the reminder after the post commits", response, http.StatusCreated, "")
 	reminder := apitest.DecodeBody[recordedReminder](t, response).Reminder
 	var transactionStarted, insertedAt time.Time
 	if err := f.Database.Pool.QueryRow(t.Context(), `select created_at, (payload->>'inserted_at')::timestamptz
@@ -869,7 +870,7 @@ func TestTheReminderHistoryReadsSessionTitlesInItsSnapshot(t *testing.T) {
 		`insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
 		on conflict (session_id) do update set title = excluded.title`, apitest.AnswersSession, oldTitle)
 	read := func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, f.Handler, http.MethodGet, checkInRemindersTarget(f.Issue), nil, "alice")
+		return apitest.DispatchRequest(t, f.Handler, http.MethodGet, checkInRemindersReadTarget(f.Issue), nil, "alice")
 	}
 	requireTitle := func(step string, response *httptest.ResponseRecorder, want string) {
 		t.Helper()
@@ -932,7 +933,7 @@ func TestAReaderWhoCannotSeeAnIssueDoesNotSeeItsCheckIn(t *testing.T) {
 	}
 	f.clock.Advance(2 * time.Hour)
 	f.recorded(t, "the reminder before the outsider's reads", f.Issue, view.ID, apitest.AnswersSession)
-	for _, path := range []string{checkInReadTarget(f.Issue), checkInRemindersTarget(f.Issue)} {
+	for _, path := range []string{checkInReadTarget(f.Issue), checkInRemindersReadTarget(f.Issue)} {
 		for name, handler := range map[string]http.Handler{
 			"the route":                f.Handler,
 			"the handler with no gate": noGateHandler(t, f, http.MethodGet, "/api/v2/issues/{key}"),
