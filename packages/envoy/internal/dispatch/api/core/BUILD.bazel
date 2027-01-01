@@ -663,6 +663,7 @@ go_test(
     name = "core_test",
     size = "small",  # keep
     srcs = [
+        "zz_present_statements_test.go",
         "actor_origins_test.go",
         "dependency_locks_test.go",
         "event_trees_test.go",
