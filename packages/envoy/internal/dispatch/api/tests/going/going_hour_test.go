@@ -97,7 +97,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 	dateBack := func(run apigoing.GoingRequestForTest, by time.Duration) {
 		t.Helper()
-		rig.Age(t, run.ID, by, by-apiMoveGoing.GoingRunLeaseForTest)
+		rig.Age(t, run.ID, by, by-apigoing.GoingRunLeaseForTest)
 		if _, err := pool.Exec(ctx, `update graph_nodes set made_at = now() - $3::interval where kind = $1 and id = $2`,
 			graphstore.KindInteraction, run.ID, by.String()); err != nil {
 			t.Fatalf("date the node of run %s back %v: %v", run.ID, by, err)
@@ -140,7 +140,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	dateBack(rowless, time.Hour+time.Minute)
 	working := record("asked an hour and a minute ago, and still working")
 	dateBack(working, time.Hour+time.Minute)
-	rig.Age(t, working.ID, time.Hour+time.Minute, -apiMoveGoing.GoingRunLeaseForTest)
+	rig.Age(t, working.ID, time.Hour+time.Minute, -apigoing.GoingRunLeaseForTest)
 	if _, err := pool.Exec(ctx, `delete from going_requests where id = $1::uuid`, rowless.ID); err != nil {
 		t.Fatalf("delete the rows of run %s as a process of the release before does: %v", rowless.ID, err)
 	}
@@ -148,7 +148,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	asked := time.Now().Add(-time.Hour - time.Minute).UTC()
 	later := graphstore.Interaction{
 		ID: uuid.NewString(), Author: apitest.GoingAsker.Recorded(), Words: "a History turn of a later release",
-		At: asked, EndsAt: asked.Add(apiMoveGoing.GoingRunLeaseForTest),
+		At: asked, EndsAt: asked.Add(apigoing.GoingRunLeaseForTest),
 	}
 	nodes, tuples := graphstore.InteractionFacts(later)
 	attributes := nodes[0].Attributes.(graphstore.InteractionAttributes)

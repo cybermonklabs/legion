@@ -166,7 +166,7 @@ func TestASearchHitKeepsTheOwnerThatSearchNames(t *testing.T) {
 		{model.SearchOwner{Kind: "issue", Key: "ITEM-1", Title: "The pelican count", Status: "todo"}, "The pelican count"},
 		{model.SearchOwner{Kind: "document", Project: "ITEM", Slug: "charter", ArtifactID: "00000000-0000-4000-8000-00000000000c", Name: "Charter"}, "Charter"},
 	} {
-		hit := apiMoveGoing.GoingHitOfForTest(displaymodel.SearchResult{Kind: "comment", ID: "c", Href: "/issues/ITEM-1#comment-c", Owner: one.owner})
+		hit := apigoing.GoingHitOfForTest(displaymodel.SearchResult{Kind: "comment", ID: "c", Href: "/issues/ITEM-1#comment-c", Owner: one.owner})
 		if hit.Owner != one.owner || hit.Title != one.title {
 			t.Errorf("the hit is %+v, want the title %q and the owner %+v", hit, one.title, one.owner)
 		}
@@ -255,7 +255,7 @@ func TestALeadIssueHitCarriesItsOldestOpenAsksAndItsSubIssues(t *testing.T) {
 		{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Lead: true},
 		{Kind: "issue", ID: "ITEM-8", Href: "/issues/ITEM-8"},
 	}
-	texts, _, err := apiMoveGoing.GoingItemTextForTest(context.Background(), database.Pool, viewer, hits, 600)
+	texts, _, err := apigoing.GoingItemTextForTest(context.Background(), database.Pool, viewer, hits, 600)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestEverySubIssueOfAnotherProjectThatAHitShowsIsASource(t *testing.T) {
 			sources: []string{"OTHER-4"},
 		},
 	} {
-		texts, sources, err := apiMoveGoing.GoingItemTextForTest(context.Background(), database.Pool, viewer, []going.Hit{one.hit}, 600)
+		texts, sources, err := apigoing.GoingItemTextForTest(context.Background(), database.Pool, viewer, []going.Hit{one.hit}, 600)
 		if err != nil {
 			t.Fatalf("%s: goingItemText: %v", name, err)
 		}

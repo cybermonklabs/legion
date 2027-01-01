@@ -40,9 +40,9 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	recorded := rig.Record(t, "what is going on?")
-	if lease := recorded.EndsAt.Sub(recorded.CreatedAt); lease != apiMoveGoing.GoingRunLeaseForTest {
+	if lease := recorded.EndsAt.Sub(recorded.CreatedAt); lease != apigoing.GoingRunLeaseForTest {
 		t.Fatalf("the run's lease is %v (created_at %v, ends_at %v), want %v",
-			lease, recorded.CreatedAt, recorded.EndsAt, apiMoveGoing.GoingRunLeaseForTest)
+			lease, recorded.CreatedAt, recorded.EndsAt, apigoing.GoingRunLeaseForTest)
 	}
 	read, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), recorded.ID, signedInAsker)
 	if err != nil {

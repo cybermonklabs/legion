@@ -24,7 +24,6 @@ go_library(
     deps = [
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/goingapi",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -39,6 +38,7 @@ go_test(
         "carry_test.go",
         "kept_test.go",
         "named_test.go",
+        "observe_test.go",
         "plan_test.go",
         "review_test.go",
         "translate_test.go",

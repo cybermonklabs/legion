@@ -1149,7 +1149,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		mutation.Withdrew(key, AskIDs(withdrawn))
+		mutation.Withdrew(key, closingAsks.AskIDs())
 		after, err := s.LoadIssue(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
