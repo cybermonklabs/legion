@@ -1358,35 +1358,54 @@ fn what_is_where_a_directory_did_not_go_is_a_question() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Who has a file open reads it with no call that names it. Before a call that changes it or takes its place, the recorder takes a last look at
-/// it. If the kernel refuses the call, that was not the last one: somebody else can still write there, and the unit reads that. Nor is what he
-/// writes the unit's own then, for whoever asks for it by its name.
+/// Before a call that changes a file or takes its place, the recorder takes a last look at it. If the kernel refuses the call, that was not the
+/// last one: somebody else can still write there, and the unit reads that, by a descriptor that it has from before or as its first look at the
+/// file. Nor is what he writes the unit's own then.
 #[test]
-fn what_a_unit_holds_open_is_looked_at_again_where_the_kernel_changed_nothing() {
-    let mut wrong = Vec::new();
-    for way in ways() {
+fn what_a_unit_reads_after_a_refused_call_is_looked_at_where_the_kernel_changed_nothing() {
+    let goes = |way: &'static str, reads: &str, comes: bool| {
+        // What the record asks of the file where there was no such call.
+        let (mut wrong, mut alone) = (Vec::new(), None);
         for how in ["nothing", "unlink", "away", "over", "directory", "write", "empty", "cut", "mode", "times"] {
-            for comes in [false, true] {
-                let scratch = common::Scratch::new("holds");
-                scratch.write("full/x", "A");
-                let record = record_of(way, &scratch.at, &["holds", how], Stdio::null(), || {
-                    waits_until(way, &scratch.at.join("ready"));
-                    if comes {
-                        scratch.write("full/x", "B");
-                    }
-                    fs::write(scratch.at.join("go-on"), "").unwrap();
-                });
-                let said = fs::read_to_string(scratch.at.join("out")).unwrap();
-                assert_eq!(said, if comes { "ABB" } else { "AAA" }, "{way}, {how}");
-                let (_, mut gaps) = gaps_of(&record);
-                gaps.retain(|gap| !gap.starts_with("moved: go-on: "));
-                if gaps.iter().any(|gap| gap.starts_with("moved: full/x: ")) != comes || gaps.len() > 1 {
-                    wrong
-                        .push(format!("{way}, {how}, somebody writes there: {comes}: {gaps:?}, {:?}", record["asked"]));
+            let scratch = common::Scratch::new(&format!("holds-{way}-{reads}-{comes}"));
+            let file = scratch.write("full/x", "A");
+            if reads == "locked" {
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            let record = record_of(way, &scratch.at, &["holds", how, reads], Stdio::null(), || {
+                waits_until(way, &scratch.at.join("ready"));
+                if comes {
+                    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+                    scratch.write("full/x", "B");
                 }
+                fs::write(scratch.at.join("go-on"), "").unwrap();
+            });
+            let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+            let first = if reads == "before" { "A" } else { "" };
+            assert_eq!(said, format!("{first}{}", if comes { "BB" } else { "AA" }), "{way}, {how}, {reads}");
+            let (_, mut gaps) = gaps_of(&record);
+            gaps.retain(|gap| !gap.starts_with("moved: go-on: "));
+            let asked = record["asked"].as_array().unwrap().iter().find(|one| one["ask"]["file"] == "full/x").cloned();
+            let alone = alone.get_or_insert_with(|| asked.clone());
+            let is_moved = gaps.iter().any(|gap| gap.starts_with("moved: full/x: "));
+            let is_other = gaps.iter().any(|gap| !gap.starts_with("moved: full/x: "));
+            // Who read it before has read two things where somebody wrote there. Else the question about what it read is as good as a gap.
+            let is_told = is_moved || reads != "before" && asked.is_some() && asked == *alone;
+            if is_other || if comes { !is_told } else { is_moved || asked.is_none() } {
+                wrong.push(format!("{way}, {how}, reads {reads}, somebody writes: {comes}: {gaps:?}, {asked:?}"));
             }
         }
-    }
+        wrong
+    };
+    // Each waits most of the time.
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let all = ways().into_iter().flat_map(|way| {
+            [("before", false), ("before", true), ("later", false), ("later", true), ("locked", true)]
+                .map(|one| (way, one))
+        });
+        let all: Vec<_> = all.map(|(way, (reads, comes))| scope.spawn(move || goes(way, reads, comes))).collect();
+        all.into_iter().flat_map(|one| one.join().unwrap()).collect()
+    });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

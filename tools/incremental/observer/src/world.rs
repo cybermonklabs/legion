@@ -5824,12 +5824,13 @@ mod tests {
     /// A unit opens a file through a link to write to it, and somebody else turns the link right before one of the looks that the recorder
     /// makes at that path: at the first one, at the second one, and so on. The unit writes to one file, so one is its own and the other is not,
     /// though the recorder found the way to the one and then looked at the other. Which one it is nobody knows where the link turns
-    /// after the last look, and then the link is a gap.
+    /// after the last look, and then the link is a gap. Where the kernel refuses the call, neither is its own.
     #[test]
     fn a_write_through_a_link_that_turns_is_noted_at_no_other_file() {
         let mut wrong = Vec::new();
-        for (is_young, number) in [true, false].into_iter().flat_map(|is_young| (0..12).map(move |n| (is_young, n))) {
-            let root = std::env::temp_dir().join(format!("observer-turned-{}-{is_young}-{number}", std::process::id()));
+        for at in 0..48 {
+            let (number, is_young, is_refused) = (at / 4, at & 1 != 0, at & 2 != 0);
+            let root = std::env::temp_dir().join(format!("observer-turned-{}-{at}", std::process::id()));
             for (name, what) in [("one/f", "1"), ("two/f", "2")] {
                 std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
                 std::fs::write(root.join(name), what).unwrap();
@@ -5858,15 +5859,18 @@ mod tests {
             let args = [asked.as_ptr() as u64, O_RDWR as u64, 0, 0, 0, 0];
             world.take(&Call { tid, nr: SYS_open as i32, arch: ARCH_X86_64, args });
             if has_come.load(SeqCst) {
+                if is_refused && let Some(asks) = world.awaits(tid, SYS_open as i32) {
+                    world.ended(&asks, Some(i64::from(-EMFILE)));
+                }
                 let mut state = world.state();
                 let target = state.spans.target(tid);
                 let own = ["one/f", "two/f"].map(|name| {
                     let to = Place { name: bytes(name), by: Vec::new() };
                     matches!(state.owned.owner(&to, FILE, target, &|by| by == target), Owner::Own)
                 });
-                if own[0] == own[1] || number == 0 && own[0] {
+                if if is_refused { own[0] || own[1] } else { own[0] == own[1] || number == 0 && own[0] } {
                     wrong.push(format!(
-                        "young {is_young}, at look {number}: own are one/f {}, two/f {}",
+                        "young {is_young}, refused {is_refused}, at look {number}: own are one/f {}, two/f {}",
                         own[0], own[1]
                     ));
                 }

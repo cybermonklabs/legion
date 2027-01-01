@@ -1910,15 +1910,18 @@ pub fn main() {
             println!("{:?}", std::fs::rename("own", s(1)).map_err(|error| error.raw_os_error()));
             println!("{}", std::fs::read_to_string(format!("{}/{}", s(1), s(2))).unwrap());
         }
-        // Reads a file and keeps it open. The kernel refuses a call that was to change that place. Later it reads the file once more.
+        // The kernel refuses a call that was to change a file, and later the program reads that. With `before` it has read it once already and kept
+        // it open.
         "holds" => unsafe {
-            let (held, hidden) = (must(open(c"full/x".as_ptr(), O_RDONLY) as _, "open"), hides("full/x"));
-            let reads = || {
+            let hidden = hides("full/x");
+            let opens = || must(open(c"full/x".as_ptr(), O_RDONLY) as _, "open");
+            let reads = |held| {
                 let mut text = [0u8; 9];
                 let got = must(pread(held, text.as_mut_ptr().cast(), text.len(), 0) as _, "pread");
                 print!("{}", String::from_utf8_lossy(&text[..got as usize]));
             };
-            reads();
+            let held = (s(2) == "before").then(opens);
+            held.into_iter().for_each(reads);
             std::fs::write("own", "own").unwrap();
             std::fs::create_dir("owndir").unwrap();
             let (done, error) = match s(1) {
@@ -1936,7 +1939,7 @@ pub fn main() {
             };
             assert!(done == -1 && (error == 0 || *__errno_location() == error), "{}", s(1));
             waits_for_somebody();
-            reads();
+            reads(held.unwrap_or_else(opens));
             print!("{}", std::fs::read_to_string("full/x").unwrap());
         },
         // Opens what it is told to open, as somebody's terminal, and reads a line there.

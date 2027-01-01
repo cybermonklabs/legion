@@ -567,21 +567,38 @@ const FULL: &[(Stranger, Stranger)] = &[
     (Stranger::Dir("A"), Stranger::Dir("B")),
 ];
 
-/// Goes through the orders of each of these groups of calls, many at once.
-fn goes_through(groups: &[Vec<Does>], which: Which, scenes: &[(Stranger, Stranger)]) -> Sums {
-    let next = AtomicUsize::new(0);
+/// `REFUSED_PART=2/8` is a run of its own: every eighth group of each test, from the second one on, with all of its orders. Of three calls
+/// it is eight orders of each group.
+fn part() -> Option<[usize; 2]> {
+    let part = std::env::var("REFUSED_PART").ok()?;
+    Some([0, 1].map(|n| part.split('/').nth(n).unwrap().parse().unwrap()))
+}
+
+/// Goes through orders of each of these groups of calls, many at once: through all of them in a [`part`], and else through so many as `few`
+/// says for the group and for what is there before it.
+fn goes_through(
+    groups: &[Vec<Does>],
+    all: Which,
+    few: impl Fn(&[Does], Stranger) -> Which + Sync,
+    scenes: &[(Stranger, Stranger)],
+) -> Sums {
+    let part = part();
+    let (next, [first, step]) = (AtomicUsize::new(0), part.unwrap_or([1, 1]));
     let one = |worker: usize| {
         let (names, threads, mut sums) = (names(worker), Threads::new(5), Sums::default());
         loop {
-            let at = next.fetch_add(1, Relaxed);
+            let at = first - 1 + step * next.fetch_add(1, Relaxed);
             let Some(calls) = groups.get(at / scenes.len()) else { break };
-            sums.goes(which, &names, &threads, calls, scenes[at % scenes.len()]);
+            let scene = scenes[at % scenes.len()];
+            let which = if part.is_some() { all } else { few(calls, scene.0) };
+            sums.goes(which, &names, &threads, calls, scene);
         }
         let _ = fs::remove_dir_all(&names.root);
         sums
     };
     std::thread::scope(|scope| {
-        let count = std::thread::available_parallelism().map_or(1, usize::from);
+        // An order waits for the clock of the files more than it works.
+        let count = 3 * std::thread::available_parallelism().map_or(1, usize::from);
         let all: Vec<_> = (0..count).map(|worker| scope.spawn(move || one(worker))).collect();
         all.into_iter().map(|one| one.join().unwrap()).fold(Sums::default(), Sums::and)
     })
@@ -592,23 +609,18 @@ fn answered() -> Vec<Does> {
     ALL.iter().flat_map(|kind| ways(*kind).iter().map(|is_refused| (*kind, *is_refused))).collect()
 }
 
-/// Which part of the groups this run goes through: `REFUSED_PART=2/8` is the second eighth, each with `all`. Without it, it is every
-/// `step`-th group, and `few` orders of it.
-fn part(groups: Vec<Vec<Does>>, all: Which, step: usize, few: usize) -> (Vec<Vec<Does>>, Which) {
-    let Ok(part) = std::env::var("REFUSED_PART") else {
-        return (groups.into_iter().step_by(step).collect(), Which::Some(few));
-    };
-    let [at, of] = [0, 1].map(|n| part.split('/').nth(n).unwrap().parse::<usize>().unwrap());
-    (groups.into_iter().skip(at - 1).step_by(of).collect(), all)
+/// Goes through these groups, each with a read after it: all orders of them in a [`part`], and else one order of every `step`-th group.
+fn keeps_nothing_wrong(what: &str, groups: Vec<Vec<Does>>, all: Which, step: usize) {
+    let with_a_read = |calls: Vec<Does>| [Read, ReadBelow].map(|last| [&calls[..], &[(last, false)]].concat());
+    let step = if part().is_some() { 1 } else { step };
+    let groups: Vec<_> = groups.into_iter().flat_map(with_a_read).step_by(step).collect();
+    is_right(what, &goes_through(&groups, all, |_, _| Which::Some(1), EMPTY));
 }
 
-/// Goes through these groups, each with a read after it.
-fn keeps_nothing_wrong(what: &str, groups: Vec<Vec<Does>>, all: Which, step: usize, few: usize) {
-    let with_a_read = |calls: Vec<Does>| [Read, ReadBelow].map(|last| [&calls[..], &[(last, false)]].concat());
-    let (groups, which) = part(groups.into_iter().flat_map(with_a_read).collect(), all, step, few);
-    let sums = goes_through(&groups, which, EMPTY);
+fn is_right(what: &str, sums: &Sums) {
     sums.says(what);
-    assert!(sums.kept.iter().all(|kept| *kept > 0), "nothing was kept, so this shows nothing");
+    // A small part can have no such group at all.
+    assert!(part().is_some() || sums.kept.iter().all(|kept| *kept > 0), "nothing was kept, so this shows nothing");
     assert!(sums.wrong.is_empty(), "{} orders keep what somebody else put there", sums.wrong.len());
 }
 
@@ -618,7 +630,7 @@ fn keeps_nothing_wrong(what: &str, groups: Vec<Vec<Does>>, all: Which, step: usi
 fn no_order_of_two_calls_for_one_name_keeps_what_somebody_else_put_there() {
     let all = answered();
     let groups = all.iter().flat_map(|one| all.iter().map(move |two| vec![*one, *two])).collect();
-    keeps_nothing_wrong("two calls and a read", groups, Which::All, 3, 1);
+    keeps_nothing_wrong("two calls and a read", groups, Which::All, 3);
 }
 
 /// Each three calls. All orders of them are too many for anybody.
@@ -627,11 +639,12 @@ fn no_order_of_three_calls_for_one_name_keeps_what_somebody_else_put_there() {
     let all = answered();
     let pairs = all.iter().flat_map(|one| all.iter().map(move |two| [*one, *two]));
     let groups = pairs.flat_map(|[one, two]| all.iter().map(move |three| vec![one, two, *three])).collect();
-    keeps_nothing_wrong("three calls and a read", groups, Which::Some(8), 97, 1);
+    keeps_nothing_wrong("three calls and a read", groups, Which::Some(8), 97);
 }
 
-/// All orders of the few groups in which a word that comes late decides: the kernel refuses a call, and another one comes before the
-/// recorder knows that. The samples of the other two tests meet these orders hardly ever.
+/// The few groups in which a word that comes late decides: the kernel refuses a call, and another one comes before the recorder knows that. The
+/// samples of the other two tests meet these orders hardly ever. In each of these groups a planted fault was found. A run takes all orders of
+/// those with one call that changes something, and sixty of those with two, which have hundreds and in which each fault is red many times.
 #[test]
 fn no_late_word_keeps_what_somebody_else_put_there() {
     let groups = [
@@ -645,22 +658,33 @@ fn no_late_word_keeps_what_somebody_else_put_there() {
         // A directory that the kernel does not move.
         [(MoveDir, true), (Open, true), (ReadBelow, false)],
     ];
-    let sums = goes_through(&groups.map(Vec::from), Which::All, EMPTY);
-    sums.says("a late word");
-    assert!(sums.kept.iter().all(|kept| *kept > 0), "nothing was kept, so this shows nothing");
-    assert!(sums.wrong.is_empty(), "{} orders keep what somebody else put there", sums.wrong.len());
+    let few = |calls: &[Does], _| if is_read(calls[1].0) { Which::All } else { Which::Some(60) };
+    is_right("a late word", &goes_through(&groups.map(Vec::from), Which::All, few, EMPTY));
 }
 
-/// The unit reads what was there before it, and keeps it open. Then comes each call that can change that place, and the unit reads the file once
-/// more, by its descriptor or by its name. If the kernel refused the call, the place is the unit's as little as before.
+/// The unit reads what was there before it and keeps it open, or does not read it yet. Then comes each call that can change that place, and the
+/// unit reads the file, by its descriptor or by its name. If the kernel refused the call, the place is the unit's as little as before.
+/// Each run takes all orders of the groups in which a planted fault was found, and one order of each other group.
 #[test]
 fn no_refused_call_ends_the_look_at_what_was_there_before() {
     let changes = answered().into_iter().filter(|(kind, _)| !is_read(*kind)).chain([(Mode, false), (Mode, true)]);
-    let firsts = |one: Does| [Read, ReadBelow].map(|first| [(first, false), one]);
-    let lasts = |two: [Does; 2]| [Again, Read, ReadBelow].map(|last| [&two[..], &[(last, false)]].concat());
+    let firsts = |one: Does| [vec![one], vec![(Read, false), one], vec![(ReadBelow, false), one]];
+    let lasts = |so_far: Vec<Does>| [Again, Read, ReadBelow].map(|last| [&so_far[..], &[(last, false)]].concat());
     let groups: Vec<_> = changes.flat_map(firsts).flat_map(lasts).collect();
-    let sums = goes_through(&groups, Which::All, FULL);
-    sums.says("there before");
-    assert!(sums.kept.iter().all(|kept| *kept > 0), "nothing was kept, so this shows nothing");
-    assert!(sums.wrong.is_empty(), "{} orders keep what somebody else put there", sums.wrong.len());
+    let was_found = |calls: &[Does], was| {
+        matches!(
+            (was, calls),
+            (
+                Stranger::File(_),
+                [(Read, _), (Open | Empty | Mode | MoveFile | Unlink, true) | (MoveDir, _), (Again, _)]
+                    | [.., (Open | Empty | Mode, true), (Read, _)]
+            ) | (
+                Stranger::Dir(_),
+                [(ReadBelow, _), (OpenBelow, true) | (MoveDir, _), (Again, _)]
+                    | [.., (OpenBelow, true) | (MoveDir, _), (ReadBelow, _)]
+            )
+        )
+    };
+    let few = |calls: &[Does], was| if was_found(calls, was) { Which::All } else { Which::Some(1) };
+    is_right("there before", &goes_through(&groups, Which::All, few, FULL));
 }

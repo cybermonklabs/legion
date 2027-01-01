@@ -753,6 +753,24 @@ fn a_unit_that_looks_after_the_other_one_ended_is_kept() {
     }
 }
 
+/// A unit made a file, another one has it open, and the kernel refuses to take it away for the first one. Then somebody else writes there, the
+/// other unit reads that, and he puts back what was there. That the two units raced does not say so, and a client may know better than the
+/// recorder what such a race means.
+#[test]
+fn a_file_that_another_unit_was_to_take_away_and_did_not_is_looked_at_again() {
+    let mut cases = Cases::new("pairs-refused");
+    let start = "a write r/d2/z A; b open r/d2/z; a refused r/d2/z";
+    for (then, said, is_moved) in
+        [("b get", "\"A\"", false), ("out write r/d2/z B; b get; out write r/d2/z A", "\"B\"", true)]
+    {
+        let [a, b] = cases.case(&lines(&format!("{start}; {then}")), true);
+        assert!(a.saw.iter().any(|(order, said)| order.starts_with("refused ") && said == "error 14"), "{:?}", a.saw);
+        assert!(b.saw.iter().any(|(order, got)| order == "get" && got == said), "{then}: {:?}", b.saw);
+        let moved = b.gaps.iter().filter(|gap| gap.contains("r/d2/z: its content changed while the work ran")).count();
+        assert_eq!(moved, usize::from(is_moved), "{then}: {:?}", b.gaps);
+    }
+}
+
 /// Its end says nothing of a look before it.
 #[test]
 fn a_unit_is_not_kept_over_what_the_other_one_did_after_a_look() {
