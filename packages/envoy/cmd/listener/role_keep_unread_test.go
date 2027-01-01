@@ -69,7 +69,7 @@ func newBlockedLanes(t *testing.T, forward func(attempt int, holder string, item
 			(*hook)(asked.Filter)
 		}
 		if asked.Filter == bus.KeptFilter() && b.countFails.Add(-1) >= 0 {
-			return []byte("{"), nil
+			return []byte(`{"subjects_filter":"` + asked.Filter + `","offset":1}`), nil
 		}
 		return request, nil
 	})

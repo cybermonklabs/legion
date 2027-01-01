@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -674,22 +676,8 @@ func TestAListenerThatHasWalkedNothingAsksForTheWalkOfAGap(t *testing.T) {
 	standby := b.cfg
 	standby.roleKeepDrains = newRoleKeepGuards()
 	startWalksThatOnlyClaimsWake(t, standby)
-	lane := keptLane{role: blockedFirst}
 
-	testwait.Eventually(t, "a listener that had walked nothing to say what lies in the gap", func() bool {
-		head, err := readKeptLaneHead(testwait.Context(t), standby.client, lane)
-		if err != nil {
-			t.Fatal(err)
-		}
-		look, found := keptLook{cfg: standby, lane: lane, cursor: head.cursor, last: head.last}, 0
-		for after := uint64(0); ; found++ {
-			stored, err := look.next(testwait.Context(t), after)
-			if err != nil {
-				return !look.unread && found == 1
-			}
-			after = stored.Sequence
-		}
-	})
+	awaitWhatLiesInTheGap(t, standby, keptLane{role: blockedFirst})
 }
 
 func TestABlockThatGoesBadAfterAWalkIsCountedOnceForEachGap(t *testing.T) {
@@ -943,7 +931,7 @@ func TestAWaitingMessageThatGoesBadBesideAnotherRolesBlockIsTold(t *testing.T) {
 			counted := 1 + len(row.want)
 			if row.second {
 				b.reads.Block(bus.KeptGap{From: second, Through: second})
-				counted++
+				counted += 3
 			}
 			sweepAgain(t, b.cfg, sweep)
 			b.requireMissing(t, "after two sweeps with the damage", role, row.want...)
@@ -955,7 +943,7 @@ func TestAWaitingMessageThatGoesBadBesideAnotherRolesBlockIsTold(t *testing.T) {
 			b.requireMissing(t, "once the role is held", role, row.want...)
 			b.requireGapLines(t, "once the role is held", role)
 			if got := b.counted(t); got != counted {
-				t.Errorf("once the role is held the listener has counted %d unreadable subjects, want %d: one for each block and each missing message", got, counted)
+				t.Errorf("once the role is held the listener has counted %d unreadable subjects, want %d: one for each missing message, and one for each block and each role with a message in one of them", got, counted)
 			}
 		})
 	}
@@ -1013,5 +1001,409 @@ func TestAMessageOfABlockIsToldByItsGapWhateverBecomesOfOneOutside(t *testing.T)
 			b.requireHanded(t, "once the block can be read", role, append(handed, newest)...)
 			b.requireGaps(t, "once the block can be read", role)
 		})
+	}
+}
+
+func TestAFirstMissIsToldWithNoRegularPause(t *testing.T) {
+	t.Parallel()
+	const role = "missing-at-once"
+	b := newBlockedLanes(t, takesAll)
+	keepUnended(t, b.direct, role)
+	damaged := keepUnended(t, b.direct, role)
+	keepUnended(t, b.direct, role)
+	b.reads.Damage(bus.KeptRoleSubject(role), damaged)
+	clk := clocktest.New(time.Now())
+	cfg := b.cfg
+	cfg.clock = clk
+	due := clk.Now().Add(unwokenWalkInterval)
+	startSweepThatOnlyClaimsWake(t, cfg)
+	clk.AwaitArmedAt(t, "the first regular sweep", due)
+	clk.Set(due)
+	clk.AwaitArmedAt(t, "one more sweep after the rest of every walk", due.Add(keptWalkRestartPause))
+	b.requireMissing(t, "after the first regular sweep", role)
+
+	clk.Advance(keptWalkRestartPause)
+
+	testwait.Eventually(t, "the line on the missing message, with no second regular sweep", func() bool {
+		return len(linesIn(b.lane.harness.logs.String(), keptMissingLine, map[string]any{"role": role, "level": "ERROR"})) == 1
+	})
+	awaitSweepsPassOver(t, cfg)
+}
+
+func TestAFirstMissAtEachSweepBringsOneMoreBetweenTwoRegularOnes(t *testing.T) {
+	t.Parallel()
+	const role = "missing-each-time"
+	b := newBlockedLanes(t, takesAll)
+	var kept []uint64
+	for range 12 {
+		kept = append(kept, keepUnended(t, b.direct, role))
+	}
+	var sweeps, left atomic.Int32
+	counts := func(filter string) {
+		if filter == bus.KeptFilter() {
+			sweeps.Add(1)
+		}
+	}
+	b.onInfo.Store(&counts)
+	b.reads.Before(func(read bustest.StoredRead) {
+		if sweep := sweeps.Load(); read.Kind == bustest.LastRead && read.Subject == bus.KeptFilter() && left.Swap(sweep) != sweep {
+			b.remove(t, kept[sweep])
+		}
+	})
+	clk := clocktest.New(time.Now())
+	cfg := b.cfg
+	cfg.clock = clk
+	walks := &cfg.roleKeepDrains.walks
+	passes := func() (passed int64) {
+		for _, sample := range cfg.roleKeptSweepPasses.Samples() {
+			passed += sample.Value
+		}
+		return passed
+	}
+	due := clk.Now().Add(unwokenWalkInterval)
+	startSweepThatOnlyClaimsWake(t, cfg)
+
+	for regular := range 2 {
+		clk.AwaitArmedAt(t, "the next regular sweep", due)
+		clk.Set(due)
+		clk.AwaitArmedAt(t, "one more sweep after the rest of every walk", due.Add(keptWalkRestartPause))
+		clk.Advance(keptWalkRestartPause)
+		want := 2 * (regular + 1)
+		testwait.Eventually(t, fmt.Sprintf("the end of sweep %d", want), func() bool { return passes() == int64(want) })
+		awaitSweepsPassOver(t, cfg)
+
+		walks.mu.Lock()
+		again := walks.term.due
+		walks.mu.Unlock()
+		if swept := int(sweeps.Load()); swept != want || again {
+			t.Errorf("after %d regular sweeps the listener swept %d times and another sweep is due: %t; want %d and none, one more for each regular one", regular+1, swept, again, want)
+		}
+		due = due.Add(unwokenWalkInterval)
+	}
+	b.requireMissing(t, "where a message leaves between the count and the read of each sweep", role)
+}
+
+func TestARecordThatGoesBadBehindANotedPartHoldsUpNoLaterMessage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		swept bool
+	}{
+		{name: "the last walk read it while it was whole"},
+		{name: "the last walk began behind it", swept: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const role = "blocked-second-record"
+			b := newBlockedLanes(t, takesAll)
+			keepEnded(t, b.direct, role+"-start", 0)
+			front := keepUnended(t, b.direct, role+"-front")
+			record := keepEnded(t, b.direct, role, 0)
+			keepEnded(t, b.direct, role+"-other", 0)
+			b.reads.Block(bus.KeptGap{From: front, Through: front})
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, b.cfg, sweep)
+			if row.swept {
+				sweepAgain(t, b.cfg, sweep)
+			}
+			if parts := b.cfg.roleKeepDrains.walks.view(keptLane{role: role}, 0).parts; len(parts) != 1 || parts[0].began > record != row.swept {
+				t.Fatalf("the sweeps left the walks %+v, want one that began behind the record at %d: %t", parts, record, row.swept)
+			}
+			behind := b.keep(t, role, "behind")
+			b.reads.Block(bus.KeptGap{From: record, Through: record})
+			b.hold(t, role)
+
+			b.drain(t, role)
+
+			b.requireHanded(t, "once the record's block is bad too", role, behind)
+			b.requireGaps(t, "once the record's block is bad too", role, bus.KeptGap{Through: record, Cursor: record})
+			if lines := linesIn(b.lane.harness.logs.String(), keptCursorGapLine, map[string]any{"role": role, "level": "ERROR"}); len(lines) != 1 {
+				t.Errorf("the drain wrote %d ERROR lines on the unread record, want one", len(lines))
+			}
+
+			b.reads.Heal()
+			leadAnew(b.cfg, sweep)
+			sweepAgain(t, b.cfg, sweep)
+			sweepAgain(t, b.cfg, sweep)
+			b.requireHanded(t, "once the record can be read", role, behind)
+			b.requireGaps(t, "once the record can be read", role)
+		})
+	}
+}
+
+func TestACountThatFailsLateStopsNoCountUnderTheNextLeader(t *testing.T) {
+	t.Parallel()
+	b := newBlockedLanes(t, takesAll)
+	b.keepAroundABlock(t)
+	b.reads.Block(b.block)
+	finishKeptWalk(t, b.cfg)
+	walks := &b.cfg.roleKeepDrains.walks
+	next := walks.view(keptLane{role: blockedFirst}, 0).led.leader
+	next.Name = "next"
+	takesOver := func(filter string) {
+		if filter == bus.KeptFilter() {
+			walks.closed(bus.KeptCount{Leader: next}, 0)
+		}
+	}
+	b.onInfo.Store(&takesOver)
+	b.countFails.Store(1)
+	if countUnreadKept(testwait.Context(t), b.cfg) {
+		t.Fatal("the count under the former leader got an answer, so this test shows nothing")
+	}
+
+	walks.noteUnread(next, b.block)
+
+	if counting, due := walks.countDue(); !due || !counting.leader.Is(next) {
+		t.Errorf("after a count that failed under the former leader a count is due: %t, under %+v; want one under the next leader", due, counting.leader)
+	}
+}
+
+func TestAMessageBehindTheEndOfAnUnreadPartGoesOutThoughNoMoreAreKept(t *testing.T) {
+	t.Parallel()
+	const role = "blocked-closed-behind"
+	b := newBlockedLanes(t, takesAll)
+	store := func(subject string) uint64 {
+		t.Helper()
+		if _, err := b.direct.JS().Publish(subject, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		return streamLastSeq(t, b.direct)
+	}
+	const ofNoLane, ofNoRole = bus.KeptTopicPrefix + "of.no.lane", "notifications.team.filler"
+	keepUnended(t, b.direct, role+"-start")
+	expired := []uint64{store(ofNoLane), store(ofNoLane)}
+	inside := store(ofNoLane)
+	store(ofNoRole)
+	b.hold(t, role)
+	b.reads.Block(bus.KeptGap{From: inside, Through: inside})
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, b.cfg, sweep)
+
+	for _, seq := range expired {
+		b.remove(t, seq)
+	}
+	behind := b.keep(t, role, "behind")
+	newest := store(ofNoLane)
+	store(ofNoRole)
+	b.reads.Block(bus.KeptGap{From: newest, Through: newest})
+	sweepAgain(t, b.cfg, sweep)
+	sweepAgain(t, b.cfg, sweep)
+
+	b.requireHanded(t, "behind the former end of the unread part", role, behind)
+	b.requireMissing(t, "behind the former end of the unread part", role)
+}
+
+func TestAClaimAsksOnceForWhatNoWalkHasReadBehindItsUnreadRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before bool
+	}{
+		{name: "it lies behind the last walk"},
+		{name: "it lies before the start of the last walk", before: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := serveInsideABlock(t, false)
+			s.hold(t, s.role)
+			unwalked := finishKeptWalk(t, s.cfg).end.Sequence + 1
+			keepEndedOnOtherRoles(t, s.direct, "blocked-far", keptSearchMessages/2+1)
+			if row.before {
+				unwalked = s.block.Through + 1
+				walkFrom(t, s.cfg, keepUnended(t, s.direct, s.other))
+			}
+			if !countUnreadKept(testwait.Context(t), s.cfg) {
+				t.Fatal("the count of the kept messages got no answer")
+			}
+			ctx, stop := context.WithCancel(testwait.Context(t))
+			defer stop()
+			var readings atomic.Int32
+			s.reads.Before(func(read bustest.StoredRead) {
+				if read.Kind == bustest.NextRead && read.Subject == bus.KeptFilter() && read.Seq == unwalked && readings.Add(1) > 2 {
+					stop()
+				}
+			})
+			startWalksThatOnlyClaimsWake(t, s.cfg)
+
+			err := drainKeptRole(ctx, s.cfg, s.role, s.cfg.now)
+
+			if err != nil || readings.Load() > 2 {
+				t.Errorf("the drain ended with %v after %d readings from %d on, want two: its own, and that of the walk that it asks for", err, readings.Load(), unwalked)
+			}
+			s.requireLines(t, "with more unread messages than a drain reads", keptCursorGapLine, 1)
+		})
+	}
+}
+
+func walkFrom(t *testing.T, cfg listenerDeliveryHandlerConfig, from uint64) {
+	t.Helper()
+	ctx, walks := testwait.Context(t), &cfg.roleKeepDrains.walks
+	end, leader, err := cfg.client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	walk := walks.begin(from, end, leader)
+	if err := walkKeptCopies(ctx, cfg, walk, from); err != nil {
+		t.Fatalf("walk the kept messages from %d to %d: %v", from, end.Sequence, err)
+	}
+	walks.finish(walk)
+}
+
+func TestAStandbySaysWhatLiesInAGapThatItsWalksHaveNotRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		walk func(t *testing.T, b *blockedLanes, standby listenerDeliveryHandlerConfig)
+	}{
+		{name: "the former leader could not read it", walk: func(t *testing.T, b *blockedLanes, standby listenerDeliveryHandlerConfig) {
+			finishKeptWalk(t, standby)
+			if noted := standby.roleKeepDrains.walks.unreadStretches(); len(noted) != 1 {
+				t.Fatalf("the standby's walk noted %+v, want the one block", noted)
+			}
+			leadAnew(standby, newKeptRoleSweep())
+		}},
+		{name: "its walk began behind it", walk: func(t *testing.T, b *blockedLanes, standby listenerDeliveryHandlerConfig) {
+			walkFrom(t, standby, b.block.Through+1)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			b := newBlockedLanes(t, takesAll)
+			b.keepAroundABlock(t)
+			b.hold(t, blockedFirst, blockedSecond, blockedNone)
+			b.reads.Block(b.block)
+			sweepAgain(t, b.cfg, newKeptRoleSweep())
+			standby := b.cfg
+			standby.roleKeepDrains = newRoleKeepGuards()
+			row.walk(t, b, standby)
+			b.reads.Heal()
+			startWalksThatOnlyClaimsWake(t, standby)
+
+			awaitWhatLiesInTheGap(t, standby, keptLane{role: blockedFirst})
+		})
+	}
+}
+
+func awaitWhatLiesInTheGap(t *testing.T, standby listenerDeliveryHandlerConfig, lane keptLane) {
+	t.Helper()
+
+	testwait.Eventually(t, "a listener whose walks had not read the gap to say what lies in it", func() bool {
+		head, err := readKeptLaneHead(testwait.Context(t), standby.client, lane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		look, found := keptLook{cfg: standby, lane: lane, cursor: head.cursor, last: head.last}, 0
+		for after := uint64(0); ; found++ {
+			stored, err := look.next(testwait.Context(t), after)
+			if err != nil {
+				return !look.unread && found == 1
+			}
+			after = stored.Sequence
+		}
+	})
+}
+
+func TestAListenerRemembersWhatItHandedOverOnlyWhileItSweeps(t *testing.T) {
+	t.Parallel()
+	const role = "handed-memory"
+	b := newBlockedLanes(t, takesAll)
+	walks := &b.cfg.roleKeepDrains.walks
+	keepUnended(t, b.direct, "handed-memory-other")
+	b.keep(t, role, "without-the-sweep")
+	b.hold(t, role)
+	b.drain(t, role)
+	if len(walks.known.former) != 0 || len(walks.known.owed) != 0 {
+		t.Errorf("without the sweep the listener remembers %+v and %+v of what it handed over, want nothing", walks.known.former, walks.known.owed)
+	}
+
+	walks.startTerm()
+	b.keep(t, role, "with-the-sweep")
+	handed := streamLastSeq(t, b.direct)
+	b.drain(t, role)
+	b.reads.Damage(bus.KeptRoleSubject(role), handed)
+	keepUnended(t, b.direct, "handed-memory-other")
+	sweep := newKeptRoleSweep()
+	for range 3 {
+		sweepAgain(t, b.cfg, sweep)
+	}
+	b.requireMissing(t, "with a message that only its hand-over read", role)
+}
+
+func TestAFarClaimSearchesNothingBeforeTheSweepsWalk(t *testing.T) {
+	t.Parallel()
+	const role = "far-healthy"
+	b := newBlockedLanes(t, takesAll)
+	keepEnded(t, b.direct, role, 0)
+	keepEndedOnOtherRoles(t, b.direct, "far-healthy-before", 10)
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, b.cfg, sweep)
+	keepEndedOnOtherRoles(t, b.direct, "far-healthy-swept", 1)
+	sweepAgain(t, b.cfg, sweep)
+	parts := b.cfg.roleKeepDrains.walks.view(keptLane{role: role}, 0).parts
+	if len(parts) != 1 || parts[0].began < 20 {
+		t.Fatalf("the sweep left the walks %+v, want one that began behind the twenty messages before it", parts)
+	}
+	keepEndedOnOtherRoles(t, b.direct, "far-healthy-behind", 5)
+	far := b.keep(t, role, "far")
+	most := int64(streamLastSeq(t, b.direct) - parts[0].through)
+	b.hold(t, role)
+	cfg := b.cfg
+	cfg.keptSearchMax = 1
+	var before, behind atomic.Int64
+	b.reads.Before(func(read bustest.StoredRead) {
+		switch {
+		case read.Kind != bustest.NextRead || read.Subject != bus.KeptFilter():
+		case read.Seq < parts[0].began:
+			before.Add(1)
+		default:
+			behind.Add(1)
+		}
+	})
+	startWalksThatOnlyClaimsWake(t, cfg)
+
+	if err := drainKeptRole(testwait.Context(t), cfg, role, cfg.now); err != nil {
+		t.Fatalf("the far claim's drain ended with %v", err)
+	}
+
+	b.requireHanded(t, "far behind the sweep's walk", role, far)
+	if before.Load() != 0 || behind.Load() == 0 || behind.Load() > most {
+		t.Errorf("the far claim took %d searches before the start of the sweep's walk and %d behind it, want none before it and at most the %d messages behind it", before.Load(), behind.Load(), most)
+	}
+}
+
+func TestOneWarningTellsThatTheStreamGivesNoCount(t *testing.T) {
+	t.Parallel()
+	const role = "uncounted"
+	b := newBlockedLanes(t, takesAll)
+	keepUnended(t, b.direct, role)
+	damaged := keepUnended(t, b.direct, role)
+	keepUnended(t, b.direct, role)
+	keepUnended(t, b.direct, role+"-other")
+	b.reads.Damage(bus.KeptRoleSubject(role), damaged)
+	count, err := b.direct.CountKept(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweep := newKeptRoleSweep()
+	for i, row := range []struct {
+		refused bool
+		warned  int
+		missing []int
+	}{{true, 1, nil}, {true, 1, nil}, {false, 1, nil}, {true, 2, nil}, {false, 2, []int{1}}} {
+		if row.refused {
+			b.countFails.Store(1)
+		}
+		sweepAgain(t, b.cfg, sweep)
+		when := fmt.Sprintf("after sweep %d, its count refused: %t,", i+1, row.refused)
+		warned := linesIn(b.lane.harness.logs.String(), keptUncountedLine, map[string]any{"level": "WARN"})
+		if len(warned) != row.warned {
+			t.Errorf("%s the listener has written %d warnings, want %d", when, len(warned), row.warned)
+		}
+		for _, line := range warned {
+			if reason, _ := line["error"].(string); !strings.Contains(reason, fmt.Sprintf("of the %d subjects", len(count.Subjects))) {
+				t.Errorf("%s the warning gives the reason %q, want the %d subjects that the stream holds in it", when, reason, len(count.Subjects))
+			}
+		}
+		b.requireMissing(t, when, role, row.missing...)
 	}
 }

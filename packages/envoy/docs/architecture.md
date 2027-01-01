@@ -3888,7 +3888,8 @@ gone on. So the walk asks from further and further ahead until the server answer
 (`bus.Client.UnreadKeptThrough`), keeps the stretch in `keptWalks` for as long as the same leader leads, and
 reads on behind it. Where no kept message that can be read lies behind the stretch, it ends at the stream's last
 message of any subject, and that message takes the place of the newest kept one as the walk's end
-(`keptWalkEnd`). Then the loop reads every kept message that it does not remember from an earlier pass, and
+(`keptWalkEnd`). It stays the end while no more messages are kept than before and a search from behind it finds
+none. Then the loop reads every kept message that it does not remember from an earlier pass, and
 has the stream count those of each lane (`countUnreadKept`). A lane that lacks none has nothing in the stretch,
 nor has one whose newest message can be read and lies before the first stretch, and its drain goes past it. A
 lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a
@@ -3901,7 +3902,11 @@ lane cannot be read.
 At its start a drain takes a message past the cursor's `kept` that the cursor still claims, then what a walk has
 listed inside the gaps, from a gap's start on and only as far as walks that join one another read without a break
 (`nextKeptCopyInGap`). Where none has, as on a listener that has walked nothing, it asks for that walk and goes on
-without it. A gap ends once such walks have read all of it and list nothing more, or once the stream's first message lies behind it. While a message of a gap waits, the
+without it. What a walk read begins at its `began`. For a lane's next message a walk of the sweep counts from the
+stream's start on (`from`), since all before its `began` was done, but for a gap or a lost cursor record it counts
+for what it read alone. So an ask for one of those (`keptWalkAwaited.whole`) has the loop read what lies before the
+`began` of such a walk, and no other ask does.
+A gap ends once such walks have read all of it and list nothing more, or once the stream's first message lies behind it. While a message of a gap waits, the
 sweep's next walk begins at the gap's start (`keptSweepHold`). Each pass of the sweep asks once from each noted
 stretch on. Where the server answers, the walks that went past it count no more, nor does one that still runs,
 and the pass begins at the stream's start.
@@ -3925,7 +3930,9 @@ Otherwise it waits until the walks have read every record of the lane that the s
 A block can go bad after the walks have passed it. A listed copy in it then has the listener walk again from
 there. A lane's record is in no list of copies, so the first time that the sweep cannot read one and no stretch
 is noted, its next pass begins at the stream's start (`recordUnread`). Where that walk notes no stretch either,
-the record is damaged alone, and the lane waits. A record that stays unread is reported once for as long as the
+the record is damaged alone, and the lane waits. Where a stretch is noted already and a walk that stands had read
+the record, the drain reads once from the record's number on: that notes the block in which the record lies now, and
+the drain goes past it (`goPastUnreadCursor`). A record that stays unread is reported once for as long as the
 same leader leads, with the gap's own line where there is a gap.
 
 A walk is what one leader read on its own disk, and another can hold whole a message that was damaged
