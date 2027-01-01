@@ -141,6 +141,11 @@ func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) 
 
 func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
+	return newRouteTourOnStore(t, register, queryTracer, nil)
+}
+
+func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
+	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
 	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
@@ -173,6 +178,8 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	documentsDown := &atomic.Bool{}
 	eventStore := NewSightEventStore(t)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
+		Store:                    database,
+		DocsTestOptions:          apitest.DocsTestOptions{LeavesOwedSettlements: true},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,

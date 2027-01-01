@@ -515,6 +515,8 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	}
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
+	admissions := m.answerAdmissions(writer)
+	defer admissions.end()
 	go func() {
 		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
 		m.agentCallsEnded(calls)
@@ -552,6 +554,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			continue
 		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
 			go m.controllerOrder(ctx, writer, command)
+			continue
+		case shimwire.LauncherAdmission:
+			admissions.take(command)
 			continue
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)

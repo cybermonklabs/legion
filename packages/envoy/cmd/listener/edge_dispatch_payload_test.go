@@ -576,7 +576,7 @@ func (event eventIdentity) equal(other eventIdentity) bool {
 		reflect.DeepEqual(event.IssueKey, other.IssueKey) && event.CreatedAt.Equal(other.CreatedAt)
 }
 
-func documentVersion(t *testing.T, event string) map[string]any {
+func documentVersion(t *testing.T, kind, event string) map[string]any {
 	t.Helper()
 	var read struct {
 		Payload struct {
@@ -589,12 +589,12 @@ func documentVersion(t *testing.T, event string) map[string]any {
 	if err := json.Unmarshal([]byte(event), &read); err != nil {
 		t.Fatal(err)
 	}
-	versions := read.Payload.Artifact.Versions
-	if read.Payload.Version != nil {
-		versions = append(versions, read.Payload.Version)
+	member, versions := "artifact.versions", read.Payload.Artifact.Versions
+	if kind == "artifact.version" {
+		member, versions = "version", []map[string]any{read.Payload.Version}
 	}
-	if len(versions) != 1 {
-		t.Fatalf("the event holds %d versions of its document, want 1: %s", len(versions), event)
+	if len(versions) != 1 || versions[0] == nil {
+		t.Fatalf("the %s holds %v in %s, want one version: %s", kind, versions, member, event)
 	}
 	return versions[0]
 }
@@ -692,12 +692,12 @@ func TestEdgeProjectsHiddenAttributionWithoutDroppingReadableEvents(t *testing.T
 					} else if !reflect.DeepEqual(published.Payload.Artifact.CreatedBy, wantActor) {
 						t.Errorf("snapshot creator=%+v want=%+v", published.Payload.Artifact.CreatedBy, wantActor)
 					}
-					want := documentVersion(t, envelope.Payload)
+					want := documentVersion(t, kind, envelope.Payload)
 					want["authors"] = []any{private, local, person}
 					if reader.hidden {
 						want["authors"] = []any{local, person}
 					}
-					if version := documentVersion(t, got.Payload); version["number"] != float64(7) || !reflect.DeepEqual(version, want) {
+					if version := documentVersion(t, kind, got.Payload); version["number"] != float64(7) || !reflect.DeepEqual(version, want) {
 						t.Fatalf("readable version or attribution changed: %s", got.Payload)
 					}
 				} else if published.Payload.Detail != "Readable detail" {
@@ -1064,9 +1064,9 @@ func TestListenerProjectsPrivateDocumentEventAttribution(t *testing.T) {
 					if !reflect.DeepEqual(read.Actor, reader.actor) {
 						t.Errorf("event actor = %+v, want %+v", read.Actor, reader.actor)
 					}
-					want := documentVersion(t, payloadOf(t, data))
+					want := documentVersion(t, fixture.kind, payloadOf(t, data))
 					want["authors"] = reader.authors
-					version := documentVersion(t, envelope.Payload)
+					version := documentVersion(t, fixture.kind, envelope.Payload)
 					if version["number"] != fixture.number || version["summary"] != fixture.summary || !reflect.DeepEqual(version, want) {
 						t.Errorf("version = %v, want number %v and summary %v in %v", version, fixture.number, fixture.summary, want)
 					}

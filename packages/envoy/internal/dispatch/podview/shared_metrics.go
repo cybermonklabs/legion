@@ -7,8 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -18,15 +19,8 @@ const (
 	metricsDBTimeout  = 2 * time.Second
 )
 
-// MetricsDB is the part of the Dispatch database used by the shared snapshot.
-type MetricsDB interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-	QueryRow(context.Context, string, ...any) pgx.Row
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}
-
 type sharedMetrics struct {
-	db        MetricsDB
+	db        *store.Pool
 	refreshes singleflight.Group
 }
 
@@ -69,7 +63,11 @@ func (r *Reader) readMetrics(ctx context.Context, sessions []Session) map[string
 	}
 	ctx, cancel := context.WithTimeout(ctx, metricsDBTimeout)
 	defer cancel()
-	rows, err := r.metrics.db.Query(ctx, readMetricSnapshot, ids, r.cfg.SpendTable, r.cfg.CallsTable, SpendTTL.Seconds(), TurnsTTL.Seconds())
+	var rows pgx.Rows
+	err := store.AsOwnerIn(ctx, r.metrics.db, store.OwnerReadsPodMetrics, func(q store.Queryer) (err error) {
+		rows, err = q.Query(ctx, readMetricSnapshot, ids, r.cfg.SpendTable, r.cfg.CallsTable, SpendTTL.Seconds(), TurnsTTL.Seconds())
+		return err
+	})
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: read the saved pod metrics", "error", err)
 		return nil
@@ -171,9 +169,10 @@ from locked where cache.metric = $1 and cache.session_id = locked.session_id`
 const releaseMetricRefresh = `update podview_metric_refreshes set held_until = '-infinity' where metric = $1 and attempted_at = $2`
 
 func (r *Reader) refreshMetric(metric, source string, cadence time.Duration) {
+	lifetime := store.WithSystemWork(r.lifetime)
 	// Start the local call bound before claiming, so it ends before the database can grant
 	// another lease, even if this process sees the claim's answer late.
-	ctx, cancel := context.WithTimeout(r.lifetime, bigQueryTimeout)
+	ctx, cancel := context.WithTimeout(lifetime, bigQueryTimeout)
 	defer cancel()
 	claimCtx, cancelClaim := context.WithTimeout(ctx, metricsDBTimeout)
 	var started time.Time
@@ -213,7 +212,7 @@ func (r *Reader) refreshMetric(metric, source string, cadence time.Duration) {
 		}
 	}
 
-	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(r.lifetime), metricsDBTimeout)
+	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(lifetime), metricsDBTimeout)
 	defer cancelFinish()
 	if err != nil || len(ids) == 0 {
 		if err != nil {
