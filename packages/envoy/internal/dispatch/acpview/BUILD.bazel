@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@org_golang_x_sync//singleflight",

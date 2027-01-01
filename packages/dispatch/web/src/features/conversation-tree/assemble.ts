@@ -275,12 +275,17 @@ function firstLineOfRow(row: WordedRow): string {
 
 export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): string {
   const line = firstLineOfRow(row);
+  const citedLines = new Map<string, string>();
   let named = "";
   let at = 0;
   for (const { start, value } of referenceSpans(line, "dispatch://")) {
     if (named.length > limit) break;
-    const cited = tree.rows.get(tree.byAddress.get(value) ?? "");
-    const words = cited === undefined ? "" : firstLineOfRow(cited).slice(0, limit + 1);
+    let words = citedLines.get(value);
+    if (words === undefined) {
+      const cited = tree.rows.get(tree.byAddress.get(value) ?? "");
+      words = cited === undefined ? "" : firstLineOfRow(cited);
+      citedLines.set(value, words);
+    }
     if (words === "") continue;
     named += `${line.slice(at, start)}${words}`;
     at = start + value.length;

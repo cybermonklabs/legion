@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const attributionReadingVersion = 20261130131127
@@ -80,6 +82,10 @@ func TestTheTextsTriggerReadsTheKeyCases(t *testing.T) {
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
 		t.Fatalf("read %d key cases: %v", len(cases), err)
 	}
+	inputs := make([]string, len(cases))
+	for index, c := range cases {
+		inputs[index] = c.Input
+	}
 	for _, path := range []struct {
 		name string
 		open func(*testing.T) *Store
@@ -97,27 +103,34 @@ func TestTheTextsTriggerReadsTheKeyCases(t *testing.T) {
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			store := path.open(t)
-			for index, c := range cases {
-				number := 100 + index
-				if _, err := store.Pool.Exec(ctx, `
-					insert into pull_request_heads (repo, number, head_sha, head_ref, state)
-					values ('acme/keys', $1, 'bbbb', 'main', 'open')
-				`, number); err != nil {
-					t.Fatalf("store a head for the key case %q: %v", c.Input, err)
-				}
-				var titleKeys, bodyTrailerKeys, commitKeys []string
-				if err := store.Pool.QueryRow(ctx, `
-					insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages)
-					values ('acme/keys', $1, 'bbbb', 'main', 'acme/keys', 'main', $2::text, 'Dispatch: ' || $2::text, array[$2::text])
-					returning title_keys, body_trailer_keys, commit_keys
-				`, number, c.Input).Scan(&titleKeys, &bodyTrailerKeys, &commitKeys); err != nil {
-					t.Fatalf("store the texts of the key case %q: %v", c.Input, err)
-				}
+			if _, err := store.Pool.Exec(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, state)
+				select 'acme/keys', number, 'bbbb', 'main', 'open' from generate_series(1, $1::int) number
+			`, len(inputs)); err != nil {
+				t.Fatalf("store a head for each key case: %v", err)
+			}
+			rows, err := store.Pool.Query(ctx, `
+				insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages)
+				select 'acme/keys', number, 'bbbb', 'main', 'acme/keys', 'main', input, 'Dispatch: ' || input, array[input]
+				from unnest($1::text[]) with ordinality as written(input, number)
+				returning number, title_keys, body_trailer_keys, commit_keys
+			`, inputs)
+			if err != nil {
+				t.Fatalf("store the texts of the key cases: %v", err)
+			}
+			var number int
+			var titleKeys, bodyTrailerKeys, commitKeys []string
+			stored, err := pgx.ForEachRow(rows, []any{&number, &titleKeys, &bodyTrailerKeys, &commitKeys}, func() error {
+				c := cases[number-1]
 				for column, got := range map[string][]string{"title_keys": titleKeys, "body_trailer_keys": bodyTrailerKeys, "commit_keys": commitKeys} {
 					if !slices.Equal(got, c.AsWord) {
 						t.Errorf("the key case %q: %s = %q, want as_word %q", c.Input, column, got, c.AsWord)
 					}
 				}
+				return nil
+			})
+			if err != nil || stored.RowsAffected() != int64(len(cases)) {
+				t.Fatalf("read the keys of %d of %d key cases: %v", stored.RowsAffected(), len(cases), err)
 			}
 		})
 	}

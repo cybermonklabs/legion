@@ -14,6 +14,7 @@ depends_on:
   dispatch-posts: build
   dispatch-projects: build
   dispatch-store: build
+  dispatch-text: build
   envoy: build
   envoy-listener: build
 paths:

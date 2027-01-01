@@ -1636,18 +1636,27 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, the two items a quote crosses made one item of two paragraphs", func(t *testing.T) {
-		rig := server.Rig(t, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
+		rig := testserver.NewPeerAnchorRig(t, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
 		comment := rig.Comment(t, "On one Bravo.", "one Bravo", nil)
 
 		rig.Upload(t, "Intro, changed.\n\n- Alpha one\n\n  Bravo two\n\nOutro.\n")
 
-		read := rig.ReadComment(t, comment.ID)
-		if read.Anchor == nil || read.Anchor.BlockID == nil {
-			t.Fatalf("after an upload made the two items one item of two paragraphs: the comment names no block, anchor %+v", read.Anchor)
+		live, err := pmdoc.Read(rig.Peer(t).Doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			t.Fatalf("read the live tree after the upload: %v", err)
 		}
-		item := *read.Anchor.BlockID
-		apitest.RequirePlacement(t, "after an upload made the two items one item of two paragraphs", read.Anchor,
-			read.AnchorPosition, apitest.Placement{Quote: "one Bravo", Block: new(item), AnchorBlock: item})
+		var items []string
+		pmdoc.Walk(live, func(node *pmdoc.Node) bool {
+			if node.Type == "list_item" {
+				items = append(items, node.ID())
+			}
+			return true
+		})
+		if len(items) != 1 {
+			t.Fatalf("the live tree holds the list items %q after the upload, want one", items)
+		}
+		rig.RequireComment(t, "after an upload made the two items one item of two paragraphs", comment.ID,
+			apitest.Placement{Quote: "one Bravo", Block: new(items[0]), AnchorBlock: items[0]})
 	})
 
 	t.Run("upload, the quote a mark crosses written anew inside one stand-in", func(t *testing.T) {

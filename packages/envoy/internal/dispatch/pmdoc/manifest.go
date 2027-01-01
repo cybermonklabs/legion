@@ -767,8 +767,8 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			for name, value := range node.Attrs.Block {
-				if !eachAttributeElement(typ, name, value, yield) {
+			for _, name := range slices.Sorted(maps.Keys(node.Attrs.Block)) {
+				if !eachAttributeElement(typ, name, node.Attrs.Block[name], yield) {
 					return false
 				}
 			}

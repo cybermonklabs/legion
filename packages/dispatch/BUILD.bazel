@@ -71,7 +71,10 @@ _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.te
 filegroup(
     name = "design_lint_sources",
     srcs = glob(["web/src/**"]),
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/textcheck:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(
