@@ -521,6 +521,9 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if _, daemon := access.DaemonProject(caller.Credential); daemon {
+		viewer.Sees = nil
+	}
 	s.AnswerIssueListV2(w, r, viewer, projects, query.Ref, query.IssueFiltersV2, core.RequestKeyLogin(caller, human))
 }
 
