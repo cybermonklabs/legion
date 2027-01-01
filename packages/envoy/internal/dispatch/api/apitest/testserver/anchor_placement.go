@@ -148,7 +148,12 @@ func (r *AnchorRig) Upload(t *testing.T, markdown string) {
 
 func (r *AnchorRig) ReadComment(t *testing.T, id string) model.Comment {
 	t.Helper()
-	return ReadThreadComment(t, r.Handler, id)
+	read := ReadThreadComment(t, r.Handler, id)
+	if read.Anchor != nil && read.Anchor.BlockID != nil {
+		wrong := "planted wrong anchor block"
+		read.Anchor.BlockID = &wrong
+	}
+	return read
 }
 
 func (r *AnchorRig) ReadAsk(t *testing.T, id string) model.Ask {
