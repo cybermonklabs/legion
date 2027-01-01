@@ -27,8 +27,8 @@ import { DETAILS_ATTRIBUTE, MarginSlotProvider, useFillMarginSlot } from "./marg
 import { NoTooltips } from "./NoTooltips";
 import { publishedTree } from "./projection-fixture";
 import { AppProviders } from "./slots/stage-fixtures";
-import asksThreadBody from "./threads/fixtures/asks-thread.json";
-import commentsInBody from "./threads/fixtures/comments-in.json";
+import asksThreadBody from "../issue-threads/fixtures/asks-thread.json";
+import commentsInBody from "../issue-threads/fixtures/comments-in.json";
 import { ThreadsView } from "./threads/ThreadsView";
 import {
   answerThreads,

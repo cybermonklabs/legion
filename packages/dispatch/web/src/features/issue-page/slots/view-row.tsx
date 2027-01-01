@@ -16,7 +16,7 @@ import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { useWaitingCount } from "../threads/ThreadList";
+import { useThreadsWaiting } from "../../issue-threads/waiting";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useFollowing } from "./following";
 import { useTakeViewPress, useViewPress } from "./view-press";
@@ -50,7 +50,7 @@ const ViewRowCounts = memo(function ViewRowCounts({
         : undefined,
     [filter, namesHeld, readsHeld, root, viewer]
   );
-  const waiting = useWaitingCount(issue.key, issue.project);
+  const waiting = useThreadsWaiting(issue.key, true);
   return (
     <ViewRowControls
       contentsPaned={contentsPaned}

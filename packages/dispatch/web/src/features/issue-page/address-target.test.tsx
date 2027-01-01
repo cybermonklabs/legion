@@ -17,10 +17,10 @@ import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
-import ask404Body from "./threads/fixtures/ask-404.json";
-import comment404Body from "./threads/fixtures/comment-404.json";
-import messagesBareBody from "./threads/fixtures/messages-bare.json";
-import messagesNoneBody from "./threads/fixtures/messages-none.json";
+import ask404Body from "../issue-threads/fixtures/ask-404.json";
+import comment404Body from "../issue-threads/fixtures/comment-404.json";
+import messagesBareBody from "../issue-threads/fixtures/messages-bare.json";
+import messagesNoneBody from "../issue-threads/fixtures/messages-none.json";
 import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
 
 const CONVERSATION = messagesBareBody as unknown as MessageRead[];

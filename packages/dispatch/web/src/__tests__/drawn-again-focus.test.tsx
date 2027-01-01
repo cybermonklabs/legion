@@ -18,7 +18,7 @@ import { PageDrawings } from "../features/issue-page/drawing";
 import { presetPath } from "../features/issue-page/issue-address";
 import { THREADS_WORDS } from "../features/issue-page/page-words";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
-import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
+import commentThreads from "../features/issue-threads/fixtures/comments-in.json";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";
 import { ROUTE_LOADERS } from "../route-loaders";

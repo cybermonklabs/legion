@@ -4,43 +4,43 @@ import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
-import { ApiError, api } from "../../../api/client";
-import type { DeliveryCapability, Message } from "../../../api/types";
+import { ApiError, api } from "../../api/client";
+import type { DeliveryCapability, Message } from "../../api/types";
 import {
   heldField,
   heldOrDisabled,
   heldPress,
   useHeldThroughAnswer,
-} from "../../../components/held-press";
-import { inputMethodKey } from "../../../hooks/inputMethodKey";
-import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
-import { useSending } from "../../../hooks/useSending";
-import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../../theme/classes";
-import { pageMutedText } from "../../../theme/shell-classes";
-import { composerNameOf } from "../../conversation/composer-names";
-import { deliveryModesOf } from "../../conversation/delivery";
-import { deliveryPlan } from "../../conversation/send-request";
-import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
-import { textareaListNewline } from "../../conversation/textarea-list-keys";
-import { textareaListKey } from "../../conversation/textarea-list-tab";
-import { useUnsentDrafts } from "../../conversation/unsent-drafts";
+} from "../../components/held-press";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useSending } from "../../hooks/useSending";
+import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
+import { composerNameOf } from "../conversation/composer-names";
+import { deliveryModesOf } from "../conversation/delivery";
+import { deliveryPlan } from "../conversation/send-request";
+import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
+import { textareaListNewline } from "../conversation/textarea-list-keys";
+import { textareaListKey } from "../conversation/textarea-list-tab";
+import { useUnsentDrafts } from "../conversation/unsent-drafts";
+import { authorText, pageChrome } from "../issue-page/page-structure";
+import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../issue-page/page-words";
 import {
   type AgentRow,
   addressNames,
   registeredAgent,
   useAgentStates,
-} from "../../refs/agent-registry";
-import { partyOfAddress } from "../../refs/party-mention";
-import { roleHolders } from "../../refs/role-holders";
-import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
-import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
-import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { authorText, pageChrome } from "../page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+} from "../refs/agent-registry";
+import { partyOfAddress } from "../refs/party-mention";
+import { roleHolders } from "../refs/role-holders";
+import { ownWords, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
+import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 export interface MessageAddress {
-  readonly inReplyTo?: string;
-  readonly thread?: { readonly target: string; readonly delivery: DeliveryCapability };
+  readonly target: string;
+  readonly delivery: DeliveryCapability;
 }
 
 interface MessagePress {
@@ -49,11 +49,8 @@ interface MessagePress {
 }
 
 function messageInput(body: string, address: MessageAddress): CreateMessageInput {
-  const reply = address.inReplyTo === undefined ? {} : { in_reply_to: address.inReplyTo };
-  const { thread } = address;
-  if (thread === undefined) return { body, ...reply };
-  const plan = deliveryPlan(body, thread.delivery);
-  return { body: plan.body, delivery: plan.delivery, target: thread.target, ...reply };
+  const plan = deliveryPlan(body, address.delivery);
+  return { body: plan.body, delivery: plan.delivery, target: address.target };
 }
 
 function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow | undefined {
@@ -95,7 +92,7 @@ export function MessageBox({
   const { sendingNow: escapeHeld } = useSending(sendKey, { untilDeadline: true });
   const held = useHeldThroughAnswer(sending);
   const sendHeld = () => held || sendingNow();
-  const target = address?.thread?.target;
+  const target = address?.target;
   const { agents, current } = useAgentStates(addressNames([target]), false);
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
   const takesNoMessage =
@@ -104,8 +101,7 @@ export function MessageBox({
     detail: (press) => ({ body: press.body, issueKey }),
     inline: true,
     kind: threadMessageWrite,
-    label: (press) =>
-      press.input.in_reply_to === undefined ? THREADS_WORDS.new_thread : CONTROL_LABELS.reply,
+    label: () => THREADS_WORDS.new_thread,
     method: "POST",
     mutationKey: sendKey,
     onSuccess: (message, press) => {
@@ -182,11 +178,7 @@ export function MessageBox({
           {write.error instanceof ApiError ? (
             <span {...authorText}>{write.error.message}</span>
           ) : (
-            <span {...pageChrome}>
-              {address?.inReplyTo === undefined
-                ? ANSWER_LINES.threads_message_not_sent
-                : ANSWER_LINES.threads_reply_not_sent}
-            </span>
+            <span {...pageChrome}>{ANSWER_LINES.threads_message_not_sent}</span>
           )}
           <button
             className={`font-medium underline ${pageMutedText}`}

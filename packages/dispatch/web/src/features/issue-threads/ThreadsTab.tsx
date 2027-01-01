@@ -19,7 +19,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import type { MyReplyAgentRow, MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { useReadPress } from "../../components/held-press";
 import {
   compactInboxRowAge,
@@ -37,6 +37,7 @@ import {
   type ReadingViewTarget,
 } from "../../components/list-pane/ReadingView";
 import { rowPaneKeys } from "../../components/list-pane/row-pane-keys";
+import { useKeptAcrossLayouts } from "../../components/list-pane/kept-across-layouts";
 import { columnTemplate, useListWidth, useSplit } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
@@ -67,11 +68,13 @@ import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
+import { LandingTurn } from "../inbox/landing-turn";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
+import { THREADS_WORDS } from "../issue-page/page-words";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
@@ -80,6 +83,7 @@ import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
+import { THREADS_TAB_WORDS } from "./threads-words";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
@@ -632,12 +636,19 @@ function emptyWords(view: ThreadsView, more: boolean): string {
 
 const NEW_THREAD = "new-thread";
 
+function inConversation(thread: MyReplyThreadRow | MyReplyAgentRow): boolean {
+  if (thread.kind === "agent") return false;
+  return thread.kind !== "comment" || thread.anchor === undefined;
+}
+
 export default function ThreadsTab({
+  conversationLink = false,
   issueKey,
   priorities: { priority, priority_from, resolved_priority },
   record,
   title,
 }: {
+  conversationLink?: boolean;
   issueKey: string;
   priorities: IssuePriorities;
   record: string | undefined;
@@ -739,6 +750,8 @@ export default function ThreadsTab({
   }, [heights, listElement]);
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const columns = useSplit(box);
+  useKeptAcrossLayouts(box, columns);
+  const landingEntry = (location.state as { readonly threadEntry?: unknown } | null)?.threadEntry;
   const entryOf = new Map(list.rows.map((entry) => [threadsRowId(entry.row), entry]));
   const recordOf = (id: string) => {
     const entry = entryOf.get(id);
@@ -1181,8 +1194,15 @@ export default function ThreadsTab({
       )}
     </div>
   );
+  const olderBuild = (
+    <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-older-build="" role="status">
+      {THREADS_TAB_WORDS.older_build}
+    </p>
+  );
   const listBody = list.pending ? (
     loadingLine
+  ) : list.error && list.olderBuild ? (
+    olderBuild
   ) : list.error ? (
     <QueryError
       message="Couldn't load this issue's threads."
@@ -1191,7 +1211,9 @@ export default function ThreadsTab({
     />
   ) : (
     <>
-      {list.partFailed || list.refreshFailed || list.detailFailed ? (
+      {list.partFailed && list.olderBuild ? (
+        <div className="mb-3">{olderBuild}</div>
+      ) : list.partFailed || list.refreshFailed || list.detailFailed ? (
         <div className="mb-3">
           <QueryError
             message={
@@ -1272,12 +1294,36 @@ export default function ThreadsTab({
     paneNote(opened, looped)
   ) : (
     <HeadActsContext value={headActs}>
-      <ThreadPane
-        key={openedRow.thread_id}
-        thread={openedRow}
-        turnActions={turnActions}
-        withinIssue={issueKey}
-      />
+      <LandingTurn value={typeof landingEntry === "string" ? landingEntry : undefined}>
+        {conversationLink && openedThread !== undefined && inConversation(openedThread) ? (
+          <div className="flex h-full min-h-0 flex-col">
+            <p className="mb-2 shrink-0 text-sm">
+              <Link
+                className={`${linkText} ${linkHoverText}`}
+                data-thread-conversation-link=""
+                to={`${buildIssuePath({ key: issueKey, kind: "issue" })}?${openedThread.kind}=${encodeURIComponent(openedThread.thread_id)}`}
+              >
+                {THREADS_WORDS.open_in_conversation}
+              </Link>
+            </p>
+            <div className="min-h-0 flex-1">
+              <ThreadPane
+                key={openedRow.thread_id}
+                thread={openedRow}
+                turnActions={turnActions}
+                withinIssue={issueKey}
+              />
+            </div>
+          </div>
+        ) : (
+          <ThreadPane
+            key={openedRow.thread_id}
+            thread={openedRow}
+            turnActions={turnActions}
+            withinIssue={issueKey}
+          />
+        )}
+      </LandingTurn>
     </HeadActsContext>
   );
   const readingRow: InboxListRow | ReadingItem | undefined = composing

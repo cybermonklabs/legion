@@ -22,10 +22,24 @@ import {
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery, referenceNodeQuery } from "../refs/reference-target";
 import { prefixReference } from "../refs/text-references";
+import { isThreadsOnly } from "./agents-only";
 import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
-import { useFollowing } from "./slots/following";
-import { type EntryFocus, messageRecord } from "./threads/thread-address";
+import { type ContinuedFollowing, useFollowing } from "./slots/following";
+
+interface EntryFocus extends Partial<ContinuedFollowing> {
+  readonly threadEntry: string;
+}
+
+function threadsOnlyRoot(
+  id: string,
+  messages: readonly MessageRead[] | undefined
+): string | undefined {
+  const thread = messages?.find(
+    ({ message, replies }) => message.id === id || (replies ?? []).some((reply) => reply.id === id)
+  );
+  return thread === undefined || !isThreadsOnly(thread) ? undefined : thread.message.id;
+}
 
 export interface AddressedNode {
   readonly named: ReadonlySet<string>;
@@ -177,11 +191,8 @@ export function useAddressFallback({
   const openAsks = issue.open_asks;
   const threadsMessage = item?.kind === "message" && reveal === undefined ? item.id : undefined;
   const threadsRecord = useMemo(
-    () =>
-      threadsMessage === undefined
-        ? undefined
-        : messageRecord(threadsMessage, messages, issue.project),
-    [issue.project, messages, threadsMessage]
+    () => (threadsMessage === undefined ? undefined : threadsOnlyRoot(threadsMessage, messages)),
+    [messages, threadsMessage]
   );
   const navigate = useNavigate();
   useEffect(() => {

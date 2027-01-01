@@ -48,6 +48,7 @@ import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../r
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { sameDisplayTree } from "../refs/tree-fragment";
+import { COMMENT_EDIT_SEND_KEY, CommentEditor } from "../threads/comment-edit";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
@@ -62,8 +63,6 @@ import {
   type Thread,
   type ThreadComment,
 } from "./useMarginItems";
-
-const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
@@ -442,11 +441,9 @@ export function ThreadCard({
   }, editorClosed);
   const renderEditor = (comment: ThreadComment) => (
     <div className="contents" data-comment-editor={comment.id} ref={editorLeft}>
-      <MentionComposer
+      <CommentEditor
         box="margin-comment-edit"
-        edit={{ body: comment.body, id: comment.id }}
-        kind="comment"
-        mutationKey={[...COMMENT_EDIT_SEND_KEY, comment.id]}
+        comment={comment}
         onClose={(byReader) => {
           editorClosed.current = byReader;
           setEditingId(undefined);

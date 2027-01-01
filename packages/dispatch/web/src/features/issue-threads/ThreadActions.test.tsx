@@ -26,7 +26,7 @@ import type { ThreadTurn } from "../inbox/ThreadBody";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { resetPinState } from "../issue/pin-write";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import commentBody from "../issue-page/threads/fixtures/comment-head.json";
+import commentBody from "./fixtures/comment-head.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
 import { ConversationPin, useThreadActions } from "./ThreadActions";

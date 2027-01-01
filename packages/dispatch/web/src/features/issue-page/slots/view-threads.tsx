@@ -42,6 +42,7 @@ export function ViewThreadsSlot({ issue, onAddressDrawn, route }: ViewSlotProps)
     >
       <Suspense fallback={null}>
         <ThreadsTab
+          conversationLink
           issueKey={issue.key}
           priorities={{
             priority: issue.priority,

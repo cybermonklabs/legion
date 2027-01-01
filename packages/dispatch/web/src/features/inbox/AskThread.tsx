@@ -1,9 +1,9 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { memo, type ReactNode, useContext, useRef, useState } from "react";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { memo, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api/client";
-import { askThreadQuery } from "../../api/queries";
+import { askThreadQuery, issueQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
@@ -25,6 +25,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useDraftUpload } from "../artifacts/ArtifactUpload";
+import { placeInView } from "../doc/readers-place";
 import { AskAvatar } from "../ask-body/ask-agent";
 import {
   HeldFoot,
@@ -49,6 +50,8 @@ import { type DocumentOwner, itemRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
+import { CommentEditPlace, useOwnCommentEdit } from "../threads/comment-edit";
+import { useOldThreadDrafts } from "../threads/old-thread-drafts";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import {
   type QuoteRef,
@@ -67,6 +70,7 @@ import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
+import { LandingTurn } from "./landing-turn";
 import {
   AskReplyWritesContext,
   type OutstandingAnswerWrite,
@@ -109,26 +113,35 @@ const AskReply = memo(function AskReply({
   unread?: boolean;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
+  const edit = useOwnCommentEdit({
+    author: comment.author,
+    body: comment.body,
+    deleted: postDeletion(comment),
+    id: comment.id,
+  });
   const tooltips = useTooltips();
-  const words = (
-    <PostBody
-      taskComments={WHOLE_TEXT}
-      deleted={postDeletion(comment)}
-      markdown={comment.body}
-      source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
-      surface="ask-thread-reply"
-      tree={comment.body_tree}
-      wholeText
-    />
-  );
+  const words =
+    edit.editor ?? (
+      <PostBody
+        taskComments={WHOLE_TEXT}
+        deleted={postDeletion(comment)}
+        markdown={comment.body}
+        source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
+        surface="ask-thread-reply"
+        tree={comment.body_tree}
+        wholeText
+      />
+    );
   const failures = threadMentionFailures(comment, { reads: [askThreadQuery(askId).queryKey] });
   if (framed) {
     return (
       <li
         aria-current={current ? "true" : undefined}
         className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
+        data-ask-reply={comment.id}
         data-reply=""
         ref={markRef}
+        tabIndex={current ? -1 : undefined}
       >
         <p
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : pageQuietText}`}
@@ -141,7 +154,10 @@ const AskReply = memo(function AskReply({
             <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
           </span>
           {unread ? <UnreadDot /> : null}
-          {reference === undefined ? null : <CopyRefButton className="ml-auto" route={reference} />}
+          {edit.control === null ? null : <span className="ml-auto">{edit.control}</span>}
+          {reference === undefined ? null : (
+            <CopyRefButton className={edit.control === null ? "ml-auto" : undefined} route={reference} />
+          )}
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
           {words}
@@ -154,8 +170,10 @@ const AskReply = memo(function AskReply({
     <li
       aria-current={current ? "true" : undefined}
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      data-ask-reply={comment.id}
       data-reply=""
       ref={markRef}
+      tabIndex={current ? -1 : undefined}
     >
       <div className={textPrimaryOnSurfaceMuted}>{words}</div>
       {failures}
@@ -169,6 +187,7 @@ const AskReply = memo(function AskReply({
           <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
         </span>
         {}
+        {edit.control}
         {reference === undefined ? null : <CopyRefButton route={reference} />}
       </p>
     </li>
@@ -541,7 +560,7 @@ export function AskThread({
   embedded = false,
   uploadOwner,
   markNewest,
-  currentReplyId,
+  currentReplyId: askedReply,
   owner,
   order,
   quote,
@@ -550,8 +569,27 @@ export function AskThread({
   framed = false,
 }: AskThreadProps): ReactNode {
   const [, setOrder] = useThreadOrder();
+  const landing = useContext(LandingTurn);
+  const currentReplyId = askedReply ?? landing;
+  const landed = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const at = landing === undefined ? undefined : `${ask.id} ${landing}`;
+    if (landing === undefined || landed.current === at) return;
+    const reply = document.querySelector<HTMLElement>(
+      `[data-testid="thread-${CSS.escape(ask.id)}"] [data-ask-reply="${CSS.escape(landing)}"]`
+    );
+    if (reply === null) return;
+    landed.current = at;
+    reply.focus({ preventScroll: true });
+    placeInView(reply, { block: "center" });
+  });
   const held = usePaneHoldsFoot() && framed;
   const replies = thread.data?.replies ?? [];
+  useOldThreadDrafts(
+    "ask",
+    ask.id,
+    thread.data === undefined ? undefined : [ask.id, ...replies.map((reply) => reply.id)]
+  );
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, ask.id, {
     collapse: true,
@@ -560,6 +598,16 @@ export function AskThread({
     unread,
   });
   const newestReply = replies.at(-1);
+  const issue = useQuery({ ...issueQuery(ask.issue_key ?? undefined), enabled: false });
+  const issueKey = ask.issue_key;
+  const issueClosed = issue.data !== undefined && issue.data.closed_at !== null;
+  const editPlace = useMemo(
+    () =>
+      issueKey === null
+        ? undefined
+        : { closed: issueClosed, issueKey, reads: [askThreadQuery(ask.id).queryKey] },
+    [ask.id, issueClosed, issueKey]
+  );
   const showAll = showAllReplies ?? folded.some((comment) => comment.id === currentReplyId);
 
   const replyList =
@@ -620,6 +668,7 @@ export function AskThread({
   const ruled = !((embedded && !framed) || bare);
 
   return (
+    <CommentEditPlace value={editPlace}>
     <section
       aria-label="Replies"
       className={ruled ? `mt-4 space-y-3 border-t pt-4 ${borderDefault}` : "space-y-3"}
@@ -636,5 +685,6 @@ export function AskThread({
       {composerFirst ? fold : inFlow}
       {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
     </section>
+    </CommentEditPlace>
   );
 }

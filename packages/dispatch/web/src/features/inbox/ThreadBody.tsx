@@ -81,6 +81,7 @@ import { StoredReplies } from "../conversation/reply-delivery";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
+import { LandingTurn } from "./landing-turn";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName } from "../refs/AgentName";
@@ -97,6 +98,8 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
+import { CommentEditPlace, useOwnCommentEdit } from "../threads/comment-edit";
+import { useOldThreadDrafts } from "../threads/old-thread-drafts";
 import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
@@ -189,8 +192,6 @@ export const ColumnThread = createContext(false);
 
 export const HeadedThread = createContext<MyReplyRow | undefined>(undefined);
 
-export const LandingTurn = createContext<string | undefined>(undefined);
-
 export function SubjectHeading(): ReactNode {
   const thread = useContext(HeadedThread);
   return thread === undefined ? null : (
@@ -265,7 +266,19 @@ const ThreadTurnView = memo(function ThreadTurnView({
   unread: boolean;
 }): ReactNode {
   const read = isRead(turn);
-  const actions = read ? turnActions?.(turn) : undefined;
+  const edit = useOwnCommentEdit({
+    author: read && turn.kind === "comment" ? turn.author : undefined,
+    body: turn.body,
+    deleted: turn.deleted,
+    id: turn.id,
+  });
+  const actions =
+    edit.control === null ? (read ? turnActions?.(turn) : undefined) : (
+      <>
+        {edit.control}
+        {read ? turnActions?.(turn) : undefined}
+      </>
+    );
   const note = read ? turn.note : undefined;
   const whole = read || !turn.piece;
   const framed = useContext(FramedThread);
@@ -287,13 +300,18 @@ const ThreadTurnView = memo(function ThreadTurnView({
     />
   );
   const wordsClass = framed ? `col-start-2 mt-1 ${pageInkText}` : textPrimaryOnSurfaceMuted;
-  const words = root ? (
-    <RootWords className={wordsClass} turn={turn}>
-      {post}
-    </RootWords>
-  ) : (
-    <div className={wordsClass}>{post}</div>
-  );
+  const words =
+    edit.editor === null ? (
+      root ? (
+        <RootWords className={wordsClass} turn={turn}>
+          {post}
+        </RootWords>
+      ) : (
+        <div className={wordsClass}>{post}</div>
+      )
+    ) : (
+      <div className={wordsClass}>{edit.editor}</div>
+    );
   const name = (className?: string): ReactNode =>
     turn.author === undefined ? null : (
       <AgentName actor={turn.author} className={className} inline />
@@ -758,7 +776,21 @@ function CommentThreadBody({
     [read?.replies, thread.thread_id]
   );
   const root = read?.comment;
+  useOldThreadDrafts(
+    "comment",
+    thread.thread_id,
+    root === undefined ? undefined : [root.id, ...(read?.replies ?? []).map((reply) => reply.id)]
+  );
+  const closed = issue.data !== undefined && issue.data.closed_at !== null;
+  const editPlace = useMemo(
+    () =>
+      issueKey === undefined
+        ? undefined
+        : { closed, issueKey, reads: [commentQuery(thread.thread_id).queryKey] },
+    [closed, issueKey, thread.thread_id]
+  );
   return (
+    <CommentEditPlace value={editPlace}>
     <QuotableReplyThread
       composer={
         root === undefined || owner === undefined ? null : postDeletion(root) !== null ? (
@@ -770,7 +802,7 @@ function CommentThreadBody({
         ) : (
           <MentionComposer
             box="inbox-thread-reply"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
+            closed={closed}
             frame="mt-2"
             inline
             kind="comment"
@@ -805,6 +837,7 @@ function CommentThreadBody({
       thread={thread}
       turnActions={turnActions}
     />
+    </CommentEditPlace>
   );
 }
 
@@ -876,6 +909,11 @@ function MessageThreadBody({
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   const root = messages.data?.message;
   const replies = messages.data?.replies ?? NO_REPLIES;
+  useOldThreadDrafts(
+    "message",
+    thread.thread_id,
+    root === undefined ? undefined : [root.id, ...replies.map((reply) => reply.id)]
+  );
   const last = root === undefined ? undefined : newestAttempt([root, ...replies]);
   return (
     <QuotableReplyThread
