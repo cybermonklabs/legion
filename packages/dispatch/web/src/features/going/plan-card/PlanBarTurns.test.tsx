@@ -19,6 +19,7 @@ import {
   runView,
   showPlan,
   startRun,
+  statusNow,
   threeRows,
   ticks,
   typeWords,
@@ -201,7 +202,9 @@ test("a waiting run whose plan Dispatch can no longer show says so, and Start ov
     expect(runView().textContent).not.toContain("Thinking…");
     await bar.user.click(screen.getByRole("button", { name: "Start over" }));
     await flush();
-    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([
+      { reason: "superseded", state: "stopped" },
+    ]);
     expect(started(bar).map(wordsOf)).toEqual([ASKED, ASKED]);
   } finally {
     bar.restore();
@@ -768,7 +771,9 @@ test("a correction carries unticked rows and an edited title to the same rows of
     await typeWords(bar, "and tell nobody");
     await bar.user.keyboard("{Enter}");
     await flush();
-    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([
+      { reason: "superseded", state: "stopped" },
+    ]);
     await showPlan(bar, changePlan(threeRows, { plan: 2 }), "run-2");
     expect(ticks().map((one) => one.getAttribute("aria-checked"))).toEqual([
       "true",
@@ -802,7 +807,7 @@ test("a correction whose new plan has no row for an unticked one says so in one 
     expect(ticks().map((one) => one.getAttribute("aria-checked"))).toEqual(["true", "true"]);
     const said = "Not kept: you had unticked “Move ‘Export the board as CSV’ DEMO-15”.";
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(said);
-    expect(within(runView()).getByRole("status").textContent).toContain(said);
+    expect(statusNow().textContent).toContain(said);
   } finally {
     bar.restore();
   }
@@ -2052,7 +2057,7 @@ test("Undo on an earlier result keeps every turn of its heading", async () => {
     await give(bar, "run-2", "end", { offers: [], state: "done" });
     await sendWords(bar, "and DEMO-17 too");
     const headingAbove = () => {
-      const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
+      const earlier = runView().querySelector<HTMLElement>('[data-plan-earlier="run-2"]');
       if (earlier === null) throw new Error("the earlier result is not above the new turn");
       return {
         corrections: [...earlier.querySelectorAll("[data-plan-corrections] li")].map(
@@ -2062,7 +2067,7 @@ test("Undo on an earlier result keeps every turn of its heading", async () => {
       };
     };
     expect(headingAbove()).toEqual({ corrections: ["and DEMO-16 too"], words: ASKED });
-    const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
+    const earlier = runView().querySelector<HTMLElement>('[data-plan-earlier="run-2"]');
     if (earlier === null) throw new Error("the earlier result is not above the new turn");
     await bar.user.click(within(earlier).getByRole("button", { name: "Undo" }));
     await flush();

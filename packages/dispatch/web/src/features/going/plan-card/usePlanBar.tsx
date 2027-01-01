@@ -17,7 +17,7 @@ import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
-import type { EndAction } from "../run-states";
+import { type EndAction, reasonCode } from "../run-states";
 import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
 import { rowEditors } from "./plan-edits";
@@ -59,7 +59,9 @@ import {
   keptRun,
   keptRuns,
   markGone,
+  markReplaced,
   runIsGone,
+  runReplaced,
   type KeptRun as StoredRun,
   seeEnd,
   stopOwed,
@@ -648,6 +650,11 @@ function waitsForChanges(live: Run, canChange: boolean): boolean {
   );
 }
 
+function replacedRun(run: ChangeRun | undefined): boolean {
+  if (run?.state !== "stopped" || run.undoable === true) return false;
+  return runReplaced(run.id) || reasonCode(run.stop_reason ?? "") === "SUPERSEDED";
+}
+
 function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined {
   if (run?.state !== "done" || (phase !== "question" && phase !== "result")) return undefined;
   return phase === "question" && asksBack(run.reply ?? "") ? "Waits for your answer" : "Done";
@@ -696,6 +703,7 @@ export function restingModel(
         ? ""
         : statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
     status: statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
+    replaced: local.undo === undefined && replacedRun(run),
     running: local.running,
     steps: local.steps,
     ticks: live.ticks,
@@ -1216,7 +1224,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         onRefused();
         return;
       }
-      const keep = ended.undoable || was === "result" || was === "question";
+      const replaced = ending !== undefined && ended.replaced;
+      if (replaced) markReplaced(ending);
+      const keep = ended.undoable || replaced || was === "result" || was === "question";
       const choices =
         request.choices === undefined || ending === undefined
           ? request.choices
@@ -1466,6 +1476,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           said: run === undefined ? [] : [run.words],
         });
   const above = shown.earlier.filter((one) => !runIsGone(one));
+  const heldAbove = above.filter((one) => !runReplaced(one));
   const heard = heardOf(
     facts,
     {
@@ -1474,7 +1485,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       waits:
         ticket.sent === undefined && ticket.waits !== undefined ? askedOf(ticket.waits) : undefined,
     },
-    above
+    heldAbove
   );
   const { said } = heard;
   const everyTurn = said.length > 1 ? said.join("\n") : (run?.words ?? ticket.words);
@@ -1567,7 +1578,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const shownPhase: RunPhase =
     shown.stopped || startFailed !== undefined || gone ? "failure" : phase;
   const notKept = notKeptWords(live.notKept);
-  const lostWords = notCarriedWords(heard.notCarried, heard.lostAbove, above.length);
+  const lostWords = notCarriedWords(heard.notCarried, heard.lostAbove, heldAbove.length);
   const carried =
     lostWords === undefined
       ? notKept
@@ -1673,7 +1684,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         heardOf(
           facts,
           { asked: facts.runs.get(one) ?? { at: 0, continues: undefined, said: [] }, id: one },
-          above.slice(0, at)
+          above.slice(0, at).filter((before) => !runReplaced(before))
         ).said
       }
       toBox={toBox}

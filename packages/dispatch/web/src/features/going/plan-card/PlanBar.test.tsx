@@ -796,7 +796,9 @@ test("words typed while a plan waits stop the run without rejecting its request,
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([]);
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([{ state: "stopped" }]);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([
+      { reason: "superseded", state: "stopped" },
+    ]);
     expect(writes(bar, "POST", "/api/v2/going-runs").at(-1)).toEqual(
       expect.objectContaining({ continues: "run-1", words: "only the priority" })
     );

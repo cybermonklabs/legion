@@ -287,6 +287,7 @@ export function undoShown(
 }
 
 export interface Ended {
+  readonly replaced: boolean;
   readonly undoable: boolean;
 }
 
@@ -680,15 +681,16 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   };
 
   const endBeforeNext = (): Promise<Ended | undefined> => {
-    if (id === undefined) return Promise.resolve({ undoable: false });
+    if (id === undefined) return Promise.resolve({ replaced: false, undoable: false });
     const forId = id;
     patchOf(forId, () => ({ busy: "follow", note: undefined }));
-    if (gone) return Promise.resolve({ undoable: false });
-    if (phase.ended) return Promise.resolve({ undoable: run?.undoable === true });
+    if (gone) return Promise.resolve({ replaced: false, undoable: false });
+    if (phase.ended) return Promise.resolve({ replaced: false, undoable: run?.undoable === true });
     const readEnded = (ended: ChangeRun | undefined): Ended => ({
+      replaced: ended?.state === "stopped" && ended.undoable !== true,
       undoable: ended?.undoable === true,
     });
-    return stopChangeRun(forId, login).then(readEnded, (error: unknown) => {
+    return stopChangeRun(forId, login, "superseded").then(readEnded, (error: unknown) => {
       patchOf(forId, () => ({
         busy: undefined,
         note: errorWords(error, "Dispatch could not end the change before the next one."),
