@@ -641,10 +641,14 @@ func (w *turnWriter) standForOwners(ctx context.Context, tx pgx.Tx, wants []turn
 	case !canceled:
 		return turnLock{}, fmt.Errorf("wait in line for %s: %w", name, err)
 	}
-	if listed, granted := answer.Listed(), answer.Granted(); len(listed) > len(granted) {
-		return wants[slices.Index(of, listed[len(granted)])].lock, errTurnBusy
+	return busyOwnerAt(wants, of, answer.Listed(), answer.Granted()), errTurnBusy
+}
+
+func busyOwnerAt(wants []turnWant, of, listed, granted []int) turnLock {
+	if len(listed) > len(granted) {
+		return wants[slices.Index(of, listed[len(granted)])].lock
 	}
-	return wants[0].lock, errTurnBusy
+	return wants[0].lock
 }
 
 func ownerLockKeys(locks []turnLock) (keys []advisorystore.TakeKey, of []int) {

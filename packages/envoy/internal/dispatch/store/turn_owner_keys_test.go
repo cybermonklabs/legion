@@ -63,6 +63,81 @@ func TestAWriterInLineForSeveralOwnersNamesTheBusyOne(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+// A writer in line for one owner whose key another session holds, refused at its limit while its
+// context is live, found the owner busy: it does not fail.
+func TestAWriterInLineForOneHeldOwnerIsRefusedAsBusyAtItsLimit(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := defaultTurnLimits
+	limits.Wait = time.Second
+	process := newTurnProcess(t, database, "turn-one-held", limits)
+	holdOutside(t, database, issues[0])
+	got := testwait.Receive(t, "the writer to be refused", process.start(turnRequestContext(t), "the writer", lockEach(issues[0])))
+	var refusal *TurnRefusedError
+	if !errors.As(got.err, &refusal) || refusal.Owner != issues[0] {
+		t.Fatalf("the writer got %v, want a refusal that names the busy %s", got.err, issues[0].Key)
+	}
+	process.requireNobodyLeft()
+}
+
+// A writer in line for two owners, the first of whose keys in the wait's order another session
+// holds, is refused at its limit naming that owner, though it asked for the other first: the wait
+// lists every key before it takes one, and was granted none.
+func TestAWriterInLineBehindItsFirstKeyNamesItsOwner(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(2)
+	var ordered bool
+	if err := database.Pool.QueryRow(t.Context(), `select hashtext($1) < hashtext($2)`, issues[0].LockKey(), issues[1].LockKey()).Scan(&ordered); err != nil {
+		t.Fatalf("compare the owners' hashes: %v", err)
+	}
+	if !ordered {
+		issues[0], issues[1] = issues[1], issues[0]
+	}
+	limits := defaultTurnLimits
+	limits.Wait = time.Second
+	process := newTurnProcess(t, database, "turn-first-held", limits)
+	holdOutside(t, database, issues[0])
+	got := testwait.Receive(t, "the writer to be refused", process.start(turnRequestContext(t), "the writer of both issues", func(ctx context.Context, tx pgx.Tx) error {
+		return LockOwners(ctx, tx, issues[1], issues[0])
+	}))
+	var refusal *TurnRefusedError
+	if !errors.As(got.err, &refusal) || refusal.Owner != issues[0] {
+		t.Fatalf("the writer got %v, want a refusal that names the busy %s", got.err, issues[0].Key)
+	}
+	process.requireNobodyLeft()
+}
+
+// A wait over several owners' keys that its limit ended names as busy the owner of the key it listed
+// right after those it was granted, and the first owner it wanted where it listed no key past them,
+// as when the limit ended it before it listed a key; it reads no list past its end.
+func TestAnOwnerWaitNamesTheOwnerOfTheFirstKeyItListedAndWasNotGranted(t *testing.T) {
+	t.Parallel()
+	issues := turnIssues(3)
+	wants := []turnWant{{lock: turnLock{owner: issues[0]}}, {lock: turnLock{owner: issues[1]}}, {lock: turnLock{owner: issues[2]}}}
+	of := []int{0, 1, 2}
+	for _, c := range []struct {
+		name            string
+		listed, granted []int
+		want            Owner
+	}{
+		{"nothing listed", nil, nil, issues[0]},
+		{"every listed key granted", []int{2}, []int{2}, issues[0]},
+		{"a key listed past those granted", []int{2, 1, 0}, []int{2}, issues[1]},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				if read := recover(); read != nil {
+					t.Errorf("naming the busy owner panicked: %v", read)
+				}
+			}()
+			if got := busyOwnerAt(wants, of, c.listed, c.granted); got.owner != c.want {
+				t.Errorf("the busy owner is %s, want %s", got.owner.Key, c.want.Key)
+			}
+		})
+	}
+}
+
 // A request whose limit leaves its wait for two owners a millisecond is refused as one that found
 // them busy, not failed, whether the bound ends the wait before it lists a key or after: a refusal
 // that names an owner names the first it asked for, whose key the wait would take first.
