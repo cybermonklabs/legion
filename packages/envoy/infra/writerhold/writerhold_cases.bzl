@@ -265,6 +265,9 @@ PARTS = [
         "TestHoldAbortEndsAHoldWithoutTheStoreItNames",
     ],
     [
+        "TestHoldEndsWithoutAStoreMadeOnlyOnRequest",
+    ],
+    [
         "TestHoldStoresThatCannotBeReadEndNoHold",
     ],
     [

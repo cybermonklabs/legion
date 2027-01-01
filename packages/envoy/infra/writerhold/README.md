@@ -541,6 +541,9 @@ The table here is every store that the build declares (`streamset.Declared`) and
   That is the entry of the command that made it, whichever of its runs did.
   A hold with no such record, such as one that an older build set, excepts nothing.
 
+- A store that is made only on request (`topology.Store.OptIn`) is not missing where the hub lacks it.
+  Both commands print that the hub does not hold it, because a hub that had it before the hold has lost it.
+
 - The operator's login reads the stores of its own account only.
   So before a store is called missing, the command reads the hub's configuration, and one that declares accounts, or that cannot be read, is UNKNOWN.
 

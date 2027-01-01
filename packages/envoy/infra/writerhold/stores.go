@@ -14,7 +14,7 @@ import (
 const missingStoreFlag = "missing-store"
 
 type storesRead struct {
-	missing, expectedAbsent []string
+	missing, expectedAbsent, optInAbsent []string
 }
 
 func tableStores() []string {
@@ -42,8 +42,9 @@ func (op *Operator) readStores(ctx context.Context, d holdrecord.Done) (storesRe
 		return storesRead{}, err
 	}
 	var read storesRead
-	expected := holdrecord.ExpectedAbsent(d)
+	expected, declared := holdrecord.ExpectedAbsent(d), streamset.Declared(streamset.Settings{})
 	for _, store := range stores {
+		stream, _ := streamset.Find(declared, store)
 		switch {
 		case !slices.Contains(absent, store):
 			if _, err := listedInfo(ctx, nc, store); err != nil {
@@ -51,6 +52,8 @@ func (op *Operator) readStores(ctx context.Context, d holdrecord.Done) (storesRe
 			}
 		case slices.Contains(expected, store):
 			read.expectedAbsent = append(read.expectedAbsent, store)
+		case stream.OptIn():
+			read.optInAbsent = append(read.optInAbsent, store)
 		default:
 			read.missing = append(read.missing, store)
 		}
@@ -90,6 +93,7 @@ func releaseStores(ctx context.Context, op *Operator, d holdrecord.Done, holdID 
 	for _, store := range read.expectedAbsent {
 		fmt.Fprintf(stdout, "the hub does not hold %s, which was absent when the hold was set\n", store)
 	}
+	printOptInAbsent(stdout, read)
 	return nil
 }
 
@@ -109,7 +113,14 @@ func abortStores(ctx context.Context, op *Operator, d holdrecord.Done, named []s
 	case len(read.missing) > 0:
 		fmt.Fprintf(stdout, "%s; the abort ends the hold without them\n", lacks(read.missing))
 	}
+	printOptInAbsent(stdout, read)
 	return nil
+}
+
+func printOptInAbsent(stdout io.Writer, read storesRead) {
+	for _, store := range read.optInAbsent {
+		fmt.Fprintf(stdout, "the hub does not hold %s, which is made only on request: make it again if the hub had it before the hold\n", store)
+	}
 }
 
 func withNoneMissing(d holdrecord.Done) string {

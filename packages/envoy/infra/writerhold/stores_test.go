@@ -148,6 +148,31 @@ func TestHoldAbortEndsAHoldWithoutTheStoreItNames(t *testing.T) {
 	h.requireStreamAbsent(roles)
 }
 
+// A hub that nobody asked to hold an opt-in store ends its holds without it. Both ends print that the
+// hub does not hold it, since a hub that had the store before the hold has lost it.
+func TestHoldEndsWithoutAStoreMadeOnlyOnRequest(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	const handled = "KV_envoy_webhook_handled"
+	h.loseStores(handled)
+	const says = "the hub does not hold " + handled + ", which is made only on request"
+
+	code, stdout, stderr := h.endHold(actionRelease, h.completeHold())
+	require.Zero(t, code, "release without %s: %s", handled, stderr)
+	require.Contains(t, stdout, says)
+	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
+
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(t, id)
+	code, stdout, stderr = h.endHold(actionAbort, id)
+	require.Zero(t, code, "abort without %s: %s", handled, stderr)
+	require.Contains(t, stdout, says)
+	require.NotContains(t, stdout, "the hub lacks")
+	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
+	h.requireStreamAbsent(handled)
+}
+
 // An abort that is refused for its names changed nothing, so release still ends a hold in which no
 // other command ran.
 func TestHoldReleaseEndsAHoldAfterAnAbortRefusedForItsNames(t *testing.T) {
