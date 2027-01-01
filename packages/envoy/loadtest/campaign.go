@@ -40,6 +40,7 @@ const (
 
 	campaignDeleteAfter = 35 * time.Hour
 	campaignCloneLife   = 12 * time.Hour
+	campaignReadyTier   = "db-custom-2-7680" // where a finished prepared copy waits for its clones, each of which gets its own
 	campaignFetchReads  = 10
 	campaignDelayFault  = "GET /api/v1/search=2s"
 	campaignRegion      = "us-west1"
@@ -1610,10 +1611,12 @@ func (c *campaign) estimate(ctx context.Context) error {
 		}
 	}
 	type copyCost struct {
-		Copy  string  `json:"copy"`
-		Tier  string  `json:"tier"`
-		Hours float64 `json:"hours"`
-		USD   float64 `json:"usd"`
+		Copy       string  `json:"copy"`
+		Tier       string  `json:"tier"`
+		Hours      float64 `json:"hours"`
+		ReadyTier  string  `json:"ready_tier,omitempty"`
+		ReadyHours float64 `json:"ready_hours,omitempty"` // of Hours, those at ReadyTier
+		USD        float64 `json:"usd"`
 	}
 	var copies []copyCost
 	for _, cp := range c.copiesOf(nil) {
@@ -1621,11 +1624,18 @@ func (c *campaign) estimate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		hours := cfg.copyLife().Hours()
+		cost := copyCost{Copy: cp.Key, Tier: cp.Tier, Hours: cfg.copyLife().Hours()}
 		if cp.Role == campaignRolePrepare {
-			hours += cfg.m1Life().Hours()
+			cost.Hours += cfg.m1Life().Hours()
+			cost.ReadyTier, cost.ReadyHours = campaignReadyTier, max(cfg.copyLife()-time.Duration(cfg.CopyTime), 0).Hours()
+			ready, err := c.priceSetting(ctx, "estimate-ready-"+cp.Key, cost.ReadyTier, tableEditionEnterprise, cp.DiskType, cfg.CopyStorageGB, c.copyIOPS(cp), c.copyThroughput(cp), false)
+			if err != nil {
+				return err
+			}
+			cost.USD = cost.ReadyHours * ready / campaignMonthHours
 		}
-		copies = append(copies, copyCost{Copy: cp.Key, Tier: cp.Tier, Hours: hours, USD: hours * usd / campaignMonthHours})
+		cost.USD += (cost.Hours - cost.ReadyHours) * usd / campaignMonthHours
+		copies = append(copies, cost)
 	}
 	if cfg.NeighbourTier != "" {
 		out := c.path("prices", "alone-extra.json")
@@ -1683,7 +1693,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 		USD           float64    `json:"usd"`
 		Basis         string     `json:"basis"`
 	}{Plan: c.path("estimate-plan.json"), ShapesMonthly: monthly, Copies: copies,
-		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s", cfg.copyLife(), cfg.m1Life())}
+		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s; the prepared copy at %s's price from %s after its create, when -copy-time has it ready", cfg.copyLife(), cfg.m1Life(), campaignReadyTier, time.Duration(cfg.CopyTime))}
 	est.Runs.InstanceHours, est.Runs.USD = plan.InstanceHours, plan.InstanceUSD
 	if plan.InstanceUSD == nil {
 		return errors.New("campaign-plan priced no instance-hours, though -price named every run")
@@ -2808,7 +2818,7 @@ func (c *campaign) copyOf(d *campaignDump, shape string) (*campaignCopy, *campai
 	return serving, prepared
 }
 
-var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", "--delete-after", "--m1-life", "--tier", "--edition", "--zonal",
+var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", "--delete-after", "--m1-life", "--ready-tier", "--tier", "--edition", "--zonal",
 	"--regional", "--zone", "--storage-type", "--storage-gb", "--iops", "--throughput", "--data-cache", "--no-data-cache",
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
@@ -2887,6 +2897,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 	} else {
 		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix, "--public-projects", cfg.PublicProjects)
 	}
+	args = append(args, "--ready-tier", campaignReadyTier)
 	args = append(args, "--title-check-accept", d.TitleColumns)
 	args = append(args, "--mark-sql", cfg.MarkSQL, "--guard-sql", cfg.GuardSQL, "--neighbour-prefix", cfg.NeighbourPrefix)
 	pass := c.versionPass()

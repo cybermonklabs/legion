@@ -967,7 +967,7 @@
 #                  --title-check-accept]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
-#                  [--m1-life D] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
+#                  [--m1-life D] [--ready-tier TIER] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
 #       timed in prepare.json: the tool's create from PART with the SHAPE flags (instance.json, its
 #       name and login Secret from the tool's instance line); up --database cloudsql on them,
@@ -1094,7 +1094,9 @@
 #       the dropped graphs, the run's
 #       --dispatch-env, the restore's start (build_started_at) and --graph-build-timeout, the starts
 #       and the end of the search upkeep's first count (search_upkeep_count), and the records above) and
-#       neighbour-seed.json to the Job's log; and down, which keeps the instance
+#       neighbour-seed.json to the Job's log; with --ready-tier the tool's set of the instance to TIER,
+#       on which it waits for its clones (one that cannot be set keeps its size, and prepare says so);
+#       and down, which keeps the instance
 #       until --delete-after, when the sweeper deletes it: shape and derive clone it before then, and
 #       every shape run starts within 24 hours of the copy's ready time, which the judge holds it to
 #       (run.ready_to_start_hours). Any failure after the create runs down and leaves the instance for a

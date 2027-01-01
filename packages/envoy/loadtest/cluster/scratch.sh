@@ -697,7 +697,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -725,6 +725,10 @@ cmd_prepare() {
   [[ ${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT} =~ ^[1-9][0-9]*[mh]$ ]] &&
     (($(duration_seconds "${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}") >= 1800)) ||
     die "prepare: --m1-life '${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}' must be whole minutes or hours, at least 30m"
+  if [ -n "${OPT[ready-tier]+given}" ]; then
+    [ -n "${OPT[ready-tier]}" ] || die "prepare: --ready-tier '' names no tier"
+    scratch_shape_check prepare set --tier "${OPT[ready-tier]}"
+  fi
   PREPARE_GRAPH_BUILD_TIMEOUT=${OPT[graph-build-timeout]:-$PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT}
   valid duration "$PREPARE_GRAPH_BUILD_TIMEOUT" ||
     die "prepare: --graph-build-timeout '$PREPARE_GRAPH_BUILD_TIMEOUT' is not a whole number of s, m or h: the most the fill and each meaning-graph build may take"
@@ -813,6 +817,7 @@ prepare_run() {
   scratch_freeze
   prepare_ready
   prepare_ship
+  [ -z "${OPT[ready-tier]:-}" ] || prepare_ready_tier "$name"
   down_run
   RUN_TAKEN=""
 }
@@ -1628,6 +1633,16 @@ prepare_ready() {
   output=$(runner_exec -t 600 sh -c "$(copy_script mark-ready dispatch "-mark-ready $SCRATCH_FROZEN_AT" "-out $COPY_DIR")" sh 2>&1) || rc=$?
   [ -z "$output" ] || note "$output"
   ((rc == 0)) || die "prepare: loadgen copy -mark-ready $SCRATCH_FROZEN_AT ended with $rc (above), so copy.json names no ready time"
+}
+
+# prepare_ready_tier NAME: the copy is whole and its records are in the log, so a size that cannot be set costs
+# money and not the copy.
+prepare_ready_tier() {
+  if (scratch_sql_run set "$1" --tier "${OPT[ready-tier]}") && jq -e --arg t "${OPT[ready-tier]}" '.tier == $t' "$RUN_DIR/instance-$1.json" >/dev/null; then
+    note "prepare: the copy $1 waits for its clones at ${OPT[ready-tier]}"
+  else
+    note "prepare: the finished copy $1 was not brought to ${OPT[ready-tier]} (above), so it may stand at the price of its build until its end; its clones are made from it all the same"
+  fi
 }
 
 prepare_ship() {
