@@ -198,6 +198,20 @@ func taskRetryWorkflowRead(issue string) func(*http.Request) bool {
 	}
 }
 
+func taskRetryReconcileRead(issue string) func(*http.Request) bool {
+	read, retryRead := taskRetryWorkflowRead(issue), false
+	return func(r *http.Request) bool {
+		if !read(r) {
+			return false
+		}
+		if !retryRead {
+			retryRead = true
+			return false
+		}
+		return true
+	}
+}
+
 func taskRetryLaunchBind(launch uint64) func(*http.Request) bool {
 	return func(r *http.Request) bool {
 		return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/launches/%d", launch))
@@ -594,7 +608,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 				older, refusedRow(), r.say("after the older retry ran"), r.binding)
 		}
 
-		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+		heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
 		r.retry("the retry before the second stop")
 		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
 		second := r.stop("the second stop marks the worker stopped again")
@@ -901,7 +915,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 			t.Fatalf("the premise does not stand: the phase start row %d of agent %s, let on after the stop mark %d, did not reach the record of its start in %s. %s; "+
 				"want it to read its stopped claim and go on", early, other, stopped.StoppedStartRow, taskRetryStart, r.say("after the stop"))
 		}
-		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+		heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
 		r.retryPastRow(early)
 		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
 		if waiting := r.claim(r.token); waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.LastStartRow <= early {
@@ -1102,6 +1116,52 @@ func TestAFreshSessionRetryOfATaskWorkerWhoseProcessEndedStartsItsNextLaunchInAN
 	}
 }
 
+func (r *taskRetryRig) failWithItsProcessLiving() supervise.Claim {
+	r.t.Helper()
+	live := r.claim(r.token).Locator
+	if live == nil {
+		r.t.Fatalf("the premise does not stand: %s has no process to keep living. %s", r.token, r.say("before the failure"))
+	}
+	r.d.stop()
+	if _, err := r.pool.Exec(r.ctx, `update claims set state = 'failed', failure = 'the runtime refused its launch',
+		failure_cause = 'launch_refused', failed_at = now() where token = $1`, string(r.token)); err != nil {
+		r.t.Fatalf("fail %s while the daemon is down and its process lives: %v", r.token, err)
+	}
+	rebindHeldPorts(r.t, &r.cfg)
+	r.boot()
+	failed := r.awaitState(r.token, supervise.StateFailed, "the boot reads the worker failed while its process lives")
+	if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return r.launches() != r.spawned }); brought ||
+		failed.Locator == nil || failed.Locator.Incarnation != live.Incarnation || !failed.ProcessEndedAt().IsZero() ||
+		len(taskRetryStopsOf(r, live.Incarnation)) != 0 {
+		r.t.Fatalf("the premise does not stand: the boot brought the failed worker back, stopped its process, or reads its locator %+v "+
+			"with its process end at %s. %s; want it failed, keeping the locator of its living process %s with no recorded end",
+			failed.Locator, failed.ProcessEndedAt(), r.say("after the boot"), live.Incarnation)
+	}
+	return failed
+}
+
+func TestAFreshSessionRetryOfAFailedTaskWorkerWhoseProcessLivesIsRefusedAndKeepsItsSession(t *testing.T) {
+	t.Parallel()
+	r := newTaskRetryRig(t)
+	failed := r.failWithItsProcessLiving()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/retry", map[string]any{"freshSession": true}, true)
+	if status != http.StatusConflict || !strings.Contains(string(body), "has a process now") {
+		t.Fatalf("the operator's retry in a new session of %s, whose process lives, = %d; body %s. %s; want 409 naming the process it has now",
+			r.token, status, body, r.say("after the retry"))
+	}
+	if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool {
+		return r.launches() != r.spawned || r.latest().Launch != r.took.Launch
+	}); brought {
+		t.Fatalf("the refused retry in a new session of %s started a process or a next launch. %s; want neither", r.token, r.say("after the refusal"))
+	}
+	c := r.claim(r.token)
+	if c.State != supervise.StateFailed || c.Session != failed.Session || c.Locator == nil || c.Locator.Incarnation != failed.Locator.Incarnation ||
+		r.first().EndedAt != nil || len(taskRetryStopsOf(r, failed.Locator.Incarnation)) != 0 {
+		t.Fatalf("the refused retry in a new session changed %s. %s; want it failed in its session %s, keeping its living process %s "+
+			"and launch %d open", r.token, r.say("after the refusal"), failed.Session, failed.Locator.Incarnation, r.took.Launch)
+	}
+}
+
 func TestARetriedTaskWorkerThatAsksForItsTaskByCommandIsNotToldItHasNone(t *testing.T) {
 	t.Parallel()
 	r := newTaskRetryRig(t)
@@ -1218,7 +1278,7 @@ func TestAFreshSessionRetryOfATaskWorkerQueuedForItsNextLaunchStartsThatLaunchIn
 	t.Parallel()
 	r := newTaskRetryRig(t)
 	stopped := r.stop("the operator's stop ends its session and keeps its task")
-	heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+	heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
 	r.retry("the plain retry")
 	testwait.Receive(t, "the read the plain retry queued of the workflow of "+r.issue, heldRead)
 	waiting := r.claim(r.token)

@@ -224,6 +224,48 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		requirePrivateListOutage(t, answer, what)
 		renewed(t, rig.deps.registry, privIntruder, role, before, what)
 	})
+	t.Run("E1 whose list turns unreadable after its row write takes off the record what the row lost", func(t *testing.T) {
+		t.Parallel()
+		const lost, added = "notifications.team.outage-lost", "notifications.team.outage-added"
+		rig, blind, see := newPrivateOutageRig(t)
+		token := rig.namedToken(privIntruder, "INFRA")
+		register := func(stated map[string]uint64, topics ...string) *httptest.ResponseRecorder {
+			return rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(mustJSON(t, listenerwire.SubscribeRequest{
+				SessionID: privIntruder, Topics: topics, SelfSubscribed: true,
+				Delivery:         &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
+				ClientInstanceID: holdingProcess, HolderEpochs: stated,
+			})))
+		}
+		requireStatus(t, register(nil, releaseKeptTopic, lost), http.StatusOK, "setup: the first registration")
+		before := mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, role)
+		if _, err := rig.deps.registry.Remove(testwait.Context(t), privIntruder, []string{lost}, store.RoleReleaseAuthority{}, nil); err != nil {
+			t.Fatalf("setup: remove %s from the row alone: %v", lost, err)
+		}
+		if topics := knownRecordAtTheLeader(t, rig.deps.known, privIntruder).Topics; !slices.Contains(topics, lost) {
+			t.Fatalf("UNKNOWN: before the registration the record holds %v without %s, so the row tests nothing", topics, lost)
+		}
+		stated := map[string]uint64{role: before.HolderEpoch()}
+		rig.deps.afterRegistrationUnlock = func(string) { blind() }
+
+		what := "the registration whose list turned unreadable after its row write"
+		requirePrivateListOutage(t, register(stated, releaseKeptTopic, added), what)
+
+		if topics := epochRecordTopics(t, rig.deps.registry, privIntruder); !slices.Contains(topics, added) {
+			t.Fatalf("UNKNOWN: the registration answered 503 left the row %v without %s, so it changed no row", topics, added)
+		}
+		topics := knownRecordAtTheLeader(t, rig.deps.known, privIntruder).Topics
+		if slices.Contains(topics, lost) || slices.Contains(topics, added) || !slices.Contains(topics, releaseKeptTopic) {
+			t.Errorf("after the 503 the record holds %v, want %s with neither %s, which the row lost, nor %s, which only a registration that lands adds", topics, releaseKeptTopic, lost, added)
+		}
+		renewed(t, rig.deps.registry, privIntruder, role, before, what)
+		rig.deps.afterRegistrationUnlock = nil
+		see()
+
+		requireStatus(t, register(stated, releaseKeptTopic, added), http.StatusOK, "the registration sent again once the list reads")
+		if topics := knownRecordAtTheLeader(t, rig.deps.known, privIntruder).Topics; !slices.Contains(topics, added) || slices.Contains(topics, lost) {
+			t.Errorf("after the registration sent again the record holds %v, want %s and no %s", topics, added, lost)
+		}
+	})
 	t.Run("E1 on the unchanged path whose list turns unreadable between the statement and the renewal", func(t *testing.T) {
 		t.Parallel()
 		c := newQuietCauseCase(t, causeRigConfig{})

@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/send_target.go
++++ b/packages/envoy/cmd/listener/send_target.go
+@@ -50,7 +50,7 @@
+ 	invalid := func(text string, fields ...string) error {
+ 		return &errSendRefused{status: http.StatusBadRequest, outcome: outcomeInvalidRequest, text: text, fields: fields}
+ 	}
+-	if item.Source != "dispatch" || ofCaller == nil {
++	if item.Source == "dispatch" && ofCaller != nil {
+ 		if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, subject); refusal != "" {
+ 			return invalid(refusal, field)
+ 		}

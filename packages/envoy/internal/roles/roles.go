@@ -87,6 +87,32 @@ const PatternString = contracts.RoleNamePattern
 
 func Valid(role string) bool { return contracts.ValidRoleName(role) }
 
+// NameMaxBytes is the most bytes that the name of a new claim's role holds, its project not counted.
+// A role's mailbox subject can hold a longer name (native.RoleMaxBytes), but a claim's key past 3,736
+// bytes cannot be read under every reply prefix: that is the longest key whose direct get fits the
+// server's control line under the inbox of a Dispatch with the longest machine id. This bound is far
+// below that. Valid does not hold a name to it, since Valid also reads names that are already stored.
+const NameMaxBytes = 255
+
+// ClaimRefusal says why no new claim can take role, a name without its project. It is empty where one can.
+func ClaimRefusal(role string) string {
+	switch {
+	case !Valid(role):
+		return "role must match " + PatternString + ", after its project and a dot when it names one"
+	case len(role) > NameMaxBytes:
+		return fmt.Sprintf("role must be at most %d bytes, after its project and a dot when it names one", NameMaxBytes)
+	}
+	return ""
+}
+
+// Keepable reports whether a session can still take a copy that is kept for the role of key, whose claim
+// was read as claim. A claim that stands is enough, also under a name that no new claim can take, since
+// its holder can come back.
+func Keepable(key string, claim State) bool {
+	_, role := contracts.ParseRoleClaimKey(key)
+	return ValidClaimKey(key) && (claim != Unclaimed || ClaimRefusal(role) == "")
+}
+
 const ForwardFenceAge = 55 * time.Minute
 
 func ResolutionTooOld(resolvedAt, now time.Time) bool {

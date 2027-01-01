@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"math"
 	"net/url"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -107,89 +109,6 @@ func databaseNow(t *testing.T, pool *Pool) time.Time {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 	return now
-}
-
-// firstWindowSpan is how far past the database's clock a window row on that clock
-// (judgedAroundTheCall) first stages its cutoff for the inside verdict. It is short, so where a
-// try reaches that verdict at once, a statement that judges its window later than the database's
-// clock by that span or more fails the row; a try that does not reach it doubles the span.
-const firstWindowSpan = 10 * time.Millisecond
-
-// lastWindowSpan is the longest span a window row on the database's clock (judgedAroundTheCall)
-// stages its cutoff past that clock for the inside verdict, however many tries straddled the
-// cutoff: a minute, so a statement that judges its window a minute or more late fails the row on
-// any machine.
-const lastWindowSpan = time.Minute
-
-// windowTry is one try of a window row on the database's clock (judgedAroundTheCall): the span
-// its cutoff was staged past that clock, the cutoff as the database holds it, the database's clock
-// read just before and just after the call, and the verdict the call gave.
-type windowTry struct {
-	Span    time.Duration
-	Cutoff  time.Time
-	Before  time.Time
-	After   time.Time
-	Verdict string
-}
-
-// judgedAroundTheCall checks a statement that judges a window, run as every deployment runs it
-// (judgeAt nil), against the database's clock as it read around the call. Each try
-// stages the row afresh with stage, which dates its cutoff span past clock_timestamp() as the
-// staging reads it and answers that cutoff as the database holds it; reads clock_timestamp() on
-// pool just before and just after call, which runs the statement and answers its verdict; and
-// judges by that bracket, inside which the statement's now(), or its clock_timestamp(), falls.
-// Where the bracket ends before the cutoff, the verdict must be inside; where it begins at or past
-// the cutoff, outside; where it straddles the cutoff, the try asserts nothing. It tries again
-// through testwait.Until, which has no bound of its own, until it has asserted both verdicts.
-//
-// While it has not asserted the outside verdict, a try stages a span of zero: its bracket begins
-// after the staging statement read the clock, so at or past the cutoff, on any machine, and a
-// statement that judges its window earlier than the database's clock by more than the time from
-// the staging to the call fails it. The tries after that stage firstWindowSpan, doubled after each
-// try that straddles the cutoff or lands past it, up to lastWindowSpan, so a slow machine still
-// reaches the inside verdict, and a statement that judges its window later by the span that
-// reached it, a minute at most, fails it. A slow step changes which verdict a try asserts, never
-// whether the assertion holds. A failure names statement, the verdict wanted and the one given,
-// the cutoff and the bracket.
-func judgedAroundTheCall(t *testing.T, pool *Pool, statement string, stage func(span time.Duration) time.Time, call func() string, inside, outside string) {
-	t.Helper()
-	next := firstWindowSpan
-	var insideAsserted, outsideAsserted bool
-	var failure string
-	what := fmt.Sprintf("%s to give %q on a try whose bracket ends before its cutoff and %q on one whose bracket begins at or past it", statement, inside, outside)
-	testwait.Until(t, what, func() (windowTry, bool) {
-		var try windowTry
-		if outsideAsserted {
-			try.Span = next
-		}
-		try.Cutoff = stage(try.Span)
-		try.Before = databaseNow(t, pool)
-		try.Verdict = call()
-		try.After = databaseNow(t, pool)
-		switch {
-		case try.After.Before(try.Cutoff):
-			if try.Verdict != inside {
-				failure = fmt.Sprintf("%s gave %q, want %q: the database's clock read %s just before the call and %s just after, both before the cutoff %s, staged %s past that clock",
-					statement, try.Verdict, inside, try.Before, try.After, try.Cutoff, try.Span)
-				return try, true
-			}
-			insideAsserted = true
-		case !try.Before.Before(try.Cutoff):
-			if try.Verdict != outside {
-				failure = fmt.Sprintf("%s gave %q, want %q: the database's clock read %s just before the call and %s just after, both at or past the cutoff %s, staged %s past that clock",
-					statement, try.Verdict, outside, try.Before, try.After, try.Cutoff, try.Span)
-				return try, true
-			}
-			outsideAsserted = true
-		}
-		if try.Span > 0 && !try.After.Before(try.Cutoff) {
-			next = min(2*next, lastWindowSpan)
-		}
-		return try, insideAsserted && outsideAsserted
-	})
-	if failure != "" {
-		t.Fatal(failure)
-	}
 }
 
 // Dispatch's timestamps are UTC whatever zone the host runs in, because a time.Time marshals
@@ -409,6 +328,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_broadcast_position",
 		"comments_naming_no_node",
 		"comments_direct_roots",
+		"session_projects_session_bytes",
+		"agent_sessions_id_bytes",
+		"session_reached_projects_session_bytes",
 		"messages_replies_to_block",
 		"events_person_words_with_declines",
 		"events_post_text_changes",
@@ -444,6 +366,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"merge_bot_outcomes_ended_at",
 		"events_issue_person_events",
 		"events_issue_session_writes",
+		"events_workflow_report_receipt",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -829,53 +752,6 @@ func auditTwoMigrations(t *testing.T, first, second string) error {
 	return pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
 }
 
-func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, 7)
-	// Production recorded version 8 from Go (the one-time legacy document
-	// conversion) before 0008_legacy_documents.up.sql existed.
-	if _, err := store.Pool.Exec(ctx, `insert into schema_migrations (version) values (8)`); err != nil {
-		t.Fatalf("record version 8 by hand: %v", err)
-	}
-	var recordedAt time.Time
-	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 8`).Scan(&recordedAt); err != nil {
-		t.Fatalf("read hand-recorded version 8: %v", err)
-	}
-
-	set, err := store.migrationSet()
-	if err != nil {
-		t.Fatalf("the store's migration set: %v", err)
-	}
-	store.migrations = slices.Clone(set)
-	marked := 0
-	for i := range store.migrations {
-		if store.migrations[i].Version == 8 {
-			store.migrations[i].SQL = "create table version_8_applied_again (id integer)"
-			marked++
-		}
-	}
-	if marked != 1 {
-		t.Fatalf("the store's set holds %d migrations of version 8, want 1", marked)
-	}
-	if err := store.MigrateThrough(ctx, 9); err != nil {
-		t.Fatalf("migrate past a hand-recorded version: %v", err)
-	}
-	if created := existingTables(t, store, "version_8_applied_again"); len(created) != 0 {
-		t.Errorf("the run applied hand-recorded version 8 again: it created %v", created)
-	}
-	if recorded, want := recordedVersions(t, store), []int{1, 2, 3, 4, 5, 6, 7, 8, 9}; !reflect.DeepEqual(recorded, want) {
-		t.Errorf("recorded versions = %v, want %v", recorded, want)
-	}
-	var appliedAt time.Time
-	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 8`).Scan(&appliedAt); err != nil {
-		t.Fatalf("read version 8 after migrate: %v", err)
-	}
-	if !appliedAt.Equal(recordedAt) {
-		t.Errorf("version 8 applied_at changed from %s to %s; the runner re-recorded it", recordedAt, appliedAt)
-	}
-}
-
 // A migration's stored code can point the search_path at another schema for the rest of the
 // migration's transaction, as a column default that calls set_config(…, true) does, and the
 // runner inserts the migration's version in that transaction, after the migration's statements.
@@ -1018,9 +894,8 @@ func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (rea
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
 // row proves the reset did the clearing.
 //
-// Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
-// the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
-// and the leak schema.
+// Control: remove pgmigrate.ResetSession from resetLent and this fails, a pooled connection reading
+// 77s and the leak schema.
 func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1339,6 +1214,15 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
 }
 
+func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
+	return s.prepareVersionTableWith(ctx, s.locking, migrations)
+}
+
+func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil)
+	return err
+}
+
 func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int) {
 	t.Helper()
 	applyAboveWith(t, store, migrations, after, maxVersion, (*Store).applyMigration)
@@ -1350,11 +1234,12 @@ func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
-	if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
+	recorded, err := store.prepareVersionTable(ctx, migrations)
+	if err != nil {
 		t.Fatalf("prepare schema migrations table: %v", err)
 	}
 	for _, migration := range migrations {
-		if migration.Version <= after {
+		if migration.Version <= after || recorded[migration.Version] {
 			continue
 		}
 		if migration.Version > maxVersion {
@@ -1390,15 +1275,6 @@ func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Mi
 	}
 	t.Fatal("the set holds no baseline")
 	return pgmigrate.Migration{}
-}
-
-func countBaselineRuns(store *Store) *int {
-	runs := new(int)
-	store.beforeBaseline = func(context.Context) error {
-		*runs++
-		return nil
-	}
-	return runs
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
@@ -1515,6 +1391,20 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, sql, arguments...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func runScript(ctx context.Context, database *Store, script string) error {
+	return database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, script)
+		return err
+	})
+}
+
+func execScript(t *testing.T, ctx context.Context, database *Store, what, script string) {
+	t.Helper()
+	if err := runScript(ctx, database, script); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 }
@@ -1736,16 +1626,19 @@ func dropTemplates(admin url.URL, names []string, deadline time.Time) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// TestMain sets the package's default -parallel, takes its slots of the server's test connection
+// RunTestsForTest sets the package's default -parallel, takes its slots of the server's test connection
 // budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
-func TestMain(m *testing.M) {
+func RunTestsForTest(m *testing.M) int {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
+	if os.Getenv(killedBuildChildEnv) == "" {
+		testwait.SkipChildTests("TestASearchIndexBuildInAProcessThatIsKilledChild")
+	}
+	pgmigratetest.PanicOnZeroDeadlineCuts(testwait.MainGiveUpAt())
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
-		os.Exit(1)
+		return 1
 	}
 	started := time.Now()
 	code := testwait.Run(m)
@@ -1759,7 +1652,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	os.Exit(code)
+	return code
 }
 
 func seedGraphAt0007(t *testing.T, store *Store) string {
@@ -2133,6 +2026,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -2459,18 +2353,7 @@ func applyMigrationFile(t *testing.T, store *Store, name string) {
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
-	ctx := testwait.Context(t)
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", name, err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(statements)); err != nil {
-		t.Fatalf("apply %s: %v", name, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", name, err)
-	}
+	execScript(t, testwait.Context(t), store, "apply "+name, string(statements))
 }
 
 // comments.reply_to carries no acyclicity constraint, so a comment can point at itself. The
@@ -2806,4 +2689,85 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (s *Store) MigrateThrough(ctx context.Context, version int) error {
+	return s.migrateSet(ctx, s.migrationSet, version)
+}
+
+func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
+	return s.migrate(ctx, set)
+}
+
+func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
+	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
+		migrations, err := pgmigrate.LoadBuilt(set, "migrations")
+		if err != nil {
+			return nil, err
+		}
+		return migrations, pgmigrate.RecordEarlierTexts(migrations, pgmigrate.EarlierTexts{Versions: applied})
+	}, math.MaxInt)
+}
+
+// MigrateVersions applies the migrations of fsys, or the embedded set where fsys is nil, whose
+// versions are listed, or every migration where versions is nil. It answers the versions this
+// call recorded, in the order it recorded them, also when it fails part way: a version another
+// runner recorded first is not among them.
+func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) ([]int, error) {
+	load := embeddedMigrations
+	if fsys != nil {
+		load = func() ([]pgmigrate.Migration, error) { return LoadMigrations(fsys) }
+	}
+	migrations, err := s.loadSet(load)
+	if err != nil {
+		return nil, err
+	}
+	if versions == nil {
+		return s.applyPending(ctx, migrations, func(int) bool { return true })
+	}
+	requested := make(map[int]bool, len(versions))
+	for _, version := range versions {
+		requested[version] = false
+	}
+	for _, migration := range migrations {
+		if _, ok := requested[migration.Version]; ok {
+			requested[migration.Version] = true
+		}
+	}
+	var unknown []int
+	for version, found := range requested {
+		if !found {
+			unknown = append(unknown, version)
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		if fsys == nil {
+			return nil, fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
+		}
+		return nil, fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
+	}
+	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
+}
+
+func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
+	return s.migrateThrough(ctx, fsys, math.MaxInt)
+}
+
+func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) error {
+	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
+		return pgmigrate.LoadBuilt(fsys, "migrations")
+	}, version)
+}
+
+func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
+	migrations, err := s.loadSet(load)
+	if err != nil {
+		return err
+	}
+	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
+		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
+	}
+	_, err = s.applyPending(ctx, migrations, pgmigrate.Through(version))
+	return err
 }

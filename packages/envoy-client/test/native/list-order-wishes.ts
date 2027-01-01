@@ -188,7 +188,7 @@ export class WishJudge {
     const isCarried = (topic: string): boolean =>
       this.waiting.some((wish) => wish.topic === topic && wishes.has(wish.id));
     const added = isRemembered ? call.add.filter(isCarried) : call.add;
-    for (const topic of added) if (!isRemembered || !waits.has(topic)) this.#waits.delete(topic);
+    for (const topic of added) if (!call.whole || !waits.has(topic)) this.#waits.delete(topic);
     for (const topic of waits) {
       explained.add(topic);
       const ms = named(later?.retry_after_ms ?? 0);

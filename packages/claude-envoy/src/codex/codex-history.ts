@@ -322,6 +322,7 @@ export interface RolloutFollowing {
   readonly path: string
   readonly codexHome?: string
   readonly inboxDirectory: string
+  readonly isReminder?: (clientId: string) => boolean
   readonly stream: CodexAgentStream | undefined
   readonly onEvent?: (event: CodexTranscriptEvent) => void
   readonly warn: (text: string) => void
@@ -349,7 +350,7 @@ function recordedFollowing(directory: string, warn: (text: string) => void): () 
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
   const endFollowing = recordedFollowing(options.inboxDirectory, warn)
-  const deliveries = viewDeliveries(options.inboxDirectory)
+  const deliveries = viewDeliveries(options.inboxDirectory, options.isReminder)
   const read = transcriptReader(deliveries)
   let rollout: CodexRollout | undefined
   let caughtUp: (() => void) | undefined
