@@ -335,7 +335,7 @@ func main() {
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
-			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
+			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait, brokerPrivateSecrets(&cfg)...)
 		},
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
 			go (&reread.Listener{
@@ -414,9 +414,9 @@ func main() {
 	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
-	member := projectaccess.Members(projectAccess, cfg.WorkspaceDomains())
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: member,
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
+		Member:         projectaccess.Members(projectAccess, cfg.WorkspaceDomains()),
 		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
@@ -461,6 +461,7 @@ func main() {
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
+	paths.store.PoolReadsByKey = pathPool != login.Pool
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
@@ -541,6 +542,8 @@ func main() {
 		NATSEnds:     endRoutes(cfg.NATS, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
+	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
+		newGitHubApp(cfg, retry, kms), &http.Client{Timeout: ordinaryGradeProviderTimeout})
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
 	}
@@ -627,14 +630,13 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
-			Member:              member,
 		}
 		if cfg.NATS.HoldRead {
-			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		var cut *connectionCut
 		if cfg.NATS.ServerNames != nil {
-			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
+			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
 			cut, err = newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
 			fatal(err)
 			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
@@ -1713,7 +1715,7 @@ const firstGroupReadsWait = 15 * time.Second
 // waits up to wait for those reads, so the pod does not serve its first requests with no group
 // read yet. A read still under way after the wait goes on, and its group admits nobody until it
 // ends; a failed one is read again at the next load (groups.Reader.Want).
-func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration) (*policy.Current, error) {
+func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration, private ...string) (*policy.Current, error) {
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
@@ -1726,8 +1728,22 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	groupReader.WaitReads(firstReads)
 	cancel()
 	policy.NewPolicyGauges(registry, current)
-	policy.NewUnservableSecrets(registry, current)
+	policy.NewUnservableSecrets(registry, current, private...)
 	return current, nil
+}
+
+// brokerPrivateSecrets is the store id of each secret the broker reads as its own credential and
+// never serves: the ordinary grades' GitHub App secret, when ordinary grades are configured. The
+// configuration check has already proved its name has a slug.
+func brokerPrivateSecrets(cfg *config.Config) []string {
+	if cfg.OrdinaryGrades == nil {
+		return nil
+	}
+	slug, err := policy.NameToSlug(cfg.OrdinaryGrades.GitHubAppSecret)
+	if err != nil {
+		return nil
+	}
+	return []string{cfg.Secrets.Prefix() + slug}
 }
 
 // The request machine answers every question the model judge asks of the broker. The assertion

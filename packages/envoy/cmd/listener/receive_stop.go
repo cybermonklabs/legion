@@ -21,7 +21,7 @@ func (r *durableReceiver) end(ctx context.Context) {
 	r.state = receiveStandby
 	r.subscribed.Store(nil)
 	r.mu.Unlock()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	if t.stopObserving != nil {
 		t.stopObserving()
 	}
@@ -135,9 +135,7 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.lease.Unsettle(t.leaseTerm)
 	conn := r.client.Connection()
 	_ = conn.FlushTimeout(receiveFlushWait)
-	writesCtx, cancel := context.WithTimeout(budget, handBackRelayWritesWait)
-	r.relays.waitCleanStopWrites(writesCtx)
-	cancel()
+	r.relays.waitCleanStopWrites(budget, handBackRelayWritesWait)
 	releaseCtx, cancel := context.WithTimeout(budget, handBackReleaseWait)
 	err := r.lease.Release(releaseCtx)
 	cancel()

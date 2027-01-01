@@ -109,7 +109,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.recordLaunchesIn(s.runtime, st)
 		keeper.ticks = p.keeperTicks
 	}
-	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
+
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
 	if workflow != nil {
@@ -147,7 +147,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
 		Deployment:           cfg.Deployment(),
-		ProductionCheckRole:  new(string(cfg.Projects[cfg.Project].ProductionCheck)),
 		RepositoryRoles:      repositoryRoles,
 		ControllerRepository: p.controllerRepository,
 		ControllerSkills:     p.controllerSkills,
@@ -172,11 +171,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Dispatch:             client,
 		TakeTask:             takeTask,
 		Tokens:               tokens,
-		RepositoryVisibility: visibility.read,
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
 		Serving:              p.repositories.serving,
-		PrivateNameRulesFile: cfg.PrivateNameRulesFile,
 		LeakCheck:            cfg.LeakCheck,
 		GitHubAPI:            githubAPI,
 		Grants:               grants,
@@ -193,7 +190,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ClaimActivity:        st,
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
-		GateRegistrationRead: p.gateRegistrationRead,
 		WakeTaskIssue:        wakeTaskIssue,
 		TaskRetryIssues:      taskRetryIssues,
 		ReconcilesTaskIssue:  reconcilesTaskIssue,

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
@@ -60,10 +61,13 @@ type listingTexts struct {
 	atCut, pagedAtCut string
 }
 
-var listingTextsV1, listingTextsV1Limited = listingTextsV1Of(false), listingTextsV1Of(true)
+var (
+	listingTextsV1, listingTextsV1Limited       = listingTextsV1Of(issueListProjectFilter, false), listingTextsV1Of(issueListProjectFilter, true)
+	listingProjectsV1, listingProjectsV1Limited = listingTextsV1Of(core.IssueListProjectsFilter, false), listingTextsV1Of(core.IssueListProjectsFilter, true)
+)
 
-func listingTextsV1Of(limited bool) listingTexts {
-	return listingTextsOf(issueListProjectFilter, IssueListOrder, func(filters string) string { return filters }, limited)
+func listingTextsV1Of(projectFilter string, limited bool) listingTexts {
+	return listingTextsOf(projectFilter, IssueListOrder, func(filters string) string { return filters }, limited)
 }
 
 func textsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, viewerArgument []any) {
@@ -320,6 +324,7 @@ var issueSubjectsJoins = `left join (
 	) open_asks on true`
 
 func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	if refuseListingFilterAtCut(w, r) {
 		return
 	}
@@ -329,16 +334,22 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "order must be status or rank")
 		return
 	}
+	page, pageErr := parseIssuePage(query)
+	cut, atCut := asof.CutFrom(r.Context())
+	streamed := pageErr == nil && page == nil && !atCut
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
+		if streamed {
+			httpanswer.DeclareReadBound(w, s.IssueStreamReadBound())
+		}
 		actor, ok := s.ActingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
 		login = actor.ID
 	}
-	project := strings.TrimSpace(query.Get("project"))
+	projects := core.ParseRepeatedIssueFilter(query["project"])
 	statuses := ParseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
 	apiform.WarnLoneCR(r.Context(), "label", query["label"]...)
@@ -398,20 +409,31 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	page, err := parseIssuePage(query)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	if pageErr != nil {
+		s.WriteHandlerError(w, r, pageErr)
 		return
 	}
 	open := query.Get("open") == "true" || routeStatus != ""
 	moved := query.Get("moved") == "true"
 	own := query.Get("own") == "true"
+	var project any = ""
 	everyRow, limited := listingTextsV1, listingTextsV1Limited
-	switch {
-	case order == issuelist.SortRank && project == "":
-		everyRow, limited = rankListingsV1, rankListingsV1Limited
-	case order == issuelist.SortRank:
-		everyRow, limited = rankProjectListingsV1, rankProjectListingsV1Limited
+	switch len(projects) {
+	case 0:
+		if order == issuelist.SortRank {
+			everyRow, limited = rankListingsV1, rankListingsV1Limited
+		}
+	case 1:
+		project = projects[0]
+		if order == issuelist.SortRank {
+			everyRow, limited = rankProjectListingsV1, rankProjectListingsV1Limited
+		}
+	default:
+		project = projects
+		everyRow, limited = listingProjectsV1, listingProjectsV1Limited
+		if order == issuelist.SortRank {
+			everyRow, limited = rankProjectsListingsV1, rankProjectsListingsV1Limited
+		}
 	}
 	texts, viewerArgument := textsForViewer(r.Context(), everyRow, limited)
 	arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
@@ -421,8 +443,10 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if pinned {
 		arguments = append(arguments, login)
 	}
-	cut, atCut := asof.CutFrom(r.Context())
 	deadline := time.Now().Add(s.IssueStreamBound())
+	if streamed {
+		httpanswer.DeclareReadBound(w, s.IssueStreamReadBound())
+	}
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
 			listing, viewerArgument := textsForViewer(r.Context(), priorityListings, priorityListingsLimited)
@@ -441,7 +465,6 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read := texts.now.pick(pinned)
-	streamed := page == nil && !atCut
 	var roster *core.RouteRoster
 	if routeStatus != "" {
 		bounded := r
@@ -872,6 +895,9 @@ func (s *Server) ScanIssuePage(ctx context.Context, listQuery string, arguments 
 }
 
 func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
+	if !core.DeclareReadBoundAtCut(w, r, IssueReadAtCutReadBound) {
+		httpanswer.DeclareReadBound(w, issueReadReadBound)
+	}
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
@@ -1201,14 +1227,15 @@ func issueOpenAsksOf(listed []asks.Shown, reader *texttrees.Reader) []IssueOpenA
 
 func issueRowReadForm(ctx context.Context, key string, progress bool) (issuekit.IssueRowForm, []any) {
 	form, arguments := issuekit.IssueRowFormAt(ctx, progress), []any{key}
+	if core.JudgeCalls(ctx) {
+		form.Eligibility = false
+	}
 	if viewer, held := core.ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		form.Visible = true
 		arguments = append(arguments, access.VisibilityArgument(viewer))
 	}
 	return form, arguments
 }
-
-var issueBlocksStatement = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
 
 var issueBlocksStatementAtCut = issueBlocksSelect(issuekit.IssueCandidates(asof.IssuesNamingBlocker(`$1`)) + `
 		cross join lateral (
@@ -1379,7 +1406,7 @@ const (
 const issueListFiltersV2Parameters = 18
 
 const (
-	issueListProjectFilterV2 = `(cardinality($1::text[]) = 0 or i.project_key = any($1::text[]))`
+	issueListProjectFilterV2 = core.IssueListProjectsFilter
 	IssueListOpenFilter      = `(not $6::boolean or i.closed_at is null)`
 )
 
@@ -1509,14 +1536,7 @@ const (
 )
 
 func ParseStatusFilter(values []string) []string {
-	statuses := make([]string, 0, len(values))
-	for _, raw := range values {
-		if value := strings.TrimSpace(raw); value != "" {
-			statuses = append(statuses, value)
-		}
-	}
-	slices.Sort(statuses)
-	return slices.Compact(statuses)
+	return core.ParseRepeatedIssueFilter(values)
 }
 
 func ParsePriorityFilter(values []string) (priorities []int16, unset bool, err error) {

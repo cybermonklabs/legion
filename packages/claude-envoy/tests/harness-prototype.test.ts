@@ -156,6 +156,48 @@ describe("a Claude session in a simulated process", () => {
 })
 
 describe("the handoff on Claude", () => {
+  test("a removal that a session had not taken when it was left comes again on the return, and one that it answered `done` does not", async () => {
+    const stateDirectory = scratchState()
+    const sessionID = "ses_claude_relayed_again"
+    const topic = "notifications.dispatch.issue.INFRA-14.>"
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 27, product })
+    const p = start("p", { offset: 1_000 })
+    const session = await started(scheduler, p, stateDirectory, sessionID, { handoffPid: p.pid })
+    const returned = async (): Promise<readonly string[]> => {
+      const before = p.connection.repliesOn("_INBOX.again").length
+      for (const next of [`${sessionID}_b`, sessionID]) {
+        await p.handOff(stateDirectory, next)
+        await scheduler.advance(250)
+        await takeHandoffPoll(scheduler, p)
+      }
+      for (;;) {
+        const frame = scheduler.choices().find(choicesOf("p", "frame"))
+        if (frame === undefined) break
+        await scheduler.take(frame.id)
+      }
+      return p.connection.repliesOn("_INBOX.again").slice(before)
+    }
+    try {
+      await acted(scheduler, p, "follow", () => session.follow([topic]))
+      await scheduler.inject("p:dispatch-removal", () =>
+        dispatchRemoval(p, sessionID, "again", p.process.now(), [topic]),
+      )
+      const first = await returned()
+      const followed = session.topics().includes(topic)
+      const second = await returned()
+
+      expect({
+        first,
+        followed,
+        registered: listener.row(sessionID)?.topics.includes(topic),
+        second,
+      }).toEqual({ first: ["received", "done"], followed: false, registered: false, second: [] })
+    } finally {
+      await stopped(scheduler, p, session)
+    }
+  })
+
   test("each Claude process polls its own handoff file as a scheduler choice: a /clear written to one process's file moves only that process to the new session id once its poll is taken, another process's start keeps that file, and the other process's poll moves nothing", async () => {
     const stateDirectory = scratchState()
     const listener = createListenerModel()

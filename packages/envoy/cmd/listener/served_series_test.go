@@ -9,14 +9,19 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 var servedSeriesFile = filepath.Join("testdata", "served-series.txt")
 
 // A listener process serves on /metrics exactly the series of its list: each # TYPE line its
-// /metrics answers once it holds its binding is a line of testdata/served-series.txt, and each line
-// of the file is one it answers. With -update the test writes the file from what it read.
+// /metrics answers once it holds its binding, and the series of each sample there that carries
+// labels, its name and labels without its value, is a line of testdata/served-series.txt, and each
+// line of the file is one it answers. A sample with no label is left out: its # TYPE line names
+// it, and a counter that serves no sample until counted, as envoy_role_kept_sweep_passes_total,
+// gains one whenever its loop first counts, which can fall before the scrape. With -update the
+// test writes the file from what it read.
 func TestTheListenerServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	started := listenertest.Start(t, listenertest.Options{NATSURL: testnats.URL(t), MachineID: "served-series", Token: listenerTestToken})
@@ -25,15 +30,9 @@ func TestTheListenerServesEverySeriesOfItsList(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("/metrics answered %d: %s", status, body)
 	}
-	var served []string
-	for line := range strings.Lines(body) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
-			served = append(served, line)
-		}
-	}
-	slices.Sort(served)
-	if len(served) == 0 {
-		t.Fatalf("/metrics answered no # TYPE line:\n%s", body)
+	served, err := metricstest.ServedSeries(body)
+	if err != nil {
+		t.Fatalf("read /metrics: %v\n%s", err, body)
 	}
 	if *update {
 		if err := os.WriteFile(servedSeriesFile, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {

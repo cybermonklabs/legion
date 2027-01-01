@@ -2,6 +2,7 @@ package asks
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -15,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/asks/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/asks/{id}"),
-		Judge: &core.JudgeAdmission{Queries: []string{""}},
+		Judge: &core.JudgeAdmission{Queries: []url.Values{{}}},
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + conversationkit.AskRowText +
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
 			"answer and replies also reach, and route_holder the session that route reaches now, live or one that has " +

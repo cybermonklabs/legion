@@ -9,12 +9,10 @@
 ["TestACallTheLeakGuardRefusesNeverStartsGh"]	300
 ["TestACallUnderTheDigestRunsTheCheckFromACopyUnderTheStateDirectory"]	300
 ["TestACallWhoseHostAnswersAnEmptyCheckIsRefusedBeforeTheGuardRuns"]	300
-["TestACallWhoseRepositoryGitHubAnswers404ForIsRefused"]	300
 ["TestACheckThatCannotBeRunRefusesTheCall"]	300
 ["TestACommentRunsWithNoHeadRead"]	300
 ["TestAFailedInstallIsItsCauseSentenceAndAFailedReadIsTheReadsOwn"]	300
 ["TestAFooterAddedToACallGoesBeforeTheDashDashEndingItsOptions"]	300
-["TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused"]	300
 ["TestARefusalIsCutAtTheOutputBound"]	300
 ["TestAReviewAtTheRecordedHeadRunsAfterItsHeadRead"]	300
 ["TestAReviewNamingNoPullRequestIsRefusedBeforeAnythingRuns"]	300
@@ -45,6 +43,5 @@
 ["TestTheFooterIsAddedToEveryWriteForm"]	300
 ["TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment"]	300
 ["TestTheGuardIsHeldToTheDeploymentsDigestOnlyWhereItNamesOne"]	300
-["TestTheGuardReadsTheCallsRepositoryAndFiles"]	300
 ["TestTheMachinesCheckIsResolvedInTheDaemonsEnvironmentAndNotTheGuards"]	300
 ["TestWritesNamesEveryCallThatWritesAndNoRead"]	300

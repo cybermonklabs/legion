@@ -13,13 +13,13 @@ import unittest
 import urllib.error
 from pathlib import Path
 import unittest.mock
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from unittest.mock import call, patch
 from urllib.parse import quote
 
 from dispatch_read import (SEARCH_USER_AGENT, _CLI_RETRY_CODES, _CLI_STATUSES, AnswerMalformed, DispatchRefused,
                            _cli_code, DispatchUnanswered, ReadOnlyDispatch, pmap, program_wrong, read_items)
-from stand_in_dispatch import _ROUTES, V2Reads, problem
+from stand_in_dispatch import _ROUTES, QuietHandler, V2Reads, problem, serving
 
 
 DISPATCH_URL = "https://dispatch.example.invalid"
@@ -28,7 +28,7 @@ ISSUE = {"key": "ACME-1", "status": "todo"}
 ISSUE_BODY = json.dumps(ISSUE).encode()
 
 
-class StandIn(BaseHTTPRequestHandler):
+class StandIn(QuietHandler):
     """Records each request's target and headers, and answers with the next of the server's
     answers, a status, a body and any Link values, else 404."""
 
@@ -36,40 +36,24 @@ class StandIn(BaseHTTPRequestHandler):
         self.server.requests.append((self.path, self.headers))
         status, body, *links = (self.server.answers.pop(0) if self.server.answers
                                 else (404, b'{"error": "not found"}'))
-        self.send_response(status)
-        for link in links:
-            self.send_header("Link", link)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        if 300 <= status < 400:
-            self.send_header("Location", "/api/v2/issues/ACME-2")
-        self.end_headers()
-        self.wfile.write(body)
+        self.respond(status, body, links=links, location="/api/v2/issues/ACME-2" if 300 <= status < 400 else None)
 
-    def log_message(self, *_args):
-        pass
+
+def loopback(test, *answers):
+    """A stand-in on a loopback port that answers with answers in turn until test ends, and its URL."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
+    server.requests, server.answers = [], list(answers)
+    return serving(test, server), f"http://127.0.0.1:{server.server_port}"
 
 
 class ReadOnlyDispatchTest(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.socket = os.path.join(self.directory, "socket")
-        self.proxy = self.serve(socketserver.ThreadingUnixStreamServer(self.socket, StandIn))
+        self.proxy = socketserver.ThreadingUnixStreamServer(self.socket, StandIn)
+        self.proxy.requests, self.proxy.answers = [], []
+        serving(self, self.proxy)
         self.sleep = self.enterContext(patch("dispatch_read.time")).sleep
-
-    def serve(self, server):
-        self.addCleanup(server.server_close)
-        server.requests, server.answers = [], []
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        return server
-
-    def loopback(self, *answers):
-        server = self.serve(ThreadingHTTPServer(("127.0.0.1", 0), StandIn))
-        server.answers = list(answers)
-        return server, f"http://127.0.0.1:{server.server_port}"
 
     def environment(self, **names):
 
@@ -99,7 +83,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual(headers.get("User-Agent"), SEARCH_USER_AGENT)
 
     def test_healthz_goes_straight_to_dispatch_url_with_no_bearer_beside_the_proxy(self):
-        server, url = self.loopback((200, b'{"commit": "abc"}'))
+        server, url = loopback(self, (200, b'{"commit": "abc"}'))
         self.proxy.answers = [(200, ISSUE_BODY)]
         with self.environment(DISPATCH_URL=url):
             client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
@@ -124,6 +108,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
 
     def test_a_refusal_carries_the_code_of_its_whole_body(self):
         for status, code, wrong in ((404, "ISSUE_NOT_FOUND", False), (404, "NO_ROUTE", True),
+                                    (410, "API_ROUTE_ENDED", True), (410, "ARTIFACT_DELETED", False),
                                     (400, "INVALID_PROJECT", False), (400, "QUERY_KEY_UNKNOWN", True)):
             with self.subTest(code=code):
                 body = json.dumps({"detail": "d" * 500} | problem(status, code) | {"detail": "d" * 500}).encode()
@@ -149,7 +134,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
                                 ((f'<{following}>; rel="next", </api/v2/openapi>; rel="service-desc"',), following),
                                 (('</docs>; title="a, <b>; rel=next"; rel="describedby"',), None)):
             with self.subTest(links=links):
-                server, url = self.loopback((200, body, *links))
+                server, url = loopback(self, (200, body, *links))
                 self.proxy.answers = [(200, body, *links)]
                 with self.environment():
                     for client in (ReadOnlyDispatch(), ReadOnlyDispatch(base=url, token="t")):
@@ -293,7 +278,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual(self.sleep.call_args_list, [call(1.0)])
 
     def test_dispatch_url_with_a_named_token_keeps_the_bearer(self):
-        server, url = self.loopback((200, ISSUE_BODY))
+        server, url = loopback(self, (200, ISSUE_BODY))
         with self.environment(DISPATCH_URL=url):
             self.assertEqual(ReadOnlyDispatch(token="t").get(ISSUE_PATH), ISSUE)
         (path, headers), = server.requests
@@ -302,7 +287,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual(self.proxy.requests, [])
 
     def test_a_server_other_than_dispatch_url_keeps_the_bearer(self):
-        server, url = self.loopback((200, ISSUE_BODY))
+        server, url = loopback(self, (200, ISSUE_BODY))
         with self.environment(DISPATCH_TOKEN="t"):
             self.assertEqual(ReadOnlyDispatch(base=url).get(ISSUE_PATH), ISSUE)
         (path, headers), = server.requests
@@ -632,20 +617,12 @@ class TheLocalCommandRoute(unittest.TestCase):
         every refusal; it answers from the same server, over HTTP, in its own process, so the
         subprocess boundary, the stderr line and the loop are all real.
         """
-        server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
-        self.addCleanup(server.server_close)
-        server.requests = []
         # Each body carries the word for the OTHER decision, so only the stated number can give
         # the right one: without the line, the 503 would refuse at once and the 404 would be asked
         # three times. The control below runs exactly that.
-        server.answers = [(503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
-                          (200, b'{"key": "INFRA-1"}'),
-                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')]
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        url = f"http://127.0.0.1:{server.server_port}"
+        server, url = loopback(self, (503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
+                               (200, b'{"key": "INFRA-1"}'),
+                               (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'))
         with tempfile.TemporaryDirectory() as path:
             command = Path(path) / "dispatch"
             command.write_text(
@@ -679,18 +656,8 @@ class TheLocalCommandRoute(unittest.TestCase):
         decides, so the 503 whose body says NOT_FOUND is refused at once and the 404 whose body
         says SEARCH_TIMEOUT is asked again until the tries run out.
         """
-        server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
-        self.addCleanup(server.server_close)
-        server.requests = []
-        server.answers = [(503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
-                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'),
-                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'),
-                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')]
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        url = f"http://127.0.0.1:{server.server_port}"
+        server, url = loopback(self, (503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
+                               *[(404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')] * 3)
         with tempfile.TemporaryDirectory() as path:
             command = Path(path) / "dispatch"
             command.write_text(
@@ -851,15 +818,25 @@ class TheLocalCommandRoute(unittest.TestCase):
                     client.get(ISSUE_PATH, tries=1)
             self.assertIn("no session for this host", refused.exception.body)
 
-    def test_a_token_file_keeps_the_bearer_route(self):
+    def token_file(self, contents):
         with tempfile.NamedTemporaryFile("w", suffix=".token", delete=False) as handle:
-            handle.write("a-token\n")
-            named = handle.name
-        self.addCleanup(os.unlink, named)
-        with self.environment(DISPATCH_TOKEN_FILE=named):
+            handle.write(contents)
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
+    def test_a_token_file_keeps_the_bearer_route(self):
+        with self.environment(DISPATCH_TOKEN_FILE=self.token_file("a-token\n")):
             client = ReadOnlyDispatch()
             self.assertFalse(client.cli)
             self.assertEqual(client.token, "a-token")
+
+    def test_a_token_file_with_no_valid_bearer_is_refused_before_any_read(self):
+        for contents, reason in (("\n", "bearer file is empty"), ("a token\n", "invalid bearer file contents"),
+                                 ("a-\x7ftoken\n", "invalid bearer file contents")):
+            with self.subTest(contents=contents), self.environment(DISPATCH_TOKEN_FILE=self.token_file(contents)):
+                with self.assertRaises(RuntimeError) as refused:
+                    ReadOnlyDispatch()
+                self.assertEqual(str(refused.exception), f"DISPATCH_TOKEN_FILE: {reason}")
 
     def test_the_busy_codes_of_the_command_are_tried_again(self):
         for text in (b"DATABASE_BUSY: the database is busy", b"REQUEST_TIMEOUT: it took too long"):
@@ -949,7 +926,7 @@ class TheLocalCommandRoute(unittest.TestCase):
 
     def test_a_refusal_through_the_command_carries_its_code(self):
         for code, by_code, by_line, wrong in (("NO_ROUTE", 404, 404, True), ("ISSUE_NOT_FOUND", 404, 404, False),
-                                              ("ARTIFACT_DELETED", 410, 410, False),
+                                              ("ARTIFACT_DELETED", 410, 410, False), ("API_ROUTE_ENDED", 410, 410, True),
                                               ("THREAD_FORBIDDEN", 403, 403, False),
                                               ("QUERY_KEY_UNKNOWN", None, 400, True)):
             for stated, status in ((b"", by_code), (f"dispatch: status: {by_line}\n".encode(), by_line)):
