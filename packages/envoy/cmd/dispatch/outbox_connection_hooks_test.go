@@ -285,7 +285,7 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 		t.Parallel()
 		const quoted = `outbox"refused-start`
 		server, seed, _ := outboxInboxServer(t, machine, false)
-		if path, err := dialOutbox([]string{server.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(quoted), nil, envoybustest.WithLogger(envoybustest.Logger(t))); err == nil {
+		if path, err := dialOutbox([]string{server.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(quoted), unobserved, envoybustest.WithLogger(envoybustest.Logger(t))); err == nil {
 			status := path.Status()
 			path.Close()
 			t.Fatalf("dialOutbox under the machine id %q = a reply path reading %+v, want an error refusing its inbox %q before any dial", quoted, status, natsgrant.DispatchOutboxInbox(quoted))

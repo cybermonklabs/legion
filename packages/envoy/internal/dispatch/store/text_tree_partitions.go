@@ -150,7 +150,7 @@ func isNoTextTreePartition(err error) bool {
 const textTreesPartitioned = 20261221081302
 
 // CheckTextTreesPartitioned refuses a database whose text_trees a rollback by hand made one plain table again.
-func CheckTextTreesPartitioned(ctx context.Context, q Queryer, _ string) error {
+func CheckTextTreesPartitioned(ctx context.Context, q Queryer) error {
 	var kind string
 	var recorded bool
 	if err := q.QueryRow(ctx, `select coalesce((select relkind::text from pg_class where oid = to_regclass('public.text_trees')), ''),

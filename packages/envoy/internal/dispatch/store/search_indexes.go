@@ -309,7 +309,7 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			}
 			keysTaken = true
 		}
-		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, deferredIndexBuildKey, meaningGraphBuildsKey); err != nil {
+		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, meaningGraphBuildsKey); err != nil {
 			return built, err
 		}
 		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {

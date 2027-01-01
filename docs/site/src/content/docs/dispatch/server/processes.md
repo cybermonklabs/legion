@@ -15,18 +15,14 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v65.6.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
-An earlier release can lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
+Before deploying this version, deploy `legion-envoy-v91.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
+An earlier release cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
-This version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses an earlier build's record of a send ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
-A build without cybermonklabs/legion#19070 reads and writes the tables and columns of the older search upkeep also after the switch, and this version removes them then ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
-A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
-Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
-A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
-A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
-A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for a PostgreSQL notification of each event write, which this version no longer sends: deploy this version only where every serving process holds that change, and for a rollback to a build without it, restore the triggers first ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
+Those rows stay as they are after a rollback.
+This version also keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses the record of a send by a build before `legion-envoy-v88.0.0`, which lacks that table ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -89,10 +85,13 @@ What several processes share, and what each keeps of its own:
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
-  A process that stops in order ends its step, whose join then starts again from the beginning.
-  A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
-  If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
-  Otherwise the join starts again from the beginning.
+  A process that stops, in order or not, before it has sent the join to PostgreSQL leaves nothing joined.
+  If it stops after that, PostgreSQL goes on with the join, and the step keeps the lease meanwhile.
+  The join stands if PostgreSQL finishes it within 20 minutes, and otherwise starts again from the beginning.
+  A step ends early where a concurrent index build waits for it: its own process sees that within seconds, and another `worker` process does where the step's own is gone.
+  After the step's 16th minute no process ends it any more: PostgreSQL does at its `statement_timeout`, after 20 minutes, and the build gives up if its own limit comes first.
+  To end a step by hand, run `envoy-dispatch end-search-index-step`, never `pg_cancel_backend`; `packages/envoy/internal/dispatch/store/README.md` says why.
+  A step that still runs after 30 minutes hangs, and each `worker` process logs one WARN line that says how to end it.
 
 - With `DISPATCH_SEARCH_INDEX_JOINS=steps` one `worker` process at a time writes the keyword indexes out of their memory (`search index write-out`), under the lease `search-index-write-out`, which each index's write-out takes for its own transaction.
   With `writes`, the default, this job ends at its start, and `search index compaction` writes them out between its steps.
@@ -306,6 +305,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A previous build can accept the write after discarding those fields.
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
+
+  Deploy the Dispatch task Return receiver before enabling the daemon sender.
+  The sender includes `return=true` on each Return and keeps the same request pending if a Dispatch replica refuses that query key.
+  During rollback, keep the expanded request table so a compatible receiver can recover its original answer when it returns.
 
 - **Routes.**
   Remove a route of `/api/v1` or `/api/v2` only when nothing calls it, in the code and in what runs: [the architecture of `packages/envoy`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says how to find out.
