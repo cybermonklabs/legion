@@ -829,7 +829,6 @@
 ["TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval"]	300
 ["TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks"]	300
 ["TestCarryVerdictOverTheApprovedAndTheNewVersion"]	300
-["TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation"]	300
 ["TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastActor"]	300
 ["TestCloseGatesDoNotOutliveTheirRooms"]	300
 ["TestClosedIssueRejectsLiveEditsAndNamedVersions"]	300
@@ -1086,7 +1085,7 @@
 ["TestReplacePlusInsertKeepsTheParagraphsBlockID"]	300
 ["TestReplaceTextAcceptsUnchangedEmptyDocument"]	300
 ["TestReplaceTextReanchorsOpenRows"]	300
-["TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne"]	300
+["TestReplaceTextRefusesAReplacementThatNamesNoVersion"]	300
 ["TestReplaceTextUpdatesLiveDocumentAndSettlesVersion"]	300
 ["TestReplaceTextWithTransactionRollsBackUpdate"]	300
 ["TestReplacementBrokePassesAPanicOnAsAnError"]	300
