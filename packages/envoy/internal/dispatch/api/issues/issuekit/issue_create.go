@@ -394,8 +394,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		update projects
 		set next_number = next_number + 1
 		where key = $1
-		-- default_assignee as it stands: the column names a person and refuses nothing
-		-- (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so the
+		-- default_assignee as it stands: the column names a person and refuses nothing, so the
 		-- chain's last step always lands and this statement reads no other table for it.
 		returning next_number - 1, default_assignee
 	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {

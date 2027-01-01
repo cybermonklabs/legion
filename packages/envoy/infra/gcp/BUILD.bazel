@@ -273,6 +273,10 @@ go_test(
     env = _PROGRAMS_ENV,  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
+    tools = [
+        "curl",
+        "jq",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/buckets",

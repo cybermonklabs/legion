@@ -21,7 +21,6 @@ type retiredIndex struct {
 	replacementDefinition string
 	definition            string
 	build                 string
-	droppedBy             string
 	meaningGraph          bool
 	olderUpkeep           bool
 }
@@ -38,28 +37,24 @@ var retiredIndexes = []retiredIndex{{
 	name:       "embeddings_window_embedded",
 	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
 	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
-	droppedBy:  "20261124011837_drop_embeddings_window_embedded",
 }, {
 	schema:     "public",
 	table:      "embeddings",
 	name:       "embeddings_window_unembedded",
 	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)))",
 	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash)",
-	droppedBy:  "20261124011838_drop_embeddings_window_unembedded",
 }, {
 	schema:     "public",
 	table:      "delivery_run_jobs",
 	name:       "delivery_run_jobs_failed",
 	definition: "CREATE INDEX %I ON public.delivery_run_jobs USING btree (repo, run_id) WHERE (conclusion = 'failure'::text)",
 	build:      "(repo, run_id) where conclusion = 'failure'",
-	droppedBy:  "20261211125128_drop_delivery_run_jobs_failed",
 }, {
 	schema:     "public",
 	table:      "issues",
 	name:       "issues_in_flight",
 	definition: "CREATE INDEX %I ON public.issues USING btree (key) WHERE ((closed_at IS NULL) AND (status = ANY (ARRAY['in_progress'::text, 'testing'::text, 'needs_review'::text, 'retro'::text])))",
 	build:      "(key) where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')",
-	droppedBy:  "20261207080201_drop_issues_in_flight",
 }, {
 	schema:                "public",
 	table:                 "user_threads",

@@ -8635,7 +8635,8 @@ describe("envoy OMP extension", () => {
 
       const moved = sessionContext(fresh);
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
-      expect(unregistered.flat()).toContain(alerts);
+      const ofFresh = registrations.filter((call) => call.session === fresh);
+      expect(ofFresh.flatMap(({ topics }) => topics)).not.toContain(alerts);
       expect(await followedTopics(fixture.tools, moved)).not.toContain(alerts);
       expect(registrations.some((call) => call.session === fresh)).toBe(true);
       await fixture.handlers.get("session_shutdown")?.({}, moved);
@@ -13193,13 +13194,14 @@ describe("envoy OMP extension", () => {
     expect(holders.get(role)).toBe("ses_ab");
   });
 
-  test("an abandoned hold whose session another process heartbeats again is the newer holder: refused once seen, never taken back", async () => {
+  test("an abandoned hold whose session another process claims again is the newer holder: refused once seen, never taken back", async () => {
     const role = "legion-controller";
     const {
       fixture,
       live,
       context,
       holders,
+      holderInstances,
       lastSeen,
       claimSessions,
       refuseRegistrations,
@@ -13229,6 +13231,7 @@ describe("envoy OMP extension", () => {
     const waiting = claimSessions.filter((claim) => claim === `${role}@ses_ah_c`).length;
     expect(waiting).toBe(2);
     lastSeen.set("ses_ah", (lastSeen.get("ses_ah") ?? 1) + 1);
+    holderInstances.set(role, "another-process");
     await ticks(3);
     expect(claimSessions.filter((claim) => claim === `${role}@ses_ah_c`).length).toBe(waiting + 1);
     holders.delete(role);
@@ -13338,7 +13341,7 @@ describe("envoy OMP extension", () => {
         context,
         handedBack,
         holders,
-        lastSeen,
+        holderInstances,
         roleTool,
         failHandBacks,
         gateRoleRead,
@@ -13358,7 +13361,7 @@ describe("envoy OMP extension", () => {
       fixture.pi.appendEntry("envoy-role-claim", { role });
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
       expect(holders.get(role)).toBe("ses_nr");
-      lastSeen.set("ses_nr", (lastSeen.get("ses_nr") ?? 1) + 1);
+      holderInstances.set(role, "another-process");
 
       const stallLogged = Promise.withResolvers<void>();
       const stopStallSink = logger.registerLogSink((entry) => {

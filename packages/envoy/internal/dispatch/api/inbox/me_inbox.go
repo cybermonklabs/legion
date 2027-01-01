@@ -126,6 +126,7 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "shape", Value: meInboxShapeCounts})
 	}
 	core.NoteReadShape(ctx, shape)
+	request.Schema = pmdoc.ServedSchema()
 	page, err := inbox.Read(ctx, s.Deps.Store.Pool, request)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -265,7 +266,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			if err != nil {
 				return err
 			}
-			reader.Prime(stored)
+			reader.Prime(request.Schema, stored)
 		}
 		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.Resolve()

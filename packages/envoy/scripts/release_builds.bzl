@@ -7,7 +7,6 @@ and every file that file loads.
 """
 
 load("//bazel:dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
-load("//bazel/go:module_seed.bzl", "ZIG_ENVIRONMENT")
 
 def _is_commit(text):
     return len(text) == 40 and all([c in "0123456789abcdef" for c in text.elems()])
@@ -206,19 +205,11 @@ for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 ln -s "$go" "$work/bin/go"
 """ + UNPACK_RELEASE + """
 export CGO_ENABLED=0
-gotags=()
-if [ $# -gt 6 ]; then
-  gotags=(--gotags "$7")
-  cc=$PWD/$8
-  zig=$PWD/$9
-  zig_cache=$PWD/${10}
-""" + ZIG_ENVIRONMENT + """
-fi
 PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
   GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" GOTOOLCHAIN=local \\
   GOPROXY="file://$release/goproxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
   DO_NOT_TRACK=1 NO_COLOR=1 \\
-  "$build" --commit "$commit" --archive "$release/source.tar" --node-modules "$release/node_modules.tar" "${gotags[@]}" --out "$work/out" >&2
+  "$build" --commit "$commit" --archive "$release/source.tar" --node-modules "$release/node_modules.tar" --out "$work/out" >&2
 mkdir -p "$output"
 cp -R "$work/out/." "$output/"
 """
@@ -229,13 +220,11 @@ def _dispatch_release_build_impl(ctx):
         fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
-    zig = [ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] if ctx.attr.cgo_gotags else []
     ctx.actions.run_shell(
         command = _RELEASE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path] +
-                    ([",".join(ctx.attr.cgo_gotags)] + [file.path for file in zig] if zig else []),
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path],
         inputs = depset(
-            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list] + zig + (ctx.files._zig_lib if zig else []),
+            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
@@ -249,16 +238,11 @@ def _dispatch_release_build_impl(ctx):
 dispatch_release_build = rule(
     implementation = _dispatch_release_build_impl,
     attrs = {
-        "cgo_gotags": attr.string_list(doc = "Go build tags beside testhooks whose code needs cgo; the server is then compiled with cgo, through zig-cc.sh. Without one it is compiled without cgo."),
         "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
         "recipe": attr.label(),
         "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
         "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
-        "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
-        "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
-        "_zig_cache": attr.label(default = "//bazel/tools:go_cgo_stdlib_zig_cache", allow_single_file = True),
-        "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
