@@ -385,7 +385,7 @@ func TestAMoveTakesTheLinkReadKeysOfBothRepositoriesInTheirOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := advisorystore.LockPullRequestLinkRead(lower, number).Exec(ctx, holder); err != nil {
+	if _, err := advisorystore.LockPullRequestLinkReads(lower, []int64{int64(number)}).Exec(ctx, holder); err != nil {
 		t.Fatalf("hold the link-read key of %s#%d: %v", lower, number, err)
 	}
 	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
