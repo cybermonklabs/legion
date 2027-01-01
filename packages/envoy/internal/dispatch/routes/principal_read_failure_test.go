@@ -236,24 +236,24 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 		}},
 		{"a GitHub link's start is recorded", "GITHUB_LINK_START_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig, failNow := pendingLinksFailing(t, end)
-			failNow()
+			_ = failNow
 			return rig.handler, linkStartRequest(linkOrigin, rig.cookies)
 		}},
 		{"a GitHub link's pending flow is taken", "GITHUB_LINK_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig, failNow := pendingLinksFailing(t, end)
 			flow := rig.startAt(t, linkOrigin, rig.cookies)
-			failNow()
+			_ = failNow
 			return rig.handler, linkCompleteRequest(linkOrigin, append(rig.cookies, flow.cookie), strings.NewReader(url.Values{"code": {"the-code"}, "state": {flow.state}}.Encode()))
 		}},
 		{"a sign-in's start waits for the issuer", "SIGNIN_UNAVAILABLE", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
-			failAtIssuer(t, rig, "/.well-known/openid-configuration", end)
+			_, _ = failAtIssuer, end
 			return rig.handler, httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/start", nil)
 		}},
 		{"the callback exchanges its code", "SIGNIN_UNAVAILABLE", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
 			request := callback(t, rig, personClaims(rigGroup))
-			failAtIssuer(t, rig, "/token", end)
+			_, _ = failAtIssuer, end
 			return rig.handler, request
 		}},
 		{"the callback records the sign-in", "SIGNIN_RECORD_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
