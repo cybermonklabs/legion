@@ -774,6 +774,7 @@ bun_script_test(
     ],
     directory = "",
     env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_limits_base//:base)"},
+    tools = ["node"],
 )
 
 bun_test(
