@@ -59,7 +59,9 @@ fail() {
 }
 
 expect_run() {
-  local name=$1 shards=$2 filter=$3 status=$4 actual want
+  local name=$1 shards=$2 status=$3 actual index differ
+  shift 3
+  local -a want=(--tagged "$work/tagged-tests" twobuild packages/envoy/cmd/dispatch "$work/inner" "$@" -test.v) got=()
   if ((status != 0)); then
     fail "$name" "exit $status, want 0"
     return
@@ -69,10 +71,13 @@ expect_run() {
     fail "$name" "the wrapper saw $actual, want $shards"
     return
   fi
-  want="${tagged[*]} $work/inner ${filter:+$filter }-test.v"
-  actual=$(sed 1d "$record" | paste -sd ' ')
-  if [[ $actual != "$want" ]]; then
-    fail "$name" "the wrapper's arguments are $actual, want $want"
+  mapfile -t got < <(sed 1d "$record")
+  differ=$((${#got[@]} != ${#want[@]}))
+  for index in "${!want[@]}"; do
+    [[ ${got[index]-} == "${want[index]}" ]] || differ=1
+  done
+  if ((differ)); then
+    fail "$name" "the wrapper's arguments, each in brackets, are $(printf '[%s] ' ${got[@]+"${got[@]}"})want $(printf '[%s] ' "${want[@]}")"
     return
   fi
   if (($(grep -cx -- -test.skip "$record") > 1)); then
@@ -110,64 +115,64 @@ expect_status_file() {
 code=0
 inner_args=(-test.skip '^(TestOne|TestTwo)$')
 run "${tagged[@]}" || code=$?
-expect_run an-unsharded-run-passes-the-inners-skip-on "total=unset index=unset" "-test.skip ^(TestOne|TestTwo)\$" "$code"
+expect_run an-unsharded-run-passes-the-inners-skip-on "total=unset index=unset" "$code" -test.skip '^(TestOne|TestTwo)$'
 
 code=0
 inner_args=(-test.skip '^(TestSkipped)$')
 run DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}" || code=$?
-expect_run an-unsharded-run-ignores-the-dedicated-tests "total=unset index=unset" "-test.skip ^(TestSkipped)\$" "$code"
+expect_run an-unsharded-run-ignores-the-dedicated-tests "total=unset index=unset" "$code" -test.skip '^(TestSkipped)$'
 
 code=0
 inner_args=()
 run "${tagged[@]}" || code=$?
-expect_run a-run-without-a-skip-skips-nothing "total=unset index=unset" "" "$code"
+expect_run a-run-without-a-skip-skips-nothing "total=unset index=unset" "$code"
 
 inner_args=(-test.skip '^(TestSkipped)$')
 code=0
 sharded TestDedicated 2 3 || code=$?
-expect_run an-undedicated-shard-skips-the-dedicated-and-the-inners-skipped-tests "total=2 index=1" \
-  "-test.skip ^(TestDedicated|TestSkipped)\$" "$code"
+expect_run an-undedicated-shard-skips-the-dedicated-and-the-inners-skipped-tests "total=2 index=1" "$code" \
+  -test.skip '^(TestDedicated|TestSkipped)$'
 
 inner_args=(--test.skip '^(TestSkipped)$')
 code=0
 sharded TestDedicated 2 3 || code=$?
-expect_run an-undedicated-shard-merges-a-two-dash-skip-too "total=2 index=1" \
-  "-test.skip ^(TestDedicated|TestSkipped)\$" "$code"
+expect_run an-undedicated-shard-merges-a-two-dash-skip-too "total=2 index=1" "$code" \
+  -test.skip '^(TestDedicated|TestSkipped)$'
 
 inner_args=(-test.v -test.skip '^(TestSkipped)$')
 code=0
 sharded TestDedicated 2 3 || code=$?
-expect_run an-undedicated-shard-merges-a-skip-after-another-argument "total=2 index=1" \
-  "-test.skip ^(TestDedicated|TestSkipped)\$ -test.v" "$code"
+expect_run an-undedicated-shard-merges-a-skip-after-another-argument "total=2 index=1" "$code" \
+  -test.skip '^(TestDedicated|TestSkipped)$' -test.v
 inner_args=(-test.skip '^(TestSkipped)$')
 
 code=0
 sharded TestDedicated 1 3 || code=$?
-expect_run the-first-undedicated-shard-is-the-pools-first "total=2 index=0" \
-  "-test.skip ^(TestDedicated|TestSkipped)\$" "$code"
+expect_run the-first-undedicated-shard-is-the-pools-first "total=2 index=0" "$code" \
+  -test.skip '^(TestDedicated|TestSkipped)$'
 
 code=0
 rm -f "$work/status"
 sharded TestDedicated,TestPartner 2 3 || code=$?
-expect_run a-layout-with-one-pool-shard-runs-the-pool-in-it "total=1 index=0" \
-  "-test.skip ^(TestDedicated|TestPartner|TestSkipped)\$" "$code"
+expect_run a-layout-with-one-pool-shard-runs-the-pool-in-it "total=1 index=0" "$code" \
+  -test.skip '^(TestDedicated|TestPartner|TestSkipped)$'
 expect_status_file an-undedicated-shard-writes-the-shard-status-file
 
 code=0
 rm -f "$work/status"
 sharded TestDedicated 0 3 || code=$?
-expect_run a-dedicated-shard-runs-its-test-alone "total=unset index=unset" "-test.run ^(TestDedicated)\$" "$code"
+expect_run a-dedicated-shard-runs-its-test-alone "total=unset index=unset" "$code" -test.run '^(TestDedicated)$'
 expect_status_file a-dedicated-shard-writes-the-shard-status-file
 
 code=0
 sharded TestOther,TestDedicated+TestPartner 1 4 || code=$?
-expect_run a-dedicated-group-runs-each-of-its-tests-in-one-shard "total=unset index=unset" \
-  "-test.run ^(TestDedicated|TestPartner)\$" "$code"
+expect_run a-dedicated-group-runs-each-of-its-tests-in-one-shard "total=unset index=unset" "$code" \
+  -test.run '^(TestDedicated|TestPartner)$'
 
 code=0
 sharded TestDedicated+TestPartner,TestOther 3 4 || code=$?
-expect_run an-undedicated-shard-skips-every-test-of-every-group "total=2 index=1" \
-  "-test.skip ^(TestDedicated|TestPartner|TestOther|TestSkipped)\$" "$code"
+expect_run an-undedicated-shard-skips-every-test-of-every-group "total=2 index=1" "$code" \
+  -test.skip '^(TestDedicated|TestPartner|TestOther|TestSkipped)$'
 
 code=0
 sharded TestDedicated+TestMissing 0 4 || code=$?
@@ -176,8 +181,8 @@ expect_refusal a-group-naming-a-test-the-inner-lacks-runs-nothing 1 \
 
 code=0
 sharded TestDedicated+TestPartner 1 3 SEQUENTIAL="TestDedicated TestPartner TestSkipped" || code=$?
-expect_run a-sequential-test-in-a-group-or-the-inners-skip-runs "total=2 index=0" \
-  "-test.skip ^(TestDedicated|TestPartner|TestSkipped)\$" "$code"
+expect_run a-sequential-test-in-a-group-or-the-inners-skip-runs "total=2 index=0" "$code" \
+  -test.skip '^(TestDedicated|TestPartner|TestSkipped)$'
 
 for index in 0 2; do
   code=0
