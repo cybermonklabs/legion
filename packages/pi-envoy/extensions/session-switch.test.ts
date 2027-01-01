@@ -459,6 +459,13 @@ describe("topics that only the listener's list names", () => {
     ["only the list can name one", false, [V, LISTED], true],
     ["it names none", false, undefined, true],
     ["it ends each one that it names", false, [V], false],
+    ["it names a role's topic alone", false, ["notifications.role.switch-other"], false],
+    [
+      "it names a role's topic and one that only the list can name",
+      false,
+      ["notifications.role.switch-other", LISTED],
+      true,
+    ],
     ["the session's saved list has the mark", true, [LISTED], false],
   ] as const)(
     "an unsubscribe before the list is read says that a topic can still be followed afterwards, where %s",

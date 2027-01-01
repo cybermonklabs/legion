@@ -13150,7 +13150,11 @@ function installEnvoyToolExecute(
                   role: held,
                   followedForRole,
                   warnings:
-                    isUnread && (named === undefined || removed.length < ending.length)
+                    isUnread &&
+                    (named === undefined ||
+                      ending.some(
+                        (topic) => !removed.includes(topic) && !isInboxOrRoleTopic(topic)
+                      ))
                       ? [FOLLOWED_TOPICS_NOT_READ]
                       : [],
                   error,
