@@ -489,7 +489,7 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 			pathArgs:        map[string]any{"delivery": "btw"},
 			refused:         map[string]any{"body": apitest.TheDecisionBlock},
 			pathRefusedOnly: true,
-			bodyTargets: []judgedBodyTarget{
+			bodyTargets: []writeBodyTarget{
 				{
 					name:     "reply_to",
 					argument: "reply_to",

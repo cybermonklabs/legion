@@ -38,8 +38,8 @@ import {
   holdRequest,
   issueComment,
   names,
-  reached,
   type RecordedTestHost,
+  reached,
   settlement,
   typedRows,
   WORDS,
@@ -292,15 +292,16 @@ describe("mail on the native path", () => {
   );
 
   test.each([
-    { first: "was handled", change: "a later edit time", isBusy: false, post: false },
-    { first: "waits in a busy turn", change: "a later edit time", isBusy: true, post: false },
-    { first: "was handled", change: "another recipient", isBusy: false, post: true },
+    { first: "was handled", change: "a later edit time", isBusy: false },
+    { first: "waits in a busy turn", change: "a later edit time", isBusy: true },
+    { first: "was handled", change: "another recipient", isBusy: false },
   ])(
     "a frame that names a person's message that $first, with $change, is a card and no second turn",
-    async ({ isBusy, post }) =>
+    async ({ isBusy, change }) =>
       await inRow(async () => {
-        const { host, envoy } = await start(`changed-frame-${isBusy}-${post}`);
-        const raw = personMail({ body: WORDS, post });
+        const isForAnother = change === "another recipient";
+        const { host, envoy } = await start(`changed-frame-${isBusy}-${isForAnother}`);
+        const raw = personMail({ body: WORDS });
         host.dispatch.stores(raw);
         if (isBusy) await host.startTurn();
         const first = envoy.library.give("m-1", raw);
@@ -313,8 +314,8 @@ describe("mail on the native path", () => {
 
         const body = "words of the later frame";
         const editedAt = new Date(Date.now() + 1_000).toISOString();
-        const changed = post
-          ? personMail({ body, post, event: "later" })
+        const changed = isForAnother
+          ? personMail({ body, event: "later" })
               .replaceAll(`session:${RECORDED_SESSION}`, "session:ses_other")
               .replace(`agent.${RECORDED_SESSION}.`, "agent.ses_other.")
           : personMail({ body, editedAt, event: "later" });
@@ -1453,10 +1454,7 @@ const FIRST_LIST = {
   at: { logId: "log-a", listSeq: 1n, write: "write-a" },
 };
 
-function subagentOf(
-  session: string,
-  answer: SubagentTopicTarget["deliver"] = () => undefined
-) {
+function subagentOf(session: string, answer: SubagentTopicTarget["deliver"] = () => undefined) {
   const relay = resolveSubagentTopicRelay(`/sessions/${session}/Scout.jsonl`, "ses_child");
   if (relay === undefined) throw new Error("the session has no relay for its subagents");
   const mail: string[] = [];

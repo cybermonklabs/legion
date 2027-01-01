@@ -1126,17 +1126,16 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
     readonly dispatch?: RecordedDispatch;
     readonly first?: "aside" | "steer";
     readonly journal?: ConfirmedJournal;
-    readonly post?: boolean;
   }
 
   async function bothQueued(label: string, sent: Sent = {}) {
-    const { dispatch = service(), first = "steer", journal, post = false } = sent;
+    const { dispatch = service(), first = "steer", journal } = sent;
     const host = await bootRecordedHost(label, journal ?? new ConfirmedJournal(), { dispatch });
     await host.startTurn();
-    const raw = personMail({ mode: first, post });
+    const raw = personMail({ mode: first });
     const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
     const mode = first === "steer" ? "aside" : "steer";
-    const retry = host.relay(2, personMail({ attempt: 2, mode, post }));
+    const retry = host.relay(2, personMail({ attempt: 2, mode }));
     await until(
       "Oh My Pi to queue the Retry's card",
       rowProbe(() => host.queuedCards() > 0)
@@ -1170,16 +1169,14 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
   }
 
   test.each([
-    { sent: "a message in steer, then in aside", first: "steer", post: false },
-    { sent: "a message in aside, then in steer", first: "aside", post: false },
-    { sent: "a direct post in steer, then in aside", first: "steer", post: true },
+    { sent: "a message in steer, then in aside", first: "steer" },
+    { sent: "a message in aside, then in steer", first: "aside" },
   ] as const)(
     "names $sent, tells of the first attempt, and neither shows or starts a turn",
-    async ({ sent, first, post }) =>
+    async ({ sent, first }) =>
       await inRow(async () => {
         const { host, inbox, retry } = await bothQueued(`both-${sent.length}-${first}`, {
           first,
-          post,
         });
         const typedBefore = host.typed.length;
         const withdrawn = await host.pressStop();
@@ -1196,7 +1193,7 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
         expect(host.typed).toHaveLength(typedBefore);
         expect([inbox, retry].map(host.settled)).toEqual([["done"], ["done"]]);
         expect(outcomes(host)).toEqual(["withdrawn", "withdrawn"]);
-        expect(host.dispatch.replies).toEqual([toldWithdrawn(post)]);
+        expect(host.dispatch.replies).toEqual([toldWithdrawn()]);
       })()
   );
 
@@ -1217,9 +1214,9 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
       await settle();
       expect(back.dispatch.replies).toEqual([]);
       expect(outcomes(back)).toEqual(["withdrawn", "withdrawn"]);
-      const url = new URL(`http://dispatch.test/api/v2/messages/${RECORDED_MESSAGE}`);
+      const url = new URL(`http://dispatch.test/api/v2/comments/${RECORDED_MESSAGE}`);
       expect(await (await back.dispatch.answer(url, undefined))?.json()).toMatchObject({
-        message: {
+        comment: {
           deliveries: [
             { attempt: 1, state: "failed", error: STOP_WITHDREW },
             { attempt: 2, state: "sent", withdrawn_at: expect.any(String) },
@@ -1304,7 +1301,7 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
       tag: `${RECORDED_MESSAGE}#2`,
       named: [],
       ends: ["withdrawn", "stop-not-known"],
-      told: [toldWithdrawn(), toldNotKnown(RECORDED_MESSAGE, false, 2)],
+      told: [toldWithdrawn(), toldNotKnown(RECORDED_MESSAGE, 2)],
     },
   ])(
     "says not known of the $taken, which a run had taken, and withdrawn only of the other one",
@@ -1427,7 +1424,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         expect(reached(host)).toBe(0);
         expect(othersShown(host)).toEqual([1, 1]);
         expect(host.dispatch.replies).toEqual(
-          isReturned ? [toldNotKnown(RECORDED_MESSAGE, false, 2)] : []
+          isReturned ? [toldNotKnown(RECORDED_MESSAGE, 2)] : []
         );
         expect(recorded(host.journal(), 2)).toBe(isReturned ? "stop-not-known" : "withdrawn");
       })()
@@ -1471,9 +1468,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         expect(host.queuedCards()).toBe(0);
         expect(reached(host)).toBe(0);
         expect(host.shown("Where is the new dashboard?")).toEqual([]);
-        expect(host.dispatch.replies).toEqual(
-          isTaken ? [toldNotKnown(RECORDED_MESSAGE, false, 2)] : []
-        );
+        expect(host.dispatch.replies).toEqual(isTaken ? [toldNotKnown(RECORDED_MESSAGE, 2)] : []);
       })()
   );
 
@@ -1501,7 +1496,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         await settle();
       }
       expect(reached(host)).toBe(1);
-      expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, false, 2)]);
+      expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, 2)]);
       await settlement(host, inbox);
       expect(recorded(host.journal(), 2)).toBe("stop-not-known");
     })
@@ -1535,7 +1530,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
   }
 
   test.each([
-    { request: "not sent", told: [toldNotKnown(RECORDED_MESSAGE, false, 2)] },
+    { request: "not sent", told: [toldNotKnown(RECORDED_MESSAGE, 2)] },
     { request: "announced", told: [] },
     { request: "answered", told: [] },
   ] as const)(
@@ -1576,7 +1571,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
     {
       refusal: { status: 503, code: "UNAVAILABLE" },
       ends: "once Dispatch answers",
-      told: [toldNotKnown(RECORDED_MESSAGE, false, 2)],
+      told: [toldNotKnown(RECORDED_MESSAGE, 2)],
     },
     { refusal: { status: 403, code: "FORBIDDEN" }, ends: "no more once it refuses", told: [] },
   ] as const)(

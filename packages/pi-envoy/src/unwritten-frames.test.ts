@@ -1411,7 +1411,7 @@ describe("a card under a tag of the plugin's own at a Stop", () => {
   const waiting = (isPersons: boolean) => {
     const held = harness();
     held.state.takesCardsBack = true;
-    const delivery = delivering("m-1", { resource: "message" });
+    const delivery = delivering("m-1");
     const { claim, became } = notingClaim();
     held.frames.sendCard("s1", "card", "card", frameOf(1), claim, delivery, isPersons);
     expect(held.handed.map(({ tag }) => tag)).toEqual([CARD_TAG]);
@@ -1517,7 +1517,7 @@ describe("a person's card under a Stop", () => {
     const { claim, became } = notingClaim();
     const turn: HandedTurn = {
       ...turnOf(frameOf(2), claim, "card"),
-      delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+      delivery: { ...delivering("m-1"), attempt: 2 },
       mayBeRepeat,
     };
     held.frames.sendCard("s1", "card", "aside", turn.identity, claim, turn.delivery, true, turn);
@@ -1537,7 +1537,7 @@ describe("a person's card under a Stop", () => {
       const noting = notingClaim();
       const turn: HandedTurn = {
         ...turnOf(frameOf(event), noting.claim, "card"),
-        delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+        delivery: { ...delivering("m-1"), attempt: 2 },
         mayBeRepeat: mayBeRepeat && event === 3,
       };
       const { identity, claim, delivery } = turn;
@@ -1582,7 +1582,7 @@ describe("a person's card under a Stop", () => {
 
   test("is handed and listed under its attempt, apart from a typed one and from a card of nobody", () => {
     const { frames, handed } = carding();
-    const post = delivering("post-1", { resource: "comment", direct: true });
+    const post = delivering("post-1");
     frames.sendCard("s1", "card", "card", frameOf(3), notingClaim().claim, post);
     frames.awaitTurn("m-1", turnOf(frameOf(1), notingClaim().claim));
 
@@ -1707,7 +1707,7 @@ describe("a person's card in the conversation at a Stop", () => {
     const { claim } = notingClaim();
     const turn: HandedTurn = {
       ...turnOf(frameOf(2), claim, "card"),
-      delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+      delivery: { ...delivering("m-1"), attempt: 2 },
     };
     held.frames.sendCard("s1", "card", "aside", turn.identity, claim, turn.delivery, true, turn);
     held.state.settled = settled;

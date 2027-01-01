@@ -406,7 +406,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     send(
       messageId: string,
       words = WORDS,
-      sent: Partial<Parameters<typeof personSendFrame>[0]> = {},
+      sent: Partial<Parameters<typeof personPostFrame>[0]> = {},
     ) {
       bodies.set(messageId, words)
       const raw = personPostFrame({

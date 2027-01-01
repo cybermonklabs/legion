@@ -338,9 +338,6 @@ async function createIssueWithComponents(
   return { result, requests };
 }
 
-const unsentThread = (id: string): Response =>
-  response({ message: { id, deliveries: [] }, replies: [] });
-
 describe("executeDispatchTool", () => {
   test("prefills an omitted issue from LEGION_ISSUE using the cwd repository", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
@@ -1550,28 +1547,6 @@ describe("executeDispatchTool", () => {
     sessions.map((session, index) => ({ attempt: index + 1, session_id: session }));
 
   for (const { answers, sessions, attempt } of attemptsAnswered) {
-    test(`a bare --in-reply-to answers ${answers}`, async () => {
-      const dispatch = recordingDispatch((method) =>
-        method === "GET"
-          ? response({
-              message: { id: "message-1", deliveries: [] },
-              replies: [{ id: NAMED_COMMENT, deliveries: attemptsTo(sessions) }],
-            })
-          : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
-      );
-
-      await sessionCall(
-        "dispatch_message",
-        { in_reply_to: NAMED_COMMENT, body: "On it." },
-        dispatch.fetchImpl
-      );
-
-      expect(dispatch.calls.at(-1)).toMatchObject({
-        path: `/api/v1/messages/${NAMED_COMMENT}/reply?follow_up=true`,
-        body: { attempt },
-      });
-    });
-
     test(`a bare --reply-to to a direct post answers ${answers}`, async () => {
       const deliveries = attemptsTo(sessions);
       const dispatch = recordingDispatch((method) =>
