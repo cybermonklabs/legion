@@ -235,6 +235,7 @@ go_test(
     name = "envoy_test",
     size = "small",  # keep
     srcs = [
+        "authstate_test.go",
         "closure_test.go",
         "compat_test.go",
         "config_test.go",

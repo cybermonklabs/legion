@@ -538,12 +538,6 @@ func readsCall(ts *testscript.TestScript, neg bool, args []string) {
 	report(ts, neg, problems)
 }
 
-type catalogueCommand struct {
-	Path     []string  `json:"path"`
-	Kind     string    `json:"kind"`
-	Examples []example `json:"examples"`
-}
-
 // readsLeaves: leaves MODE [CATALOGUE] runs three calls for each leaf of the catalogue: envoy
 // help --json of the binary, or the file CATALOGUE.
 func readsLeaves(ts *testscript.TestScript, neg bool, args []string) {
@@ -622,20 +616,4 @@ func readsLeaves(ts *testscript.TestScript, neg bool, args []string) {
 	}
 	fmt.Fprintf(ts.Stdout(), "%s: %d leaves of %d commands, %d calls\n", mode, len(leaves), len(doc.Commands), len(jobs))
 	report(ts, neg, problems)
-}
-
-// ordinaryCall gives the leaf's first example of class fake or dry-run, without its envoy word. A
-// leaf with none (cobra's help and completion commands) runs its bare path, and the note says so.
-func ordinaryCall(leaf catalogueCommand) (args []string, dryRun bool, note string) {
-	for _, e := range leaf.Examples {
-		if e.Class != "fake" && e.Class != "dry-run" {
-			continue
-		}
-		words, err := exampleWords(e.Command)
-		if err != nil || len(words) < 2 || words[0] != "envoy" {
-			return nil, false, fmt.Sprintf("the example %q cannot run: %v", e.Command, err)
-		}
-		return words[1:], e.Class == "dry-run", ""
-	}
-	return slices.Clone(leaf.Path), false, "no example of class fake or dry-run; the ordinary call is the bare path"
 }
