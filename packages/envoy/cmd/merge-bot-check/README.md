@@ -51,11 +51,12 @@ bot's `DISPATCH_MERGE_BOT_STAGING_CHECKS`), or else the checks the default branc
 the checks Dispatch posts itself: `merge-window`, `Legion merge order`, Dispatch and Legion
 verification, and `merge-bot` unless the rules also take it from an App other than the bot's.
 Each listed check is found by name and by the App the rules take it from, with the newest status
-of the name beside its runs. A check that failed, is absent or ended with no result fails the
-staging; one that still runs is UNKNOWN; and one listed check must end with success. A record
-keeps the list and what it read, so a record taken before this reading cannot pass. In a window,
-the journal's verdict of each staging that a run gives is compared with this reading at the
-commit of the run the staging ended on.
+of the name beside its runs. A check run whose `head_sha` is another commit, or a status whose
+`url` names another commit or none, counts as absent. A check that failed, is absent or ended with
+no result fails the staging; one that still runs is UNKNOWN; and one listed check must end with
+success. A record keeps the list and what it read, so a record taken before this reading cannot
+pass. In a window, the journal's verdict of each staging that a run gives is compared with this
+reading at the commit of the run the staging ended on.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.

@@ -614,7 +614,11 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		if !cievidence.Conclusion(r.Run.Conclusion).Ended() {
 			out.unread("run %d has no completed conclusion", id)
 		}
-		checkWindowVerdict(out, s, id, r.Checks, list, cmp.Or(r.Run.HeadSHA, s.SHA))
+		// The verdict is read at the staging's commit alone: a run of another commit fails above, and
+		// its checks are not the staging's.
+		if r.Run.HeadSHA == s.SHA {
+			checkWindowVerdict(out, s, id, r.Checks, list, s.SHA)
+		}
 	}
 }
 

@@ -39,11 +39,19 @@ type commitCheckRun struct {
 	} `json:"app"`
 }
 
+// commitStatus is a status as GitHub's statuses answer gives it. GitHub names no commit in its
+// fields but its url, which ends in /statuses/ and the commit's SHA.
 type commitStatus struct {
 	ID        int64     `json:"id"`
 	Context   string    `json:"context"`
 	State     string    `json:"state"`
 	CreatedAt time.Time `json:"created_at"`
+	URL       string    `json:"url"`
+}
+
+// ofCommit reports whether GitHub set the status on the commit sha, by its url.
+func (status commitStatus) ofCommit(sha string) bool {
+	return sha != "" && strings.HasSuffix(status.URL, "/statuses/"+sha)
 }
 
 // readStagingChecks reads the default branch's rules and every check run and status at sha. A read
@@ -219,10 +227,12 @@ func newestStagingStatuses(statuses []commitStatus) map[string]commitStatus {
 // R21), as the merge bot does from #20564. Each listed check is found by name and by the App the
 // rules take it from: the newest run of each of those Apps, or, where the rules name no App, the
 // newest run of the name from each App; the newest status of the name counts beside its runs. A
-// check that failed, is absent or ended with no result, or a list none of whose checks ended with
-// success, gives the staging no pass (FAIL); a check that still runs leaves the verdict unread. A
-// status's success is the list's success only for a name the rules take from no App. A record
-// without the checks can still fail by the other rules; it cannot pass.
+// check run whose head_sha is another commit, or a status whose url names another commit or none,
+// is no check of the staging commit and counts as absent. A check that failed, is absent or ended
+// with no result, or a list none of whose checks ended with success, gives the staging no pass
+// (FAIL); a check that still runs leaves the verdict unread. A status's success is the list's
+// success only for a name the rules take from no App. A record without the checks can still fail
+// by the other rules; it cannot pass.
 func checkStagingChecks(out *result, checks *stagingChecks, own []string, sha string) {
 	at := "at staging commit " + sha
 	switch {
@@ -243,7 +253,9 @@ func checkStagingChecks(out *result, checks *stagingChecks, own []string, sha st
 		out.unread("the list of checks %s names no check, so the verdict of spec R21 is unread", at)
 		return
 	}
-	runs, statuses := newestStagingRuns(checks.Runs), newestStagingStatuses(checks.Statuses)
+	ofCommit := slices.DeleteFunc(slices.Clone(checks.Runs), func(run commitCheckRun) bool { return sha == "" || run.HeadSHA != sha })
+	setOn := slices.DeleteFunc(slices.Clone(checks.Statuses), func(status commitStatus) bool { return !status.ofCommit(sha) })
+	runs, statuses := newestStagingRuns(ofCommit), newestStagingStatuses(setOn)
 	succeeded, faulted := false, false
 	for _, name := range list {
 		apps, _ := stagingCheckApps(required, name)
