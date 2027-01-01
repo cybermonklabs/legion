@@ -1,6 +1,7 @@
 import { spyOn } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
+import { browserLocks, onBrowserLocks } from "../../__tests__/browser-locks";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -92,6 +93,13 @@ function actAs<Made>(name: string | undefined, run: () => Made): Made {
 
 const hidden = new Set<string>();
 const HIDDEN_LATE_MS = 1_000;
+
+export function locksByTab(): LockManager {
+  return browserLocks(() => {
+    const name = acting;
+    return (run) => actAs(name, run);
+  }).locks;
+}
 
 export function hide({ name }: { readonly name: string }): void {
   hidden.add(name);
@@ -407,21 +415,23 @@ export async function onIssue(
   body: (server: Server, tab: () => Tab) => Promise<void>,
   kind?: LineKind
 ): Promise<void> {
-  await onFakeClock(async () => {
-    const server = issueServer();
-    const timers = timersByTab();
-    if (kind !== undefined) saveRow(server, kind);
-    const opened: Tab[] = [];
-    try {
-      await body(server, () => {
-        const tab = openTab(server);
-        opened.push(tab);
-        return tab;
-      });
-    } finally {
-      for (const { close } of opened) close();
-      timers();
-      server.restore();
-    }
-  });
+  await onFakeClock(() =>
+    onBrowserLocks(async () => {
+      const server = issueServer();
+      const timers = timersByTab();
+      if (kind !== undefined) saveRow(server, kind);
+      const opened: Tab[] = [];
+      try {
+        await body(server, () => {
+          const tab = openTab(server);
+          opened.push(tab);
+          return tab;
+        });
+      } finally {
+        for (const { close } of opened) close();
+        timers();
+        server.restore();
+      }
+    }, locksByTab())
+  );
 }

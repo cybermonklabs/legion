@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 
+import { onBrowserLocks } from "../../__tests__/browser-locks";
 import { tick } from "../../__tests__/fake-clock";
 import { ApiError } from "../../api/client";
 import { keptLinesEntry, keptLinesSignedOut } from "./kept-lines";
@@ -47,9 +48,15 @@ const RETRIES_MS = 60_000;
 
 const WATCHING_MS = WATCHER_MARGIN_MS + WATCHER_SPREAD_MS + WATCHER_SETTLE_MS;
 
-const WATCHED_MS = NEW_POST_PAUSE_MS + WATCHING_MS;
-
 const crash = (tab: Tab) => (tab.store as unknown as { end: () => void }).end();
+
+async function resting(ms: number, tabs: readonly Tab[]): Promise<void> {
+  for (let left = ms; left > 0; left -= 5_000) {
+    await tick(5_000);
+    heard();
+    for (const each of tabs) each.read();
+  }
+}
 
 for (const kind of KINDS) {
   for (const row of ["new", "saved"] as const) {
@@ -124,24 +131,38 @@ for (const kind of KINDS) {
     }
   }
 
-  test(`words that a second tab wrote in a saved ${kind} are saved two minutes after the last letter when that tab does nothing more`, () =>
-    onIssue(async (server, tab) => {
-      const [first, second] = [tab(), tab()];
-      const key = openSaved(first);
-      server.state.network = "hold";
-      first.write(key, "First.");
-      heard();
-      second.type(key, "First and second.");
-      heard();
-      server.state.network = "up";
-      server.held[0]?.land();
-      await tick(5);
-      first.read();
-      await tick(NEW_POST_PAUSE_MS - 2_000);
-      expect(server.rows.get(SAVED)?.text).toBe("First.");
-      await tick(WATCHED_MS - NEW_POST_PAUSE_MS + 3_000);
-      expect(server.rows.get(SAVED)?.text).toBe("First and second.");
-    }, kind));
+  for (const order of [
+    "in a row opened once",
+    "in a row opened again before the answer to its first words",
+    "in a row that a tab loaded later reads",
+  ] as const) {
+    test(`words that a second tab types in a saved ${kind}, ${order}, are sent by no other tab while that tab stays open with the row, however long it rests`, () =>
+      onIssue(async (server, tab) => {
+        const typing = tab();
+        const others = order === "in a row that a tab loaded later reads" ? [] : [tab()];
+        const key = openSaved(typing);
+        if (order === "in a row opened again before the answer to its first words") {
+          server.state.network = "hold";
+          typing.write(key, "First.");
+          heard();
+          await tick(10);
+          typing.type(key, "First. Second.");
+          heard();
+          server.state.network = "up";
+          for (const held of server.held.splice(0)) held.land();
+          await tick(5);
+        } else {
+          typing.type(key, "First. Second.");
+          heard();
+        }
+        if (others.length === 0) others.push(tab());
+        await resting(5 * 60_000, [typing, ...others]);
+        expect(
+          server.sent.filter(({ by }) => by !== typing.name).map(({ words }) => words)
+        ).toEqual([]);
+        expect(typing.line(key)?.text).toBe("First. Second.");
+      }, kind));
+  }
 
   test(`words typed again in a saved ${kind} in a second tab are saved when a late read of them, as they were saved before, reaches the first tab before it hears of them`, () =>
     onIssue(async (server, tab) => {
@@ -1131,7 +1152,7 @@ for (const kind of KINDS) {
       expect(server.rows.get(SAVED)?.text).toBe("One. Half and whole.");
     }, kind));
 
-  test(`words typed in a saved ${kind} while its save was out, in a tab that crashed since, are sent by the next tab once they are two minutes old`, () =>
+  test(`words typed in a saved ${kind} while its save was out, in a tab that crashed since, are sent by the next tab once it finds that tab gone`, () =>
     onIssue(async (server, tab) => {
       const first = tab();
       const key = openSaved(first);
@@ -1144,11 +1165,30 @@ for (const kind of KINDS) {
       second.read();
       await tick(5);
       second.read();
-      await tick(NEW_POST_PAUSE_MS - 2_000);
-      expect(server.sent.map(({ words }) => words)).not.toContain("One. And two.");
-      await tick(WATCHED_MS - NEW_POST_PAUSE_MS + 3_000);
+      await tick(WATCHING_MS + 3_000);
+      second.read();
+      await tick(RETRIES_MS);
       expect(server.rows.get(SAVED)?.text).toBe("One. And two.");
     }, kind));
+
+  test(`in a browser without Web Locks, words that a tab typed in a saved ${kind} before it crashed are sent by no other tab and stay in the row until it is left`, () =>
+    onIssue(
+      (server, tab) =>
+        onBrowserLocks(async () => {
+          const first = tab();
+          const key = openSaved(first);
+          first.type(key, "Half");
+          crash(first);
+          const loaded = tab();
+          await resting(5 * 60_000, [loaded]);
+          expect(server.sent).toEqual([]);
+          expect(loaded.line(key)?.text).toBe("Half");
+          loaded.leave(key);
+          await resting(RETRIES_MS, [loaded]);
+          expect(server.rows.get(SAVED)?.text).toBe("Half");
+        }, null),
+      kind
+    ));
 }
 
 for (const ending of ["gets no answer", "is refused"] as const) {
@@ -1419,7 +1459,7 @@ test(`the field of a saved check emptied over words that another tab never saved
     expect(server.rows.get(SAVED)).toMatchObject({ negative: "N1", text: OLD });
   }, "check"));
 
-test(`a saved check whose main field a tab that crashed had emptied, with a changed "Fails when", is put back by the next tab once two minutes are over, and the "Fails when" is saved`, () =>
+test(`a saved check whose main field a tab that crashed had emptied, with a changed "Fails when", is put back by the next tab once it finds that tab gone, and the "Fails when" is saved`, () =>
   onIssue(async (server, tab) => {
     const first = tab();
     const key = openSaved(first);
@@ -1428,10 +1468,7 @@ test(`a saved check whose main field a tab that crashed had emptied, with a chan
     crash(first);
     const loaded = tab();
     loaded.read();
-    await tick(NEW_POST_PAUSE_MS - 2_000);
-    expect(loaded.line(key)?.text).toBe("");
-    expect(server.sent).toEqual([]);
-    await tick(WATCHED_MS - NEW_POST_PAUSE_MS + 3_000);
+    await tick(WATCHING_MS + 3_000);
     loaded.read();
     await tick(RETRIES_MS);
     expect(server.sent).toHaveLength(1);
@@ -1455,7 +1492,7 @@ test("the end of a pause in a tab that did not hear sends nothing of what a seco
     expect(server.sent.map(({ words }) => words)).toEqual(["One two."]);
   }, "post"));
 
-test("words of a saved post that a tab of the earlier build kept with the time of their last letter only are not sent by the next tab before two minutes are over", () =>
+test("words of a saved post that a tab of the earlier build kept with the time of their last letter only are sent by no tab of this build, which cannot tell whether that tab is still open, and stay in the row until it is left", () =>
   onIssue(async (server, tab) => {
     const row = server.tree().rows.get(storedRowId({ id: SAVED, kind: "comment" }));
     const line = row === undefined ? undefined : rowLine(row);
@@ -1465,12 +1502,11 @@ test("words of a saved post that a tab of the earlier build kept with the time o
       JSON.stringify([{ ...line, text: "Half", typedAt }])
     );
     const loaded = tab();
-    loaded.read();
-    await tick(NEW_POST_PAUSE_MS - 2_000);
+    await resting(5 * 60_000, [loaded]);
     expect(server.sent.map(({ words }) => words)).toEqual([]);
-    await tick(30_000);
-    loaded.read();
-    await tick(RETRIES_MS);
+    expect(loaded.line(line?.key ?? "")?.text).toBe("Half");
+    loaded.leave(line?.key ?? "");
+    await resting(RETRIES_MS, [loaded]);
     expect(server.rows.get(SAVED)?.text).toBe("Half");
   }, "post"));
 
@@ -1542,7 +1578,7 @@ test("the last words of a new post whose typing tab crashed are stored once, und
 for (const kind of ["post", "question"] as const) {
   for (const watching of [2, 3]) {
     for (const order of ["still typing", "left"] as const) {
-      test(`the last words of a new ${kind} that the person typed on in a tab loaded after its save was sent, and ${order === "left" ? "left" : "still types"}, are stored as one edit when the answers of all tabs come together, with ${watching} tabs watching`, () =>
+      test(`the last words of a new ${kind} that the person typed on in a tab loaded after its save was sent, and ${order === "left" ? "left" : "still types"}, are stored as one edit when the answers of all tabs come together, a question's only once its row is left, with ${watching} tabs watching`, () =>
         onIssue((server, tab) =>
           onLaggingStorage(async () => {
             const first = tab();
@@ -1562,6 +1598,11 @@ for (const kind of ["post", "question"] as const) {
             await passHearing(500, all);
             for (const each of all) each.read();
             await passHearing(3 * 60_000, all);
+            if (order === "still typing") {
+              expect(storedKeys(server)).toHaveLength(kind === "post" ? 1 : 0);
+              typist.leave(key);
+              await passHearing(60_000, all);
+            }
             expect(storedKeys(server)).toHaveLength(1);
             expect([...server.rows.values()].map(({ text }) => text)).toEqual(["Begun. More."]);
           })
@@ -1571,7 +1612,11 @@ for (const kind of ["post", "question"] as const) {
 }
 
 for (const kind of KINDS) {
-  for (const going of ["closed", "left for another page of Dispatch"] as const) {
+  for (const going of [
+    "closed",
+    "left for another page of Dispatch",
+    "ended without a word to the other tabs",
+  ] as const) {
     test(`half an edit of a saved ${kind} in a tab that was ${going} while no tab had a save out is saved by the other open tab`, () =>
       onIssue(async (server, tab) => {
         const first = tab();
@@ -1579,10 +1624,9 @@ for (const kind of KINDS) {
         const key = openSaved(second);
         second.type(key, "Half");
         first.hear();
-        if (going === "closed") {
-          window.dispatchEvent(new Event("pagehide"));
-          crash(second);
-        } else second.close();
+        if (going === "closed") window.dispatchEvent(new Event("pagehide"));
+        if (going === "left for another page of Dispatch") second.close();
+        else crash(second);
         first.hear();
         await tick(WATCHING_MS + 1_000);
         expect(server.sent.map(({ by, words }) => [by, words])).toEqual([[first.name, "Half"]]);
@@ -1591,7 +1635,7 @@ for (const kind of KINDS) {
   }
 }
 
-test("words that a tab of an older release, which marks no typing, changes in a saved post are not sent by a new tab at the answer to its own save before two minutes are over", () =>
+test("words that a tab of an older release, which marks no typing, changes in a saved post are not sent by a new tab at the answer to its own save, nor later", () =>
   onIssue(async (server, tab) => {
     const first = tab();
     const key = openSaved(first);
@@ -1605,13 +1649,9 @@ test("words that a tab of an older release, which marks no typing, changes in a 
     server.state.network = "up";
     server.held[0]?.land();
     await tick(5);
-    first.read();
-    await tick(NEW_POST_PAUSE_MS - 2_000);
+    await resting(5 * 60_000, [first]);
     expect(server.sent.map(({ words }) => words)).toEqual(["First."]);
-    await tick(WATCHING_MS + 3_000);
-    first.read();
-    await tick(WATCHING_MS);
-    expect(server.rows.get(SAVED)?.text).toBe("First and ha");
+    expect(first.line(key)?.text).toBe("First and ha");
   }, "post"));
 
 for (const row of ["still open", "left"] as const) {

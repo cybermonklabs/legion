@@ -1,11 +1,13 @@
 import { afterEach, expect, jest, test } from "bun:test";
 
-import { NEW_POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
+import { onBrowserLocks } from "../../__tests__/browser-locks";
+import { resetTreeLineStores } from "./tree-line-store";
 import { type Line, type LineKind, unsaved } from "./tree-lines";
 import {
   beginOf,
   issueServer,
   KINDS,
+  locksByTab,
   OLD,
   onLaggingStorage,
   openTab,
@@ -78,7 +80,7 @@ async function pass(ms: number): Promise<void> {
 function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   resetTreeLineStores();
   window.localStorage.clear();
-  return onLaggingStorage(() => walk(kind, isNew, steps));
+  return onBrowserLocks(() => onLaggingStorage(() => walk(kind, isNew, steps)), locksByTab());
 }
 
 async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
@@ -86,14 +88,13 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   const timers = timersByTab();
   server.state.network = "hold";
   if (!isNew) saveRow(server, kind);
-  let half: { readonly at: number; readonly by: string; readonly words: string } | undefined;
+  let half: { readonly by: string; readonly words: string } | undefined;
   let sentHalf = false;
   const sentKeys = new Set<string>();
   server.state.watch = ({ by, key, words }) => {
     const isFirst = !sentKeys.has(key);
     sentKeys.add(key);
-    if (half === undefined || words !== half.words || by === half.by || !isFirst) return;
-    if (Date.now() < half.at + NEW_POST_PAUSE_MS) sentHalf = true;
+    if (half !== undefined && words === half.words && by !== half.by && isFirst) sentHalf = true;
   };
   const settle = async (outcome: Outcome) => {
     seeStorage();
@@ -147,7 +148,7 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     typings += 1;
     const next = words ?? `${line.text}.${typings}`;
     last = next === tab.drawn()?.text || openedOver.has(next) ? undefined : next;
-    half = words === undefined ? { at: Date.now(), by: tab.name, words: next } : undefined;
+    half = words === undefined ? { by: tab.name, words: next } : undefined;
     sendsAtDelete = undefined;
     tab.store.type(line.key, next);
   };
