@@ -21,6 +21,7 @@ def kinds_of(p): return {m.group(2) for x, _ in walk(p) for m in [CALL.search(x.
 def read(ones):
     found = collections.defaultdict(lambda: {k: [0.0, 0, 0] for k in PARTS} | dict(looked=0, kept=0, copies_rows=0, exact_rows=0, full_runs=0))
     def add(kind, part, p): found[kind][part] = [a + b for a, b in zip(found[kind][part], num(p))]
+    later = any(p.get('Subplan Name') == 'CTE found' for one in ones for p, _ in walk(one['Plan']))
     for p, above in (x for one in ones for x in walk(one['Plan'])):
         m = CALL.search(p.get('Function Call', ''))
         if m:
@@ -37,6 +38,17 @@ def read(ones):
             for x in tops(p):
                 exact = any(y.get('Relation Name') == 'embeddings' for y, _ in walk(x)); add(kind, 'exact' if exact else 'look', x)
                 if exact: k['exact_rows'] += x['Actual Loops']
+        # the later form of the statement: one look at each text in the order of the copies, and the exact distance at the end, only where it decides
+        if later and (p.get('Subplan Name') in ('CTE tested', 'CTE found', 'CTE rest') or any(x.get('Parent Relationship') == 'SubPlan' and 'CTE tested' not in [a.get('Subplan Name') for a in (p, *above)] and any(y.get('Relation Name') == 'embeddings' for y, _ in walk(x)) for x in p.get('Plans', []))):
+            kinds = next((k for k in map(kinds_of, (p, *above)) if k), set())
+            if len(kinds) != 1: raise ValueError(f'a step of {len(kinds)} kinds')
+            k = found[kinds.pop()]; n = round(p['Actual Rows'] * p['Actual Loops']); step = p.get('Subplan Name'); more = lambda part, x: k.__setitem__(part, [a + b for a, b in zip(k[part], num(x))])
+            if step == 'CTE tested': k['looked'] += n; [more('look', x) for x in tops(p)]
+            elif step == 'CTE found': k['kept'] += n
+            elif step == 'CTE rest': k['went_on'] = k.get('went_on', 0) + (n > 0)
+            else:
+                for x in p['Plans']:
+                    if x.get('Parent Relationship') == 'SubPlan' and any(y.get('Relation Name') == 'embeddings' for y, _ in walk(x)): more('exact', x); k['exact_rows'] += x['Actual Loops']
     if not found: raise ValueError('no comparison of copies')
     whole = [sum(one['Execution Time'] for one in ones), sum(one['Plan'].get('Shared Hit Blocks', 0) for one in ones), sum(one['Plan'].get('Shared Read Blocks', 0) for one in ones)]; rest = [w - sum(k[x][i] for k in found.values() for x in PARTS) for i, w in enumerate(whole)]
     return dict(planning=sum(one.get('Planning Time', 0) for one in ones), statements=len(ones), whole=whole, rest=rest, kinds=found)
@@ -74,7 +86,7 @@ def told(title, X):
     mid = lambda v: S.median(v) if v else 0; top = lambda v: max(v) if v else 0; tell = lambda what, v: print(f"   {what:52} ms middle {mid([a[0] for a in v]):6.0f} largest {top([a[0] for a in v]):6.0f} | blocks touched, middle {mid([a[1] + a[2] for a in v]):8.0f} | from disk, middle {mid([a[2] for a in v]):7.0f} largest {top([a[2] for a in v]):7.0f}")
     print(f"PARTS {title}: {len(X)} searches of {mid([x['statements'] for x in X]):.0f} statement(s) | planning, ms: middle {mid([x['planning'] for x in X]):.0f}"); tell('the whole statement', [x['whole'] for x in X])
     for kind in sorted({k for x in X for k in x['kinds']}):
-        K = [x['kinds'][kind] for x in X if kind in x['kinds']]; print(f"  {kind}, in {len(K)} searches | texts compared again, middle {mid([k['exact_rows'] for k in K]):.0f} largest {top([k['exact_rows'] for k in K])} | texts looked at, middle {mid([k['looked'] for k in K]):.0f} largest {top([k['looked'] for k in K])} | of these kept, middle {mid([k['kept'] for k in K]):.0f}, over the floor {sorted(k.get('floor', -1) for k in K)} | full read in {sum(k['full_runs'] > 0 for k in K)}")
+        K = [x['kinds'][kind] for x in X if kind in x['kinds']]; print(f"  {kind}, in {len(K)} searches | texts compared again, middle {mid([k['exact_rows'] for k in K]):.0f} largest {top([k['exact_rows'] for k in K])} | texts looked at, middle {mid([k['looked'] for k in K]):.0f} largest {top([k['looked'] for k in K])} | of these kept, middle {mid([k['kept'] for k in K]):.0f}, over the floor {sorted(k.get('floor', -1) for k in K)} | full read in {sum(k['full_runs'] > 0 for k in K)} | went on behind the first copies in {sum(k.get('went_on', 0) > 0 for k in K)}")
         for p in PARTS:
             if any(k[p][0] or k[p][1] for k in K): tell(NAME[p], [k[p] for k in K])
     tell('what is left of the statement', [x['rest'] for x in X]); sys.stdout.flush()
