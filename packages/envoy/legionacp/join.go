@@ -236,6 +236,8 @@ type RewindParams struct {
 type RewindResult struct {
 	Rewound bool   `json:"rewound"`
 	Reason  string `json:"reason,omitempty"`
+}
+
 // MessageState is the update UpdateMessageState. Message is the KeyDeliveryID of the message. A refused
 // one also has the reason, the message itself and, in _meta, its KeyActingFor.
 type MessageState struct {
