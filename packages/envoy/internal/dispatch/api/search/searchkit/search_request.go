@@ -51,6 +51,7 @@ type SearchParameters struct {
 	builtin        bool
 	lists          core.SearchKeywordLists
 	wideRows       int
+	lookedRows     int
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`
