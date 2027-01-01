@@ -85,6 +85,7 @@ var writtenAgain = map[string]string{
 	"function check_results_row_security_propagate":                    "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
 	"function check_states_owe_merge_basis":                            "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
 	"function dispatch_viewer_parties":                                 "the first one gives fewer names of a reader, and no row keeps what it answered",
+	"function dispatch_viewer_projects":                                "the first one gives a reader no mark for the rows of every project, and no row keeps what it answered",
 	"function messages_row_security_stamp":                             "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
 	"function qualified_need_fleet_shares_graph":                       "the first one stands in a release of its own, and no row keeps what it answered",
 	"trigger check_scope_owe_former_head on pull_request_former_heads": "the first one marks more issues than it needs to, and a mark is gone once its issue is read again",

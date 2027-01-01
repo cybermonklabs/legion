@@ -250,7 +250,7 @@ func TestTheViewerFunctionsReadTheViewerAndFailClosed(t *testing.T) {
 		}
 		if i == 0 {
 			viewed := WithViewer(ctx, Viewer{Sees: []string{"A", "B"}, Person: "person@example.com", Session: "s", HeldTo: "B", Open: true})
-			const want = `{"open": true, "person": "person@example.com", "parties": ["person:person@example.com", "conversation:session:s", "conversation:project:A", "conversation:project:B"], "project": "B", "request": true, "session": "s", "projects": ["A", "B"]}`
+			const want = `{"open": true, "person": "person@example.com", "parties": ["person:person@example.com", "conversation:session:s", "conversation:project:A", "conversation:project:B", "conversation:project:*"], "project": "B", "request": true, "session": "s", "projects": ["A", "B", "*"]}`
 			if err := request.QueryRow(viewed, read).Scan(&got); err != nil || got != want {
 				t.Fatalf("viewer settings=%s: %v", got, err)
 			}

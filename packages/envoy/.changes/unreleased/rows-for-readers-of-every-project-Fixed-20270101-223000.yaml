@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A member who sees every project can read each row that Dispatch keeps for such readers. Until now only the
+  rules of four tables let them in. This counts once row security is on.
+time: 2027-01-01T22:30:00Z
+custom:
+  Issue: INFRA-10019
