@@ -18,8 +18,10 @@ import {
   free,
   held,
   heldWithOpen,
+  hiddenHolder,
   isFree,
   isKept,
+  LOST,
   newBench,
   runTo,
   THIRD_SESSION,
@@ -28,7 +30,6 @@ import {
 } from "../../test/native/role-cases";
 
 const HOUR = 60 * MINUTE;
-const LOST = "reviewer lost to ";
 const UNAVAILABLE = '{"protocol":1,"result":"unavailable","retry_after_ms":60000}';
 describe("claims", () => {
   test("K1: three roles stand alone and a refusal names the holder when known", async () => {
@@ -956,7 +957,8 @@ describe("claims", () => {
   test("K16: a soft wish replaces a hard wish without stealing another holder", async () => {
     for (const names of [true, false]) {
       const bench = newBench();
-      bench.service.plan("claim", { request: "lost" });
+      if (!names) hiddenHolder(bench);
+      bench.service.plan("claim", ...(names ? [] : [{}]), { request: "lost" });
       bench.start({ roles: [] });
       await bench.run(1);
       if (!names) bench.program.mail.take(REVIEWER);
@@ -967,9 +969,9 @@ describe("claims", () => {
       void bench.program.mail.release(REVIEWER, "release");
       bench.program.mail.want(REVIEWER);
       await bench.run(2 * MINUTE);
-      const [first, ...rest] = bench.asked("claim");
-      expect(first).toContain(" hard");
-      expect(rest).toEqual(["claim reviewer soft"]);
+      const claims = bench.asked("claim").slice(names ? 0 : 1);
+      const forced = `claim reviewer hard${names ? ` seen ${other.epoch}` : ""}`;
+      expect(claims).toEqual([forced, "claim reviewer soft"]);
       expect(bench.service.role("reviewer").hold).toBe(other);
       expect(bench.hears()).toEqual([`reviewer lost to ${OTHER_SESSION}`]);
     }
