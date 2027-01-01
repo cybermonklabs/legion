@@ -171,7 +171,10 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 		mode = "stage"
 	}
 	h := startMergeBotRuntime(t, mode, scenario)
-	s := h.awaitStaging("the merge train's completed decision", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+	s := h.awaitStaging("the merge train's decision", func(s mergebot.Staging) bool { return s.Verdict != "" })
+	if red {
+		h.assert("failed-group-decision", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"}, s.Verdict == mergebot.StagingUnknown, s)
+	}
 	h.mu.Lock()
 	pull := h.pulls[0]
 	h.mu.Unlock()
@@ -195,12 +198,12 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 		h.scenario.BuildService = true
 		h.startServer()
 		buildStaging := h.acceptBuildPassForLanding()
-		h.awaitLanded(buildStaging)
+		landed := h.awaitLanded(buildStaging)
 		h.mu.Lock()
 		pull = h.pulls[0]
 		h.mu.Unlock()
-		h.assert("green-group-merges", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingPassed && pull.Merged && pull.MergeCommit != "",
-			fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
+		h.assert("green-group-merges", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingPassed && len(landed) == 1 && pull.Merged && pull.MergeCommit != "",
+			fmt.Sprintf("run %d %s=%s; staging=%s; landed=%+v; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, landed, pull.Merged))
 		at = pull.MergeCommit
 	}
 	read := h.cli("results", "--issue", "ACME-1", "--at", at, "--json")
@@ -243,7 +246,6 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 				check.Results[0].Session == runtimeResultSession, read)
 		h.assert("failed-group-does-not-merge", runtimeGroupCheckProof, nil,
 			!pull.Merged, fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
-		h.assert("failed-group-decision", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"}, s.Verdict == mergebot.StagingUnknown, s)
 		return
 	}
 	h.assert("green-group-leaves-dispatch-check-unsatisfied", runtimeGroupCheckProof, []string{"green-group-for-agent-result"},
