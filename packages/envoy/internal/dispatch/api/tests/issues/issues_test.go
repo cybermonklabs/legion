@@ -1338,20 +1338,23 @@ type linkInsertEnd struct {
 	ended func()
 }
 
-type linkInsertKey struct{}
-
-func (l *linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if l.armed.Load() && strings.Contains(data.SQL, "insert into issue_external_links") {
-		return context.WithValue(ctx, linkInsertKey{}, true)
-	}
+func (*linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
-func (l *linkInsertEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if ended, _ := ctx.Value(linkInsertKey{}).(bool); ended && l.armed.CompareAndSwap(true, false) {
+func (*linkInsertEnd) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*linkInsertEnd) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (l *linkInsertEnd) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if strings.Contains(data.SQL, "insert into issue_external_links") && l.armed.CompareAndSwap(true, false) {
 		l.ended()
 	}
 }
+
+func (*linkInsertEnd) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A URL another issue takes while a patch waits on it refuses the patch 409 EXTERNAL_LINK_TAKEN
 // naming that URL alone, and the patch writes no link. The refusal names the URL the patch's own
