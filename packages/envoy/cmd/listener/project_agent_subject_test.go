@@ -27,6 +27,12 @@ const (
 // each message once, unless a project rule withholds it, and no copy of it loses the project that its
 // first subject alone names. A message there whose topic or role mark names a role is forged: that
 // subject names no role, so no pass copies it for one.
+//
+// Its two rows that hand mail to a connected session count one receipt of each message. The window is
+// bus.SessionConsumerAckWait, 60 s. The relay's own wait for a receipt, 3 s, never ends there, because
+// that wait reads a clock that the test never moves. In five runs on a build machine with 16
+// processors, each of the two rows took 0.50 s or less, with its server's start and every
+// acknowledgement in it.
 func TestAMessageOnAProjectAgentSubjectIsHandedOver(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
