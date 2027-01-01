@@ -224,6 +224,10 @@ A record serves for 10 seconds from the moment its read was sent.
   It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.
   It can hear it for 10 seconds after each change of a group's record too, since a replica of this service goes by the old record for that long.
 
+- The stamp of a message names its sender's roles of both sides.
+  Those of this service come from the last list that the listener has read, however old, and from each claim and release that it has passed on since.
+  No send waits for a list.
+
 The listener's `/metrics` say how it reads:
 
 | Metric | What it says |
