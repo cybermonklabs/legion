@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A new ask on an existing mark no longer keeps naming a block that its document has lost. Another
+  person can move or delete the block while the ask is created. Where the document's text was the same
+  as in its last version, nothing corrected the ask before the document's next settlement. The ask now
+  follows its mark at once.
+time: 2026-12-31T07:16:00Z
+custom:
+  Issue: INFRA-7307
