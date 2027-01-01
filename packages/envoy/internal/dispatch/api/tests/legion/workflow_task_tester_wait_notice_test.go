@@ -4,11 +4,13 @@ package legion_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -45,12 +47,33 @@ type testerWait struct {
 // head names the checks that apply.
 func newTesterWait(t *testing.T, publish bool) testerWait {
 	t.Helper()
-	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
-		map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
-	architect := f.Worker(t, "session-tester-wait-architect")
+	return testerWaitOf(t, testserver.NewTaskSettlementFixture(t, testerWaitPlan...), publish)
+}
+
+var testerWaitPlan = []map[string]any{{"id": "test", "role": "tester"}, {"id": "next", "role": "reviewer", "needs": []string{"test"}}}
+
+// besideAnotherIssue records a waiting tester report on another issue of w's project, which takes the
+// pull request over from w's issue.
+func (w testerWait) besideAnotherIssue(t *testing.T) testerWait {
+	t.Helper()
+	f := w.f
+	created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
+		"project": core.LegionProjectOfForTest(f.Issue.Key), "title": "Another issue", "spec": "# Spec\n\nWhat the other issue asks for.",
+	}, "alice")
+	f.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create another issue", created, http.StatusCreated))
+	testserver.AwaitSettled(t, f.Database, f.Issue.Document)
+	f.SetPlan(t, testerWaitPlan...)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	f.Team = uuid.NewString()
+	return testerWaitOf(t, f, false)
+}
+
+func testerWaitOf(t *testing.T, f testserver.TaskSettlementFixture, publish bool) testerWait {
+	t.Helper()
+	architect := f.Worker(t, "session-tester-wait-architect-"+f.Issue.Key)
 	apitest.WantStatus(t, "record the issue's architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
 		map[string]any{"holders": []map[string]any{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
-	w := testerWait{f: f, architect: architect.Token, attempt: f.Take(t, "test", f.Team), tester: f.Worker(t, "session-tester")}
+	w := testerWait{f: f, architect: architect.Token, attempt: f.Take(t, "test", f.Team), tester: f.Worker(t, "session-tester-"+f.Issue.Key)}
 	w.binding = f.ConfirmAt(t, w.attempt, w.tester, apitest.TaskWorkflowHead)
 	w.proof = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
 	w.suite = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "unit-suite", State: "yes", Version: 1})
@@ -124,6 +147,19 @@ func (w testerWait) resolve(t *testing.T) {
 	(*delivery.CheckStateAtStateForTest(&w.proof)), (*delivery.CheckStateAtReasonForTest(&w.proof)) = "yes", ""
 	w.f.PublishAt(t, apitest.TaskWorkflowHead, nil, w.proof, w.suite)
 	w.f.RequireStoredDecision(t, w.receipt.ID, "pass")
+}
+
+func TestAPassOfTheTesterWaitNoticesLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	w := newTesterWait(t, false)
+	other := w.besideAnotherIssue(t)
+	storetest.RequireOneTimeToGiveWay(t, w.f.Database, store.IssueOwner(w.f.Issue.Key), store.IssueOwner(other.f.Issue.Key), func(ctx context.Context) error {
+		sent, err := api.NoticeTesterWaitsForTest(ctx, *api.ServerDepsForTest(w.f.Served), other.received.Add(testerWaitTenMinutes), time.Minute)
+		if err == nil && sent != 2 {
+			err = fmt.Errorf("the pass sent %d notices, want one for each issue", sent)
+		}
+		return err
+	})
 }
 
 // v-testing-completion-serial: a tester report whose decision still waits ten minutes after its
