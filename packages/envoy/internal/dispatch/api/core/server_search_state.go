@@ -49,6 +49,7 @@ type ServerSearchState struct {
 	MeaningVectorExactWindows   int64                                                                  `json:"-" dispatch:"private"`
 	KeepLosingKeywordRead       bool                                                                   `json:"-" dispatch:"private"`
 	KeywordListWideRows         int                                                                    `json:"-" dispatch:"private"`
+	KeywordListLookedRows       int                                                                    `json:"-" dispatch:"private"`
 	SearchFallbackBudget        time.Duration                                                          `json:"-" dispatch:"private"`
 	SlotWait                    time.Duration                                                          `json:"-" dispatch:"private"`
 	SearchBound                 time.Duration                                                          `json:"-" dispatch:"private"`

@@ -207,7 +207,9 @@ type SearchKeywordListDepthsForTest struct {
 }
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true}, true)
+	read := depths.depths()
+	read.looked = searchBM25ConditionCandidateLimit
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, read, searchQueryParts{words: true, conditions: true}, true)
 }
 
 func (d SearchKeywordListDepthsForTest) depths() searchKeywordListDepths {
