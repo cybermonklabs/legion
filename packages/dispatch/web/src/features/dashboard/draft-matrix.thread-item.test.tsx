@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { Comment, IssueAskRow, IssueDetails, Message } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { disarm } from "../../__tests__/armed-press";
 import {
   BODY,
@@ -25,7 +25,6 @@ import { keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { Comment, IssueAskRow, IssueDetails, Message } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";

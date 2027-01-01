@@ -1,10 +1,10 @@
 import { JSON_REQUEST_MAX_BYTES } from "@legion/contracts/dispatch-api-constants";
+import type { CreatePriorityInput, PatchPriorityInput } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
-import type { CreatePriorityInput, PatchPriorityInput } from "../../api/types";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { isConflict } from "../writes/conflicts";
 import { endedWithoutVerdict } from "../writes/keyed-write";

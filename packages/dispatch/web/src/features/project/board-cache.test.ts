@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
+import type { IssueSummary } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import {
   type BoardCellAddress,
   type BoardPages,
   type BoardReadScope,
   boardPageQuery,
 } from "../../api/board-reads";
-import type { IssueSummary } from "../../api/types";
 import { cachedBoardCards, placeInBoardCache } from "./board-cache";
 import { moveIssueToLane } from "./board-model";
 

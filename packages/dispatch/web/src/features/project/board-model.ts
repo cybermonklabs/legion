@@ -1,6 +1,5 @@
-import type { IssueStatus } from "@legion/contracts";
+import type { IssuePriority, IssueStatus, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
-import type { IssuePriority, IssueSummary, UpdateIssueInput } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 
 export const issueStatuses = ISSUE_STATUSES;
