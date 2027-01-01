@@ -1,6 +1,6 @@
 import { type ComponentPropsWithRef, type ReactNode, useId, useState } from "react";
 import { buttonLook, HEADING_LOOK } from "./button-look";
-import { CONTROL_GAP } from "./control-size";
+import { NAVIGATION_GAP } from "./control-size";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
@@ -41,7 +41,7 @@ export function Collapsible({
   };
   const navigation = variant === "navigation";
   return (
-    <div {...props} {...state} className={`flex flex-col ${navigation ? CONTROL_GAP : "gap-2"}`}>
+    <div {...props} {...state} className={`flex flex-col ${navigation ? NAVIGATION_GAP : "gap-2"}`}>
       <button
         {...usePaletteMark()}
         aria-controls={shown ? (controls ?? panel) : undefined}
@@ -65,7 +65,7 @@ export function Collapsible({
         {label}
       </button>
       {shown ? (
-        <div {...state} className={navigation ? "pl-3" : "pl-indent"} id={panel}>
+        <div {...state} className={navigation ? undefined : "pl-indent"} id={panel}>
           {children}
         </div>
       ) : null}
