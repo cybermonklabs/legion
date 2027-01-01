@@ -5,6 +5,7 @@ package checks_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,11 @@ func TestTheHighestPullRequestsCIStandsForTheCheckWhicheverWasLearnedLast(t *tes
 			read := pair.Read(t, issue, "read three pull requests, two of them at one head")
 			if ci := apitest.CheckOf(t, read.writer, "c1").CI; ci == nil || ci.Commit != apitest.HeadCommit {
 				t.Fatalf("the check's CI is %+v, want that of #72 at %s", ci, apitest.HeadCommit)
+			}
+			elsewhere := apitest.CheckOf(t, readResultsAt(t, pair.writer.rig.Handler, issue, apitest.MergeCommit), "c1").CI
+			places := fmt.Sprintf("only at %s, the head of %s#72 and at %s, the head of %s#71.", apitest.HeadCommit, parityRepo, apitest.NewHeadCommit, parityRepo)
+			if elsewhere == nil || !strings.HasSuffix(elsewhere.Detail, places) {
+				t.Fatalf("the check's CI at a commit that no pull request heads is %+v, want its detail to end %q", elsewhere, places)
 			}
 		})
 	}
