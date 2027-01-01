@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type PrivateProjectRig struct {
@@ -25,18 +26,49 @@ type PrivateProjectRig struct {
 
 func NewPrivateProjectRig(t *testing.T, serving TestServerOptions, options ...func(*ciphertoken.Options)) *PrivateProjectRig {
 	t.Helper()
-	rig := &PrivateProjectRig{BrokerTokenRig: NewBrokerTokenRigOn(t, serving, options...), Caller: NewBrokerCaller(t)}
+	rig := newPrivateProjectRig(t, NewBrokerTokenRigOn(t, serving, options...))
+	rig.createProjects(t)
+	return rig
+}
+
+// NewPrivateProjectRigOnFixture serves a private project fixture with a fresh caller and broker.
+func NewPrivateProjectRigOnFixture(t *testing.T, database *store.Store) *PrivateProjectRig {
+	t.Helper()
+	serving := TestServerOptions{Store: database, DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true}}
+	return newPrivateProjectRig(t, NewBrokerTokenRigOn(t, serving))
+}
+
+// FillPrivateProjectFixture seeds a template and stops serving it before the caller copies it.
+func FillPrivateProjectFixture(t *testing.T, database *store.Store, fill func(*PrivateProjectRig)) {
+	t.Helper()
+	serving, broker := withStubBroker(t, TestServerOptions{
+		Store: database, DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	})
+	handler, deps, served, stop := NewStoppableTestServer(t, serving)
+	defer stop()
+	rig := newPrivateProjectRig(t, &BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served})
+	rig.createProjects(t)
+	fill(rig)
+}
+
+func newPrivateProjectRig(t *testing.T, broker *BrokerTokenRig) *PrivateProjectRig {
+	t.Helper()
+	rig := &PrivateProjectRig{BrokerTokenRig: broker, Caller: NewBrokerCaller(t)}
 	for token, project := range map[string]string{apitest.ScopedToken: apitest.BrokerTestProject, apitest.NamingToken: apitest.PrivateTestProject} {
 		answer := apitest.LiveNamedToken(rig.Caller.Jkt)
 		answer.Projects = []string{project}
 		rig.Broker.Says(token, answer)
 	}
+	return rig
+}
+
+func (rig *PrivateProjectRig) createProjects(t *testing.T) {
+	t.Helper()
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
 		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
-	return rig
 }
 
 func (rig *PrivateProjectRig) Issue(t *testing.T, project, title string, fields map[string]any) string {
