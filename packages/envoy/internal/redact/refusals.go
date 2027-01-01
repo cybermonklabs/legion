@@ -164,7 +164,6 @@ var refusalTemplates = []refusalTemplate{
 	{text: "The sign-in names no project, and its person {person} is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'."},
 	{text: "Claim 'iss' from token names no issuer this broker's exchange takes."},
 	{text: "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."},
-	{text: "Dispatch could not be asked what kind of member the person who signs in is, so this broker cannot tell whether the token must name its projects; try again."},
 	{text: subjectRefusal + "the pod acts for {person}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project."},
 	{text: "The person pods' cluster could not be asked whom this pod acts for; try again."},
 	{text: "The pod's roster is unavailable; try again."},
