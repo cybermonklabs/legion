@@ -225,6 +225,7 @@ go_test(
         "postgres",
     ],
     shard_count = 2,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [
