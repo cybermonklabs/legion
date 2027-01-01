@@ -4,7 +4,8 @@ package safedeletehooks
 
 import (
 	"context"
-	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // Switches holds no switch in the production build: every check is on, and nothing is slowed,
@@ -17,15 +18,15 @@ func (*Switches) DeleteCountFenceOn() bool { return true }
 
 func (*Switches) GenerationCheckOn() bool { return true }
 
-func (*Switches) FailNextAppend(string) bool { return false }
+func (*Switches) BeforeAppend(string) error { return nil }
 
-func (*Switches) StoreDelay() time.Duration { return 0 }
+func (*Switches) AwaitStoreDelay(context.Context, clock.Clock) {}
 
-func (*Switches) ObserverDelay() time.Duration { return 0 }
+func (*Switches) DelayObserver() {}
 
-func (*Switches) HoldOn(string) bool { return true }
-
-func (*Switches) EarlierPageClosedWith4410() bool { return false }
+func (*Switches) AroundHold(_ string, hold func() <-chan struct{}) func() <-chan struct{} {
+	return hold
+}
 
 func (*Switches) AwaitSettlementCommit(context.Context, string) {}
 
