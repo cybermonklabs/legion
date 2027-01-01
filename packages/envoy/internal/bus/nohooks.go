@@ -98,8 +98,6 @@ func (*Client) beforeArmForTest(string) {}
 
 func (*Client) afterInstallForTest(*nats.Conn) {}
 
-func (*Client) beforeFailedReleaseForTest() {}
-
 func (*Client) lifeEndGateForTest() {}
 
 func (*clientTestHooks) beforeCoreSubscriptionForTest() {}
