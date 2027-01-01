@@ -110,7 +110,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
+  test("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
     const sessionID = "ses_rows_heartbeat_wildcard"
     const base = "notifications.dispatch.issue.INFRA-31"
     const wildcard = "notifications.dispatch.issue.INFRA.INFRA-31.>"
@@ -209,7 +209,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
         registered: listener.row(sessionID)?.topics.includes(topic),
       }).toEqual({
         followedWhileHeld: true,
-        removed: { removed: [topic] },
+        removed: { removed: [topic], kept: [] },
         followed: true,
         registered: true,
       })
@@ -250,7 +250,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
           .log()
           .filter(removes(topic))
           .map(({ end }) => end),
-      }).toEqual({ removed: { removed: [topic] }, ends: ["aborted", "answered"] })
+      }).toEqual({ removed: { removed: [topic], kept: [] }, ends: ["aborted", "answered"] })
       expect({ registered, followed: session.topics().includes(topic) }).toEqual({
         registered: [true, UNFOLLOW_APPLIED_WITHIN_MS < LISTENER_CALL_TIMEOUT_MS, true],
         followed: true,
@@ -313,7 +313,8 @@ describe("what a Claude session follows, at the listener and across a restart", 
       expect({ failed, registeredAtTheCrash }).toEqual({
         failed: {
           removed: [topic],
-          registrationError: expect.stringContaining("failed this call with status 400"),
+          kept: [],
+          registration_error: expect.stringContaining("failed this call with status 400"),
         },
         registeredAtTheCrash: true,
       })
@@ -388,7 +389,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
+  test("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
     const sessionID = "ses_rows_followed_in_twin"
     const legacy = "notifications.dispatch.issue.INFRA-36"
     const qualified = "notifications.dispatch.issue.INFRA.INFRA-36"

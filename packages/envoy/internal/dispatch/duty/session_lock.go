@@ -34,6 +34,10 @@ func FreeSessionUnlock(conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
 	return FreeSessionUnlockOn(clock.Real(), conn, unlock)
 }
 
+func FreeSessionUnlockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock advisorystore.Unlock) error {
+	return freeSession(clock.Real(), conn, reset, unlock.Try)
+}
+
 func FreeSessionUnlockOn(c clock.Clock, conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
 	return freeSession(c, conn, nil, unlock.Try)
 }

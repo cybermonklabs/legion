@@ -196,7 +196,7 @@ func (p *CheckPair) EndSignInAsMembershipDoes(t *testing.T) {
 		t.Fatalf("date the confirmation two hours back: %v", err)
 	}
 	p.A.Clock.Advance(identity.IdentityCacheTTL)
-	if response := p.A.Serve(t, http.MethodGet, "/api/v1/whoami", nil, p.Cookie); response.Code != http.StatusUnauthorized {
+	if response := p.A.Serve(t, http.MethodGet, "/api/v2/me", nil, p.Cookie); response.Code != http.StatusUnauthorized {
 		t.Fatalf("the request on A that finds the confirmation lapsed: status=%d body=%s, want 401 once the issuer refused the refresh", response.Code, response.Body.String())
 	}
 }

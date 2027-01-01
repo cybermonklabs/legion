@@ -240,7 +240,7 @@ func TestALostCommitReplyIsSettledByTheTransactionsID(t *testing.T) {
 	t.Parallel()
 	direct, faulted, fault := faultRig(t)
 	const kind engine.Kind = "test.lost"
-	e := newEngine(t, engine.Config{Pool: direct, Owners: finalFactOwners(t, kind)})
+	e := newEngine(t, engine.Config{Pool: direct})
 	deliver := func(pool *pg.Pool, event string) (engine.Done, error) {
 		return e.Submit(context.Background(), engine.Task{Name: "fact " + event, Keys: []engine.Key{engine.Tree("K")}, Root: engine.TreeRoot("K"),
 			Fact: &engine.FactMark{Kind: kind, Repeat: engine.Final, Source: "test", EventID: event},
@@ -320,7 +320,7 @@ func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	st := storeRig(t, "")
 	var locks int
 	const kind engine.Kind = "test.alone"
-	alone := engine.Alone(finalFactOwners(t, kind))
+	alone := engine.Alone()
 	done, err := alone.Submit(context.Background(), engine.Task{
 		Name: "alone", Keys: []engine.Key{engine.Tree("A")}, Root: engine.TreeRoot("A"),
 		Fact: &engine.FactMark{Kind: kind, Repeat: engine.Final, Source: "test", EventID: "a1"},

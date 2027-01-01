@@ -35,8 +35,8 @@
 -- (split_part(issue, '-', 1)), so one project can roll back while another stays on this release:
 -- the statement names the project, <PROJECT>, which the operator replaces with its key, and runs
 -- with that project's daemon stopped, before its earlier image is pinned. The way back is the last
--- paragraph of this header (migrations.WayBack), in its place among the ways back of the rollback
--- ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md). internal/store's
+-- paragraph of this header (migrations.WayBack).
+-- internal/store's
 -- TestTheStatusWriteIDsMigrationAndItsWayBack runs this block. It runs again with no error.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')

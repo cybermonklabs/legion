@@ -79,6 +79,7 @@ func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
 }
 
 type MeaningGraphBuild struct {
+	Project   string
 	Partition string
 	Kind      MeaningGraphKind
 	Rows      int64
@@ -208,7 +209,7 @@ func awaitedMeaningGraphs(ctx context.Context, conn *pgx.Conn) (builds []Meaning
 			if err != nil {
 				return nil, nil, fmt.Errorf("count %s's %s rows: %w", g.partition, kind.VectorKind, err)
 			}
-			builds = append(builds, MeaningGraphBuild{Partition: g.partition, Kind: kind, Rows: count, Index: meaningGraphIndexBuild(g.partition, kind)})
+			builds = append(builds, MeaningGraphBuild{Project: g.project, Partition: g.partition, Kind: kind, Rows: count, Index: meaningGraphIndexBuild(g.partition, kind)})
 			awaiting = append(awaiting, MeaningGraphName(g.partition, kind.Key))
 			if !g.partitionBuilt && (len(first) == 0 || first[len(first)-1] != g.partition) {
 				first = append(first, g.partition)

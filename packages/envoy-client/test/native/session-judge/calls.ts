@@ -2,7 +2,7 @@ import { isToldByList } from "./answer-gaps";
 import { confirmingFaults } from "./confirming";
 import { SESSION, sees } from "./context";
 import { holdingSurely } from "./dropped";
-import { elsewhereFaults } from "./elsewhere";
+import { elsewhereFaults, sentElsewhere } from "./elsewhere";
 import { endingFaults } from "./ending";
 import { isLastTry } from "./ending-owed";
 import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
@@ -79,7 +79,7 @@ export function sentFacts(
   if (waits.some((wait) => waitUntil(wait) > now)) fail("before_wait");
   if (facts.bad.has(key) && !facts.freed.has(key)) fail("after_bad_request");
   faults.push(...elsewhereFaults(facts, request, now));
-  let next = facts.freed.has(key) ? goesFreed(facts, key) : facts;
+  let next = sentElsewhere(facts.freed.has(key) ? goesFreed(facts, key) : facts, request);
   if (verb === "list") {
     faults.push(...listFaults(facts, request.request, host, now));
     faults.push(...pauseFaults(facts, request.request, { host, now }));
@@ -135,7 +135,7 @@ export function sentFacts(
   if (verb === "receipt") {
     const receipt = request.request;
     if (!isForFull(facts, receipt)) {
-      const result = receiptSent(facts, receipt, now);
+      const result = receiptSent(facts, receipt, now, isLastTry(facts, key, now));
       faults.push(...result.faults);
       next = { ...next, receipts: result.receipts };
     }

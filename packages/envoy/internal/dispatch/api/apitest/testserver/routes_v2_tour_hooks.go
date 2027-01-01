@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func (step TourStep) SetupMethod(t *testing.T, tour *RouteTour) (*RouteTour, TourRequest) {
@@ -79,6 +81,9 @@ func comparedAlone(steps func() []TourStep) func() []TourStep {
 }
 
 func (step TourStep) Route() string {
+	if step.Internal {
+		return step.Method + " " + core.InternalPrefix + step.Pattern
+	}
 	return step.Method + " /api/v2" + step.Pattern
 }
 

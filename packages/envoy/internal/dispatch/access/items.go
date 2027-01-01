@@ -27,6 +27,15 @@ func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
 		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
 }
 
+// MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
+// that the person of the credential has left. The list alone can't tell that from one they never were in. What such a
+// credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
+// cut judges the list by the projects of the present.
+func MissesListedProjectClause(viewerParam string) string {
+	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
+		where (`+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+}
+
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
 		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
@@ -68,28 +77,33 @@ func ItemClause(alias, viewerParam string) string {
 // addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
 // conversation with a hidden one is neither for its answers, and does not read them.
 func MessagePartiesSQL(idExpr string) string {
-	return `(select case when coalesce(cardinality(message_node.parties), 0) = 0
+	return postPartiesSQL("message", "messages", "in_reply_to", `case when post.target like 'session:_%' then substr(post.target, 9) end`, idExpr)
+}
+
+func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
+	post := `post.` + answers + ` as answers, post.author, ` + addressed + ` as addressed`
+	return `(select case when coalesce(cardinality(post_node.parties), 0) = 0
 				or not (select exists (select 1 from public.projects where visibility = 'private'))
-			then message_node.parties
-			else message_node.parties || array(
+			then post_node.parties
+			else post_node.parties || array(
 				with recursive above as (
-					select m.in_reply_to, m.author, m.target from messages m
-					where m.id = ` + store.CastableUUID("message_node.id") + `
+					select ` + post + ` from ` + table + ` post
+					where post.id = ` + store.CastableUUID("post_node.id") + `
 					union all
-					select up.in_reply_to, up.author, up.target from above join messages up on up.id = above.in_reply_to
+					select ` + post + ` from above join ` + table + ` post on post.id = above.answers
 				), named as (
-					select ` + writingSession("message_node.made_by") + ` as session, true as wrote, true as reads
+					select ` + writingSession("post_node.made_by") + ` as session, true as wrote, true as reads
 					union all
-					select ` + writingSession("author") + `, true, false from above where in_reply_to is null
+					select ` + writingSession("author") + `, true, false from above where answers is null
 					union all
-					select substr(target, 9), false, true from above where in_reply_to is null and target like 'session:_%'
+					select addressed, false, true from above where answers is null
 				)
 				select distinct stands.party from named
 				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
-				where named.session is not null and stands.holds and stands.party <> all(message_node.parties)
+				where named.session is not null and stands.holds and stands.party <> all(post_node.parties)
 				order by stands.party) end
-		from graph_nodes message_node
-		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
+		from graph_nodes post_node
+		where post_node.kind = '` + kind + `' and post_node.id = ` + idExpr + `)::text[]`
 }
 
 // ConversationPartiesSQL names those whom a reader of an answer in a direct conversation has to be allowed to see, where the agent
@@ -124,10 +138,9 @@ func partiesClause(parties, viewerParam string) string {
 }
 
 // DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
-// comment. It is null for a post that has no node.
+// comment, by the rule of MessagePartiesSQL for both. It is null for a post that has no node.
 func DirectPostPartiesSQL(idExpr string) string {
-	return `coalesce(` + MessagePartiesSQL(idExpr) + `, (select comment_node.parties from graph_nodes comment_node
-		where comment_node.kind = 'comment' and comment_node.id = ` + idExpr + `)::text[])`
+	return `coalesce(` + MessagePartiesSQL(idExpr) + `, ` + postPartiesSQL("comment", "comments", "reply_to", `nullif(post.direct_session_id, '')`, idExpr) + `)`
 }
 
 // AttemptPartiesSQL names those whom a reader of what became of an attempt to deliver the direct message idExpr has to be allowed
@@ -184,8 +197,9 @@ func ResultClause(resultExpr, viewerParam string) string {
 // names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
 // scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
 // bar: it can hold a private project's words, and nobody can tell from its row. So once a project is private, it passes
-// a person at their own sign-in and the session that asked it, and no other agent or token of the person. The caller of
-// the clause holds such a question to its author.
+// a person at their own sign-in and the session that asked it, unless that session's list names a project that it doesn't
+// see (MissesListedProjectClause), and no other agent or token of the person. The caller of the clause holds such a
+// question to its author.
 func StoreNodeClause(alias, viewerParam string) string {
 	return clause("StoreNodeClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+`
 		when coalesce(cardinality(`+alias+`.parties), 0) > 0 then `+PartyClause(alias+`.parties`, viewerParam)+`
@@ -198,7 +212,8 @@ func StoreNodeClause(alias, viewerParam string) string {
 // maker's kind counts too.
 func unplacedQuestionClause(alias, viewerParam string) string {
 	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
-			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session')`
+			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session'
+				and not ` + MissesListedProjectClause(viewerParam) + `)`
 }
 
 func issueProjectSQL(keyExpr string) string {

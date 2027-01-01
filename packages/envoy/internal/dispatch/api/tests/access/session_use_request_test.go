@@ -11,17 +11,23 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 
@@ -111,7 +117,7 @@ func TestAnUnrecordedSessionUseChangesNoAnswerBesideAPrivateProject(t *testing.T
 		proven, posts bool
 	}{
 		{name: "broker proof", want: http.StatusOK, wrote: countTies, proven: true, request: func(t *testing.T, session string) *http.Request {
-			return proving(t, http.MethodGet, "/api/v1/whoami", session, nil)
+			return proving(t, http.MethodGet, "/api/v2/me", session, nil)
 		}},
 		{name: "broker writer", want: http.StatusCreated, wrote: countComments, proven: true, posts: true, request: func(t *testing.T, session string) *http.Request {
 			return proving(t, http.MethodPost, comments, session, map[string]any{"body": "A note."})
@@ -210,6 +216,78 @@ func TestAnUnrecordedSessionUseChangesNoAnswerBesideAPrivateProject(t *testing.T
 		}
 		testserver.WantSessionUse(t, rig.Database, session, apitest.BrokerTestProject, "broker", "alice", apitest.BrokerTestProject)
 	})
+}
+
+type canceledStatements struct{ atomic.Int64 }
+
+func (*canceledStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (c *canceledStatements) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if store.ReadSQLState(data.Err).Is(pgerrcode.QueryCanceled) {
+		c.Add(1)
+	}
+}
+
+func TestASessionUseIsMissedAtATimeoutAndNotWhenItsClientLeft(t *testing.T) {
+	t.Parallel()
+	const session = "ses_canceled"
+	for _, row := range []struct {
+		name, write string
+		left        bool
+	}{
+		{"a statement timeout", `raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled'`, false},
+		{"a client that left", `perform pg_sleep(60)`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := apitest.ServerLog()
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: clocktest.New(time.Now()), Logger: logger})
+			testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject)
+			issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that a session writes on", "")
+			apitest.SeedExec(t, rig.Database, "stand in for the write of a session's use", `
+				create function test_use_canceled() returns trigger language plpgsql as $$ begin `+row.write+`; return new; end $$;
+				create trigger test_use_canceled before insert or update on agent_sessions for each row execute function test_use_canceled();
+			`)
+			canceled := &canceledStatements{}
+			config := rig.Deps.Store.Pool.Config()
+			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, canceled)
+			_, handler, _ := testserver.OneConnectionServerOn(t, rig.Deps, config)
+			write := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+				map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: session}}, "Bearer agent-token", "")
+			response := httptest.NewRecorder()
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				handler.ServeHTTP(response, write.WithContext(ctx))
+				return nil
+			})
+			if row.left {
+				testwait.Until(t, "the write of the session's use to run", func() (int64, bool) {
+					if early, err := request.AnsweredEarly(); early {
+						t.Fatalf("the request answered %d before its client left: %v", response.Code, err)
+					}
+					sleeping := apitest.CountRows(t, rig.Database, `select count(*) from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep'`)
+					return sleeping, sleeping == 1
+				})
+				request.End()
+			}
+			if err := request.Answer(t, "the request"); err != nil {
+				t.Fatal(err)
+			}
+			if canceled.Load() == 0 {
+				t.Fatal("no statement ended as canceled, so this shows nothing")
+			}
+			comments := apitest.CountRows(t, rig.Database, `select count(*) from comments where author ->> 'id' = $1`, session)
+			lines := logged.Lines(session)
+			if row.left {
+				if comments != 0 || strings.Contains(lines, "was not recorded") {
+					t.Errorf("a client that left wrote %d comments and logged %q, want no comment and no missed record", comments, lines)
+				}
+			} else if response.Code != http.StatusCreated || comments != 1 || !strings.Contains(lines, "reason=time") {
+				t.Errorf("at a timeout the request answered %d, wrote %d comments and logged %q, want 201, 1 and a missed record with reason=time", response.Code, comments, lines)
+			}
+		})
+	}
 }
 
 func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testing.T) {
@@ -453,6 +531,7 @@ func TestASessionUseThatGivesUpOnALockKeepsTheRequestsConnection(t *testing.T) {
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that a session writes on", "")
 	const session = "ses_held"
 	handler, pid := testserver.OneConnectionHandler(t, rig.Deps)
+	before := pid()
 	holdSessionUse(t, rig.Database, session)
 	request := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: session}}, "Bearer agent-token", "")
@@ -467,7 +546,7 @@ func TestASessionUseThatGivesUpOnALockKeepsTheRequestsConnection(t *testing.T) {
 	if comments := apitest.CountRows(t, rig.Database, `select count(*) from comments where author ->> 'id' = $1`, session); comments != 1 {
 		t.Errorf("the request committed %d comments, want 1", comments)
 	}
-	if open := apitest.CountRows(t, rig.Database, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, pid); open != 1 {
+	if open := apitest.CountRows(t, rig.Database, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, before); open != 1 {
 		t.Error("the use that gave up closed the connection that the request runs on")
 	}
 }
@@ -486,7 +565,7 @@ func TestAMissedSessionRecordIsCountedByItsReason(t *testing.T) {
 		{"tie", &pgconn.PgError{Code: pgerrcode.LockNotAvailable}, "lock", 1},
 		{"use", fmt.Errorf("record: %w", context.DeadlineExceeded), "time", 1},
 		{"use", &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "time", 2},
-		{"use", &pgconn.PgError{Code: "25P04"}, "time", 3},
+		{"use", &pgconn.PgError{Code: store.TransactionTimeout}, "time", 3},
 		{"use", &pgconn.PgError{Code: pgerrcode.CheckViolation}, "error", 1},
 		{"use", io.ErrUnexpectedEOF, "error", 2},
 	} {
@@ -494,5 +573,45 @@ func TestAMissedSessionRecordIsCountedByItsReason(t *testing.T) {
 		if count := core.SessionRecordsMissForTest(&records, missed.what, reason); reason != missed.reason || count != missed.count {
 			t.Errorf("a %s missed by %v has the reason %s and the count %d, want %s and %d", missed.what, missed.err, reason, count, missed.reason, missed.count)
 		}
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestASessionsUseRecordedInsideAWriteLeavesTheWriteItsRepeat(t *testing.T) {
+	const session = "ses_recorded_in_a_write"
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.SeedExec(t, database, "limit a person", `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
+	apitest.SeedExec(t, database, "refuse a use that is not recorded under the transaction bound", `
+		create function test_brief_use_refused() returns trigger language plpgsql as $$
+		begin
+			if current_setting('lock_timeout') = '200ms' then raise exception 'the brief record is refused'; end if;
+			return new;
+		end $$;
+		create trigger test_brief_use_refused before insert on agent_sessions
+			for each row execute function test_brief_use_refused();
+	`)
+	attempts := 0
+	_, err := docs.UnderTransactionSchema(t.Context(), func(ctx context.Context) (struct{}, error) {
+		attempts++
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/comments", nil)
+		if _, err := served.BearerSessionActor(request, model.Actor{Kind: "service", ID: "shared-agent"}, &model.Actor{Kind: "session", ID: session}); err != nil {
+			return struct{}{}, fmt.Errorf("name the session: %w", err)
+		}
+		if rows := apitest.CountRows(t, database, `select count(*) from agent_sessions where id = $1`, session); rows != 1 {
+			t.Errorf("attempt %d holds %d records of the session, want one", attempts, rows)
+		}
+		tx, err := served.Begin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if attempts == 1 {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+		}
+		return struct{}{}, tx.Commit(ctx)
+	})
+	if err != nil || attempts != 2 {
+		t.Fatalf("a write whose session was recorded inside it ran %d times and answered %v, want two runs and no error", attempts, err)
 	}
 }

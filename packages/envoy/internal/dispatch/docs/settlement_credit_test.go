@@ -949,6 +949,8 @@ type cancelAfterCommitTx struct {
 	cancel context.CancelFunc
 }
 
+func (tx cancelAfterCommitTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx cancelAfterCommitTx) Commit(ctx context.Context) error {
 	err := tx.Tx.Commit(ctx)
 	if err == nil {
@@ -1077,16 +1079,16 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
-			return err
-		}
 		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")
 		if err != nil {
 			return err
 		}
+		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
+			return err
+		}
 		return service.FollowClosedIssueVersions(ctx, "DOC-1", versions)
 	}); err != nil {
-		t.Fatalf("reopen the issue, mark owed its documents whose ask blocks wait for the reopen and follow its closed versions: %v", err)
+		t.Fatalf("reopen the issue, follow its closed versions and mark owed its documents whose ask blocks wait for the reopen: %v", err)
 	}
 	service.issueOpenChanged(context.Background(), "DOC-1")
 }
