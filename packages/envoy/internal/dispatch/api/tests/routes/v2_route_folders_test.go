@@ -53,6 +53,8 @@ const (
 	commandDir     = "../../../../../cmd/dispatch"
 )
 
+const aNewRoute = "A route that the design does not have needs its file in routes/v2/final: say in the pull request which routes of the design come nearest and why none of them fits, and name the route that goes for it. The reviewer decides"
+
 // TestTheServedV2RoutesAreTheListedOnes holds the /api/v2 routes that a deployment serves to two
 // folders, with one file for each route, named as the files of testdata/v1-routes/ are:
 // routes/v2/final/ has the routes that the API is meant to have, served yet or not, and
@@ -72,7 +74,7 @@ func TestTheServedV2RoutesAreTheListedOnes(t *testing.T) {
 func TestNoV1RouteIsNew(t *testing.T) {
 	t.Parallel()
 	for _, name := range newRoutes(servedRoutes(t, "/api/v1"), listedRoutes(t, v1Left), goingAllowed(t)) {
-		t.Errorf("%s is a new route of /api/v1, since routes/v2/going-allowed.txt does not name it: a new route needs the yes of the code owner, and belongs in routes/v2/final", name)
+		t.Errorf("%s is a new route of /api/v1, since routes/v2/going-allowed.txt does not name it. "+aNewRoute, name)
 	}
 }
 
@@ -81,7 +83,7 @@ func TestNoV1RouteIsNew(t *testing.T) {
 func TestNoRouteIsNewBesideTheVersions(t *testing.T) {
 	t.Parallel()
 	for _, name := range newRoutes(servedRoutes(t, "/api"), nil, goingAllowed(t)) {
-		t.Errorf("%s is a new route outside /api/v1, /api/v2 and /api/internal, since routes/v2/going-allowed.txt does not name it: a new route needs the yes of the code owner, and belongs in routes/v2/final", name)
+		t.Errorf("%s is a new route outside /api/v1, /api/v2 and /api/internal, since routes/v2/going-allowed.txt does not name it. "+aNewRoute, name)
 	}
 }
 
@@ -123,7 +125,7 @@ func TestTheV2ListsRefuseEachFault(t *testing.T) {
 		{fault: "none, with no successor", served: []string{leaves}, going: map[string]string{leaves: "none"}},
 		{fault: "none, with an ended route", served: []string{final}, ended: []string{leaves}},
 		{fault: "served and in no list", want: added + " is served and is not in routes/v2/final", served: []string{final, added}},
-		{fault: "going and not allowed there", want: added + " is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route needs the yes of the code owner", served: []string{added}, going: map[string]string{added: final}},
+		{fault: "going and not allowed there", want: added + " is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route has its file in routes/v2/final", served: []string{added}, going: map[string]string{added: final}},
 		{fault: "in both lists", want: final + " is in routes/v2/final and in routes/v2/going", served: []string{final}, going: map[string]string{final: "none"}},
 		{fault: "a successor that is not final", want: leaves + ` names "GET /api/v2/colours"`, served: []string{leaves}, going: map[string]string{leaves: final + " and GET /api/v2/colours"}},
 		{fault: "served and ended", want: leaves + " is served and has a file in " + v2Ended.folder(), served: []string{leaves}, going: map[string]string{leaves: "none"}, ended: []string{leaves}},
@@ -267,7 +269,7 @@ func routeListFaults(served, final []string, going map[string]string, ended, all
 	var faults []string
 	for _, name := range served {
 		if _, goes := going[name]; !goes && !slices.Contains(final, name) && !slices.Contains(allowed, name) {
-			faults = append(faults, fmt.Sprintf("%s is served and is not in routes/v2/final, which names every route that /api/v2 is meant to have. Give one of those a filter, a field or a parameter instead, or serve what only a program of this repository calls under /api/internal. A new file in routes/v2/final needs the yes of the code owner", name))
+			faults = append(faults, fmt.Sprintf("%s is served and is not in routes/v2/final, which names every route that /api/v2 is meant to have. Give one of those a filter, a field or a parameter instead, or serve what only a program of this repository calls under /api/internal. "+aNewRoute, name))
 		}
 	}
 	names := slices.Sorted(maps.Keys(going))
@@ -278,7 +280,7 @@ func routeListFaults(served, final []string, going map[string]string, ended, all
 			faults = append(faults, fmt.Sprintf("%s is in routes/v2/final and in routes/v2/going: delete one of its two files", name))
 		}
 		if !slices.Contains(allowed, name) {
-			faults = append(faults, fmt.Sprintf("%s is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route needs the yes of the code owner, and has its file in routes/v2/final", name))
+			faults = append(faults, fmt.Sprintf("%s is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route has its file in routes/v2/final. "+aNewRoute, name))
 		}
 		address, forPrograms := strings.CutPrefix(going[name], routes.ForPrograms)
 		if going[name] == routes.NoSuccessor || forPrograms && programsAddress.MatchString(address) {
@@ -310,7 +312,7 @@ func movedFaults(from, to routeList, served, left, ended, allowed []string, with
 		case !serves && (stays || !needsNone && !slices.Contains(ended, name)):
 			faults = append(faults, fmt.Sprintf("%s went: its file moves from %[2]s to %[3]s, as it is: mkdir -p %[3]s && mv %[2]s/%[4]s %[3]s/. If you have deleted the file, bring it back from main first", name, from.folder(), to.folder(), file))
 		case serves && !stays && !needsNone:
-			faults = append(faults, fmt.Sprintf("%s is served and has no file in %[2]s: give it back the file %[2]s/%[3]s, as main has it. It is a name of routes/v2/going-allowed.txt, so nobody has to say yes to that", name, from.folder(), file))
+			faults = append(faults, fmt.Sprintf("%s is served and has no file in %[2]s: give it back the file %[2]s/%[3]s, as main has it. It is a name of routes/v2/going-allowed.txt, so it is no new route", name, from.folder(), file))
 		}
 	}
 	return faults

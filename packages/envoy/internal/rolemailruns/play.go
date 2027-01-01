@@ -256,7 +256,6 @@ func (w *world) step(s Step) {
 		w.of[l].wanted = true
 		if s.ByForce {
 			w.asks(l, native.RoleClaimModeHard)
-			w.of[l].forced = now
 		}
 		w.judgeWish(l)
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
