@@ -42,16 +42,23 @@ interface Seeded {
   readonly key: string;
 }
 
-async function seed(
+async function seed({
+  first = true,
   reply = SHORT_REPLY,
-  threads: readonly Name[] = NAMES,
-  project = true
-): Promise<Seeded> {
-  if (project) {
+  threads = NAMES,
+}: {
+  readonly first?: boolean;
+  readonly reply?: string;
+  readonly threads?: readonly Name[];
+} = {}): Promise<Seeded> {
+  if (first) {
     await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
     await createProject({ key: "CORE", name: "Core" });
   }
-  const issue = await createIssue({ project: "CORE", title: "Mirror catch-up after a restart" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: first ? "Mirror catch-up after a restart" : "Ledger digest at start",
+  });
   await patchIssue(issue.key, { assignee: "alice" });
   const ids: Partial<Record<Name, string>> = {};
   for (const name of [...threads].reverse()) {
@@ -324,7 +331,7 @@ for (const under of PAGES) {
   test(`on ${under.name} the Threads tab of an issue without threads shows its empty words and no thread, and New thread stays open over the first thread`, async ({
     page,
   }) => {
-    const seeded = await seed(SHORT_REPLY, []);
+    const seeded = await seed({ threads: [] });
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(under.address(seeded.key));
     await expect(page.locator("#issue-threads-panel [data-issue-threads-empty]")).toBeVisible();
@@ -332,7 +339,7 @@ for (const under of PAGES) {
     await expect(page.locator(under.pane)).toHaveCount(0);
     expect(pathOf(page)).toBe(under.address(seeded.key));
 
-    const full = await seed(SHORT_REPLY, NAMES, false);
+    const full = await seed({ first: false });
     await page.goto(under.address(full.key));
     await expect.poll(() => pathOf(page)).toBe(under.address(full.key, full.ids.first));
     await page.getByRole("button", { exact: true, name: "New thread" }).first().click();
@@ -397,7 +404,7 @@ for (const under of PAGES) {
     test(`on ${under.name} arriving on the Threads tab and pressing nothing sends the first thread's read mark after the dwell, for a ${reply} reply, exactly as arriving on the Inbox does`, async ({
       browser,
     }) => {
-      const seeded = await seed(reply === "short" ? SHORT_REPLY : TALL_REPLY);
+      const seeded = await seed({ reply: reply === "short" ? SHORT_REPLY : TALL_REPLY });
       const measure = async (surface: Surface) => {
         const user = await asUser(browser, "alice");
         const page = await user.newPage();
