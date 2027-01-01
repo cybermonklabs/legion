@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
@@ -24,6 +26,9 @@ const (
 	editSpecsOfHour     = 200
 	editMeanLimit       = 0.10
 	editSharePoints     = 2.0
+	editLongLength      = 100_000
+	editHeavyDay        = 100.0 / 7
+	editOtherProjects   = 4
 	editOfHour          = "hour"
 	editOfDay           = "day"
 )
@@ -41,6 +46,23 @@ type editedDocument struct {
 	DayFirst        int64  `json:"day_first"`
 	Texts           int64  `json:"texts"`
 	TextsDay        *int64 `json:"texts_day"`
+	Length          *int64 `json:"length,omitempty"`
+	LengthDay       *int64 `json:"length_day,omitempty"`
+	ProjectRank     int    `json:"project_rank,omitempty"`
+}
+
+func (d editedDocument) written() bool { return d.Kind == "doc" && !d.SessionFile }
+
+func (d editedDocument) weight(versions float64, day bool) editWeight {
+	texts, length := &d.Texts, d.Length
+	if day {
+		texts, length = d.TextsDay, d.LengthDay
+	}
+	w := editWeight{versions: versions, texts: *texts, rank: d.ProjectRank}
+	if length != nil {
+		w.length = *length
+	}
+	return w
 }
 
 type editDocumentsFile struct {
@@ -92,28 +114,47 @@ var editScopeTexts = func() string {
 	union all select m.created_at from messages m where m.issue_key in (select issue_key from spec)`
 }()
 
-func editDocumentsSQL(from, to, dayFrom, dayTo string) string {
+func editDocumentsSQL(form versions.Form, from, to, dayFrom, dayTo string) string {
+	rounded := func(length string) string {
+		return `round(` + length + `::numeric, 3 - length(` + length + `::text))::bigint`
+	}
 	return `with bounds as (
 	select ` + from + ` as hour, ` + to + ` as hour_end, ` + dayFrom + ` as day, ` + dayTo + ` as day_end
 ), edited as materialized (
 	select v.artifact_id as id, v.created_at >= b.hour and v.created_at < b.hour_end as in_hour, count(*) as versions, count(*) filter (where v.number = 1) as first
 	from bounds b join public.artifact_versions v on v.created_at >= b.day and v.created_at < b.day_end group by 1, 2
 ), wanted as materialized (
-	select a.id, a.kind, a.is_primary as spec, a.issue_key is null as project_document, a.session_id is not null as session_file, i.closed_at is null as open,
+	select a.id, a.kind, a.is_primary as spec, a.issue_key is null as project_document, i.project_key as project, a.session_id is not null as session_file, i.closed_at is null as open,
 		coalesce(sum(e.versions) filter (where e.in_hour), 0) as hour, coalesce(sum(e.first) filter (where e.in_hour), 0) as hour_first,
 		sum(e.versions) as day, sum(e.first) as day_first
 	from edited e join public.artifacts a on a.id = e.id left join public.issues i on i.key = a.issue_key
-	group by 1, 2, 3, 4, 5, 6 having a.is_primary or bool_or(e.in_hour)
+	group by 1, 2, 3, 4, 5, 6, 7 having a.is_primary or bool_or(e.in_hour)
+), sized as materialized (
+	select d.*, d.kind = 'doc' and not d.session_file as written, s.texts, s.texts_day, l.length, l.length_day
+	from bounds b cross join wanted d cross join lateral (
+		select count(*) filter (where q.created_at < b.hour_end) as texts, count(*) filter (where q.created_at < b.day_end) as texts_day
+		from (` + editScopeTexts + `) q
+	) s cross join lateral (
+		select coalesce(max(w.length) filter (where w.number = newest.hour), 0) as length, coalesce(max(w.length) filter (where w.number = newest.day), 0) as length_day
+		from (
+			select max(v.number) filter (where v.created_at < b.hour_end) as hour, max(v.number) as day from public.artifact_versions v
+			where v.artifact_id = d.id and v.created_at < b.day_end and d.kind = 'doc' and not d.session_file and ` + form.IsDocument("v") + `
+		) newest left join lateral (
+			select v.number, length(` + form.TextOf("v") + `) as length from public.artifact_versions v where v.artifact_id = d.id and v.number in (newest.hour, newest.day) offset 0
+		) w on true
+	) l
+), ranked as (
+	select d.project, case when sum(d.hour * d.length) > 0 then least(row_number() over (order by sum(d.hour * d.length) desc, d.project), ` + strconv.Itoa(editOtherProjects) + `) else ` + strconv.Itoa(editOtherProjects) + ` end as rank
+	from sized d where d.project is not null group by 1
 )
-select jsonb_build_object('n', row_number() over (order by d.spec desc, s.texts desc, d.id), 'kind', d.kind, 'spec', d.spec,
+select jsonb_build_object('n', row_number() over (order by d.spec desc, d.texts desc, d.id), 'kind', d.kind, 'spec', d.spec,
 	'project_document', d.project_document, 'session_file', d.session_file, 'open', d.open,
 	'hour', d.hour, 'hour_first', d.hour_first, 'day', d.day, 'day_first', d.day_first,
-	'texts', s.texts, 'texts_day', case when d.spec then s.texts_day end)::text
-from bounds b cross join wanted d cross join lateral (
-	select count(*) filter (where q.created_at < b.hour_end) as texts, count(*) filter (where q.created_at < b.day_end) as texts_day
-	from (` + editScopeTexts + `) q
-) s
-order by d.spec desc, s.texts desc, d.id`
+	'texts', d.texts, 'texts_day', case when d.spec then d.texts_day end,
+	'length', case when d.written then ` + rounded("d.length") + ` end, 'length_day', case when d.written and d.spec then ` + rounded("d.length_day") + ` end,
+	'project_rank', case when d.written then coalesce(r.rank, 0) else 0 end)::text
+from sized d left join ranked r on r.project = d.project
+order by d.spec desc, d.texts desc, d.id`
 }
 
 func editDocumentsScript() string {
@@ -123,7 +164,7 @@ func editDocumentsScript() string {
 set statement_timeout = '20min';
 set jit = off;
 set timezone = 'UTC';
-` + editDocumentsSQL(hour, hour+` + interval '1 hour'`, day, day+` + interval '1 day'`) + ";\n"
+` + editDocumentsSQL(versions.HeadForm, hour, hour+` + interval '1 hour'`, day, day+` + interval '1 day'`) + ";\n"
 }
 
 func readEditedRows(raw []byte) ([]editedDocument, error) {
@@ -144,6 +185,10 @@ func readEditedRows(raw []byte) ([]editedDocument, error) {
 	return out, lines.Err()
 }
 
+func (f editDocumentsFile) lengths() bool {
+	return slices.ContainsFunc(f.Documents, func(d editedDocument) bool { return d.Length != nil })
+}
+
 func (f editDocumentsFile) check() error {
 	if f.Schema != editDocumentsSchema {
 		return fmt.Errorf("schema %d; this loadgen reads schema %d", f.Schema, editDocumentsSchema)
@@ -151,7 +196,7 @@ func (f editDocumentsFile) check() error {
 	if f.Hour.IsZero() || !f.Hour.Equal(f.Hour.UTC().Truncate(time.Hour)) {
 		return fmt.Errorf("hour %s is not the start of a UTC hour", f.Hour.Format(time.RFC3339))
 	}
-	later := int64(0)
+	later, lengths := int64(0), f.lengths()
 	for i, d := range f.Documents {
 		switch {
 		case d.Hour < 0 || d.HourFirst < 0 || d.HourFirst > d.Hour || d.DayFirst < d.HourFirst || d.Day-d.DayFirst < d.Hour-d.HourFirst || d.Texts < 0:
@@ -160,6 +205,10 @@ func (f editDocumentsFile) check() error {
 			return fmt.Errorf("document %d is a spec whose texts_day is missing or below its texts", i+1)
 		case d.Spec && d.Kind != "doc":
 			return fmt.Errorf("document %d is a spec of kind %q", i+1, d.Kind)
+		case d.written() && (lengths != (d.Length != nil) || d.Spec && lengths != (d.LengthDay != nil)):
+			return fmt.Errorf("document %d: each document of the file holds its length, and a spec also its length_day, or none does", i+1)
+		case d.written() && lengths && (d.ProjectRank < 0 || d.ProjectRank > editOtherProjects || d.ProjectDocument != (d.ProjectRank == 0)):
+			return fmt.Errorf("document %d: its project_rank is %d; a document of an issue has 1 to %d, and another document 0", i+1, d.ProjectRank, editOtherProjects)
 		}
 		later += d.Hour - d.HourFirst
 	}
@@ -200,12 +249,17 @@ func (in *editDocumentsInput) checkMix(doc mixDocument, hour int) error {
 type editWeight struct {
 	versions float64
 	texts    int64
+	length   int64
+	rank     int
 }
 
 type editReads struct {
-	Versions  float64                   `json:"versions"`
-	MeanTexts float64                   `json:"mean_texts"`
-	Shares    [len(editClasses)]float64 `json:"shares"`
+	Versions   float64                        `json:"versions"`
+	MeanTexts  float64                        `json:"mean_texts"`
+	MeanLength float64                        `json:"mean_length,omitempty"`
+	Long       float64                        `json:"over_100000,omitempty"`
+	Shares     [len(editClasses)]float64      `json:"shares"`
+	Projects   [editOtherProjects + 1]float64 `json:"characters_by_project_rank,omitzero"`
 }
 
 func editReadsOf(weights []editWeight) editReads {
@@ -214,9 +268,22 @@ func editReadsOf(weights []editWeight) editReads {
 		r.Versions += w.versions
 		r.MeanTexts += w.versions * float64(w.texts)
 		r.Shares[editClassOf(w.texts)] += w.versions
+		characters := w.versions * float64(w.length)
+		r.MeanLength += characters
+		r.Projects[w.rank] += characters
+		if w.length > editLongLength {
+			r.Long += w.versions
+		}
+	}
+	if r.MeanLength > 0 {
+		for i := range r.Projects {
+			r.Projects[i] /= r.MeanLength
+		}
 	}
 	if r.Versions > 0 {
 		r.MeanTexts /= r.Versions
+		r.MeanLength /= r.Versions
+		r.Long /= r.Versions
 		for i := range r.Shares {
 			r.Shares[i] /= r.Versions
 		}
@@ -251,6 +318,7 @@ type editUnit struct {
 	editWeight
 	spec    bool
 	project bool
+	heavy   bool
 }
 
 func (f editDocumentsFile) specsOf() string {
@@ -271,13 +339,19 @@ func (f editDocumentsFile) later() []editUnit { return f.laterOf(f.specsOf()) }
 func (f editDocumentsFile) laterOf(specs string) []editUnit {
 	var out []editUnit
 	day := specs == editOfDay
+	var ofHour, ofDay int64
 	for _, d := range f.Documents {
-		u := editUnit{editWeight: editWeight{versions: float64(d.Hour - d.HourFirst), texts: d.Texts}, spec: d.Spec, project: d.ProjectDocument}
-		if d.Spec && day {
-			u.versions, u.texts = float64(d.Day-d.DayFirst), *d.TextsDay
+		if d.Spec {
+			ofHour, ofDay = ofHour+d.Hour-d.HourFirst, ofDay+d.Day-d.DayFirst
 		}
-		if d.Kind == "doc" && !d.SessionFile && u.versions > 0 {
-			out = append(out, u)
+	}
+	for _, d := range f.Documents {
+		later := float64(d.Hour - d.HourFirst)
+		if d.Spec && day {
+			later = float64(d.Day-d.DayFirst) * float64(ofHour) / float64(max(ofDay, 1))
+		}
+		if d.written() && later > 0 {
+			out = append(out, editUnit{editWeight: d.weight(later, d.Spec && day), spec: d.Spec, project: d.ProjectDocument, heavy: float64(d.Day-d.DayFirst) > editHeavyDay})
 		}
 	}
 	return out
@@ -301,22 +375,22 @@ func (f editDocumentsFile) reads() editVersionReads { return f.readsOf(f.specsOf
 func (f editDocumentsFile) readsOf(specs string) editVersionReads {
 	day := specs == editOfDay
 	var later, every [2][]editWeight
-	var laterSpecs, everySpecs float64
+	var everySpecs float64
 	for _, u := range f.laterOf(specs) {
 		kind := kindIndex(u.spec)
 		later[kind] = append(later[kind], u.editWeight)
 	}
 	for _, d := range f.Documents {
-		w := editWeight{versions: float64(d.Hour), texts: d.Texts}
+		w := d.weight(float64(d.Hour), false)
 		if d.Spec {
-			laterSpecs, everySpecs = laterSpecs+float64(d.Hour-d.HourFirst), everySpecs+float64(d.Hour)
+			everySpecs += float64(d.Hour)
 			if day {
-				w = editWeight{versions: float64(d.Day), texts: *d.TextsDay}
+				w = d.weight(float64(d.Day), true)
 			}
 		}
 		every[kindIndex(d.Spec)] = append(every[kindIndex(d.Spec)], w)
 	}
-	return editVersionReads{Later: readsByKind(later, laterSpecs), Every: readsByKind(every, everySpecs)}
+	return editVersionReads{Later: readsByKind(later, editReadsOf(later[0]).Versions), Every: readsByKind(every, everySpecs)}
 }
 
 func kindIndex(spec bool) int {
@@ -337,6 +411,11 @@ func (r editReadsByKind) table(b *strings.Builder, of string) {
 		reads editReads
 	}{{"specs", r.Specs}, {"other documents", r.Others}, {"all", r.All}} {
 		fmt.Fprintf(b, "| %s | %s | %.0f | %.1f |", kind.name, of, kind.reads.Versions, kind.reads.MeanTexts)
+		if kind.reads.MeanLength > 0 {
+			fmt.Fprintf(b, " %.0f | %.1f%% |", kind.reads.MeanLength, 100*kind.reads.Long)
+		} else {
+			b.WriteString(" — | — |")
+		}
 		for _, share := range kind.reads.Shares {
 			fmt.Fprintf(b, " %.1f%% |", 100*share)
 		}
@@ -345,7 +424,7 @@ func (r editReadsByKind) table(b *strings.Builder, of string) {
 }
 
 func editTableHead() string {
-	head, rule := "| documents | of | versions | mean texts |", "| --- | --- | --- | --- |"
+	head, rule := "| documents | of | versions | mean texts | mean characters | over 100,000 characters |", "| --- | --- | --- | --- | --- | --- |"
 	for _, class := range editClasses {
 		head, rule = head+" "+class.name+" |", rule+" --- |"
 	}
