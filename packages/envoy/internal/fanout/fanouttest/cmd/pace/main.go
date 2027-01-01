@@ -1,10 +1,10 @@
 // Command pace stages a past day of the notification log, and runs the replica that owns every
 // slice reading it (fanouttest's harness), which the pace test (fanouttest/pace) starts in a
 // container bounded to 2 CPUs and 8 GiB. `pace run` does the same where neither Bazel nor Docker runs:
-// it takes three servers from the `pace server` beside each, which can be on other machines, and gives the
-// replica's plan to a `pace replica -shared` that waits in a bounded container beside its own. Without
-// these it runs both itself, and the record then holds no bound and gives no result. `pace judge` judges a
-// run's record again by this build's rules.
+// it takes its servers, three or with -log-members six, from the `pace server` beside each, which can be on
+// other machines, and gives the replica's plan to a `pace replica -shared` that waits in a bounded container
+// beside its own. Without these it runs both itself, and the record then holds no bound and gives no result.
+// `pace judge` judges a run's record again by this build's rules.
 package main
 
 import (
@@ -76,7 +76,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	var cfg pace.Config
 	var result pace.Result
-	var name, members, archiveSum, ends, shared string
+	var log fanouttest.RigConfig
+	var name, members, archiveSum, logMembers, logSum, slow, ends, shared string
 	var judgeQuiet bool
 	var short time.Duration
 	flags.StringVar(&members, "members", "", "the addresses of the three \"pace server\" that run the servers, with a comma between them; each wants to hear the word in "+wordVariable+"; without them this process runs the servers")
@@ -84,16 +85,26 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Archive, "server-archive", "", "without -members, the release archive that holds the nats-server to run")
 	flags.StringVar(&archiveSum, "server-sha256", "", "the sha256 of -server-archive, which it needs")
 	flags.StringVar(&cfg.Commit, "server-commit", "", "the start of the source commit that the server must report")
+	flags.BoolVar(&cfg.Lacks.LeaderWait, "without-leader-wait", false, "allow a build of the servers that hold the mailboxes whose leaders do not wait between two entries of a stream; it is recorded, and a build that does wait is then refused")
+	flags.BoolVar(&cfg.Lacks.NewestNumbers, "without-newest-numbers", false, "record that the build of those servers keeps no newest number of a subject in memory, so that a write to a session that was quiet reads an old block; nothing checks this")
+	flags.StringVar(&logMembers, "log-members", "", "as -members, for three more servers that hold the log alone; those of -members then hold the mailboxes and fan-out's bucket. Without this, -log-nats-server and -log-server-archive one set of three servers holds everything")
+	flags.StringVar(&log.Server, "log-nats-server", "", "without members, the nats-server binary to run as the log's own three servers")
+	flags.StringVar(&log.Archive.Path, "log-server-archive", "", "without members, the release archive that holds it")
+	flags.StringVar(&logSum, "log-server-sha256", "", "the sha256 of -log-server-archive, which it needs")
+	flags.StringVar(&cfg.LogCommit, "log-server-commit", "", "the start of the source commit that the log's own servers must report")
 	flags.StringVar(&cfg.Replay, "replay", "", "the staged replay (required)")
 	flags.StringVar(&cfg.Dir, "work", "", "without -members, a new directory for the servers' files (required)")
 	flags.DurationVar(&cfg.Steady.P99, "steady-p99", 0, "start no server before one whole window in which 99% of the synced writes of 4 KiB took at most this on each server's disk; without it the servers start at once")
 	flags.IntVar(&cfg.Steady.PerSecond, "steady-rate", 300, "how many such writes a second each disk gets")
 	flags.DurationVar(&cfg.Steady.Clocks, "steady-clocks", 20*time.Millisecond, "how far the clocks of two machines can differ after such a window, and just before the first message")
 	flags.DurationVar(&cfg.Steady.Window, "steady-window", time.Minute, "how long such a window is")
+	flags.DurationVar(&cfg.Steady.Median, "steady-median", 0, "and half of them at most this; 0 leaves that out")
+	flags.StringVar(&slow, "slow", "", "the servers among n1 to n3, with a comma between them, whose synced writes are made to wait before they start, from the end of the filling until the disks were timed once more after the window; it needs -slow-by and -steady-p99")
+	flags.DurationVar(&cfg.Slow.By, "slow-by", 0, "how long each of these writes waits; half of the timed writes on such a server's disk must take at least this before the first message, or nothing is played")
 	flags.DurationVar(&cfg.Steady.Within, "steady-within", 20*time.Minute, "how long to wait for such a window; without one nothing is played, and the exit code is 3")
 	flags.StringVar(&cfg.Out, "out", "", "the directory of the record, result.json, summary.txt, the tables of the times and the rig's logs (required)")
 	flags.StringVar(&name, "arrangement", fanouttest.Smoke, "the load to run, by its name in fanouttest.Arrangements")
-	flags.StringVar(&cfg.Lead, "lead", "", "the server, n1 to n3, that gets the lead of the log, the mailboxes and fan-out's bucket before anything is written; nothing is played where it lacks one, and a play in which one moved gives no result; without it the leads stay where the servers put them")
+	flags.StringVar(&cfg.Lead, "lead", "", "the server, n1 to n3, that gets the lead of the log, the mailboxes and fan-out's bucket before anything is written; nothing is played where it lacks one, and a play in which one moved gives no result; without it the leads stay where the servers put them. The lead of a log with its own servers stays where they put it")
 	flags.DurationVar(&cfg.Standing, "standing-within", pace.StandingWithin, "how long the replica may take to its start: its take of the slices, of the rows and of the lists in force")
 	flags.StringVar(&cfg.Mailboxes, "mailboxes", pace.EmptyMailboxes, "what the stores hold before the load: "+pace.EmptyMailboxes+", or "+pace.FilledMailboxes+" for old mail and a row for each session, on disk and out of the servers' machines' file caches")
 	flags.IntVar(&cfg.QuietOpen, "quiet-open", 1, "how many copies to quiet sessions the replica writes at a time")
@@ -125,6 +136,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "pace run: "+format+"\n", args...)
 		return 2
 	}
+	ofLog := logMembers+log.Server+log.Archive.Path != ""
 	switch {
 	case flags.NArg() > 0:
 		return refuse("%q is no argument of it", flags.Arg(0))
@@ -140,10 +152,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return refuse("one of -nats-server and -server-archive is required without -members")
 	case (cfg.Archive == "") != (archiveSum == ""):
 		return refuse("-server-archive and -server-sha256 go together")
+	case ofLog && (members == "") != (logMembers == ""):
+		return refuse("-members and -log-members go together: this process runs both sets of servers or none")
+	case logMembers != "" && log.Server+log.Archive.Path+logSum != "":
+		return refuse("-log-members run their own servers, so -log-nats-server, -log-server-archive and -log-server-sha256 do not go with them")
+	case log.Server != "" && log.Archive.Path != "":
+		return refuse("only one of -log-nats-server and -log-server-archive names the log's servers")
+	case (log.Archive.Path == "") != (logSum == ""):
+		return refuse("-log-server-archive and -log-server-sha256 go together")
+	case !ofLog && cfg.LogCommit != "":
+		return refuse("-log-server-commit is of the log's own servers, and none are named")
 	case (result.ServerCores == 0) != (result.ServerCoresHigh == 0):
 		return refuse("-server-cores and -server-cores-high go together")
 	case cfg.Lead != "" && !slices.Contains([]string{"n1", "n2", "n3"}, cfg.Lead):
 		return refuse("-lead names the server %q, want n1, n2 or n3", cfg.Lead)
+	case cfg.QuietOpen < 1:
+		return refuse("-quiet-open is %d, want at least 1", cfg.QuietOpen)
 	case cfg.Standing <= 0:
 		return refuse("-standing-within is %s, want a time above 0", cfg.Standing)
 	case cfg.Control && (name != controlLoad || cfg.Mailboxes != pace.FilledMailboxes || !judgeQuiet || cfg.Repeated):
@@ -162,14 +186,36 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if cfg.Steady.Clocks <= 0 {
 		return refuse("-steady-clocks is %s, want a time above 0", cfg.Steady.Clocks)
 	}
-	if cfg.Steady.P99 != 0 {
+	if slow != "" {
+		cfg.Slow.Servers = strings.Split(slow, ",")
+	}
+	for i, server := range cfg.Slow.Servers {
+		if !slices.Contains([]string{"n1", "n2", "n3"}, server) || slices.Contains(cfg.Slow.Servers[:i], server) {
+			return refuse("-slow names %q, want some of n1, n2 and n3, each once", slow)
+		}
+	}
+	if given := slow != ""; given != (cfg.Slow.By > 0) || given && cfg.Steady.P99 == 0 {
+		return refuse("-slow, a time above 0 for -slow-by and -steady-p99 go together")
+	}
+	if cfg.Steady.P99 != 0 || cfg.Steady.Median != 0 {
 		if _, err := cfg.Steady.Writers(); err != nil {
-			return refuse("-steady-p99, -steady-rate, -steady-clocks, -steady-window and -steady-within: %v", err)
+			return refuse("-steady-p99, -steady-median, -steady-rate, -steady-clocks, -steady-window and -steady-within: %v", err)
 		}
 	}
 	if members != "" {
 		if cfg.Members, cfg.Word = strings.Split(members, ","), os.Getenv(wordVariable); len(cfg.Members) != 3 {
 			return refuse("-members names %d addresses, want 3", len(cfg.Members))
+		}
+	}
+	if ofLog {
+		cfg.Log = &log
+		if log.Dir = cfg.Dir; logMembers != "" {
+			if log.Members, log.Word = strings.Split(logMembers, ","), cfg.Word; len(log.Members) != 3 {
+				return refuse("-log-members names %d addresses, want 3", len(log.Members))
+			}
+			if i := slices.IndexFunc(log.Members, func(at string) bool { return slices.Contains(cfg.Members, at) }); i >= 0 {
+				return refuse("%s is in both -members and -log-members", log.Members[i])
+			}
 		}
 	}
 	if ends != "" {
@@ -187,13 +233,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := os.MkdirAll(cfg.Out, 0o755); err != nil {
 		return fail(err)
 	}
-	if cfg.Archive != "" {
+	for _, from := range []struct {
+		archive, sum string
+		into         *string
+	}{{cfg.Archive, archiveSum, &cfg.Server}, {log.Archive.Path, logSum, &log.Server}} {
+		if from.archive == "" {
+			continue
+		}
 		unpacked, err := os.MkdirTemp("", "pace-server")
 		if err != nil {
 			return fail(err)
 		}
 		defer os.RemoveAll(unpacked)
-		if cfg.Server, err = pace.UnpackServer(cfg.Archive, archiveSum, unpacked); err != nil {
+		if *from.into, err = pace.UnpackServer(from.archive, from.sum, unpacked); err != nil {
 			return fail(err)
 		}
 	}
