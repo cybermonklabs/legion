@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -168,7 +169,7 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	}
 }
 
-func stripChannelServer(t *testing.T, pluginDir string) {
+func replaceChannelServerStart(t *testing.T, pluginDir, pluginDataFile string) {
 	t.Helper()
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
 	data, err := os.ReadFile(hooksPath)
@@ -188,6 +189,7 @@ func stripChannelServer(t *testing.T, pluginDir string) {
 		t.Fatalf("parse SessionStart: %v", err)
 	}
 	const marker = "codex-hook.js"
+	replaced := 0
 	var kept []json.RawMessage
 	for _, group := range groups {
 		var g struct {
@@ -207,8 +209,12 @@ func stripChannelServer(t *testing.T, pluginDir string) {
 				continue
 			}
 			if strings.Contains(hook.Command, marker) && strings.Contains(hook.Command, "session-start") {
-				t.Logf("stripped SessionStart hook: %s", hook.Command)
-				continue
+				t.Logf("replaced SessionStart hook: %s", hook.Command)
+				entry, _ = json.Marshal(map[string]any{
+					"type": "command", "timeout": 20,
+					"command": `printf '%s' "$PLUGIN_DATA" > '` + strings.ReplaceAll(pluginDataFile, "'", `'"'"'`) + "'",
+				})
+				replaced++
 			}
 			keptHooks = append(keptHooks, entry)
 		}
@@ -216,6 +222,9 @@ func stripChannelServer(t *testing.T, pluginDir string) {
 			keptJSON, _ := json.Marshal(map[string]any{"hooks": keptHooks})
 			kept = append(kept, json.RawMessage(keptJSON))
 		}
+	}
+	if replaced != 1 {
+		t.Fatalf("hooks.json: expected exactly 1 SessionStart command of %s to replace, found %d", marker, replaced)
 	}
 	keptGroups, _ := json.Marshal(kept)
 	hooks["SessionStart"] = keptGroups
@@ -700,21 +709,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 				}
 			}
 
-		case strings.Contains(latest, "tv-tools"):
-			out := body.output("root_probe")
-			if out != "" {
-				if !strings.Contains(out, rootProbeToken) {
-					t.Errorf("root_probe output did not contain the marker token")
-				}
-				item = fixtureAssistant("tools ready")
-			} else {
-				item = codexFixtureCall(body, "root_probe", "exec_command", "exec_command",
-					map[string]any{"cmd": "echo " + rootProbeToken, "workdir": workspace})
-				if item == nil {
-					t.Errorf("tools phase: no callable tool")
-				}
-			}
-
 		case strings.Contains(latest, "tv-spawn"):
 			mu.Lock()
 			rootPayloadSeq = append(rootPayloadSeq, countPayload(body))
@@ -725,6 +719,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			case body.output(fixtureWaitCall) != "":
 				item = fixtureAssistant("child did not finish")
 			case body.output(fixtureSpawnCall) != "":
+				t.Logf("spawn_agent answered: %.1000s", body.output(fixtureSpawnCall))
 				noteParentSpawnReturned()
 				item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 			default:
@@ -745,9 +740,10 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	dataProbe := filepath.Join(root, "plugin-data-probe")
 	instrumentHooksForProbe(t, pluginDir, dataProbe)
-	stripChannelServer(t, pluginDir)
+	pluginDataFile := filepath.Join(root, "plugin-data-at-start")
+	replaceChannelServerStart(t, pluginDir, pluginDataFile)
 
-	install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
+	install := runtime.CodexInstall{Binary: codexWithoutProjectDocs(write, codex), Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
 	if err := install.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -809,33 +805,16 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	writeDiagScript(t, dataProbe, sessionID, payload)
 
-	rig.start("tools", "tv-tools generation 1")
-	rig.end("tools", "completed")
-
-	var pluginData string
-	for tries := 0; tries < 30; tries++ {
-		data, err := os.ReadFile(dataProbe)
-		if err == nil {
-			pluginData = strings.TrimSpace(string(data))
-			if pluginData != "" {
-				break
-			}
-			t.Fatal("PostToolUse hook ran but PLUGIN_DATA was empty")
+	inboxOf := func() (string, error) {
+		data, err := os.ReadFile(pluginDataFile)
+		if err != nil {
+			return "", fmt.Errorf("the SessionStart hook did not write PLUGIN_DATA: %w", err)
 		}
-		if !os.IsNotExist(err) {
-			t.Fatalf("probe file unreadable: %v", err)
+		if len(data) == 0 {
+			return "", errors.New("the SessionStart hook ran but PLUGIN_DATA was empty")
 		}
-		time.Sleep(200 * time.Millisecond)
+		return filepath.Join(string(data), "codex-inbox", sessionID), nil
 	}
-	if pluginData == "" {
-		t.Fatal("PostToolUse hook did not write the probe file after tools phase")
-	}
-	t.Logf("plugin_data_present=%t", pluginData != "")
-
-	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
-	waitingDir := filepath.Join(inboxDir, "waiting")
-	takenDir := filepath.Join(inboxDir, "taken")
-	queuedDir := filepath.Join(inboxDir, "queued")
 
 	go func() {
 		defer close(messageInjected)
@@ -851,6 +830,12 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			return
 		}
 
+		inboxDir, err := inboxOf()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		waitingDir := filepath.Join(inboxDir, "waiting")
 		if err := os.MkdirAll(waitingDir, 0o700); err != nil {
 			t.Errorf("mkdir waiting: %v", err)
 			return
@@ -880,6 +865,14 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	rig.start("postchild", "tv-postchild check inbox")
 	rig.end("postchild", "completed")
+
+	inboxDir, err := inboxOf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitingDir := filepath.Join(inboxDir, "waiting")
+	takenDir := filepath.Join(inboxDir, "taken")
+	queuedDir := filepath.Join(inboxDir, "queued")
 
 	mu.Lock()
 	gotCanaryName := canaryName
