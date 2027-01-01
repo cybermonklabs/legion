@@ -72,6 +72,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_catchup_build_refused`, `envoy_catchup_store_settings` | `sum(increase(envoy_catchup_cases_total{case="…"}[90s])) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `1m` | `cases`: 0 | One refusal can come from a reconnect or from the topology step at work; a session that is refused asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
 | `envoy_catchup_newest_not_there` | `sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s])) > ${cases}` | `1m` | `cases`: 0 | The service can have read a mailbox that was behind the row for a moment; a session whose page waits asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
 | `envoy_catchup_server_not_asked` | The same with `case="server_not_asked"` | `2m` | `cases`: 0 | A server that starts again is back within 2 minutes, and after 10 minutes the copy counts as lost |
+| `envoy_catchup_reader_silent` | The same with `case="reader_silent"` | `2m` | `cases`: 0 | A server that starts again, or a consumer whose lead moves, is back within 2 minutes, and the replica that reads old mail asks at least every 30 seconds whether the consumer is there |
 | `envoy_fanout_away` | `sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) < ${replicas} and sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `2m` | `replicas`: 1; `wanted`: 0 | One ready replica takes all the slices, so below one nothing is copied. A replica counts once it has been ready for 30 seconds. The 2 minutes leave a single replica the time to move to another node. A Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_replicas_short` | `sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) > ${missing}` | `10m` | `missing`: 0 | A rollout takes no ready replica away before the next one is ready, so none is missing in good times. The 10 minutes leave a replica the time to get a new node. The others carry its slices meanwhile |
 | `envoy_fanout_hub_refused` | `max by (login) (envoy_fanout_hub_refused) > ${refused}` | `1m` | `refused`: 0 | The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect |
@@ -183,6 +184,7 @@ The series of a listener that has ended also counts for 5 minutes, so a move rig
 Meanwhile it answers each claim, release, send and lookup for a role of the group with "try again".
 `envoy_role_group_listeners_differ` can stay silent then, since it compares numbers and not whether a record counts.
 A listener that serves every role itself does not fire it: on a hub without the role service's stores, and before their installation is finished, the gauge is 0, and with a fixed key of the hub it has no sample.
+The gauge stays 0 while the meta leader of a hub without those stores is silent, but a listener that starts in that time has never heard that there are none, and fires the alert until the leader is back.
 The alert names no cause, because the series of a cause that has ended would hold it for 5 minutes more.
 Three places name the cause:
 
@@ -198,7 +200,7 @@ What ends it depends on the cause, and `cmd/role-service/README.md`, "The two bu
 
 - `newer_version` ends with the release that wrote the record.
 
-- `key_unreadable` and `stores_lost` end once a bucket answers with a record again.
+- `key_unreadable` and `stores_lost` end once a bucket answers with a record again, and on a hub without a role service once NATS's meta leader answers.
 
 While a group is on the service and its stores are gone, restart no listener.
 
@@ -373,7 +375,8 @@ A handover ends 72 hours after its last write, and after that nobody reads the m
 ### envoy_catchup_value_too_large
 
 The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
-A value of `envoy_session_records` has at most 393,216 bytes with its headers.
+A value for `envoy_session_records` was larger than its kind may be.
+`session.<session>` may have 344,064 bytes, `replaced.<session>` 300,000, `list.<session>` 258,048, `duty.<name>` 24,576, and `look.<session>` and `compare.<name>` 4,096 each.
 The write was not made, and the session hears `unavailable`.
 
 ### envoy_catchup_list_old
@@ -435,6 +438,16 @@ The log names one session a minute for each replica, and in `left_out` how many 
 The leader has no readable copy, and another server that can have one gives no answer.
 Look at the servers that hold `ENVOY_MAILBOXES`, and bring back the one that is away.
 10 minutes after the first question the copy counts as lost, the session is told, and [its own alert](#envoy_catchup_copy_damaged) fires.
+
+### envoy_catchup_reader_silent
+
+The log has the reason in `error`, and in `left_out` how many findings had no line since the last one.
+The replica that reads old mail got no answer from the consumer `catchup-old-mail` of `ENVOY_MAILBOXES`, or that consumer is not there.
+Or another replica had no word from the one that reads: `error` then begins with `ask the replica that reads old mail`. Where the hub refuses that question, bring the auth service to a release that knows it.
+Where no replica has `ENVOY_CATCHUP_OLD_MAIL_GIB`, none reads: each says so in one line at its start, and [the order of the rollout](../cmd/catchup/README.md#order-of-the-rollout) names what comes before that setting.
+Sessions with old mail hear that they have to ask again. All newer mail goes on, and nothing is lost.
+Where the consumer is missing, run the topology step, which makes it.
+Else look at the servers that hold `ENVOY_MAILBOXES`: without two of the three the consumer has no lead.
 
 ## Fan-out's rules
 

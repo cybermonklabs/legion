@@ -971,7 +971,7 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
       "Could not load the recipients."
     );
     expect(alert).not.toHaveTextContent("Envoy");
-    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
 
     page.reopen();
     await afterFrameAndTasks();
@@ -999,47 +999,57 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
   }
 });
 
-test.each([
+test.each<{ answer: Error; name: string; offers: string[]; want: string }>([
   {
     answer: new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" }),
     name: "a 503 that says the listener is unavailable",
+    offers: ["Retry"],
     want: "Subscribers unavailable — Envoy listener unreachable.",
   },
   {
     answer: new ApiError(502, { code: "BAD_GATEWAY", error: "Bad gateway" }),
     name: "a 502",
+    offers: ["Retry"],
     want: "Subscribers unavailable — Envoy listener unreachable.",
   },
   {
     answer: new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." }),
     name: "a 403",
+    offers: [],
     want: "Could not load the recipients.",
   },
   {
     answer: new ApiError(404, { code: "NOT_FOUND", error: "No issue CORE-1." }),
     name: "a 404",
+    offers: [],
     want: "Could not load the recipients.",
   },
   {
     answer: new ApiError(503, { code: "OVERLOADED", error: "unavailable" }),
     name: "a 503 of another cause",
+    offers: ["Retry"],
     want: "Could not load the recipients.",
   },
   {
     answer: new NetworkError("/", new TypeError("Failed to fetch")),
     name: "no answer",
+    offers: ["Retry"],
     want: "Could not load the recipients.",
   },
 ])(
-  "a failed read of the subscribers names the listener only when the answer says it cannot be reached: $name",
-  async ({ answer, want }) => {
+  "a failed read of the subscribers names the listener only when the answer says it cannot be reached, and offers Retry only where it can help: $name",
+  async ({ answer, offers, want }) => {
     const page = await renderRecipients({ props: { disclosure: true }, subscribers: answer });
     try {
       const alert = await within(screen.getByRole("region", { name: "Recipients" })).findByRole(
         "alert"
       );
       expect(alert.querySelector("p")?.textContent).toBe(want);
-      expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(
+        within(alert)
+          .queryAllByRole("button")
+          .map((button) => button.textContent)
+      ).toEqual(offers);
     } finally {
       page.unmount();
     }
