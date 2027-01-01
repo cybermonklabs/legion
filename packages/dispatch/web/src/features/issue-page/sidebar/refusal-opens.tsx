@@ -15,7 +15,6 @@ export function OpensDetailsAt({ row }: { readonly row: DetailsRow }): null {
     opened.current = true;
     if (!shut) return;
     drawer.page?.leaveFocusOnNextOpen();
-    drawer.setOpen(true, "refusal");
     const aside = document.querySelector<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}]`);
     aside?.dispatchEvent(new CustomEvent<DetailsRow>(DETAILS_ROW_REQUEST_EVENT, { detail: row }));
     frame.current = requestAnimationFrame(() => {
