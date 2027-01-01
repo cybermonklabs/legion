@@ -160,5 +160,5 @@
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101114856_check_ins.up.sql
 20270101125500_insert_pass.up.sql
-20270101131716_merge_bot_marks_first_group_at.up.sql
-20270101131717_pull_request_heads_readiness_history_incomplete.up.sql
+20270101140216_merge_bot_marks_first_group_at.up.sql
+20270101140217_pull_request_heads_readiness_history_incomplete.up.sql

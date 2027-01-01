@@ -1,7 +1,7 @@
 -- Keep first readiness and earlier unread evidence after proposal rows expire.
 -- Read the old proposals and stagings before pruning can run. Triggers maintain the
 -- same records for both server builds while a release rolls. The columns that this file
--- fills and reads come from 20270101131716 and 20270101131717, each alone under a short
+-- fills and reads come from 20270101140216 and 20270101140217, each alone under a short
 -- lock_timeout, so this file stops the reads of no table. The first group time is kept in
 -- the row of kind judgement in merge_bot_marks, which RecordGroup locks and writes.
 create table merge_bot_first_readiness (
