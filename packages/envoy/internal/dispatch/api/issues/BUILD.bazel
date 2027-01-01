@@ -370,6 +370,7 @@ go_test(
     size = "small",  # keep
     srcs = ["server_stand_ins_test.go"],
     embed = [":issues"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
