@@ -69,8 +69,9 @@ func (s stored) listed() oldlog.Listed {
 	return oldlog.Listed{Entry: s.Entry, LogID: s.logID, Before: s.Origin.Before, From: s.Origin.From}
 }
 
-// recorded reads the entries in a session's record. Those of a record from before the session records came back can
-// be older than the log's, so it gives ErrNotCompared in their place.
+// recorded reads the entries in a session's record, and the one that its writer has begun where the log holds that one.
+// Those of a record from before the session records came back can be older than the log's, so it gives ErrNotCompared in
+// their place.
 func (r *Reader) recorded(ctx context.Context, session string) (entries []stored, hasRecord bool, err error) {
 	store, err := r.cfg.Records()
 	if err != nil {
@@ -87,6 +88,9 @@ func (r *Reader) recorded(ctx context.Context, session string) (entries []stored
 	if err != nil {
 		return nil, hasRecord, err
 	}
+	if entries, err = r.begun(ctx, session, held.Writing); err != nil {
+		return nil, hasRecord, err
+	}
 	written := record.Value.StoredAt.UnixMilli()
 	for _, of := range []struct{ entry, before *stores.FinishedList }{{held.Newest, held.Before}, {held.Before, nil}} {
 		if of.entry == nil {
@@ -100,6 +104,25 @@ func (r *Reader) recorded(ctx context.Context, session string) (entries []stored
 		entries = append(entries, entry)
 	}
 	return entries, hasRecord, nil
+}
+
+// begun is the entry of an unfinished writing that the log has taken. Its writer can have ended before the record said so.
+func (r *Reader) begun(ctx context.Context, session string, writing *stores.WritingList) ([]stored, error) {
+	if writing == nil {
+		return nil, nil
+	}
+	newest, err := r.cfg.Log.Newest(ctx, native.SessionListPrefix+session)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	list, err := decoded(newest)
+	if err != nil || list.Entry.WriteID != writing.Write {
+		return nil, err
+	}
+	return []stored{{StoredList: list, logID: writing.LogID}}, nil
 }
 
 func finished(session string, entry, before *stores.FinishedList, written int64) (stored, error) {
@@ -353,9 +376,12 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 
 // Row implements oldlog.Stores.
 func (r *Reader) Row(ctx context.Context, session string) (native.FanoutRow, error) {
-	row, _, err := r.cfg.State.ReadRow(ctx, topology.FanoutSliceOf(session), session)
-	if errors.Is(err, nats.ErrKeyNotFound) {
+	row, revision, err := r.cfg.State.ReadRow(ctx, topology.FanoutSliceOf(session), session)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
 		return native.FanoutRow{}, nil
+	case err != nil && revision != 0:
+		err = fmt.Errorf("%w: the row of %s: %w", oldlog.ErrListUnreadable, session, err)
 	}
 	return row, err
 }
