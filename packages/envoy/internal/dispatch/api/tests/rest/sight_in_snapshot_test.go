@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -265,6 +266,16 @@ func TestTheReadingOfASnapshotRefusesInTheGatesWords(t *testing.T) {
 	}
 	if got := refusalOf("bob", "WIDGET-999", short); !errors.Is(got, sent) {
 		t.Errorf("a missing issue after a short id, where no project is private: %v, want %v", got, sent)
+	}
+	asking := core.AdmitCallerForTest(httptest.NewRequest(http.MethodGet, "/", nil), *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
+		Actor: model.Actor{Kind: "user", ID: "bob", Credential: core.PersonCredentialForTest, Proven: true}, Human: true})).Context()
+	past, batch := asof.WithCut(core.WithUnknownPrefix(asking, func() error { return sent }), apitest.DatabaseCut(t, row.database)), &pgx.Batch{}
+	err := apiaccess.QueueSeen(past, batch, row.route.ProjectOf, core.StepPathForTest{"key": "WIDGET-999"}, errNoWidgets, func(model.Viewer) {})
+	if err == nil {
+		err = row.database.Pool.SendBatch(past, batch).Close()
+	}
+	if !errors.Is(err, sent) {
+		t.Errorf("a missing issue after a short id, at a past time: %v, want %v", err, sent)
 	}
 	testserver.MakeProjectPrivate(t, row.database, row.deps, "WIDGET")
 	ofIssue := row.route

@@ -52,7 +52,7 @@ func QueueSeen(ctx context.Context, b *pgx.Batch, of core.ProjectPath, path core
 		var refusal error
 		switch {
 		case sees, past && found:
-		case !past && refuseShort != nil:
+		case refuseShort != nil:
 			refusal = refuseShort()
 		case past, access.SeesEveryRow(viewer), of == core.ProjectPathAskForAPI:
 			refusal = missing

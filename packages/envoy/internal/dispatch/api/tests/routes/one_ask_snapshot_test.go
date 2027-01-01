@@ -134,6 +134,9 @@ func TestAnUnseenAskIsRefusedAsAMissingOne(t *testing.T) {
 						}
 					}
 					requireRefusedAsMissing(t, "an unseen ask", refused, hidden, missing, sent(ask), sent(none))
+					if member := rig.AsPerson(t, http.MethodGet, path(none), nil); name == "a person" && missing.Body.String() != member.Body.String() {
+						t.Errorf("a missing ask has other words for a reader of some projects: %s, want %s", missing.Body, member.Body)
+					}
 					if visible.Code != answered || answered == http.StatusOK && !strings.Contains(visible.Body.String(), own) {
 						t.Errorf("control: an ask that the caller may open: %d %s, want %d", visible.Code, visible.Body, answered)
 					}
