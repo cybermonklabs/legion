@@ -782,6 +782,11 @@ not give the change that the staging tested, with both trees. Only a land-mode s
 each such notice comes from land mode. The merge journal holds which pull requests are owed such a notice
 (`merge_bot_merges.untold_layers`).
 
+Each staging step does its notice work before its landing step: it compares merges with the trees
+that their stagings tested, then tells the owed departures and merge notices. That work, in both
+of its passes of a step, has one budget of 30 seconds. A notice that does not fit waits for the
+next step, so a slow GitHub or git worker delays no landing.
+
 ## Landing a passed group
 
 In land mode a passed staging stays in flight while the bot merges its members into the default
