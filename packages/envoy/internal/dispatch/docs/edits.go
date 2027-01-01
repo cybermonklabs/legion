@@ -1224,7 +1224,7 @@ type editBatch struct {
 	written      []operationWrite
 	removedMarks map[pmdoc.MarkRef]markRecord
 	moveBlocks   map[string]bool
-	backs        blockReadBacks
+	backs        *blockReadBacks
 	linked       bool
 	kept         *pmdoc.WrittenReadBack
 	distinctIDs  bool
