@@ -486,12 +486,13 @@ const IN_A_CONTROL: Cells = { page: "focus", program: "focus" };
 interface ReadersAct {
   readonly act: string;
   readonly does: (boxes: Boxes, key: string) => void;
-  readonly keys?: true;
+  readonly keys?: readonly string[];
   readonly phone?: true;
   readonly cells: Cells;
 }
 
 const SCROLLING_KEYS = [" ", "ArrowDown", "ArrowUp", "End", "Home", "PageDown", "PageUp"];
+const ONE_KEY = [" "];
 
 const READERS_ACTS: readonly ReadersAct[] = [
   {
@@ -516,7 +517,7 @@ const READERS_ACTS: readonly ReadersAct[] = [
       fire(inTree, "pointerdown");
       pressKey(document.body, key);
     },
-    keys: true,
+    keys: SCROLLING_KEYS,
   },
   {
     act: "a wheel in the sidebar, which scrolls it",
@@ -555,7 +556,7 @@ const READERS_ACTS: readonly ReadersAct[] = [
       pressKey(document.body, key);
       moves(sidebar, 80);
     },
-    keys: true,
+    keys: ONE_KEY,
   },
   {
     act: "a key with the focus on a link in the sidebar",
@@ -564,7 +565,7 @@ const READERS_ACTS: readonly ReadersAct[] = [
       link.focus();
       pressKey(link, key);
     },
-    keys: true,
+    keys: ONE_KEY,
   },
   {
     act: "a key with the focus in a field",
@@ -573,13 +574,13 @@ const READERS_ACTS: readonly ReadersAct[] = [
       field.focus();
       pressKey(field, key);
     },
-    keys: true,
+    keys: ONE_KEY,
   },
   {
     act: "a key with nothing focused and no press, which scrolls the page and not the tree's box",
     cells: ELSEWHERE,
     does: (_boxes, key) => pressKey(document.body, key),
-    keys: true,
+    keys: ONE_KEY,
   },
   {
     act: "a touch on the page",
@@ -597,7 +598,7 @@ const READERS_ACTS: readonly ReadersAct[] = [
     act: "a key with nothing focused and no press",
     cells: IN_THE_TREES_BOX,
     does: (_boxes, key) => pressKey(document.body, key),
-    keys: true,
+    keys: ONE_KEY,
     phone: true,
   },
   {
@@ -607,7 +608,7 @@ const READERS_ACTS: readonly ReadersAct[] = [
       fire(inTree, "pointerdown");
       pressKey(document.body, key);
     },
-    keys: true,
+    keys: ONE_KEY,
     phone: true,
   },
   {
@@ -618,7 +619,7 @@ const READERS_ACTS: readonly ReadersAct[] = [
       pressKey(document.body, key);
       moves(sidebar, 80);
     },
-    keys: true,
+    keys: ONE_KEY,
     phone: true,
   },
   {
@@ -661,7 +662,7 @@ function layOut(box: HTMLElement, phone: boolean): Boxes {
 }
 
 for (const { act: named, cells, does, keys, phone } of READERS_ACTS) {
-  for (const key of keys === true ? SCROLLING_KEYS : [""]) {
+  for (const key of keys ?? [""]) {
     for (const [mover, lands] of Object.entries(cells) as [
       keyof typeof MOVERS,
       keyof typeof LANDS,

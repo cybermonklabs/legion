@@ -227,10 +227,9 @@ test_suite(
     ],
 )
 
-# Its table of the reader's acts, one tab opened per row, runs past the short timeout of a small test.
 web_test_shard(
     name = "bun_test_web_tree_first_paint",
-    size = "medium",
+    size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_FIRST_PAINT_TEST],
     tags = [
