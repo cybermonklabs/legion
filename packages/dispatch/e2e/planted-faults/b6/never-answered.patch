@@ -1,5 +1,5 @@
 diff --git a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
-index db8268c..28f1133 100644
+index fd7f129..7808241 100644
 --- a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 @@ -23,6 +23,9 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
@@ -11,4 +11,4 @@ index db8268c..28f1133 100644
 +  useQuery({ queryFn: () => new Promise<never>(() => undefined), queryKey: ["planted-never"] });
    const [dock, holdDock] = useKeptElement();
    useDrawerPage(issue, dock);
-   if (issue === undefined || over === null || beside === null) return null;
+   return (

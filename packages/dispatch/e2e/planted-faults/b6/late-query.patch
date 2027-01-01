@@ -19,7 +19,7 @@ index a969ced..a60cabb 100644
    },
  };
 diff --git a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
-index db8268c..b4f5a30 100644
+index fd7f129..6b64529 100644
 --- a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 @@ -1,5 +1,5 @@
@@ -71,14 +71,14 @@ index db8268c..b4f5a30 100644
 +  });
    const [dock, holdDock] = useKeptElement();
    useDrawerPage(issue, dock);
-   if (issue === undefined || over === null || beside === null) return null;
-@@ -30,6 +65,9 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
-     <TabsHoldHistoryProvider value>
-       <IssueWritesProvider issue={issue}>
-         {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
+   return (
+@@ -33,6 +68,9 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
+         <TabsHoldHistoryProvider value>
+           <IssueWritesProvider issue={issue}>
+             {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
 +        {late.data === undefined
 +          ? null
 +          : createPortal(<p data-planted-late-query="">The late query answered.</p>, over)}
-         {createPortal(<DrawerDock onDock={holdDock} />, beside)}
-         <DetailsSlot issue={issue} route={route} />
-       </IssueWritesProvider>
+             <DetailsSlot issue={issue} route={route} />
+           </IssueWritesProvider>
+         </TabsHoldHistoryProvider>

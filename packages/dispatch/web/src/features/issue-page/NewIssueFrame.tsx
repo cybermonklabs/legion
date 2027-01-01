@@ -25,14 +25,18 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
   const issue = head === undefined ? undefined : (whole ?? head.issue);
   const [dock, holdDock] = useKeptElement();
   useDrawerPage(issue, dock);
-  if (issue === undefined || over === null || beside === null) return null;
   return (
-    <TabsHoldHistoryProvider value>
-      <IssueWritesProvider issue={issue}>
-        {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
-        {createPortal(<DrawerDock onDock={holdDock} />, beside)}
-        <DetailsSlot issue={issue} route={route} />
-      </IssueWritesProvider>
-    </TabsHoldHistoryProvider>
+    <>
+      {/* The dock is there before the issue is, so the body has its width from the first draw. */}
+      {beside === null ? null : createPortal(<DrawerDock onDock={holdDock} />, beside)}
+      {issue === undefined || over === null ? null : (
+        <TabsHoldHistoryProvider value>
+          <IssueWritesProvider issue={issue}>
+            {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
+            <DetailsSlot issue={issue} route={route} />
+          </IssueWritesProvider>
+        </TabsHoldHistoryProvider>
+      )}
+    </>
   );
 }

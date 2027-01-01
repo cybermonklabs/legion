@@ -473,7 +473,10 @@ function IssueDetail({
         <div className="contents" ref={holdOver} />
         <Frame beside={beside} head={head} over={over} route={route} />
         <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
-          <div className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : ""}`}>
+          <div
+            className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : ""}`}
+            data-testid="issue-body"
+          >
             {children}
           </div>
           <div className="flex shrink-0 self-stretch empty:hidden" ref={holdBeside} />

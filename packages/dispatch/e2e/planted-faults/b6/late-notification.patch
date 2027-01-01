@@ -55,7 +55,7 @@ index 24d79663da8..d76f496dcce 100644
    return Object.assign(schedule, { queued: () => waiting.length });
  }
 diff --git a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
-index db8268c..9769590 100644
+index fd7f129..9c7891a 100644
 --- a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 @@ -1,7 +1,8 @@
@@ -105,4 +105,4 @@ index db8268c..9769590 100644
 +  });
    const [dock, holdDock] = useKeptElement();
    useDrawerPage(issue, dock);
-   if (issue === undefined || over === null || beside === null) return null;
+   return (

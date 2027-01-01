@@ -43,8 +43,6 @@ import {
   WIDTH_KEY,
   watchBoxes,
 } from "./issue-page-drawer";
-import { focusRow } from "./issue-page-g";
-import { composer } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu } from "./issue-page-p";
 import { test as dispatchTest, expect, type Locator, type Page } from "./test";
@@ -65,8 +63,8 @@ const BESIDE_THE_BODY = [
 async function seedReplyBox(): Promise<string> {
   await createProject({ key: "SDB", name: "Sidebar" });
   const { key } = await createIssue({ project: "SDB", title: "The drawer beside the body" });
-  await createComment(key, { body: "Does the drawer leave the reply box alone?" });
-  return key;
+  const { id } = await createComment(key, { body: "Does the drawer leave the reply box alone?" });
+  return `/issues/${key}/threads/${id}`;
 }
 
 async function coveredPoints(parts: Readonly<Record<string, Locator>>) {
@@ -100,17 +98,17 @@ for (const viewport of BESIDE_THE_BODY) {
   test(`at ${viewport.width}x${viewport.height} with Details open no point of the body, of a reply box or of the tabs lies under Details`, async ({
     page,
   }) => {
-    const key = await seedReplyBox();
+    const thread = await seedReplyBox();
     await page.setViewportSize(viewport);
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    const column = page.getByTestId("issue-column");
-    const replyBox = composer(page);
+    await gotoIssue(page, thread);
+    const column = page.getByTestId("issue-body");
+    const replyBox = replyField(page);
     await openDetails(page);
     await expect(marginShell(page)).toBeVisible();
     const { covered, sampled } = await coveredPoints({
       "the body column": column,
       "the reply box": replyBox,
-      "the tabs": page.getByTestId("issue-presets"),
+      "the tabs": page.getByTestId("issue-tabs"),
     });
     expect(sampled, "no point was sampled").toBeGreaterThan(100);
     expect(covered, `${covered.length} of ${sampled} points lie under Details`).toEqual([]);
@@ -129,10 +127,6 @@ function replyField(page: Page): Locator {
 
 async function openThreadWithDraft(page: Page, scene: ConversationScene): Promise<void> {
   const card = drawer(page).locator(`[data-margin-item="${scene.comment}"]`);
-  if (!(await card.isVisible())) {
-    const row = await focusRow(page, scene.row);
-    await row.press("Enter");
-  }
   await openAgain(page);
   await expect(card, "the drawer draws no margin thread").toBeVisible();
   if ((await card.getAttribute("aria-expanded")) !== "true") {
@@ -555,7 +549,7 @@ test(ROWS.addressOpens, async ({ page }) => {
 // SLOW(>=2s): the seeded issue loaded with the margin's code held back for 1.5 s.
 test(`${ROWS.reserved} at 1440 px`, async ({ page }) => {
   const scene = await seedDrawerIssue();
-  const watched = await watchBoxes(page, { body: '[data-testid="issue-column"]' });
+  const watched = await watchBoxes(page, { body: '[data-testid="issue-body"]' });
   const held: string[] = [];
   await page.route(/\/assets\/[^/]*Margin[^/]*\.js$/, async (route) => {
     held.push(new URL(route.request().url()).pathname);
@@ -729,7 +723,7 @@ test(ROWS.bodyEdges, async ({ page }) => {
   await expect
     .poll(async () => Math.round((await drawer(page).boundingBox())?.width ?? 0))
     .toBe(560);
-  const edges = await page.getByTestId("issue-column").evaluate((column) => {
+  const edges = await page.getByTestId("issue-body").evaluate((column) => {
     const box = column.getBoundingClientRect();
     const aside = document.querySelector("aside[data-details]")?.getBoundingClientRect();
     const parts = [...column.children]

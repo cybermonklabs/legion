@@ -155,7 +155,7 @@ export interface DrawerPlace {
 export function drawerPlace(page: Page): Promise<DrawerPlace> {
   return page.evaluate(() => {
     const aside = document.querySelector<HTMLElement>("aside[data-details]");
-    const body = document.querySelector<HTMLElement>('[data-testid="issue-column"]');
+    const body = document.querySelector<HTMLElement>('[data-testid="issue-body"]');
     const box = aside?.getBoundingClientRect();
     const column = body?.getBoundingClientRect();
     return {
@@ -528,7 +528,6 @@ export interface ConversationScene {
   readonly comment: string;
   readonly issue: string;
   readonly path: string;
-  readonly row: string;
 }
 
 export const COMMENTED_WORDS = "The quick brown fox jumps over the lazy dog.";
@@ -553,6 +552,5 @@ export async function seedConversation(): Promise<ConversationScene> {
     comment: comment.id,
     issue: issue.key,
     path: `/issues/${issue.key}/artifacts/${encodeURIComponent(slug)}?mark=${comment.id}`,
-    row: `${slug}#b-r1`,
   };
 }
