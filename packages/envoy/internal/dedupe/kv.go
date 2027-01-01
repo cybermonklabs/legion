@@ -236,9 +236,11 @@ func (l *KV) sweepLocked(now time.Time) {
 	}
 }
 
-// Record writes the pair's delivered record with forwards in that one write: with none by Put over what the key holds, with
-// some at attempt's revision, or at a later writer's, keeping the forwards of its delivered record. A record the bucket does
-// not take keeps the attempt (Keep): the pair was delivered, and a repeat within AttemptedAge is not delivered again.
+// Record writes the pair's delivered record with forwards in one write, at attempt's revision or,
+// when another writer has written the key since, at that writer's revision, keeping the forwards of
+// a delivered record it finds there, so a late Record drops no forward another pod recorded. A
+// record the bucket does not take keeps the attempt (Keep): the pair was delivered, and a repeat
+// within AttemptedAge is not delivered again.
 func (l *KV) Record(attempt Attempt, forwards ...Forward) error {
 	if attempt.Verdict != Proceed {
 		return nil
@@ -252,10 +254,6 @@ func (l *KV) Record(attempt Attempt, forwards ...Forward) error {
 }
 
 func (l *KV) recordDelivered(attempt Attempt, forwards []Forward) error {
-	if len(forwards) == 0 {
-		_, err := l.bucket().Put(attempt.key, l.value(stateDelivered))
-		return err
-	}
 	revision, earlier := attempt.revision, []Forward(nil)
 	for range kvAttemptRaces {
 		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli(), Forwards: kvForwards(withForward(earlier, forwards...))})
