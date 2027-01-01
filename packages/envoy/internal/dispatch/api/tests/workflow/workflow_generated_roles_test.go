@@ -1274,6 +1274,30 @@ func passJoinedInputTasks(t *testing.T, f testserver.TaskSettlementFixture, task
 	}
 }
 
+func passJoinedAcceptance(t *testing.T, f testserver.TaskSettlementFixture, task string) {
+	t.Helper()
+	owner := f.Worker(t, "session-architect")
+	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+	attempt, binding := f.Take(t, task, f.Team), uuid.NewString()
+	apitest.WantStatus(t, "launch "+task+" as the architect without a pull assignment", f.Call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+			"team_run": f.Team, "session": owner.Token, "binding_id": binding, "agent_key": owner.Token,
+			"repository": apitest.SettlementRepo, "revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, attempt),
+		}), http.StatusOK)
+	f.ReportFor(t, attempt, binding, owner, report.Facts{Summary: task + " is done", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
+}
+
+func joinAcceptancePassed(t *testing.T, f testserver.TaskSettlementFixture, when string) bool {
+	t.Helper()
+	result, err := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil).ResultsAt(t.Context(), f.Issue.Key,
+		apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
+	if err != nil || !result.Read {
+		t.Fatalf("%s: the gate read %+v, err=%v", when, result, err)
+	}
+	return result.AcceptancePassed
+}
+
 func readyGeneratedRoles(t *testing.T, f testserver.TaskSettlementFixture, authored ...string) []string {
 	t.Helper()
 	var ready []string
@@ -1341,16 +1365,7 @@ func TestAnAcceptanceAddedBesideARenameOfTheJoinsInputHoldsTheMerge(t *testing.T
 				}
 				f := joinedInputFixture(t, plan("runner", false)...)
 				passJoinedInputTasks(t, f, "runner", "runner-review", "join", "join-review")
-				gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
-				accepted := func(when string) bool {
-					t.Helper()
-					result, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
-					if err != nil || !result.Read {
-						t.Fatalf("%s: the gate read %+v, err=%v", when, result, err)
-					}
-					return result.AcceptancePassed
-				}
-				if !accepted("before the version with accept") {
+				if !joinAcceptancePassed(t, f, "before the version with accept") {
 					t.Fatal("before the version with accept, the gate asks for an acceptance, want none")
 				}
 				body := map[string]any{"source": "default", "generation": 2, "tasks": plan("runner", true)}
@@ -1359,7 +1374,7 @@ func TestAnAcceptanceAddedBesideARenameOfTheJoinsInputHoldsTheMerge(t *testing.T
 					body["transfers"] = []map[string]string{{"task": "runner", "binding": "runner-new"}}
 				}
 				apitest.WantStatus(t, "select the version with accept", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body), http.StatusOK)
-				if accepted("with accept not started") {
+				if joinAcceptancePassed(t, f, "with accept not started") {
 					t.Fatal("with accept not started, the gate says that the planned acceptance passed")
 				}
 			})
@@ -1370,7 +1385,7 @@ func TestAnAcceptanceAddedBesideARenameOfTheJoinsInputHoldsTheMerge(t *testing.T
 // After api, runner, the review of each, the join and the review of the join passed, a plan version
 // drops runner from the join. The join's result and its pull request still hold runner's work, so
 // the gate still asks for accept, which needs runner's review and has not started, whether the join
-// reached runner by attests or by needs.
+// reached runner by attests or by needs. Once accept passes, the gate counts its pass.
 func TestAnAcceptanceOfWorkThatAPlanVersionDropsFromTheJoinStillHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, edge := range []string{"attests", "needs"} {
@@ -1390,24 +1405,106 @@ func TestAnAcceptanceOfWorkThatAPlanVersionDropsFromTheJoinStillHoldsTheMerge(t 
 			f := joinedInputFixture(t, plan("api", "runner")...)
 			holdInputPull(t, f, apiPull)
 			passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "join", "join-review")
-			gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
-			accepted := func(when string) bool {
-				t.Helper()
-				result, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
-				if err != nil || !result.Read {
-					t.Fatalf("%s: the gate read %+v, err=%v", when, result, err)
-				}
-				return result.AcceptancePassed
-			}
-			if accepted("before the version that drops runner") {
+			if joinAcceptancePassed(t, f, "before the version that drops runner") {
 				t.Fatal("before the version that drops runner, the gate says that accept passed")
 			}
 			body := map[string]any{"source": "default", "generation": 2, "tasks": plan("api")}
 			apitest.WantStatus(t, "select the version that drops runner from the join", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body), http.StatusOK)
-			if accepted("after the version that drops runner") {
+			if joinAcceptancePassed(t, f, "after the version that drops runner") {
 				t.Fatal("after the version that drops runner from the join, the gate says that accept passed, though the join's result holds runner's work")
 			}
+			passJoinedAcceptance(t, f, "accept")
+			if !joinAcceptancePassed(t, f, "after accept passes") {
+				t.Fatal("after accept passes, the gate says that accept has not passed")
+			}
 		})
+	}
+}
+
+// After api, runner, the review of each, the join and the review of the join passed, a plan version
+// drops runner from the join and adds next, which needs the join's merge. The join's result still
+// holds runner's work, so the gate holds the join's merge for each check of that work: accept,
+// which needs runner's review, and any review of runner. When such a check also needs next, the
+// join's merge waits for itself, and the write refuses the version and keeps the selected plan,
+// whether the join reached runner by attests or by needs, and also when the version gives runner a
+// new id. Controls: the version in which no check of runner needs next, and the same version after
+// a join that never held runner's work; the write selects both, and the gate then waits for accept,
+// which has not started, only where the join held runner's work.
+func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []string{"attests", "needs"} {
+		for _, row := range []struct {
+			name                   string
+			held, renamed, refused bool
+			waiting                string
+		}{
+			{name: "no_check_needs_next", held: true},
+			{name: "accept_needs_next", held: true, waiting: "accept", refused: true},
+			{name: "a_review_of_runner_needs_next", held: true, waiting: "recheck", refused: true},
+			{name: "renamed_runner_accept_needs_next", held: true, renamed: true, waiting: "accept", refused: true},
+			{name: "join_never_held_runner_accept_needs_next", waiting: "accept"},
+		} {
+			t.Run(edge+"_"+row.name, func(t *testing.T) {
+				t.Parallel()
+				plan := func(runner string, inputs ...string) []map[string]any {
+					return []map[string]any{
+						{"id": "api", "role": "implementer", "merges": false},
+						{"id": runner, "role": "implementer", "merges": false},
+						{"id": "api-review", "role": "reviewer", "attests": []string{"api"}},
+						{"id": "runner-review", "role": "reviewer", "attests": []string{runner}},
+						{"id": "join", "role": "joiner", "merges": true, edge: inputs},
+						{"id": "join-review", "role": "reviewer", "attests": []string{"join"}},
+					}
+				}
+				first := plan("runner", "api")
+				if row.held {
+					first = plan("runner", "api", "runner")
+				}
+				f := joinedInputFixture(t, first...)
+				holdInputPull(t, f, apiPull)
+				passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "join", "join-review")
+				runner := "runner"
+				if row.renamed {
+					runner = "runner-new"
+				}
+				accept := map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"runner-review"}}
+				if row.waiting == "accept" {
+					accept["needs"] = []string{"runner-review", "next"}
+				}
+				tasks := append(plan(runner, "api"),
+					map[string]any{"id": "next", "role": "implementer", "merges": true, "needs": []string{"join"}},
+					map[string]any{"id": "next-review", "role": "reviewer", "attests": []string{"next"}},
+					accept)
+				if row.waiting == "recheck" {
+					tasks = append(tasks, map[string]any{"id": "recheck", "role": "reviewer", "attests": []string{runner}, "needs": []string{"next"}})
+				}
+				body := map[string]any{"source": "default", "generation": 2, "tasks": tasks}
+				if row.renamed {
+					body["transfers"] = []map[string]string{{"task": "runner", "binding": "runner-new"}}
+				}
+				_, before := f.WorkflowWithPlan(t)
+				response := f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body)
+				if !row.refused {
+					apitest.WantStatus(t, "select the version", response, http.StatusOK)
+					if _, after := f.WorkflowWithPlan(t); after == before {
+						t.Fatalf("selecting the version kept the plan %s", before)
+					}
+					if passed := joinAcceptancePassed(t, f, "after the version"); passed == row.held {
+						t.Fatalf("after the version, the gate says that accept passed %t; want %t, since the join held runner's work %t and accept has not started",
+							passed, !row.held, row.held)
+					}
+					return
+				}
+				apitest.WantStatus(t, "refuse the version in which "+row.waiting+" needs next", response, http.StatusBadRequest)
+				want := fmt.Sprintf("cycle of task dependencies through merge delivery: next (ready) needs join (delivered) needs %s (ready) needs next (ready)", row.waiting)
+				if code := apitest.ResponseCode(t, response); code != "PLAN_INPUT" || !strings.Contains(response.Body.String(), want) {
+					t.Fatalf("refusal = %s %s, want PLAN_INPUT naming the cycle %q", code, response.Body.String(), want)
+				}
+				if _, after := f.WorkflowWithPlan(t); after != before {
+					t.Fatalf("refusing the version changed the selected plan from %s to %s", before, after)
+				}
+			})
+		}
 	}
 }
 
