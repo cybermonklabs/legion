@@ -922,7 +922,9 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "damaged_rig_live_test.go",
         "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
         "rig_live_test.go",
         "wakes_live_test.go",
     ],

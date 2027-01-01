@@ -46,6 +46,37 @@ func (r *rig) damaged(name string, seqs ...uint64) jetstream.JetStream {
 	})
 }
 
+// listedAlone is a leader that still counts an entry which its index of subjects and its reads have lost.
+func (r *rig) listedAlone(name string, lost uint64, unread ...uint64) jetstream.JetStream {
+	r.t.Helper()
+	r.drop(native.MailboxStream, lost)
+	return r.intercepted(name, func(target string, req *nats.Msg) bool {
+		get, info := "$JS.API.STREAM.MSG.GET."+native.MailboxStream, "$JS.API.STREAM.INFO."+native.MailboxStream
+		if target != get && target != info {
+			return false
+		}
+		answer, err := r.conn.Request(target, req.Data, 5*time.Second)
+		if err != nil {
+			return true
+		}
+		var found struct{ Message struct{ Seq uint64 } }
+		_ = json.Unmarshal(answer.Data, &found)
+		if target == info {
+			var told, state map[string]json.RawMessage
+			_ = json.Unmarshal(answer.Data, &told)
+			_ = json.Unmarshal(told["state"], &state)
+			delete(state, "num_deleted")
+			delete(state, "deleted")
+			told["state"], _ = json.Marshal(state)
+			answer.Data, _ = json.Marshal(told)
+		} else if slices.Contains(unread, found.Message.Seq) {
+			answer.Data = unreadable
+		}
+		_ = req.Respond(answer.Data)
+		return true
+	})
+}
+
 func (r *rig) ownerReading(process string, js jetstream.JetStream) *running {
 	r.t.Helper()
 	d := r.takeover(process)
