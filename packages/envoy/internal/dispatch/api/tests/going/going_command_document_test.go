@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -296,9 +297,9 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 		base.Version != 2 || base.Token == "" || base.Token != bobEdit.Token {
 		t.Fatalf("refreshed row did not show Bob's document version and token: %s (%v)", fresh.Rows[0].Before, err)
 	}
-	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "command-document-race"})
-	if err != nil || claim.Run != nil {
-		t.Fatalf("worker claimed the run before fresh approval: %+v (%v)", claim.Run, err)
+	claim, err := goingrun.Claim(ctx, f.Db.Pool, "command-document-race", 1)
+	if err != nil || claim != nil {
+		t.Fatalf("worker claimed the run before fresh approval: %+v (%v)", claim, err)
 	}
 	apitest.RequireCommandStatus(t, "reject approval of the old plan version", f.Review(t, path, plan, tick), http.StatusConflict)
 	apitest.RequireCommandStatus(t, "approve the refreshed plan", f.Review(t, path, fresh, tick), http.StatusOK)
