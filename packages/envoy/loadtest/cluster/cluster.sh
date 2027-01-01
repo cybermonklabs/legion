@@ -245,7 +245,7 @@
 #       which each answer of the sign-in stand-in's token endpoint takes its time. loadgen
 #       stub-chat -h, stub-broker -h, stub-merge-window -h and stub-identity -h give each file's
 #       shape. Each is at most 1 MiB (run-job carries it, beside the mix, into the Job's one
-#       ConfigMap, and refuses those files over 1 MiB together), and one loadgen refuses stops up
+#       Secret, and refuses those files over 1 MiB together), and one loadgen refuses stops up
 #       before anything is taken. With --<name>-no-record WHY the stand-in answers after its stated
 #       fallback, and WHY is the reason the report gives. state.json keeps each answer time
 #       (stub_chat, stub_model_gateway, stub_broker, stub_merge_window, stub_identity), and each
@@ -1835,8 +1835,8 @@
 #       upload or claim deletion before approved durable retention is verified.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N [--create] [--own-names] -- <cluster.sh args...>
-#       Prints (and, without --create, never applies) the run's manifest for INFRA's controller to
-#       submit from a comment: a v1 List of one batch/v1 Job and, when the
+#       Prints (and, without --create, never applies) the run's manifest: a v1 List of one batch/v1
+#       Job and, when the
 #       args name a local
 #       --mix, --phase-mix, --headroom-mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
@@ -1848,11 +1848,11 @@
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
-#       ConfigMap holding them, mounted read-only. The gzip --neighbour-schema and
-#       --github-fake-graphql-costs, and each file named *.gz, go in binaryData as base64; other
-#       inputs go in data. Files over
+#       Secret holding them, mounted read-only, since several of them name projects. The gzip
+#       --neighbour-schema and --github-fake-graphql-costs, and each file named *.gz, go in data as
+#       base64; other inputs go in stringData. Files over
 #       1 MiB, alone or together before base64 encoding, are refused, since Kubernetes holds one
-#       ConfigMap's decoded data to 1 MiB. Where --mix is a load by agents, it, --phase-mix and
+#       Secret's decoded data to 1 MiB. Where --mix is a load by agents, it, --phase-mix and
 #       --headroom-mix go in compressed, and the Job writes each out again with the caller's bytes.
 #       The args take --private-projects none alone, and a project's key is refused before a manifest
 #       is printed. A command that starts from production's data takes --public-projects FILE, checked
@@ -1860,8 +1860,8 @@
 #       --accept-private-projects FILE needs --create, since the printed manifest would hold its keys.
 #       Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
 #       LOADTEST_CLUSTER_LOADGEN; in-cluster it uses the baked loadgen. Raw inputs stay unchanged;
-#       only filtered timing/window fields enter the ConfigMap, and its cap applies after filtering.
-#       Each file flag keeps its ConfigMap key and mounts at /etc/loadtest-run-job/<key>/<basename>
+#       only filtered timing/window fields enter the Secret, and its cap applies after filtering.
+#       Each file flag keeps its key in the Secret and mounts at /etc/loadtest-run-job/<key>/<basename>
 #       (<key> is the flag, or flag-N for its Nth repeat), which replaces the caller's path in the
 #       Job's args.
 #       With --ci-lane serve or --ci-backfill-commit, and --dispatch-commit, run-job makes the CI
@@ -1887,9 +1887,11 @@
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with the --image as LOADTEST_IMAGE, whose
 #       loadgen server-log keeps each server's log in its pod, and with LOADTEST_LOG_RUN
 #       (i<4 digits>-<number>), which each command that starts a copy requires, as --log-run. The
-#       output is plain YAML with no secret
-#       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
-#       passes that annotation's 256 KiB limit for a ConfigMap holding a day's mix.
+#       output is plain YAML with no credential,
+#       but it holds the files of the args, and so the keys of projects: write it to a file that you
+#       alone can read, and put it into no comment and no log. Submit it with kubectl create -f:
+#       kubectl apply's copy of each object in an annotation
+#       passes that annotation's 256 KiB limit for a Secret holding a day's mix.
 #       --create creates the List itself (kubectl create -f -) in place of printing it, and prints
 #       the Job's name once it is made; an object of that name already there is not replaced.
 #       --own-names gives the run a name of its own, RUN, which the Job's command reads from
@@ -10858,7 +10860,7 @@ run_job_private_check() {
   done
   accept_private_check
   [ -z "${OPT[accept-private-projects]:-}" ] || [ -n "${OPT[create]:-}" ] ||
-    die "run-job: --accept-private-projects needs --create: without it run-job prints the manifest, whose ConfigMap holds the file"
+    die "run-job: --accept-private-projects needs --create: without it run-job prints the manifest, whose Secret holds the file"
 }
 
 run_job_public_check() {
@@ -10922,10 +10924,10 @@ cmd_run_job() {
   fi
   valid issue "${LEGION_ISSUE:-}" ||
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
-  local mountdir=/etc/loadtest-run-job cmname=$name-files
+  local mountdir=/etc/loadtest-run-job secretname=$name-files
   local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
   local i flag f size path total=0 sizes="" key n sample_loadgen="" caller_exit_trap="" ci_check factor by_agents=""
-  # Two loads by agents, each with production's keys and callers, are larger than one ConfigMap's 1 MiB.
+  # Two loads by agents, each with production's keys and callers, are larger than one Secret's 1 MiB.
   for ((i = 0; i + 1 < ${#inner[@]}; i++)); do
     [ "${inner[i]}" != --mix ] || [ "$(mix_schema "${inner[i + 1]}")" != 2 ] || by_agents=1
   done
@@ -10940,7 +10942,7 @@ cmd_run_job() {
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
       --check-binary)
-        die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
+        die "run-job: recall's --check-binary is a test binary, over the 1 MiB one Secret holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
       --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --edit-documents | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --production-tables | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
@@ -10949,7 +10951,7 @@ cmd_run_job() {
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]} factor=""
         [ "$flag" != headroom-mix ] || factor=${f%%=*}= f=${f#*=}
-        [ -f "$f" ] || die "run-job: ${inner[i]} '$f' is not a file; run-job carries the local file the cluster.sh args name into the Job's ConfigMap"
+        [ -f "$f" ] || die "run-job: ${inner[i]} '$f' is not a file; run-job carries the local file the cluster.sh args name into the Job's Secret"
         path=$flag/${f##*/}
         if [ -n "$by_agents" ] && [[ " mix phase-mix headroom-mix " == *" $flag "* ]]; then
           runjob_staging
@@ -10958,7 +10960,7 @@ cmd_run_job() {
         fi
         size=$(wc -c <"$f") || die "run-job: could not read ${inner[i]} '$f'"
         ((size <= 1048576)) ||
-          die "run-job: ${inner[i]} '$f' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's ConfigMap"
+          die "run-job: ${inner[i]} '$f' is $size bytes, over a Secret's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's Secret"
         if [[ $flag == *-sample ]]; then
           if [ -z "$sample_loadgen" ]; then
             runjob_staging
@@ -10995,11 +10997,11 @@ cmd_run_job() {
     rewritten+=(--log-run "$LOADTEST_LOG_RUN")
   fi
   ((total <= 1048576)) ||
-    die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one ConfigMap's data to; they cannot be carried in the Job's ConfigMap"
+    die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one Secret's data to; they cannot be carried in the Job's Secret"
   local args_json file_items
   args_json=$(jq -nc '$ARGS.positional' --args -- "${rewritten[@]}") || die "run-job: could not render the cluster.sh args"
   file_items=$(jq -nc '[$ARGS.positional[] | {key: split("/")[0], path: .}]' --args -- "${found_paths[@]}") ||
-    die "run-job: could not render the ConfigMap file paths"
+    die "run-job: could not render the Secret's file paths"
   local has_files=0
   ((${#found_flags[@]} > 0)) && has_files=1
   session_opts
@@ -11009,7 +11011,7 @@ cmd_run_job() {
     --arg issue "$LEGION_ISSUE" --arg clustersh "$RUNJOB_CLUSTER_SH" --arg sa "$RUNJOB_SERVICE_ACCOUNT" \
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
     --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" --arg ephemeral "$RUNJOB_EPHEMERAL" \
-    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg cmname "$cmname" \
+    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg secretname "$secretname" \
     --argjson args "$args_json" --argjson hasfiles "$has_files" --argjson fileitems "$file_items" --arg own "$own" '
     {
       apiVersion: "batch/v1", kind: "Job",
@@ -11042,28 +11044,28 @@ cmd_run_job() {
     }
     | if $hasfiles == 1 then
         .spec.template.spec.containers[0].volumeMounts = [{name: "run-job-files", mountPath: $mountdir, readOnly: true}]
-        | .spec.template.spec.volumes = [{name: "run-job-files", configMap: {name: $cmname, items: $fileitems}}]
+        | .spec.template.spec.volumes = [{name: "run-job-files", secret: {secretName: $secretname, items: $fileitems}}]
       else . end') || die "run-job: could not render the Job"
   local items_json
   if ((has_files)); then
-    local cm_data='{"data":{}}' idx cm
+    local files_data='{}' idx files
     for idx in "${!found_flags[@]}"; do
       case ${found_flags[idx]}:${found_files[idx]} in
         neighbour-schema:* | neighbour-schema-* | github-fake-graphql-costs:* | *.gz)
-          cm_data=$(base64 -w0 <"${found_files[idx]}" | jq -Rs --arg k "${found_flags[idx]}" \
-            --slurpfile cm <(printf '%s\n' "$cm_data") '. as $v | $cm[0] | .binaryData[$k] = $v') ||
-            die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
+          files_data=$(base64 -w0 <"${found_files[idx]}" | jq -Rs --arg k "${found_flags[idx]}" \
+            --slurpfile files <(printf '%s\n' "$files_data") '. as $v | $files[0] | .data[$k] = $v') ||
+            die "run-job: could not read ${found_files[idx]} for the Job's Secret"
           ;;
         *)
-          cm_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '.data[$k] = $v' <<<"$cm_data") ||
-            die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
+          files_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '.stringData[$k] = $v' <<<"$files_data") ||
+            die "run-job: could not read ${found_files[idx]} for the Job's Secret"
           ;;
       esac
     done
-    cm=$(jq --arg name "$cmname" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" \
-      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}} + .' <<<"$cm_data") ||
-      die "run-job: could not render the Job's ConfigMap"
-    items_json=$(jq -c --argjson job "$job" '[., $job]' <<<"$cm")
+    files=$(jq --arg name "$secretname" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" \
+      '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}} + .' <<<"$files_data") ||
+      die "run-job: could not render the Job's Secret"
+    items_json=$(jq -c --argjson job "$job" '[., $job]' <<<"$files")
   else
     items_json=$(jq -nc --argjson job "$job" '[$job]')
   fi
@@ -11077,7 +11079,7 @@ cmd_run_job() {
     return 0
   fi
   local what="the Job $name"
-  ((has_files == 0)) || what+=" and its ConfigMap $cmname"
+  ((has_files == 0)) || what+=" and its Secret $secretname"
   jq '{apiVersion: "v1", kind: "List", items: .}' <<<"$items_json" | kube create -f - >/dev/null ||
     die "run-job: kubectl create of $what in $NS failed (above); an object of that name already there is not replaced"
   printf '%s\n' "$name"

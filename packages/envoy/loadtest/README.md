@@ -577,7 +577,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock.
    Pin Job, Dispatch, listener and any `--nats-image` images by digest.
    `run-job` prints `tenfold`'s manifest.
-   Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
+   Its Secret holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
+   The mix, the list of public projects and others of these files name projects, and the printed manifest holds them: write it under `umask 077`, and put it into no comment and no log.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    With `--accept-private-projects`, whose file names private projects, `run-job` prints no manifest and takes `--create`, which makes the Job itself.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects none` and `--public-projects`); `--seed` swaps in synthetic data.
@@ -629,7 +630,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Its source records the day, hour, input hashes and counter basis, and each route retains its mix entry's exact/sample basis.
      `-counts` is JSON with `calls: [[{"method":"GET","route":"/api/v1/search"},{"20":3111.06}]]`.
      These are server request-counter counts, not request-log counts.
-     An output name ending in `.gz` compresses the file for the run's ConfigMap.
+     An output name ending in `.gz` compresses the file for the run's Secret.
 
    - *summary.json*'s `mix.differences` and *REPORT.md* name how the load is known to differ from the day's, whatever the share of each: which issues are changed, labels and `blocked_by`, one field in each change, the comments' texts, and the reads that the server refuses.
      The numbers come from the run's own plan.

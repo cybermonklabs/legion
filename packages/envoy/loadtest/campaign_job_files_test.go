@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func TestCampaignRefusesARunWhoseFilesOneConfigMapCannotHold(t *testing.T) {
+func TestCampaignRefusesARunWhoseFilesOneSecretCannotHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -48,7 +48,7 @@ func TestCampaignRefusesARunWhoseFilesOneConfigMapCannotHold(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "mix.json 1024000 bytes") || !strings.Contains(err.Error(), "ConfigMap") || len(c.cluster.creates) != 0 {
+			if err == nil || !strings.Contains(err.Error(), "mix.json 1024000 bytes") || !strings.Contains(err.Error(), "one Secret") || len(c.cluster.creates) != 0 {
 				t.Errorf("a campaign whose run's files do not fit ended with %v and made %v, want it refused naming the mix before any create", err, c.cluster.creates)
 			}
 		})
