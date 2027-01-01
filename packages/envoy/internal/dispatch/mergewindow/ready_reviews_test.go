@@ -1,18 +1,14 @@
 package mergewindow_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// legionCodeOwners is cybermonklabs/legion's .github/CODEOWNERS as read on 2026-12-17.
 const legionCodeOwners = "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"
 
-// A change to an owned file is ready, and so holds a conflicting pull request of lower rank, only
-// with an approval of one of the file's owners at its head: approved by a writer who owns nothing
-// it holds nothing, approved by its owner it holds, and with its owners not read it may be ready,
-// so the lower one is not judged. The rule is Ready's, which the merge bot shares.
 func TestMergeWindowHolderNeedsTheCodeOwnersApproval(t *testing.T) {
 	t.Parallel()
 	sets := mergewindow.ParseCodeOwners(legionCodeOwners).Sets([]string{"skills/x/SKILL.md"})
@@ -44,5 +40,21 @@ func TestMergeWindowHolderNeedsTheCodeOwnersApproval(t *testing.T) {
 			verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
 			requireKind(t, verdicts, 2, row.kind, row.title, row.holding...)
 		})
+	}
+}
+
+func TestMergeWindowNotJudgedSummaryExplainsUnreadCodeOwners(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+		p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+		p.Unread = []string{mergewindow.UnreadCodeOwners}
+	}), pull(2, issueAt("ACME", 30)))
+	heads := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
+	h, v := verdictOf(t, heads, 2)
+	const title = "Not judged: #2 waits for whether #1 holds it; changed files or CODEOWNERS data for #1"
+	const reason = "Dispatch could not read the changed files or CODEOWNERS data it needs to determine the code owners for #1."
+	if h.Conclusion != "action_required" || v.Kind != mergewindow.NotJudged || h.Title != title || !strings.Contains(h.Summary, reason) {
+		t.Fatalf("got conclusion %q, kind %v, title %q, summary %q; want Not judged with action_required, title %q and sentence %q",
+			h.Conclusion, v.Kind, h.Title, h.Summary, title, reason)
 	}
 }

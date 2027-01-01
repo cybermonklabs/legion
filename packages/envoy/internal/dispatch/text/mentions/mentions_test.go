@@ -2,16 +2,16 @@ package mentions
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// mapResolver is a Resolver over fixed sets, as the shared text table's rows name them: the issue
-// keys that exist, the question map of the text's document, and the whole id of every ask,
-// comment, message and block a short id can name.
 type mapResolver struct {
 	issues    map[string]bool
 	questions map[string]text.Ref
@@ -28,13 +28,10 @@ func (r mapResolver) Issues(keys []string) (map[string]bool, error) {
 	return found, nil
 }
 
-func (r mapResolver) Questions() (map[string]text.Ref, error) {
-	return r.questions, nil
+func (r mapResolver) Questions() (Questions, error) {
+	return NewQuestions(r.questions), nil
 }
 
-// Items matches each short id against the whole ids, without case, as the database resolver
-// matches it against the ids of the issue or document the reference names; a short id two ids or
-// more start with is left out, as one no id starts with is.
 func (r mapResolver) Items(prefixes []Prefix) (map[int]string, error) {
 	found := map[int]string{}
 	for index, prefix := range prefixes {
@@ -55,7 +52,6 @@ func (r mapResolver) Items(prefixes []Prefix) (map[int]string, error) {
 	return found, nil
 }
 
-// countingResolver records each call, so a test can hold Mentions to one batch per kind.
 type countingResolver struct {
 	mapResolver
 	issueCalls    [][]string
@@ -72,10 +68,10 @@ func (r *countingResolver) Issues(keys []string) (map[string]bool, error) {
 	return r.mapResolver.Issues(keys)
 }
 
-func (r *countingResolver) Questions() (map[string]text.Ref, error) {
+func (r *countingResolver) Questions() (Questions, error) {
 	r.questionCalls++
 	if r.err != nil {
-		return nil, r.err
+		return Questions{}, r.err
 	}
 	return r.mapResolver.Questions()
 }
@@ -98,17 +94,12 @@ var (
 	q3  = text.Ref{Kind: "ask", IssueKey: "CORE-1", ID: "55555555-5555-4555-8555-555555555555"}
 	q7b = text.Ref{Kind: "ask", IssueKey: "CORE-1", ID: "66666666-6666-4666-8666-666666666666"}
 
-	// askID is the ask a short id names, and askTwin shares its first 8 characters with another
-	// id, so no short id of it names one item.
 	askID       = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b"
 	specBlockID = "5da04f23-4c71-4d5e-8f60-819a2b3c4d5e"
 	askTwin     = "7e1a9b04-1111-4a11-8a11-111111111111"
 	askOther    = "7e1a9b04-2222-4a22-8a22-222222222222"
 )
 
-// grammarResolver answers the table below: CORE-1, ACME-12 and XCORE-1 exist, the document
-// declares q1, q2, q3 and `1`, one question block carries a uuid and two more share their first 8
-// characters, and four items carry ids a reference can write short.
 func grammarResolver() mapResolver {
 	return mapResolver{
 		issues: map[string]bool{"CORE-1": true, "ACME-12": true, "XCORE-1": true},
@@ -133,9 +124,6 @@ func specBlock(id string) text.Ref {
 	return text.Ref{Kind: "block", IssueKey: "CORE-1", ID: "spec", Block: id}
 }
 
-// The grammar a text writes a reference bare or short by, row by row: what each body cites, and
-// nothing else. The shared table holds the same rows for both readers
-// (TestMentionsMatchesTheSharedTextTable); these name each rule on its own.
 func TestMentionsReadsTheBareAndShortGrammar(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -279,8 +267,6 @@ func TestMentionsReadsTheBareAndShortGrammar(t *testing.T) {
 	}
 }
 
-// Every mention keeps the byte offset it is written at, a rewritten id included, and the
-// references of one body come back in the order the body writes them.
 func TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder(t *testing.T) {
 	body := "dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again CORE-1."
 	got, err := Mentions(body, text.NewOrigins("https://dispatch.test"), grammarResolver())
@@ -288,7 +274,7 @@ func TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder(t *testing.T) {
 		t.Fatalf("Mentions() error: %v", err)
 	}
 	want := []text.Located{
-		{Ref: ask(askID), Offset: 0},
+		{Ref: ask(askID), Offset: 0, Address: true},
 		{Ref: core1, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then ")},
 		{Ref: q2, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and ")},
 		{Ref: core1, Offset: len("dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again ")},
@@ -298,7 +284,6 @@ func TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder(t *testing.T) {
 	}
 }
 
-// A nil resolver reads nothing bare and resolves nothing short, so Mentions is text.ExtractAt.
 func TestMentionsWithoutAResolverIsExtractAt(t *testing.T) {
 	body := "CORE-1 and #q2 and dispatch://CORE-1/ask/2a7f1c90."
 	got, err := Mentions(body, text.NewOrigins("https://dispatch.test"), nil)
@@ -365,9 +350,6 @@ func TestMentionsReturnsTheResolversError(t *testing.T) {
 	}
 }
 
-// Stored markdown writes the whitespace at a mark's edge as a numeric character reference, so a
-// reference to whitespace, decimal or hex, starts a key as the whitespace does; any other
-// reference, or an entity that is not numeric, does not.
 func TestMentionsReadsAWhitespaceReferenceAsWhitespace(t *testing.T) {
 	resolver := mapResolver{issues: map[string]bool{"CORE-1": true}}
 	for body, want := range map[string]int{
@@ -396,8 +378,85 @@ func TestMentionsReadsAWhitespaceReferenceAsWhitespace(t *testing.T) {
 	}
 }
 
-// IsIDPrefix reads an id written short, and never a whole uuid: an exact id wins over a prefix, so
-// a reference writing one asks a resolver nothing.
+func TestCitesQuestionAsksForEachNameAlone(t *testing.T) {
+	t.Parallel()
+	long, longer := "1a2b3c4d-0001", "1a2b3c4d-0002"
+	for _, row := range []struct {
+		body  string
+		names []string
+		want  bool
+	}{
+		{"See #q1.", []string{"q2", "q1"}, true},
+		{"See #q1_.", []string{"q1"}, true},
+		{"See #q1.", []string{"q"}, false},
+		{"See #q1.", nil, false},
+		{"See #1A2B3C4D.", []string{long}, true},
+		{"See #1a2b3c4d.", []string{long, longer}, true},
+		{"See #1a2b3c4d-0002.", []string{long}, false},
+		{"See #1a2b3c4.", []string{long}, false},
+		{"See `#q1`.", []string{"q1"}, false},
+		{"See `#q1` and #q1.", []string{"q1"}, true},
+		{"See CORE-1 and dispatch://CORE-1/spec#q1.", []string{"q1"}, false},
+	} {
+		if got := CitesQuestion(row.body, text.Origins{}, QuestionsNamed(slices.Values(row.names))); got != row.want {
+			t.Errorf("CitesQuestion(%q, %q) = %t, want %t", row.body, row.names, got, row.want)
+		}
+	}
+}
+
+type resolverOfNoDocument struct{ mapResolver }
+
+func (resolverOfNoDocument) Questions() (Questions, error) { return Questions{}, nil }
+
+func TestTheZeroQuestionsAnswerAShortName(t *testing.T) {
+	t.Parallel()
+	const body = "See #ffff0001 and #q1."
+	located, err := Mentions(body, text.NewOrigins("https://dispatch.test"), resolverOfNoDocument{grammarResolver()})
+	if err != nil || len(located) != 0 {
+		t.Errorf("Mentions(%q) with no question = %#v, %v, want none", body, located, err)
+	}
+	if CitesQuestion(body, text.Origins{}, Questions{}) {
+		t.Errorf("CitesQuestion(%q) with no question = true, want false", body)
+	}
+}
+
+func TestCitesQuestionStaysQuickOverManyWordsAndNames(t *testing.T) {
+	t.Parallel()
+	numbered := func(count int, format string) []string {
+		words := make([]string, count)
+		for i := range words {
+			words[i] = fmt.Sprintf(format, i)
+		}
+		return words
+	}
+	const idleTransactionLimit = 15 * time.Second
+	names := append(numbered(500, "q%d"), numbered(20_000, "1a2b3c4d-%05d")...)
+	questions := QuestionsNamed(slices.Values(names))
+	for name, body := range map[string]string{
+		"one word many times":    strings.Repeat("#z ", 100_000),
+		"many words":             "#w" + strings.Join(numbered(40_000, "%05d"), " #w"),
+		"many shortened ids":     "#" + strings.Join(numbered(30_000, "ffff%05d"), " #"),
+		"many issue keys":        "#z " + strings.Join(numbered(30_000, "CORE-%d"), " "),
+		"many words with a tail": "#w" + strings.Join(numbered(40_000, "%05d"), "_ #w"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			answer := make(chan bool, 1)
+			go func() { answer <- CitesQuestion(body, text.Origins{}, questions) }()
+			select {
+			case cited := <-answer:
+				if cited {
+					t.Error("the body cites none of the names, and the answer is yes")
+				}
+			case <-time.After(idleTransactionLimit):
+				t.Fatalf("%d bytes against %d names take longer than the %s that a transaction may sit idle", len(body), len(names), idleTransactionLimit)
+			}
+			if !CitesQuestion(body+" #q499", text.Origins{}, questions) {
+				t.Error("the body cites the last name, and the answer is no")
+			}
+		})
+	}
+}
+
 func TestIsIDPrefixReadsShortIDsAndNoWholeUUID(t *testing.T) {
 	for value, want := range map[string]bool{
 		"2a7f1c90":                             true,
@@ -414,8 +473,6 @@ func TestIsIDPrefixReadsShortIDsAndNoWholeUUID(t *testing.T) {
 		"2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b": false,
 		"2A7F1C90-1F4E-4A2B-9C3D-5E6F70819A2B": false,
 		"2a7f1c901f4e4a2b9c3d5e6f70819a2b":     false,
-		// A uuid one character short, and one whose hyphens sit elsewhere, are whole ids of
-		// nothing, so both are read as a short id.
 		"2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2":  true,
 		"2a7f1c90-1f4e4-a2b-9c3d-5e6f70819a2b": true,
 	} {

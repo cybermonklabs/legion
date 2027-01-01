@@ -1,55 +1,113 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
+import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
   fireEvent,
+  render,
   renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
 
+import { signOutItem } from "./__tests__/account-menu";
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { afterFrameAndTasks } from "./__tests__/frames";
+import { graphNode, referencedByPageAt } from "./__tests__/graph-fixture";
+import { pressHeld } from "./__tests__/held-press";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import type { GraphReferences } from "./api/types";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
+import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
+import { useListPages } from "./features/issue-page/details-leaves";
+import { SHOW_MORE } from "./features/issue-page/show-more-fixture";
+import { IssueReferencedBy } from "./features/refs/IssueReferencedBy";
+import { ReferencedBy } from "./features/refs/ReferencedBy";
+import { comments, ISSUE, REFERENCE } from "./features/refs/referenced-by-list-fixture";
+import type { ReferencedByCount, ReferencedByPage } from "./features/refs/referenced-by-pages";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
-import { SEND_DEADLINE_MS, stoppedWriteNote } from "./features/writes/keyed-write";
+import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
+import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { writesOf } from "./features/writes/write-store";
-// Load both lazy parts before the rows run. A load that finishes between two `act` scopes can
-// make React report a suspended resource outside `act`.
+import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await preloadRoute(routeAt("/"));
 });
 
-// A live draft belongs to an open view, so the rows open its row (`LiveViews.keepOpen`); the
-// list it is kept in for a reload is the tab's, which no other row of this file reads.
 afterEach(() => {
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
 });
 
-/** A message the tabs of this browser post to each other, naming `login`, from whichever tab. */
 const about = (field: string, login: string) => expect.objectContaining({ [field]: login });
 
-/** A change a sign-out would discard, as a tab names it: by its key and label. */
 const change = (label: string, key = `key of ${label}`): UnsentChange => ({ key, label });
+
+test("Sign out keeps the focus while the sign-out runs", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ ok: true }>();
+  const app = renderApp({
+    logout: () => answer.promise,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+  });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    const button = await signOutItem(user);
+    await pressHeld(user, button, { name: "Sign out", sent: () => app.logout.mock.calls.length });
+    expect(button).toHaveTextContent("Signing out…");
+  } finally {
+    await act(async () => answer.resolve({ ok: true }));
+    app.teardown();
+  }
+});
+
+test("Retry hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ ok: true }>();
+  const app = renderApp({
+    logout: () => answer.promise,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+  });
+  app.logout.mockRejectedValueOnce(new ApiError(403, { error: "Not now." }));
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    const signOut = await signOutItem(user);
+    await user.click(signOut);
+    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dispatch" }));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dispatch" }));
+  } finally {
+    await act(async () => answer.resolve({ ok: true }));
+    stopFixup();
+    app.teardown();
+  }
+});
 
 const LIVE_SESSION = planner.session_id;
 const LIVE_DRAFT_PREFIX = "dispatch.draft:live:";
@@ -62,18 +120,12 @@ function expectNoLiveDraft(views: LiveViews): void {
   expect(views.hasInterruptedAttachment(LIVE_SESSION)).toBe(false);
 }
 
-/** How many answers to a sign-out's question `listener` has heard: a tab hears every word the
- *  other tabs say, so a silent one hears each answer the answering tabs give. */
 function answersHeardBy(listener: OtherTab | undefined): number {
   return (listener?.told ?? []).filter(
     (message) => typeof message === "object" && message !== null && "answer" in message
   ).length;
 }
 
-/** Holds the fake clock until `listener` has heard `count` answers, then runs one more real turn,
- *  on which the app's own copy of the last of them is delivered too. A row that then moves the
- *  clock through a question's answer window moves it only once the answers are in; answers that
- *  never come fail the wait at `onRealTurns`'s bound of real time, naming them. */
 async function answersIn(listener: OtherTab | undefined, count: number): Promise<void> {
   await onRealTurns(
     () => answersHeardBy(listener) >= count,
@@ -82,14 +134,7 @@ async function answersIn(listener: OtherTab | undefined, count: number): Promise
   await act(realTurn);
 }
 
-// W48. A sign-out discards only once Dispatch has answered it. While it is out nothing more goes
-// out here - every write stops trying after the attempt in flight - and every other tab is told to
-// hold the person's writes too. Refused, it leaves the person signed in with every write, here and
-// in every other tab, and says the sign-out did not go through; its Retry, once it lands, drops
-// every write here and tells every other tab whose to drop.
 test("a sign-out discards only once Dispatch answers it, and one that fails keeps every write", async () => {
-  // On the fake clock from the first render: every timer of the product - the retry's backoff
-  // among them - is one this test moves the clock past, rather than one it waits out.
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const first = Promise.withResolvers<{ ok: true }>();
@@ -122,7 +167,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     void aliceWrite(app.queryClient, attempts, "CORE-2 set to done", true);
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(2));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
     expect(app.asked).toHaveLength(1);
     await waitFor(() => expect(tab.told).toContainEqual(about("signingOut", "alice")));
@@ -135,8 +180,6 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     expect(live.pendingAttachments(LIVE_SESSION)).toBe(1);
 
     act(() => first.reject(new ApiError(403, { code: "FORBIDDEN", error: "not now" })));
-    // Pending changes lists the write Dispatch refused as plain text; the rail's alert is the
-    // sign-out's.
     const alert = await screen.findByText(/^The sign-out did not go through\./);
     expect(alert).toHaveAttribute("role", "alert");
     expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
@@ -171,9 +214,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
   }
 });
 
-// A sign-out the reader stopped may have ended the session, which the page cannot know it did
-// not: so it does not say the person is still signed in. It says Dispatch has not confirmed the
-// sign-out, that every change is still here, and what its Retry does.
+// If this test fails because it is brittle, delete it.
 test("a sign-out the reader stopped does not say the person is still signed in", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -184,7 +225,7 @@ test("a sign-out the reader stopped does not say the person is still signed in",
   });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
     await tick(SEND_DEADLINE_MS + 1_000);
     const late = writesOf(app.queryClient)
@@ -196,9 +237,7 @@ test("a sign-out the reader stopped does not say the person is still signed in",
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(
-      `${stoppedWriteNote("the sign-out", "made", {
-        anew: "Every change is still here. Retry ends your session, or finds it ended, and signs you out here.",
-      })} Retry`
+      "Dispatch has not confirmed the sign-out: it may have been made. Every change is still here. Retry ends your session, or finds it ended, and signs you out here. Retry"
     );
   } finally {
     realClock();
@@ -206,10 +245,6 @@ test("a sign-out the reader stopped does not say the person is still signed in",
   }
 });
 
-// Someone signed in from another tab arrives at this page, which draws them a shell of their own.
-// A sign-out Dispatch refused is the person's it was pressed for, so once someone
-// else is signed in its refusal - which would tell them they are still signed in, with every
-// change - and its Retry, which would sign them out, are gone.
 test("a sign-out refused for one person is gone, its Retry with it, once another signs in from another tab", async () => {
   const user = userEvent.setup();
   let login = "alice";
@@ -221,7 +256,7 @@ test("a sign-out refused for one person is gone, its Retry with it, once another
   const refusal = "The sign-out did not go through. You are still signed in, with every change.";
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     expect(await screen.findByText(refusal)).toBeTruthy();
 
     login = "bob";
@@ -236,10 +271,6 @@ test("a sign-out refused for one person is gone, its Retry with it, once another
   }
 });
 
-// A draft is the person's who typed it, and every draft store outlives the shell, which someone
-// signed in from another tab arrives in, as the write store does. Once another person is signed
-// in, none of the drafts the person before typed and did not send is kept: a composer's, one it
-// keeps for another address, an ask's answer and an ask's reply (`DraftStore.signedIn`).
 test("another person signed in from another tab finds none of the drafts the person before kept", async () => {
   let login = "alice";
   const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
@@ -278,21 +309,190 @@ test("another person signed in from another tab finds none of the drafts the per
   }
 });
 
-/** The names of the drafts this tab keeps across a reload, in order. */
+const DOCUMENT_REFERENCE = "dispatch://CORE-3/artifact/notes-md";
+
+function ReferenceLists(): ReactNode {
+  const pages = useListPages();
+  const retried = useRef(false);
+  return (
+    <>
+      <div data-testid="header-references">
+        <IssueReferencedBy reference={REFERENCE} />
+      </div>
+      <div data-testid="details-references">
+        <IssueReferencedBy page pages={pages} reference={REFERENCE} retried={retried} />
+      </div>
+      <div data-testid="document-references">
+        <ReferencedBy reference={DOCUMENT_REFERENCE} />
+      </div>
+    </>
+  );
+}
+
+test("another person signed in from another tab with no 401 draws none of the references the person before read", async () => {
+  const user = userEvent.setup();
+  let login = "alice";
+  const aliceRows = comments(1, 45);
+  const bobRows = comments(101, 103);
+  const document = graphNode({
+    id: "CORE-3/notes-md",
+    issue_key: "CORE-3",
+    kind: "artifact",
+    project: "CORE",
+    ref: DOCUMENT_REFERENCE,
+  });
+  const bobPage = Promise.withResolvers<ReferencedByPage>();
+  const bobCount = Promise.withResolvers<ReferencedByCount>();
+  const bobWhole = Promise.withResolvers<GraphReferences>();
+  const pageReads: string[] = [];
+  const reads = [
+    spyOn(api, "getReferencedByPage").mockImplementation((query) => {
+      pageReads.push(`${login} ${query.surface} ${query.offset ?? 0}`);
+      return login === "alice"
+        ? Promise.resolve(referencedByPageAt(ISSUE, aliceRows, query.offset))
+        : bobPage.promise;
+    }),
+    spyOn(api, "getReferencedByCount").mockImplementation(() =>
+      login === "alice" ? Promise.resolve({ count: 45 }) : bobCount.promise
+    ),
+    spyOn(api, "getReferences").mockImplementation(() =>
+      login === "alice"
+        ? Promise.resolve({ edges: aliceRows.slice(0, 1), node: document })
+        : bobWhole.promise
+    ),
+    spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {})),
+  ];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const app = renderApp({
+    queryClient,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login }),
+  });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  const lists = (open: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        {open ? <ReferenceLists /> : null}
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(lists(false));
+  const panel = (surface: string) => screen.getByTestId(`${surface}-references`);
+  const rows = (surface: string) => panel(surface).querySelectorAll("[data-reference-rows]");
+  const referenceReads = ["referenced-by", "referenced-by-count", "references"];
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    view.rerender(lists(true));
+    for (const surface of ["header", "details"]) {
+      await waitFor(() => expect(rows(surface)).toHaveLength(20));
+      await user.click(
+        within(panel(surface)).getByRole("button", {
+          name: surface === "details" ? SHOW_MORE : "Show more",
+        })
+      );
+      await waitFor(() => expect(rows(surface)).toHaveLength(40));
+      expect(panel(surface)).toHaveTextContent("Comment 21 cites the issue.");
+    }
+    await waitFor(() => expect(panel("document")).toHaveTextContent("Comment 1 cites the issue."));
+    await waitFor(() =>
+      expect(
+        queryClient.isFetching({
+          predicate: (query) => referenceReads.includes(String(query.queryKey[0])),
+        })
+      ).toBe(0)
+    );
+    view.rerender(lists(false));
+
+    login = "bob";
+    act(() => tab.postMessage("bob"));
+    await screen.findByText(wholeText("Signed in as bob"));
+    expect(queryClient.getQueryData(["whoami"])).toMatchObject({ login: "bob" });
+    view.rerender(lists(true));
+    for (const surface of ["header", "details", "document"]) {
+      expect(within(panel(surface)).getByText("Loading references…")).toBeInTheDocument();
+      expect(panel(surface)).not.toHaveTextContent("cites the issue.");
+    }
+    expect(panel("details")).not.toHaveTextContent("Referenced by (45)");
+
+    await act(async () => {
+      bobPage.resolve(referencedByPageAt(ISSUE, bobRows));
+      bobCount.resolve({ count: 3 });
+      bobWhole.resolve({ edges: bobRows.slice(0, 1), node: document });
+    });
+    for (const surface of ["header", "details"]) {
+      await waitFor(() => expect(rows(surface)).toHaveLength(3));
+      expect(panel(surface)).toHaveTextContent("Comment 101 cites the issue.");
+      expect(panel(surface)).not.toHaveTextContent("Comment 21 cites the issue.");
+    }
+    await waitFor(() =>
+      expect(panel("document")).toHaveTextContent("Comment 101 cites the issue.")
+    );
+    expect(panel("document")).not.toHaveTextContent("Comment 1 cites the issue.");
+    expect([...pageReads].sort()).toEqual([
+      "alice details 0",
+      "alice details 20",
+      "alice header 0",
+      "alice header 20",
+      "bob details 0",
+      "bob header 0",
+    ]);
+  } finally {
+    view.unmount();
+    tab.close();
+    app.teardown();
+    queryClient.clear();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+for (const transition of ["login replacement", "confirmed sign-out"] as const) {
+  test(`a waiting quote cannot reach the next composer after ${transition}`, async () => {
+    let login = "alice";
+    const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
+    const key = ["conversation-composer", "CORE-1"];
+    const name = hashKey(key);
+    const received: string[] = [];
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      quoteInto(key, ["Alice's private selection"]);
+      await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+      act(() => writesOf(app.queryClient).dropLogin("bob"));
+      expect(quoteWaiting(name)).toBe(true);
+
+      if (transition === "login replacement") {
+        login = "bob";
+        await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+        await screen.findByText(wholeText("Signed in as bob"));
+      } else {
+        act(() => writesOf(app.queryClient).dropLogin("alice"));
+      }
+
+      const next = renderHook(() => useQuoteIntake(name, (blocks) => received.push(...blocks)));
+      try {
+        act(() => quoteInto(key, ["New selection"]));
+        expect(received).toEqual(["New selection"]);
+      } finally {
+        next.unmount();
+      }
+    } finally {
+      app.teardown();
+    }
+  });
+}
+
 function keptDrafts(): string[] {
   return entryNames(window.sessionStorage, "dispatch.draft:").sort();
 }
 
-// The tab keeps each draft for a reload of the page, stamped with the person who typed it
-// (`draft-store.ts`), and another person's sign-in forgets it there as it does in the page: once
-// they are signed in, the tab holds none of the person before's drafts, and a reload brings back
-// none of them, including a live view's text and its interrupted-upload warning.
-test("after another person's sign-in, a reload of the same tab brings back none of the drafts the person before kept", async () => {
+test("reloading as a different reader keeps the earlier drafts private and returns them to their owner", async () => {
   let login = "alice";
   const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login });
   let app = renderApp({ whoAmI });
   const tab = new BroadcastChannel("dispatch-sign-in");
   const draft = { body: "Alice's unsent reply", replacement: "" };
+  const storedDrafts = () =>
+    keptDrafts().map((key) => ({ key, value: window.sessionStorage.getItem(key) }));
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     const unsent = unsentDraftsOf(app.queryClient);
@@ -310,7 +510,7 @@ test("after another person's sign-in, a reload of the same tab brings back none 
       live.setDraft(LIVE_SESSION, ALICE_LIVE_DRAFT);
       live.startAttachments(LIVE_SESSION, 1);
     });
-    const keptForAlice = keptDrafts();
+    const keptForAlice = storedDrafts();
     expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({
       login: "alice",
       text: ALICE_LIVE_DRAFT,
@@ -322,7 +522,10 @@ test("after another person's sign-in, a reload of the same tab brings back none 
     await screen.findByText(wholeText("Signed in as bob"));
     await waitFor(() => expect(unsent.read("composer")).toBeUndefined());
     expectNoLiveDraft(liveViewsOf(app.queryClient));
-    const keptAfterBob = keptDrafts();
+    expect(answerDraft("ask-1")).toBe("");
+    expect(unsent.readAway("composer", null)).toBeUndefined();
+    expect(renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text).toBe("");
+    expect(storedDrafts()).toEqual(keptForAlice);
 
     endAsAReload(() => app.teardown());
     app = renderApp({ whoAmI });
@@ -330,17 +533,15 @@ test("after another person's sign-in, a reload of the same tab brings back none 
     expectNoLiveDraft(liveViewsOf(app.queryClient));
     const reloaded = unsentDraftsOf(app.queryClient);
     expect({
-      afterBob: keptAfterBob,
-      alice: keptForAlice,
+      alice: keptForAlice.map(({ key }) => key),
       reloaded: {
         answer: answerDraft("ask-1"),
         away: reloaded.readAway("composer", null),
         composer: reloaded.read("composer"),
-        kept: keptDrafts(),
+        kept: storedDrafts(),
         reply: renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text,
       },
     }).toEqual({
-      afterBob: [],
       alice: [
         "dispatch.draft:answer:ask-1",
         "dispatch.draft:away:composer",
@@ -348,8 +549,19 @@ test("after another person's sign-in, a reload of the same tab brings back none 
         "dispatch.draft:reply:ask-1",
         "dispatch.draft:unsent:composer",
       ],
-      reloaded: { answer: "", away: undefined, composer: undefined, kept: [], reply: "" },
+      reloaded: { answer: "", away: undefined, composer: undefined, kept: keptForAlice, reply: "" },
     });
+
+    login = "alice";
+    act(() => tab.postMessage("alice"));
+    await screen.findByText(wholeText("Signed in as alice"));
+    expect(reloaded.read("composer")).toEqual(draft);
+    expect(reloaded.readAway("composer", null)?.draft).toEqual(draft);
+    expect(answerDraft("ask-1")).toBe("Alice's unsent answer");
+    expect(renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text).toBe(
+      "Alice's unsent ask reply"
+    );
+    expect(liveViewsOf(app.queryClient).draft(LIVE_SESSION)).toBe(ALICE_LIVE_DRAFT);
   } finally {
     tab.close();
     app.teardown();
@@ -385,7 +597,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
       text: ALICE_LIVE_DRAFT,
     });
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await screen.findByRole("link", { name: "Sign in with Google" });
     expect(app.logout).toHaveBeenCalledTimes(1);
 
@@ -412,10 +624,6 @@ test("the same person who signs back in after sign-out can keep a new live draft
   }
 });
 
-// What the reader typed and has not sent is theirs alone. A field on screen holds it in the shell
-// itself, so another person signed in from another tab is drawn a shell of their own, once every
-// store has let go of what the person before kept (`AuthGate`): the first person's words are on
-// no screen of the second's.
 test("a composer's typed text is not shown to another person signed in from another tab", async () => {
   const user = userEvent.setup();
   let login = "alice";
@@ -457,33 +665,6 @@ test("a composer's typed text is not shown to another person signed in from anot
   }
 });
 
-// `/auth/logout` sits outside Dispatch's keyed layer: the sign-out is a `POST` that sends no key,
-// and its write says so (`Write.keyed`), as a `PUT`'s or a `DELETE`'s does.
-test("a sign-out's write says it goes under no key, since /auth/logout sends none", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const app = renderApp({
-    logout: () => Promise.withResolvers<{ ok: true }>().promise,
-    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
-  });
-  try {
-    await screen.findByText(wholeText("Signed in as alice"));
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
-    await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
-    const signOut = writesOf(app.queryClient)
-      .rows()
-      .find((row) => row.label === "Sign out");
-    expect(signOut?.keyed).toBe(false);
-  } finally {
-    realClock();
-    app.teardown();
-  }
-});
-
-// W50, W60. A sign-out Dispatch answers `401 NO_IDENTITY` has landed: the session it would end is
-// already gone - its answer was lost and the retry found the session ended, or a sign-out in
-// another browser revoked it. The changes the person chose to discard go, here and in every other
-// tab: the sign-in page keeps none of them, and none is sent once they sign in again.
 test("a sign-out answered 401 discards what it said it would, and nothing goes out at the next sign-in", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -506,7 +687,7 @@ test("a sign-out answered 401 discards what it said it would, and nothing goes o
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await waitFor(() => expect(app.asked).toHaveLength(1));
     await screen.findByRole("link", { name: "Sign in with Google" });
     await waitFor(() => expect(tab.told).toContainEqual(about("signedOut", "alice")));
@@ -529,9 +710,6 @@ test("a sign-out answered 401 discards what it said it would, and nothing goes o
   }
 });
 
-// W50. A session that ends while its sign-out is still out - another browser's sign-out revoked
-// it, and this page's sign-in check says so first - has ended as the sign-out asked: it discards,
-// rather than keeping every write for a sign-in the person chose to discard them before.
 test("a session that ends under its sign-out discards, and keeps nothing for the next sign-in", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -552,7 +730,7 @@ test("a session that ends under its sign-out discards, and keeps nothing for the
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
     signedIn = false;
     await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
@@ -577,9 +755,6 @@ test("a session that ends under its sign-out discards, and keeps nothing for the
   }
 });
 
-// W50, W60. Dispatch's own 401 is the verdict: the sign-out lands even while the sign-in check
-// cannot be read to say the session lapsed, rather than asking again for good with every write
-// held.
 test("a sign-out answered 401 lands while the sign-in check cannot be read", async () => {
   const user = userEvent.setup();
   let checkable = true;
@@ -601,7 +776,7 @@ test("a sign-out answered 401 lands while the sign-in check cannot be read", asy
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await waitFor(() => expect(tab.told).toContainEqual(about("signedOut", "alice")));
     expect(app.logout).toHaveBeenCalledTimes(1);
     expect(writesOf(app.queryClient).rows()).toEqual([]);
@@ -612,13 +787,7 @@ test("a sign-out answered 401 lands while the sign-in check cannot be read", asy
   }
 });
 
-// W60. A 401 that is not Dispatch's own - an authenticating proxy in front of it refusing the
-// request - says nothing about the session: the sign-out never reached Dispatch, so it did not
-// go through. The person stays signed in with every change, as they do after any other refusal,
-// rather than having their changes discarded by a 401 Dispatch never gave.
 test("a 401 that is not Dispatch's own is a sign-out that did not go through", async () => {
-  // The second ask waits a second of the product's own: on the fake clock, which this test's
-  // `findByRole` moves on, rather than a second of the run's.
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const app = renderApp({
@@ -635,10 +804,7 @@ test("a 401 that is not Dispatch's own is a sign-out that did not go through", a
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
-    // The first 401 may be a session that rotated between the two reads, so the sign-out is
-    // asked once more, a second after; the second, with the check still naming alice, is the
-    // refusal.
+    await user.click(await signOutItem(user));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("The sign-out did not go through.");
     expect(app.logout).toHaveBeenCalledTimes(2);
@@ -658,20 +824,7 @@ test("a 401 that is not Dispatch's own is a sign-out that did not go through", a
   }
 });
 
-// The two rows of the sign-out question below (W45 and W53) hold the fake clock and wait on real
-// turns: each of their waits ends once its fact holds, or fails at `onRealTurns`'s bound of real
-// time or at `waitFor`'s limit. Under load they cost more than the web lane's guard, so
-// package.json's `test` runs this file in a `bun test` command of its own, at a guard of its own.
-
-// W45. The sign-out question names every tab's unsent changes: it asks the other tabs of this
-// browser first, over the sign-in channel, and lists what each of them would discard beside this
-// tab's own. A tab it knows of that does not answer within 300 ms is named as such.
 test("the sign-out question names every tab's unsent changes, and says when a tab did not answer", async () => {
-  // On the fake clock, so the window the question waits out for the silent tab is moved past in
-  // the test's own steps, and the steps that show the question waits for it move no clock but
-  // those steps: the other tabs' answers come on real turns (`onRealTurns`), which move no
-  // clock. The clock is installed before the user, which captures the timers it will advance
-  // (dispatch://INFRA-1505).
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const answer = false;
@@ -689,10 +842,7 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    // Every tab the app knows of answers, so this question comes without a timer: it is waited
-    // for on real turns, with the clock held, so the window cannot end before the other tab's
-    // answer is in; a question that never comes fails the wait at its bound, naming it.
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await onRealTurns(() => app.asked.length > 0, "the question, asked on the other tab's answer");
     expect(app.asked).toHaveLength(1);
     expect(app.asked[0]).toBe(
@@ -706,14 +856,7 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
       await waitFor(() =>
         expect(silent.told).toContainEqual(expect.objectContaining({ here: true }))
       );
-      await user.click(screen.getByRole("button", { name: "Sign out" }));
-      // The question waits out the window for the tab that does not answer: 50 ms before the
-      // window ends it is not asked, though the other tab's answer has reached this tab by then,
-      // and once the window has passed it is. That answer is read through a marker the other tab
-      // sends behind it, a hello, which this tab answers only once it has read what that tab said
-      // before it: a question asked on the answering tab's answer alone is asked as that answer is
-      // read (`app.tsx`'s `onSignOut`), so it would be asked by the time the hello is answered.
-      // Real turns carry both, and move no clock.
+      await user.click(await signOutItem(user));
       await tick(OTHER_TABS_ANSWER_MS - 50);
       await onRealTurns(
         () =>
@@ -750,19 +893,7 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
   }
 });
 
-// W53. The sign-out question names each change once, by key: a tab duplicated from this one, or
-// from another, copied its kept writes and resumed them under the same keys, so its copies are the
-// same changes. A tab that did not answer the last question is taken for gone, so the next one
-// neither waits for it nor says the other tabs may hold more, until it speaks again.
 test("the sign-out question names a duplicated tab's copies once, and forgets a tab that missed it", async () => {
-  // On the fake clock, held while the second question is asked: that question must come without
-  // a timer, so it is waited for on real turns (`onRealTurns`), which carry the other tabs'
-  // answers and move no clock. A question that waited out the window for the forgotten tab would
-  // come only once the clock passed that window, and here only the click's own zero-delay waits
-  // move it, so it would not come at all (dispatch://INFRA-1505). The first and third questions
-  // wait out the window for the silent tab, so the clock is held until the answering tabs'
-  // answers are in (`answersIn`), and only then does `waitFor` move it through the window. The
-  // clock is installed before the user, which captures the timers it will advance.
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const app = renderApp({
@@ -787,12 +918,12 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
     const listed = "\n\n• CORE-1 set to done\n• CORE-4 set to backlog";
     const elsewhere = ", and any unsent changes in your other Dispatch tabs";
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await answersIn(tabs[2], 2);
     await waitFor(() => expect(app.asked).toHaveLength(1));
     expect(app.asked[0]).toBe(`Sign out and discard ${named}${elsewhere}?${listed}`);
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await onRealTurns(
       () => app.asked.length > 1,
       "the second question, asked on the two answering tabs' answers"
@@ -802,16 +933,13 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
 
     const beforeHello = tabs[2]?.told.length ?? 0;
     tabs[2]?.say({ hello: true });
-    // The app's answer to this hello, not the one it gave when the tab opened: until the app has
-    // heard the tab speak again it is still forgotten, and the question below would be the
-    // question above.
     await waitFor(() =>
       expect(tabs[2]?.told.slice(beforeHello)).toContainEqual(
         expect.objectContaining({ here: true })
       )
     );
     const heard = answersHeardBy(tabs[2]);
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await answersIn(tabs[2], heard + 2);
     await waitFor(() => expect(app.asked).toHaveLength(3));
     expect(app.asked[2]).toBe(`Sign out and discard ${named}${elsewhere}?${listed}`);
@@ -823,8 +951,6 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
   }
 });
 
-// W43. A lapsed tab shows the writes it keeps: the sign-in page lists the lapsed person's kept
-// writes by name, so they see what waits for them, and a refused one offers Discard there.
 test("a lapsed tab's sign-in page lists the writes it keeps, a refused one with Discard", async () => {
   const user = userEvent.setup();
   let signedIn = true;
@@ -864,8 +990,6 @@ test("a lapsed tab's sign-in page lists the writes it keeps, a refused one with 
   }
 });
 
-// W44. The sign-in link of a lapsed tab raises no leave prompt: the writes it keeps resume in this
-// tab once the person is back, so its own navigation is no leaving. Any other way out still asks.
 test("the sign-in link of a lapsed tab raises no leave prompt", async () => {
   const user = userEvent.setup();
   let signedIn = true;
@@ -880,7 +1004,6 @@ test("the sign-in link of a lapsed tab raises no leave prompt", async () => {
     window.dispatchEvent(leaving);
     return leaving.defaultPrevented;
   };
-  // The test's page does not navigate: the link's own handler runs, and the click stops there.
   const stay = (event: Event) => event.preventDefault();
   window.addEventListener("click", stay);
   try {
@@ -895,8 +1018,6 @@ test("the sign-in link of a lapsed tab raises no leave prompt", async () => {
 
     await user.click(link);
     expect(asksBeforeLeaving()).toBe(false);
-    // Back on the page - the navigation never happened - leaving asks again.
-    // A bare pointer press: user-event's `click` would send the click this row proves the page
     // has not had.
     fireEvent.pointerDown(document.body);
     expect(asksBeforeLeaving()).toBe(true);

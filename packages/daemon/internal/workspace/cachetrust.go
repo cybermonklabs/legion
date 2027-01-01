@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
-// OwnCacheRepository takes the cache's bare repository before any cache git runs. It answers
-// whether a cache clone Fetch may fetch into is there. A repository the cache did not write is
-// removed without following its links, and a cache clone it made has interrupted locks (a left
-// packed-refs.new among them) and partial packs cleared before it is reused.
 func OwnCacheRepository(gitDir string, repo ghrepo.Repository, now time.Time, log func(string)) (bool, error) {
 	owner := filepath.Dir(gitDir)
 	if info, err := os.Lstat(owner); err == nil && info.Mode()&fs.ModeSymlink != 0 {
@@ -44,8 +40,6 @@ func OwnCacheRepository(gitDir string, repo ghrepo.Repository, now time.Time, lo
 	return true, nil
 }
 
-// removeForeignCache removes path without following a link and records why it was not a cache
-// clone this cache wrote, so Fetch can build a whole cache clone in its place.
 func removeForeignCache(path, what, why string, log func(string)) error {
 	if err := rolefile.RemoveTree(path); err != nil {
 		return fmt.Errorf("remove the repository cache's %s (%s): %w", path, why, err)
@@ -54,20 +48,6 @@ func removeForeignCache(path, what, why string, log func(string)) error {
 	return nil
 }
 
-// foreignCache is why the bare repository gitDir is not a cache clone Fetch wrote, or "" when it
-// is: a directory, not a gitfile, holding no symlink and nothing but regular files and directories,
-// whose top level holds only what git's own bare init, clone and fetch write, whose configuration
-// holds only the keys those and cacheConfiguration write (cacheConfigKeys), whose hooks are git's
-// samples alone (none of which git runs), whose info holds only git's exclude, and whose objects
-// name no alternates. A regular file named `<file>.lock` anywhere in it is a lock a killed git left
-// beside a file it was replacing, and a regular packed-refs.new at its top is the file a git killed
-// while it wrote packed-refs left (a fetch's prune of a packed ref writes one): git only creates
-// and renames each and reads nothing of either, so neither makes the cache foreign, and
-// RemoveStaleCacheLocks removes both once the cache is taken. A packed-refs.new that is a directory
-// is refused, since git writes a file there; one under refs is a ref name, passed as every ref is.
-// Fetch runs git in this repository holding the provisioning token, so a repository in another
-// shape could carry a hook, configuration or link the fetch would run or follow. It reads the
-// repository's files and runs nothing in it.
 func foreignCache(gitDir string) (string, error) {
 	info, err := os.Lstat(gitDir)
 	if err != nil {
@@ -115,11 +95,6 @@ func foreignCache(gitDir string) (string, error) {
 	return cacheConfigRefusal(string(config)), nil
 }
 
-// cacheEntryRefusal is why name, a path under a repository cache clone, is not one Fetch or Git's
-// own maintenance writes there, or "" when it is. Git gc packs refs, expires reflogs, records
-// failures in gc.log, leaves gc.pid if it is killed, and updates commit-graph and server-info files.
-// The cache still rejects hooks other than Git's samples, configuration beyond cacheConfigKeys, and
-// object alternates, because Fetch would execute or follow those under its provisioning credential.
 func cacheEntryRefusal(name string, dir bool) string {
 	if !dir && serverInfoLeftover.MatchString(name) {
 		return ""
@@ -150,42 +125,24 @@ func cacheEntryRefusal(name string, dir bool) string {
 	return "it holds " + name + ", which no fetch writes"
 }
 
-// serverInfoLeftover is the temporary file git's update-server-info writes info/refs or
-// objects/info/packs through, `<file>_` and six random characters (git's mks_tempfile), before it
-// renames the file into place.
 var serverInfoLeftover = regexp.MustCompile(`^(?:info/refs|objects/info/packs)_[A-Za-z0-9]{6}$`)
 
-// cacheConfigKeys are the configuration a repository cache may hold: what `git init --bare` and
-// cacheConfiguration write, and remote.origin.url, which the `git clone --bare` of an earlier
-// release's cache wrote, so that a volume such a cache filled is narrowed in place rather than
-// filled afresh. Every fetch names its URL and refspec on the command line and passes --no-tags, so
-// no persistent remote, refspec or tag option belongs here.
 var cacheConfigKeys = map[string][]string{
 	"core.repositoryformatversion": {"0", "1"},
 	"core.filemode":                {"true", "false"},
 	"core.bare":                    {"true"},
-	"extensions.objectformat":      {"sha1"},
+	"extensions.objectformat":      {"sha1", "sha256"},
 	"gc.auto":                      {"0"},
 	"maintenance.auto":             {"false"},
 	"fetch.unpacklimit":            {"1"},
 	"remote.origin.url":            nil,
 }
 
-// cacheConfigHeader and cacheConfigPair are the only lines git writes in a configuration file: a
-// section header alone on its line, `[section]` or `[section "subsection"]`, and `\tkey = value`
-// with a value git reads as written (no quote, escape or comment). git also reads a key on its
-// header's line (`[section]key=value`) and ends an unquoted value at `;` or `#`, so a line in any
-// other form could set what no line of these two forms shows.
 var (
 	cacheConfigHeader = regexp.MustCompile(`^\[([A-Za-z0-9-]+)(?: "([^"\\]*)")?\]$`)
 	cacheConfigPair   = regexp.MustCompile(`^\t([A-Za-z][A-Za-z0-9-]*) = ([^"\\;#]*)$`)
 )
 
-// cacheConfigRefusal is why config, a repository cache clone's configuration file, is not one git
-// and cacheConfiguration wrote, or "" when it is: only whole lines of git's own two forms
-// (cacheConfigHeader, cacheConfigPair), each key one cacheConfigKeys allows with a value it allows.
-// Anything else (a key on its header's line, an include, a comment, a quoted or escaped value, a
-// key the list does not name) is refused, since git would read it and the fetch would act on it.
 func cacheConfigRefusal(config string) string {
 	section := ""
 	for number, line := range strings.Split(strings.TrimSuffix(config, "\n"), "\n") {

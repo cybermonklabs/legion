@@ -3,10 +3,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type { IssueSummary } from "../../api/types";
-import { issuePageOf } from "./issue-page-fixture";
+import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { answeredWhole, readsInPages, useListingRead } from "./issues-table-data";
 
 const restores: (() => void)[] = [];
@@ -14,10 +16,7 @@ afterEach(() => {
   for (const restore of restores.splice(0)) restore();
 });
 
-// A table reads one flag, and the rule is this one: a listing's open read is every row it holds
-// only when the listing names its statuses and every one of them is open.
 test("only a listing of named open statuses is answered whole by its open read", () => {
-  // The two fault lists of the priorities page.
   expect(
     answeredWhole({
       advances: "none",
@@ -27,16 +26,12 @@ test("only a listing of named open statuses is answered whole by its open read",
   expect(answeredWhole({ advances: "any", statuses: ["backlog", "icebox"], moved: true })).toBe(
     true
   );
-  // A listing that names `done` holds closed issues the open read leaves out.
   expect(answeredWhole({ advances: "any", statuses: ["done"] })).toBe(false);
   expect(answeredWhole({ advances: "any", statuses: ["backlog", "done"] })).toBe(false);
-  // A listing that names no status, and a project's, hold every closed issue they have.
   expect(answeredWhole({ advances: "ship-it" })).toBe(false);
   expect(answeredWhole({ project: "CORE" })).toBe(false);
 });
 
-// The work under one priority and the work in flight under no priority are read in pages;
-// a project's listing and the parked fault list are read whole.
 test("only the work under one priority and the work in flight under none are read in pages", () => {
   expect(readsInPages({ advances: "ship-it" })).toBe(true);
   expect(
@@ -51,35 +46,39 @@ test("only the work under one priority and the work in flight under none are rea
   ).toBe(false);
 });
 
-/** The listing under ship-it, 450 issues. */
-const rows = Array.from(
-  { length: 450 },
-  (_, index) => ({ key: `CORE-${index + 1}` }) as IssueSummary
-);
+const row = (number: number, rank = number) =>
+  ({
+    key: `CORE-${number}`,
+    rank: String(rank).padStart(3, "0"),
+    status: "todo",
+  }) as IssueSummary;
+const rows = Array.from({ length: 450 }, (_, index) => row(index + 1));
 const keys = (issues: readonly IssueSummary[] | undefined) => issues?.map((issue) => issue.key);
 
-/** Answers the first page at once, from `rows`, and each whole read with the next of `wholes`
- *  once it settles. */
-function answerReads(wholes: (() => Promise<IssueSummary[]>)[]) {
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(rows, options)
-  );
-  const reads = spyOn(api, "listIssues").mockImplementation(async () => {
-    const next = wholes.shift();
-    if (next === undefined) throw new Error("no more whole reads were expected");
-    return next();
+type WholeRead = (offset: number) => Promise<readonly IssueSummary[]>;
+
+function answerReads(wholes: WholeRead[]) {
+  const unexpected: WholeRead = async () => {
+    throw new Error("no more whole reads were expected");
+  };
+  let read = unexpected;
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    if (!readsWhole(options)) return issuePageOf(rows, options);
+    if (options.offset === 0) read = wholes.shift() ?? unexpected;
+    return issuePageOf(await read(options.offset), options);
   });
-  restores.push(() => {
-    pages.mockRestore();
-    reads.mockRestore();
-  });
-  return { pages, reads };
+  restores.push(() => pages.mockRestore());
+  return () => {
+    const { first, whole } = pageRequests(pages);
+    return {
+      first: first.map(({ offset }) => offset),
+      whole: whole.map(({ offset }) => offset),
+    };
+  };
 }
 
-/** A whole read that fails, as a refusing server answers it. */
 const refused = () => Promise.reject(new Error("refused"));
 
-/** Renders the open work under ship-it, a listing read in pages, in `client`. */
 function renderPages(
   client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
@@ -93,64 +92,99 @@ function renderPages(
   return { result: hook.result, client };
 }
 
-// At load the page sends the first page and one whole read together. The table draws the first
-// page as soon as it answers and swaps to the whole list when the whole read answers; until then
-// it is not every issue, so no filter, sort, queue place or Start next applies.
 test("a paged read sends the first page and one whole read together, then swaps to the whole list", async () => {
   const whole = Promise.withResolvers<IssueSummary[]>();
-  const { pages, reads } = answerReads([() => whole.promise]);
+  const asked = answerReads([() => whole.promise]);
   const { result } = renderPages();
   await waitFor(() => expect(result.current.data?.length).toBe(200));
-  expect(pages.mock.calls.map(([options]) => [options.limit, options.offset])).toEqual([[200, 0]]);
-  expect(reads).toHaveBeenCalledTimes(1);
+  expect(asked()).toEqual({ first: [0], whole: [0] });
   expect(result.current.allIn).toBe(false);
   expect(result.current.total).toBe(450);
   await act(async () => whole.resolve(rows));
   await waitFor(() => expect(result.current.allIn).toBe(true));
   expect(keys(result.current.data)).toEqual(keys(rows));
   expect(result.current.total).toBe(450);
-  expect(pages).toHaveBeenCalledTimes(1);
+  expect(asked()).toEqual({ first: [0], whole: [0, 249] });
 });
 
-// The whole read is retried by the client's own retries alone (`queryRetry`; none in this
-// client): a whole read that fails says so at once, while the table still draws the first page,
-// and is not read again until Retry reads it and, answered, swaps to the whole list.
 test("a whole read that fails is read no more often than the client retries it, says so over the first page, and Retry reads it again", async () => {
-  const { reads } = answerReads([refused, async () => rows]);
+  const asked = answerReads([refused, async () => rows]);
   const { result } = renderPages();
   await waitFor(() => {
     expect(result.current.isError).toBe(true);
     expect(result.current.data?.length).toBe(200);
   });
-  expect(reads).toHaveBeenCalledTimes(1);
+  expect(asked().whole).toEqual([0]);
   expect(result.current.allIn).toBe(false);
   await act(async () => result.current.refetch());
   await waitFor(() => expect(result.current.allIn).toBe(true));
   expect(result.current.isError).toBe(false);
-  expect(reads).toHaveBeenCalledTimes(2);
+  expect(asked().whole).toEqual([0, 0, 249]);
   expect(keys(result.current.data)).toEqual(keys(rows));
 });
 
-// A refresh that arrives while the whole read is out does not cancel it: the whole read is read
-// once more after it lands. Once the whole list is in, a refresh reads the whole read alone and
-// never the first page again.
 test("a refresh while the whole read is in flight reads it again after it lands, and never the first page once it is in", async () => {
   const first = Promise.withResolvers<IssueSummary[]>();
-  const { pages, reads } = answerReads([() => first.promise, async () => rows, async () => rows]);
+  const asked = answerReads([() => first.promise, async () => rows, async () => rows]);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const { result } = renderPages(client);
   await waitFor(() => expect(result.current.data?.length).toBe(200));
-  expect(reads).toHaveBeenCalledTimes(1);
+  expect(asked().whole).toEqual([0]);
   const refreshed = client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] });
-  // The whole read in flight is not cancelled, and nothing is drawn as the whole list yet.
-  expect(reads).toHaveBeenCalledTimes(1);
+  expect(asked().whole).toEqual([0]);
   expect(result.current.allIn).toBe(false);
   await act(async () => first.resolve(rows.slice(0, 449)));
   await act(async () => refreshed);
-  await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(asked().whole).toEqual([0, 249, 0, 249]));
   await waitFor(() => expect(result.current.data?.length).toBe(450));
-  const pagesBefore = pages.mock.calls.length;
+  const firstPages = asked().first;
   await act(async () => client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] }));
-  await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
-  expect(pages.mock.calls.length).toBe(pagesBefore);
+  await waitFor(() => expect(asked().whole).toEqual([0, 249, 0, 249, 0, 249]));
+  expect(asked().first).toEqual(firstPages);
+});
+
+test("several events while a page of the whole read is out lead to one more whole read, and the rows of the one before stay until its last page is in", async () => {
+  const before = Promise.withResolvers<void>();
+  const after = Promise.withResolvers<void>();
+  const changed = [row(451, 0), ...rows.filter(({ key }) => key !== "CORE-7")];
+  const asked = answerReads([
+    async (offset) => {
+      if (offset > 0) await before.promise;
+      return rows;
+    },
+    async (offset) => {
+      if (offset > 0) await after.promise;
+      return changed;
+    },
+  ]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  await onFakeClock(async () => {
+    const { result } = renderPages(client);
+    await onRealTurns(() => asked().whole.length === 2, "the whole read's second page");
+    for (let event = 0; event < 3; event += 1) {
+      act(() => refreshQueries(client, [{ queryKey: ["issues", "advances"] }]));
+      await tick(400);
+    }
+    expect(asked().whole).toEqual([0, 249]);
+    expect(keys(result.current.data)).toEqual(keys(rows.slice(0, 200)));
+    expect(result.current.allIn).toBe(false);
+
+    await act(async () => before.resolve());
+    await onRealTurns(() => result.current.allIn, "every row of the whole read");
+    await tick(1_000);
+    await onRealTurns(() => asked().whole.length === 4, "the next whole read's second page");
+    expect(asked().whole).toEqual([0, 249, 0, 249]);
+    expect(keys(result.current.data)).toEqual(keys(rows));
+    expect(result.current.allIn).toBe(true);
+    expect(result.current.total).toBe(450);
+
+    await act(async () => after.resolve());
+    await onRealTurns(
+      () => result.current.data?.[0]?.key === "CORE-451",
+      "the rows of the next whole read"
+    );
+    expect(keys(result.current.data)).toEqual(keys(changed));
+    await tick(5_000);
+    expect(asked().whole).toEqual([0, 249, 0, 249]);
+  });
 });

@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "stepreport",
+    srcs = ["stepreport.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/internal/stepreport",
+    visibility = [
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",  # keep
+        "//packages/daemon/internal/agentsession/e2e:__subpackages__",
+    ],
+)

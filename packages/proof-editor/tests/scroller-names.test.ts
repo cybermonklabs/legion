@@ -7,6 +7,7 @@ import { createHeadlessProof } from "../src/lib-headless.js";
 import type { MermaidDrawer, MermaidDrawing } from "../src/mermaid-svg";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
+import { installWindowResizeObserver } from "./window-resize-observer";
 
 afterEach(() => {
   mock.restore();
@@ -22,7 +23,6 @@ const TABLE_MD = "| col1 | col2 |\n| --- | --- |\n| val1 | val2 |\n";
 const MERMAID_MD = "```mermaid\ngraph LR\n  A --> B\n```\n";
 const CODE_MD = "```text\nvery long line of code\n```\n";
 
-/** Stubs `scrollWidth` on elements matching `selector` inside the current happy-dom window. */
 function setOverflowing(selector: string | null): () => void {
   const proto = window.Element.prototype as unknown as Element;
   const own = Object.getOwnPropertyDescriptor(proto, "scrollWidth");
@@ -35,40 +35,6 @@ function setOverflowing(selector: string | null): () => void {
   return () => {
     if (own === undefined) Reflect.deleteProperty(proto, "scrollWidth");
     else Object.defineProperty(proto, "scrollWidth", own);
-  };
-}
-
-/** Installs a controllable `ResizeObserver` on the current happy-dom window. */
-function installWindowResizeObserver() {
-  const observers = new Map<ResizeObserverCallback, Set<Element>>();
-  class FakeResizeObserver {
-    readonly #targets = new Set<Element>();
-    constructor(callback: ResizeObserverCallback) {
-      observers.set(callback, this.#targets);
-    }
-    observe(target: Element): void {
-      this.#targets.add(target);
-    }
-    unobserve(target: Element): void {
-      this.#targets.delete(target);
-    }
-    disconnect(): void {
-      this.#targets.clear();
-    }
-  }
-  const win = window as unknown as { ResizeObserver?: typeof ResizeObserver };
-  const previous = win.ResizeObserver;
-  win.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
-  return {
-    resize(target: Element): void {
-      for (const [callback, targets] of observers) {
-        if (targets.has(target)) callback([], {} as ResizeObserver);
-      }
-    },
-    restore(): void {
-      if (previous === undefined) delete win.ResizeObserver;
-      else win.ResizeObserver = previous;
-    },
   };
 }
 
@@ -120,7 +86,6 @@ test("an overflowing table gets aria-label via Decoration.node without changing 
       expect(undoDepth(view.state), "the name took an undo step").toBe(depthBefore);
       const beforeText = view.state.doc.textContent;
 
-      // Once the table fits again, a document update drops the decoration cleanly.
       restoreOverflow();
       restoreOverflow = setOverflowing(null);
       view.dispatch(view.state.tr.insertText("x", 4));
@@ -160,13 +125,11 @@ test("table overflow re-measures on ResizeObserver without a document edit", asy
       if (table === null) throw new Error("editor drew no table");
       expect(table.getAttribute("aria-label")).toBeNull();
 
-      // Viewport narrows: table starts overflowing and ResizeObserver triggers naming.
       restoreOverflow();
       restoreOverflow = setOverflowing("table");
       resize.resize(table);
       expect(table.getAttribute("aria-label")).toBe(LABELS.table);
 
-      // Viewport widens: table fits again and ResizeObserver drops the name.
       restoreOverflow();
       restoreOverflow = setOverflowing(null);
       resize.resize(table);
@@ -205,8 +168,6 @@ test("an overflowing Mermaid preview takes role region and diagram label while v
   const ydoc = new Y.Doc();
   prosemirrorToYXmlFragment(parseMarkdown(MERMAID_MD), ydoc.getXmlFragment("prosemirror"));
   await withDomWindow(async (win) => {
-    // A drawing's preview is measured by the observer's first callback after it observes the
-    // drawing's svg, which a browser makes and this window's own observer never does.
     const resize = installWindowResizeObserver();
     let restoreOverflow = setOverflowing(".proof-mermaid-preview");
     const root = win.document.body.appendChild(win.document.createElement("div"));
@@ -220,7 +181,6 @@ test("an overflowing Mermaid preview takes role region and diagram label while v
       ydoc,
     });
     const { view } = handle;
-    /** The drawing's svg, as the observer's first callback after it observes it reports it. */
     const drawn = (preview: HTMLElement): void => {
       const svg = preview.shadowRoot?.querySelector("svg");
       if (svg == null) throw new Error("the preview drew no svg");
@@ -229,12 +189,10 @@ test("an overflowing Mermaid preview takes role region and diagram label while v
     try {
       const preview = view.dom.querySelector<HTMLElement>(".proof-mermaid-preview");
       if (preview === null) throw new Error("mermaid preview missing");
-      // Hidden before drawing arrives: no role or label.
       expect(preview.hidden).toBe(true);
       expect(preview.getAttribute("aria-label")).toBeNull();
       expect(preview.getAttribute("role")).toBeNull();
 
-      // Drawing arrives while overflowing: gets region + diagram label, no tabindex.
       answer?.(diagram(view.dom.ownerDocument));
       expect(preview.hidden).toBe(false);
       drawn(preview);
@@ -242,13 +200,11 @@ test("an overflowing Mermaid preview takes role region and diagram label while v
       expect(preview.getAttribute("role")).toBe("region");
       expect(preview.getAttribute("tabindex")).toBeNull();
 
-      // Refusal hides preview: clears label and role.
       answer?.({ error: "syntax error" });
       expect(preview.hidden).toBe(true);
       expect(preview.getAttribute("aria-label")).toBeNull();
       expect(preview.getAttribute("role")).toBeNull();
 
-      // Drawing arrives while fitting: stays unnamed.
       restoreOverflow();
       restoreOverflow = setOverflowing(null);
       answer?.(diagram(view.dom.ownerDocument));
@@ -276,7 +232,6 @@ test("an editor code block pre stays unnamed while fitting and takes region + co
       const restoreOverflow = setOverflowing("pre.proof-code-block-pre");
       try {
         view.dispatch(view.state.tr.insertText(" more", view.state.doc.content.size - 1));
-        // The view measures the block once ProseMirror has written the longer line into it.
         await flushMicrotasks();
         expect(pre.getAttribute("aria-label")).toBe(LABELS.code);
         expect(pre.getAttribute("role")).toBe("region");

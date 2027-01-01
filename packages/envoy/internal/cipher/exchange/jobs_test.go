@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// jobList is the job list text spells, read as a job setting's projects field is.
 func jobList(t testing.TB, text string) exchange.JobProjects {
 	t.Helper()
 	job, err := exchange.ParseJobProjects(text)
@@ -25,7 +25,6 @@ func jobList(t testing.TB, text string) exchange.JobProjects {
 	return job
 }
 
-// projectKeys is n project keys, P00 onwards, each named once.
 func projectKeys(n int) []string {
 	keys := make([]string, n)
 	for i := range keys {
@@ -34,12 +33,6 @@ func projectKeys(n int) []string {
 	return keys
 }
 
-// actionsToken is a GitHub Actions run's token claims, in the claim names and value forms GitHub's
-// token request answered with in a run captured for this broker's GitHub Actions identity, each
-// value that named the account replaced with an example of the same form: a push of gitRef,
-// running the workflow at path of repo. The exchange reads four of them; the rest are there
-// because a real token carries them. Its numbers are float64, as a verified token's claim map
-// holds JSON numbers.
 func actionsToken(repo, path, gitRef string) map[string]any {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	owner, name, _ := strings.Cut(repo, "/")
@@ -81,12 +74,6 @@ func actionsToken(repo, path, gitRef string) map[string]any {
 	}
 }
 
-// TestParseJobProjectsReadsOneKeyOrPublicAndItsList pins the reading of a job entry's projects:
-// one project key, whose token Dispatch's project check judges as a person's named token for that
-// project, or public followed by ,<key> for each private project, at most oauthwire.MaxProjects
-// of them, answered sorted; public is no project key and does not count toward them. Every other
-// spelling is refused naming the rule it breaks, so a list that is not one is never read as some
-// part of it, and the list answered is the caller's own.
 func TestParseJobProjectsReadsOneKeyOrPublicAndItsList(t *testing.T) {
 	sixteen := projectKeys(oauthwire.MaxProjects)
 	for _, c := range []struct {
@@ -139,12 +126,6 @@ func TestParseJobProjectsReadsOneKeyOrPublicAndItsList(t *testing.T) {
 	}
 }
 
-// TestPodAnswersAJobAccountAsItsOwnService: a job account's pod is answered with a token that
-// names the account as its service and no person, and carries its entry's scope and whole list:
-// one project under named, the private projects under public. An entry that fixes no session
-// answers the pod uid of the token as Instance, so a job pod registers as a person's pod does,
-// and refuses a request that names no session; one that fixes a session answers it and no
-// Instance.
 func TestPodAnswersAJobAccountAsItsOwnService(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -179,10 +160,53 @@ func TestPodAnswersAJobAccountAsItsOwnService(t *testing.T) {
 	}
 }
 
-// TestWorkflowAnswersAJobWorkflowAsItsOwnService: a run of a job workflow, presenting a token of
-// the claims GitHub Actions writes, is answered with a token that names the workflow as its
-// service, <repository>/<path>@<ref>, the workflow's principal without its kind, and no person,
-// with its entry's scope and whole list.
+func TestAJobAccountOfSeveralSessionsTradesForTheOneItNames(t *testing.T) {
+	const receiver, sender, watcher = "example-probe", "example-probe:sender=1", "example-probe,native"
+	set, err := build([]kubernetes.AccountEntry{
+		{Account: jobAccount, Job: jobList(t, publicJobs), Session: receiver + ">" + sender + ">" + watcher},
+		{Account: fixedJobAccount, Job: jobList(t, project), Session: jobPodSession},
+	}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("NewSet: %v", err)
+	}
+	trade := func(session string) (exchange.Claims, error) {
+		return set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(jobAccount, podUID), Session: session})
+	}
+	for _, session := range []string{receiver, sender, watcher} {
+		want := exchange.Claims{Session: session, Service: jobAccount, Scope: exchange.ProjectScopePublic, Projects: []string{privA, privB}, Job: true, Principal: jobPrincipal}
+		if claims, err := trade(session); err != nil || !reflect.DeepEqual(claims, want) {
+			t.Errorf("decide(a pod's trade for %s) = %+v, %v; want %+v", session, claims, err, want)
+		}
+	}
+	for _, c := range []struct {
+		name, session string
+		want          error
+	}{
+		{"a name the list does not hold", "example-probe-other", exchange.ErrSessionMismatch},
+		{"a name another entry fixes", jobPodSession, exchange.ErrSessionMismatch},
+		{"the whole list as one name", receiver + ">" + sender + ">" + watcher, exchange.ErrSessionMismatch},
+		{"no name", "", exchange.ErrSessionNotChosen},
+	} {
+		claims, err := trade(c.session)
+		if !errors.Is(err, c.want) {
+			t.Errorf("decide(a pod's trade naming %s) = %+v, %v; want %v", c.name, claims, err, c.want)
+			continue
+		}
+		for _, listed := range []string{receiver, sender, watcher} {
+			if !strings.Contains(err.Error(), listed) {
+				t.Errorf("the refusal of a trade naming %s reads %q, which does not name the session %s it may ask for", c.name, err, listed)
+			}
+		}
+	}
+	wantReserved := []exchange.Reservation{
+		{Session: receiver, Principal: jobPrincipal}, {Session: sender, Principal: jobPrincipal},
+		{Session: watcher, Principal: jobPrincipal}, {Session: jobPodSession, Principal: fixedJobPrincipal},
+	}
+	if got := set.Reservations(); !slices.Equal(got, wantReserved) {
+		t.Errorf("Reservations = %+v, want %+v: each name of the list is held for its account", got, wantReserved)
+	}
+}
+
 func TestWorkflowAnswersAJobWorkflowAsItsOwnService(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -205,10 +229,6 @@ func TestWorkflowAnswersAJobWorkflowAsItsOwnService(t *testing.T) {
 	}
 }
 
-// TestGoogleAnswersAJobAccountAsItsOwnService: a machine of a job Google account is answered with
-// a token that names the account's address as its service and no person, with its entry's scope
-// and whole list, and Fleet the service BROKER_VM_SERVICES lists the account for, so the launcher
-// credential its exchange mints records the service it does today.
 func TestGoogleAnswersAJobAccountAsItsOwnService(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {

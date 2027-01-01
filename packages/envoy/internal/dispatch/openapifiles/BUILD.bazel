@@ -10,5 +10,10 @@ go_library(
 go_test(
     name = "openapifiles_test",
     srcs = ["files_test.go"],
-    embed = [":openapifiles"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/openapifiles/openapifiles_test.tsv",
+    tools = ["git"],  # keep
+    deps = [
+        ":openapifiles",
+        "//packages/envoy/internal/dispatch/openapifiles/openapifilestest",
+    ],
 )

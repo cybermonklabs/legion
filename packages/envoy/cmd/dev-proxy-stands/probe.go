@@ -1,13 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/probe.go
-// The `probe-private` and `probe-bound` subcommands: the two Go clients the airlock's checks
-// drive, so that what a Go consumer behind the airlock does is read off a Go program rather
-// than inferred from curl.
-//
-// They are subcommands of this binary rather than programs scripts/airlock-check.sh writes out
-// and builds, so that CI compiles and vets them with everything else here. Each is still a
-// plain Go HTTP client over the standard library alone: it reads the proxy, NO_PROXY and the
-// trust bundle from its own environment, as net/http does for any Go program, and that is the
-// whole point of the probe.
 package main
 
 import (
@@ -20,15 +10,8 @@ import (
 	"time"
 )
 
-// privateAddress is the private address literal check k4's probe asks for. A literal, not a
-// name: what the check reads is what a Go program does with an address the airlock refuses,
-// and a name would measure the resolver as well.
 const privateAddress = "https://10.11.12.13/"
 
-// runProbePrivate is `dev-airlock-stands probe-private`: one GET of a private address literal,
-// printing the status or the error with the milliseconds it took. It takes the proxy from the
-// environment as any Go program does, so what it does with the literal is what a Go consumer
-// behind the airlock would do.
 func runProbePrivate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-airlock-stands probe-private", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -54,10 +37,6 @@ func runProbePrivate(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runProbeBound is `dev-airlock-stands probe-bound`: check k7's Go client, one GET of
-// AIRLOCK_S_URL/go carrying AIRLOCK_DEMO_TOKEN as its Bearer, printing the status code alone.
-// The two names come from the environment because the grant the check runs it under is what
-// puts them there, beside the proxy and the trust bundle net/http reads for itself.
 func runProbeBound(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-airlock-stands probe-bound", flag.ContinueOnError)
 	fs.SetOutput(stderr)

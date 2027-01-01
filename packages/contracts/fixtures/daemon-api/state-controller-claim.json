@@ -11,6 +11,17 @@
   },
   "admission": {
     "cap": 7,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "acme/widgets",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": 4,
@@ -105,7 +116,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_208",
-        "state": "ready",
+        "state": "running",
+        "inTurn": false,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-architect",
@@ -135,7 +147,7 @@
             }
           ]
         },
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateState": "none",
         "step": {
           "at": "2126-10-06T18:03:01Z",
@@ -155,7 +167,8 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_208",
-            "state": "ready",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-208-architect",
@@ -185,7 +198,7 @@
                 }
               ]
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "step": {
               "at": "2126-10-06T18:03:01Z",
@@ -337,15 +350,14 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 2,
+  "claimsToRefresh": 0,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
     "sessionId": "ses_controller",
     "registeredAt": "2126-10-06T18:01:41Z",
-    "pluginContract": 46
+    "pluginContract": 193
   },
   "agentSecretsLogin": {
     "state": "issued"
@@ -527,6 +539,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
@@ -556,10 +569,6 @@
             "ephemeral_storage": "2Gi",
             "ephemeral_storage_request": "1Gi"
           }
-        },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
         },
         "memory_guard": {
           "issue_pods": {
@@ -601,7 +610,6 @@
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
     "plan_guidance": "/etc/legion/plan-guidance.md",
-    "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
     "worker_stop_timeout_seconds": 30,
@@ -623,10 +631,6 @@
     "dispatch_url": "https://dispatch.internal.example",
     "projects": {
       "LEGION": {
-        "slack_channels": [
-          "C0123ABCD",
-          "C0123ABCE"
-        ],
         "memory": {
           "config_files": []
         },
@@ -642,7 +646,6 @@
         "deploys": []
       },
       "WIDGETS": {
-        "slack_channels": [],
         "memory": {
           "config_files": []
         },
@@ -676,17 +679,14 @@
       }
     },
     "linger_hours": 1.5,
-    "production_check_hours": 240,
+    "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
-    "stalled_tree_notice_hours": 6,
-    "worker_silence_minutes": 45,
-    "worker_background_hours": 6,
+    "goal_check_interval_minutes": 60,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
-    "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -748,7 +748,7 @@
       "stalled": false
     }
   ],
-  "lowestPluginContract": 46,
+  "lowestPluginContract": 193,
   "intakeGiveUps": {
     "consumers": [],
     "newest": []

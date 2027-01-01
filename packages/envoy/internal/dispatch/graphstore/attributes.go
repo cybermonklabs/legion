@@ -21,9 +21,9 @@ type NoAttributes struct{}
 func (NoAttributes) HasSupertag(name string) bool {
 	switch name {
 	case SupertagIssue, SupertagDocument, "document version", "block", "callout", SupertagAsk,
-		"requirement", "plan_task", "check", "result", "decision", "reading",
+		"requirement", KindSupersession, "plan_task", "check", "result", "decision", "reading",
 		"criterion", KindComment, SupertagMessage, KindPerson,
-		KindSession, KindRole, KindPage, "delivery_attempt", "component", "plan_role":
+		KindSession, KindRole, KindPage, "delivery_attempt", "component", "conclusion", "plan_role":
 		return true
 	default:
 		return false
@@ -75,13 +75,13 @@ type LensKindAttributes struct {
 
 func (LensKindAttributes) HasSupertag(name string) bool { return name == KindLensKind }
 
-// InteractionAttributes is what a run's interaction node carries (InteractionFacts): the words of
-// its question, the moment it ends as RFC 3339 text in UTC, and the table that projects it
-// (SourceGoingRequests). Its frames are value tuples alone, which no row carries.
+// InteractionAttributes carries the source of an interaction, and either the words and expiry
+// of a short answer or the conversation of a command-bar run. Frames are not node attributes.
 type InteractionAttributes struct {
-	Words  string `json:"words"`
-	EndsAt string `json:"ends_at"`
-	Source string `json:"source"`
+	Words        string `json:"words,omitzero"`
+	EndsAt       string `json:"ends_at,omitzero"`
+	Source       string `json:"source"`
+	Conversation string `json:"conversation,omitzero"`
 }
 
 func (InteractionAttributes) HasSupertag(name string) bool { return name == KindInteraction }
@@ -113,23 +113,10 @@ func (attributeShapeOf[A]) decode(raw []byte, allowUnknown bool) (Attributes, er
 // storeAttributeShapes is every attribute struct of this package, each declaring its own
 // supertags: what a read of a node of any supertag (ReadAnyNode, ScanAnyNode) decodes it into. No
 // supertag of the migrated store is declared by two of them, nor by one of them and one of
-// pmdoc/schemanodes' (that package's TestEverySupertagHasATypedStruct, which counts these through
-// AttributeStructsDeclaring).
+// pmdoc/schemanodes' (that package's TestEverySupertagHasATypedStruct).
 var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[NoAttributes]{}, attributeShapeOf[LensAttributes]{}, attributeShapeOf[RiskAttributes]{},
 	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
-}
-
-// AttributeStructsDeclaring answers how many of this package's attribute structs declare supertag
-// (storeAttributeShapes): one for a supertag ReadAnyNode decodes, none for one it refuses.
-func AttributeStructsDeclaring(supertag string) int {
-	count := 0
-	for _, shape := range storeAttributeShapes {
-		if shape.declares(supertag) {
-			count++
-		}
-	}
-	return count
 }
 
 // shapePick answers the shape a read decodes the attributes of a node of supertag through, or

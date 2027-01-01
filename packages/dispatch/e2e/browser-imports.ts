@@ -1,15 +1,19 @@
-// The source-module portion of a browser spec group's inputs: its import closure, and what each
-// module of it reads by path (e2e/browser-reads.bzl). e2e/import-closure.bzl's action runs this
-// file over the files it declares, `bun browser-imports.ts <request.json>`, and copies the closure
-// into its output directory, which the group's targets take as data. Non-module inputs (fixtures,
-// spawned programs, and built web assets) are declared separately.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import type * as TypeScript from "typescript";
 
-// The action names the TypeScript module the declared install holds (//bazel/bun:typescript), by
-// its path from the execution root. The Bun test harness resolves the workspace's own dependency.
+import { fileReads, MAY_READ_FILES, workspaceName } from "./web-unit-reads";
+
 const require = createRequire(import.meta.url);
 const ts: typeof TypeScript = require(
   process.env.BROWSER_IMPORT_TYPESCRIPT
@@ -18,19 +22,15 @@ const ts: typeof TypeScript = require(
 );
 type Read = (path: string) => string | undefined;
 
-/** The compiler options a module of the package resolves its imports under. */
+type Scan = TypeScript.ParseConfigHost["readDirectory"];
+
 export type OptionsOf = (path: string) => TypeScript.CompilerOptions;
 
-/** The package's own resolution when no program is given: tsconfig.base.json's module settings. */
 export const bundler: TypeScript.CompilerOptions = {
   module: ts.ModuleKind.ESNext,
   moduleResolution: ts.ModuleResolutionKind.Bundler,
 };
 
-/** Each program's options as the resolver takes them, with TypeScript's own resolution cache:
- *  a walk resolves thousands of imports, and without the cache each one probes its candidate
- *  files again. A cache answers for one tree of files and one program, so it is kept per reader
- *  (each walk makes one) and per options object (programOptions gives each program one). */
 const resolvers = new WeakMap<
   Read,
   WeakMap<
@@ -39,11 +39,6 @@ const resolvers = new WeakMap<
   >
 >();
 
-/** The file `specifier` names from the module `from`, as TypeScript resolves it under `options`,
- *  with what Bun's loader also takes: JavaScript and JSON modules, and a `.ts` extension written
- *  in the specifier, and never a declaration file beside a JavaScript module (noDtsResolution):
- *  Bun loads the module. Undefined where TypeScript resolves it to nothing or to a library it
- *  finds through node_modules (a workspace package, which its own label declares). */
 export function resolveModule(
   specifier: string,
   from: string,
@@ -81,22 +76,20 @@ export function resolveModule(
   return resolvedModule.resolvedFileName;
 }
 
-/** The compiler options of the program each module belongs to: e2e/tsconfig.json, which the
- *  browser tests run under, and the programs it references (web/'s app, test and scripts
- *  programs), each with the files its own tsconfig takes, as tsc -b reads them. Each tsconfig and
- *  each file is read through `read`, so the closure action reads only the files it declares; a
- *  program's files are those of tsc's own directory match that `read` answers for. A module none
- *  of them takes resolves under the e2e program's options. */
-export function programOptions(e2e: string, read: Read): OptionsOf {
+interface Programs {
+  readonly optionsOf: OptionsOf;
+  readonly programOf: (path: string) => number;
+  readonly options: readonly TypeScript.CompilerOptions[];
+}
+
+function programs(e2e: string, read: Read, scan: Scan): Programs {
   const host: TypeScript.ParseConfigFileHost = {
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
     getCurrentDirectory: () => e2e,
     fileExists: (path) => read(path) !== undefined,
     readFile: read,
     readDirectory: (root, extensions, excludes, includes, depth) =>
-      ts.sys
-        .readDirectory(root, extensions, excludes, includes, depth)
-        .filter((path) => read(path) !== undefined),
+      scan(root, extensions, excludes, includes, depth).filter((path) => read(path) !== undefined),
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
       throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
     },
@@ -104,8 +97,6 @@ export function programOptions(e2e: string, read: Read): OptionsOf {
   const parse = (config: string) => {
     const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, host);
     if (!parsed) throw new Error(`${config} does not parse`);
-    // An `extends` target the walk cannot read is no unrecoverable error: without this the program
-    // would lose the options it extends. TS18003 (no file matched) is a program's own business.
     const errors = parsed.errors.filter((diagnostic) => diagnostic.code !== 18003);
     if (errors.length)
       throw new Error(
@@ -119,20 +110,41 @@ export function programOptions(e2e: string, read: Read): OptionsOf {
     return parsed;
   };
   const harness = parse(join(e2e, "tsconfig.json"));
-  const programs = [
+  const parsed = [
     harness,
     ...(harness.projectReferences ?? []).map((reference) =>
       parse(ts.resolveProjectReferencePath(reference))
     ),
-  ].map((parsed) => ({ files: new Set(parsed.fileNames), options: parsed.options }));
-  return (path) => (programs.find((program) => program.files.has(path)) ?? programs[0]).options;
+  ].map((program) => ({ files: new Set(program.fileNames), options: program.options }));
+  const programOf = (path: string) =>
+    Math.max(
+      0,
+      parsed.findIndex((program) => program.files.has(path))
+    );
+  return {
+    optionsOf: (path) => parsed[programOf(path)].options,
+    programOf,
+    options: parsed.map((program) => program.options),
+  };
 }
 
-// A computed module path is accepted only inside a callback that Playwright runs in the browser
-// (page.evaluate, evaluateHandle): delivery.e2e.ts imports the page's own ECharts chunk there,
-// by a URL read from the page, and that chunk is part of the declared web build. Refuse every
-// other computed path until its possible sources have been accounted for.
-export function dependencies(source: string, path: string): string[] {
+export function programOptions(e2e: string, read: Read): OptionsOf {
+  return programs(e2e, read, (root, extensions, excludes, includes, depth) =>
+    ts.sys.readDirectory(root, extensions, excludes, includes, depth)
+  ).optionsOf;
+}
+
+interface UnitWalk {
+  readonly workspaces: ReadonlyMap<string, string>;
+  readonly computedImports: (path: string) => readonly string[];
+}
+
+export function dependencies(
+  source: string,
+  path: string,
+  unit?: UnitWalk,
+  runtimeOnly = unit !== undefined
+): string[] {
   const file = ts.createSourceFile(
     path,
     source,
@@ -165,9 +177,15 @@ export function dependencies(source: string, path: string): string[] {
       result.push(argument.text);
       return;
     }
-    // A callback passed to Playwright's page.evaluate or evaluateHandle runs in the browser, so
-    // its import() loads a module the served page offers, which every group declares as the
-    // web build. Nothing in this process reads such a path.
+    if (unit && argument && ts.isTemplateExpression(argument) && argument.head.text.includes("?")) {
+      result.push(argument.head.text);
+      return;
+    }
+    const computed = unit?.computedImports(path);
+    if (computed?.length) {
+      result.push(...computed);
+      return;
+    }
     if (argument && runsInBrowser(node)) return;
     const where = file.getLineAndCharacterOfPosition(node.getStart(file));
     throw new Error(
@@ -178,7 +196,11 @@ export function dependencies(source: string, path: string): string[] {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      !(
+        runtimeOnly &&
+        (ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly)
+      )
     )
       result.push(node.moduleSpecifier.text);
     if (
@@ -201,9 +223,8 @@ export function dependencies(source: string, path: string): string[] {
       node.expression.expression.text === "createRequire"
     )
       addCall(node);
-    // These helpers name child Bun programs, rather than importing them into this process.
-    // The listener table is selected separately for real-stack targets below.
     if (
+      !unit &&
       !path.endsWith("/harness-listeners.ts") &&
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -214,11 +235,9 @@ export function dependencies(source: string, path: string): string[] {
         throw new Error(`${path}: unaccounted script path`);
       if (/\.(?:[cm]?js|tsx?)$/.test(argument.text)) result.push(`./${argument.text}`);
     }
-    // A file URL in e2e can name a child process (read-back and proxy cases). Spec URLs such as
-    // harness-real-broker's selection sentinel are not loaded as modules by their caller.
     if (
       !path.endsWith("/playwright.config.ts") &&
-      path.includes("/e2e/") &&
+      (path.includes("/e2e/") || unit) &&
       ts.isNewExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === "URL"
@@ -227,13 +246,27 @@ export function dependencies(source: string, path: string): string[] {
       if (
         argument &&
         ts.isStringLiteral(argument) &&
-        argument.text.startsWith("./") &&
+        (argument.text.startsWith("./") || (unit && argument.text.startsWith("../"))) &&
+        (!unit || node.arguments?.[1]?.getText(file) === "import.meta.url") &&
         /\.(?:[cm]?js|tsx?)$/.test(argument.text) &&
         !/\.(?:e2e|spec)\.ts$/.test(argument.text)
       )
         result.push(argument.text);
     }
-    // Playwright config loads setup, teardown and reporters by file path, not imports.
+    if (unit && ts.isCallExpression(node) && node.arguments.length > 1) {
+      const name = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name.text
+        : node.expression.getText(file);
+      const [base, ...parts] = node.arguments;
+      if (
+        (name === "join" || name === "resolve") &&
+        ["import.meta.dir", "import.meta.dirname"].includes(base?.getText(file) ?? "") &&
+        parts.every(ts.isStringLiteral) &&
+        /\.(?:[cm]?js|tsx?)$/.test(parts[parts.length - 1]?.text ?? "")
+      ) {
+        result.push(`./${parts.map((part) => part.text).join("/")}`);
+      }
+    }
     if (
       path.endsWith("/playwright.config.ts") &&
       ts.isPropertyAssignment(node) &&
@@ -251,8 +284,6 @@ export function dependencies(source: string, path: string): string[] {
   return result;
 }
 
-// harness-listeners builds Bun argv with script("..."); the other script calls are shell programs
-// and are not JavaScript module roots. Read the table rather than maintaining a second listener list.
 function listenerRoots(source: string, path: string): string[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const roots: string[] = [];
@@ -290,7 +321,6 @@ function listenerRoots(source: string, path: string): string[] {
   return roots;
 }
 
-// The config's webServer command runs from packages/dispatch, not from e2e/.
 function stubRoot(source: string, path: string): string {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const roots: string[] = [];
@@ -311,38 +341,135 @@ function stubRoot(source: string, path: string): string {
   return roots[0];
 }
 
-/** The harness's own package name, which tsconfig.base.json's `paths` maps into e2e/: an import of
- *  it that does not resolve there would read as a workspace library and be passed over. */
 const harnessPackage = "@legion/dispatch-e2e/";
+
+function workspaceModule(
+  specifier: string,
+  directory: string,
+  read: Read
+): readonly [module: string, manifest: string] {
+  const manifest = join(directory, "package.json");
+  const source = read(manifest);
+  if (!source) throw new Error(`Missing workspace manifest ${manifest}`);
+  const pkg = JSON.parse(source) as { exports?: unknown; main?: string; module?: string };
+  const name = workspaceName(specifier);
+  const subpath = specifier === name ? "." : `./${specifier.slice(name.length + 1)}`;
+  function target(value: unknown): string | undefined {
+    if (typeof value === "string") return value;
+    if (value !== null && typeof value === "object") {
+      const conditions = value as Record<string, unknown>;
+      for (const condition of ["bun", "browser", "import", "default"]) {
+        const entry = target(conditions[condition]);
+        if (entry !== undefined) return entry;
+      }
+    }
+    return undefined;
+  }
+  let entry: string | undefined;
+  if (pkg.exports === undefined) {
+    entry = subpath === "." ? (pkg.module ?? pkg.main ?? "./index") : subpath;
+  } else {
+    const exports = pkg.exports as Record<string, unknown>;
+    if (
+      typeof exports === "object" &&
+      exports !== null &&
+      Object.keys(exports).some((key) => key.startsWith("."))
+    ) {
+      entry = target(exports[subpath]);
+      if (entry === undefined) {
+        for (const [key, value] of Object.entries(exports)) {
+          const [head, tail] = key.split("*");
+          if (
+            head !== undefined &&
+            tail !== undefined &&
+            subpath.startsWith(head) &&
+            subpath.endsWith(tail)
+          ) {
+            entry = target(value)?.replace(
+              "*",
+              subpath.slice(head.length, subpath.length - tail.length)
+            );
+            if (entry !== undefined) break;
+          }
+        }
+      }
+    } else if (subpath === ".") {
+      entry = target(pkg.exports);
+    }
+  }
+  if (entry === undefined) throw new Error(`${manifest} does not export ${specifier} to Bun`);
+  const exact = join(directory, entry);
+  const file =
+    read(exact) === undefined
+      ? resolveModule(entry.startsWith(".") ? entry : `./${entry}`, manifest, read)
+      : exact;
+  if (file === undefined)
+    throw new Error(`${manifest}: ${specifier} names missing module ${entry}`);
+  return [file, manifest];
+}
+
+export interface ImportCache {
+  get(path: string): string[] | undefined;
+  set(path: string, direct: string[]): void;
+}
+
+function directImports(
+  path: string,
+  read: Read,
+  optionsOf: OptionsOf,
+  unit: UnitWalk | undefined,
+  runtimeOnly: boolean
+): string[] {
+  const source = read(path);
+  if (source === undefined) throw new Error(`Missing module ${path}`);
+  const direct: string[] = [];
+  if (unit ? !/\.(?:[cm]?[jt]sx?)$/.test(path) : path.endsWith(".json")) return direct;
+  for (const named of dependencies(source, path, unit, runtimeOnly)) {
+    const specifier = unit ? (named.split("?", 1)[0] ?? named) : named;
+    const workspace = unit?.workspaces.get(workspaceName(specifier));
+    if (workspace !== undefined) {
+      direct.push(...workspaceModule(specifier, workspace, read));
+      continue;
+    }
+    const dependency = resolveModule(specifier, path, read, optionsOf(path));
+    if (dependency) {
+      direct.push(dependency);
+      continue;
+    }
+    if (unit && specifier.startsWith(".")) {
+      const exact = join(dirname(path), specifier);
+      const file = [exact, `${exact}.mjs`].find((candidate) => read(candidate) !== undefined);
+      if (file !== undefined) {
+        direct.push(file);
+        continue;
+      }
+    }
+    if (unit && specifier.startsWith("@legion/")) {
+      throw new Error(`${path}: no workspace declared for ${specifier}`);
+    }
+    if (!specifier.startsWith(".") && !specifier.startsWith(harnessPackage)) continue;
+    throw new Error(`${path}: TypeScript resolves no module for ${specifier}`);
+  }
+  return direct;
+}
 
 export function moduleClosure(
   roots: string[],
   read: Read,
-  cache = new Map<string, string[]>(),
-  optionsOf: OptionsOf = () => bundler
+  cache: ImportCache = new Map<string, string[]>(),
+  optionsOf: OptionsOf = () => bundler,
+  unit?: UnitWalk,
+  runtimeOnly = unit !== undefined
 ): string[] {
   const seen = new Set<string>();
   const pending = [...roots];
   while (pending.length) {
-    const path = pending.pop()!;
+    const path = pending.pop();
+    if (path === undefined) break;
     if (seen.has(path)) continue;
     let direct = cache.get(path);
     if (direct === undefined) {
-      const source = read(path);
-      if (source === undefined) throw new Error(`Missing module ${path}`);
-      direct = [];
-      if (!path.endsWith(".json")) {
-        for (const specifier of dependencies(source, path)) {
-          const dependency = resolveModule(specifier, path, read, optionsOf(path));
-          if (dependency) {
-            direct.push(dependency);
-            continue;
-          }
-          // A workspace package or a runtime module (bun:test, node:fs): its own label declares it.
-          if (!specifier.startsWith(".") && !specifier.startsWith(harnessPackage)) continue;
-          throw new Error(`${path}: TypeScript resolves no module for ${specifier}`);
-        }
-      }
+      direct = directImports(path, read, optionsOf, unit, runtimeOnly);
       cache.set(path, direct);
     }
     seen.add(path);
@@ -374,9 +501,6 @@ function specsIn(dir: string): string[] {
 
 export type Stack = "stub" | "real";
 
-/** The Playwright config and the processes its stack starts beside the specs: the stub stack's
- *  static server (the config's webServer command, run from packages/dispatch), or each Bun
- *  listener of the real stack's table. */
 function stackRoots(e2e: string, stack: Stack, read: Read, optionsOf: OptionsOf): string[] {
   const config = join(e2e, "playwright.config.ts");
   const configSource = read(config);
@@ -395,15 +519,12 @@ function stackRoots(e2e: string, stack: Stack, read: Read, optionsOf: OptionsOf)
   ];
 }
 
-/** The modules a spec group runs: its specs, the config and its stack's processes, and every module
- *  they import, transitively, as sorted absolute paths. Each import resolves under the options of
- *  the program that takes its module (programOptions). */
 export function groupClosure(
   e2e: string,
   specs: readonly string[],
   stack: Stack,
   read: Read,
-  cache = new Map<string, string[]>(),
+  cache: ImportCache = new Map<string, string[]>(),
   optionsOf = programOptions(e2e, read)
 ): string[] {
   return moduleClosure(
@@ -414,10 +535,7 @@ export function groupClosure(
   );
 }
 
-/** Every module some group can run, each from packages/dispatch: the closure of every spec of
- *  this tree on both stacks, read from the checkout. */
 export function harnessModules(e2e: string): string[] {
-  // Each file once: the resolver asks whether a candidate exists many times over.
   const files = new Map<string, string | undefined>();
   const read: Read = (path) => {
     if (!files.has(path))
@@ -438,46 +556,135 @@ export function harnessModules(e2e: string): string[] {
   return [...modules].map((path) => relative(dirname(e2e), path)).sort();
 }
 
-/** What e2e/import-closure.bzl asks of its action, in the JSON file it writes. */
 export interface ClosureRequest {
-  /** The directory, from the root, that holds the harness's e2e/ and the specs: packages/dispatch. */
   readonly directory: string;
-  readonly stack: Stack;
-  /** The group's specs, from the directory. */
+  readonly stack: "none" | "runtime";
   readonly specs: readonly string[];
-  /** What a module reads by path beside its imports (e2e/browser-reads.bzl): the module from the
-   *  directory, and each file it reads from the root. */
   readonly reads: Readonly<Record<string, readonly string[]>>;
-  /** Each file the action declares: its path from the root, and its path from the execution root. */
+  readonly roots?: readonly string[];
+  readonly workspaces?: Readonly<Record<string, string>>;
+  readonly unit_reads?: Readonly<Record<string, readonly string[]>>;
+  readonly dynamic_readers?: readonly string[];
   readonly files: Readonly<Record<string, string>>;
-  /** The output directory, from the execution root. */
   readonly out: string;
 }
 
-/** The files a group's targets hold, each from the root under root: its import closure and what
- *  each module of the closure reads by path. */
-export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
-  const packageDir = join(root, request.directory);
-  const closure = groupClosure(
-    join(packageDir, "e2e"),
-    request.specs.map((spec) => join(packageDir, spec)),
-    request.stack,
-    read
+function webUnitInputs(
+  request: ClosureRequest,
+  root: string,
+  packageDir: string,
+  read: Read
+): string[] {
+  const workspaces = new Map(
+    Object.entries(request.workspaces ?? {}).map(([name, dir]) => [name, join(root, dir)])
   );
+  const declared = request.unit_reads ?? {};
+  const dynamic = new Set(request.dynamic_readers);
+  const candidates = Object.keys(request.files).sort();
+  const contentsOf = (directory: string) => {
+    const prefix = directory ? `${directory}/` : "";
+    return candidates.filter((name) => name.startsWith(prefix));
+  };
+  const unit: UnitWalk = {
+    workspaces,
+    computedImports(path) {
+      const module = relative(packageDir, path);
+      if (!dynamic.has(module)) return [];
+      return (declared[module] ?? []).flatMap((named) => {
+        const name = relative(root, resolve(packageDir, named));
+        const files = named.endsWith("/")
+          ? contentsOf(name)
+          : Object.hasOwn(request.files, name)
+            ? [name]
+            : [];
+        return files
+          .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
+          .map((file) => `./${relative(dirname(path), join(root, file))}`);
+      });
+    },
+  };
+  const roots = [
+    ...request.specs.map((spec) => join(packageDir, spec)),
+    ...(request.roots ?? []).flatMap((preload) => {
+      if (!preload.startsWith("@")) return [join(packageDir, preload)];
+      const workspace = workspaces.get(workspaceName(preload));
+      if (workspace === undefined) throw new Error(`No workspace declared for preload ${preload}`);
+      return [...workspaceModule(preload, workspace, read)];
+    }),
+  ];
+  const closure = moduleClosure(roots, read, new Map(), () => bundler, unit);
+  const inputs = new Set(closure.map((file) => relative(root, file)));
+  const imported = new Set(inputs);
+  const errors: string[] = [];
+  for (const path of closure) {
+    const module = relative(packageDir, path);
+    const paths = declared[module];
+    const files = new Set<string>();
+    for (const pathRead of paths ?? []) {
+      const name = relative(root, resolve(packageDir, pathRead));
+      const matching = pathRead.endsWith("/")
+        ? contentsOf(name)
+        : Object.hasOwn(request.files, name)
+          ? [name]
+          : [];
+      if (!matching.length) errors.push(`${module}: declared input ${pathRead} matches no file`);
+      for (const file of matching) files.add(file);
+    }
+    if (/\.(?:[cm]?[jt]sx?)$/.test(path)) {
+      const source = read(path);
+      if (source !== undefined && MAY_READ_FILES.test(source)) {
+        if (paths === undefined) {
+          errors.push(`${module}: declare its filesystem or process inputs in web/test-reads.bzl`);
+        }
+        for (const found of fileReads(ts, source, path, packageDir, workspaces)) {
+          if ("unresolved" in found) {
+            if (!dynamic.has(module)) errors.push(`${module}: cannot resolve ${found.unresolved}`);
+            continue;
+          }
+          const name = relative(root, found.path);
+          if (name.startsWith("../")) continue;
+          if (found.listing) {
+            const required = contentsOf(name);
+            const missing = required.filter((entry) => !files.has(entry));
+            if (required.length === 0 || missing.length > 0) {
+              const needed = missing.length ? missing.join(", ") : "declared directory contents";
+              errors.push(`${module}: listing ${name} needs ${needed}`);
+            }
+          } else if (!files.has(name) && !imported.has(name)) {
+            errors.push(`${module}: ${name} is not among its declared reads or imports`);
+          }
+        }
+      }
+    }
+    for (const file of files) inputs.add(file);
+  }
+  if (errors.length > 0) throw new Error(`Web unit inputs:\n  ${errors.join("\n  ")}`);
+  return [...inputs].sort();
+}
+
+function closureInputs(
+  closure: readonly string[],
+  reads: Readonly<Record<string, readonly string[]>>,
+  root: string,
+  packageDir: string
+): string[] {
   const inputs = new Set<string>();
   for (const path of closure) {
     inputs.add(relative(root, path));
-    for (const file of request.reads[relative(packageDir, path)] ?? []) inputs.add(file);
+    for (const file of reads[relative(packageDir, path)] ?? []) inputs.add(file);
   }
   return [...inputs].sort();
 }
 
-/** The action's work, from the execution root: copies the group's inputs into the output directory
- *  at their paths from the root, and returns those paths. */
+export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
+  const packageDir = join(root, request.directory);
+  if (request.stack === "none") return webUnitInputs(request, root, packageDir, read);
+  const specs = request.specs.map((spec) => join(packageDir, spec));
+  const closure = moduleClosure(specs, read, undefined, undefined, undefined, true);
+  return closureInputs(closure, request.reads, root, packageDir);
+}
+
 function writeGroupInputs(request: ClosureRequest, root: string): string[] {
-  // The walk reads the files the action declares and no other, sandboxed or not: an import of any
-  // other file is unresolved and fails the action, so the output never rests on an undeclared file.
-  // The tsconfig files the resolver takes its options from are read the same way (programOptions).
   const sources = new Map<string, string | undefined>();
   const read: Read = (path) => {
     const name = relative(root, path);
@@ -492,15 +699,243 @@ function writeGroupInputs(request: ClosureRequest, root: string): string[] {
     const file = request.files[path];
     if (file === undefined)
       throw new Error(`${path} is read by the closure but is no input of the action`);
+    if (request.stack === "runtime") continue;
     const target = join(root, request.out, path);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(root, file), target);
   }
+  if (request.stack === "runtime") writeFileSync(join(root, request.out), `${inputs.join("\n")}\n`);
   return inputs;
+}
+
+const MODULE = /\.(?:[cm]?[jt]sx?|json)$/;
+
+// The index resolves each module with a resolver cache of its own. Classic resolution can answer
+// differently from a cache that earlier modules filled, so a module reuses the index only under these.
+const CACHE_FREE_RESOLUTION = new Set([
+  ts.ModuleResolutionKind.Bundler,
+  ts.ModuleResolutionKind.Node10,
+  ts.ModuleResolutionKind.Node16,
+  ts.ModuleResolutionKind.NodeNext,
+]);
+
+const ROOT = "<root>";
+
+function listingKey(root: string, ...scanned: unknown[]): string {
+  return JSON.stringify(scanned, (_, value) =>
+    typeof value === "string" && (value === root || value.startsWith(`${root}/`))
+      ? ROOT + value.slice(root.length)
+      : value
+  );
+}
+
+interface Trace {
+  readonly touched: Set<string>;
+  readonly probes: Set<string>;
+}
+
+function traced(read: Read, trace: Trace): Read {
+  return (path) => {
+    const source = read(path);
+    (source === undefined ? trace.probes : trace.touched).add(path);
+    return source;
+  };
+}
+
+export interface IndexEntry {
+  readonly program: number;
+  readonly direct: readonly string[];
+  readonly touched: readonly string[];
+  readonly probes: readonly string[];
+}
+
+export interface ClosureIndex {
+  readonly directory: string;
+  readonly reads: Readonly<Record<string, readonly string[]>>;
+  readonly read_files: readonly string[];
+  readonly listings: Readonly<Record<string, readonly string[]>>;
+  readonly options: readonly string[];
+  readonly modules: Readonly<Record<string, IndexEntry>>;
+}
+
+// A by-path read that is a directory has no content: reading or copying it fails as on main.
+export type Sources = Readonly<Record<string, readonly [mode: number, content: string | null]>>;
+
+export interface IndexRequest {
+  readonly directory: string;
+  readonly files: Readonly<Record<string, string>>;
+  readonly reads: Readonly<Record<string, readonly string[]>>;
+  readonly read_files: readonly string[];
+  readonly index: string;
+  readonly sources: string;
+}
+
+export function writeIndex(request: IndexRequest, root: string): void {
+  const packageDir = join(root, request.directory);
+  const e2e = join(packageDir, "e2e");
+  const texts = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    const name = relative(root, path);
+    if (!texts.has(name)) {
+      const file = request.files[name];
+      texts.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
+    }
+    return texts.get(name);
+  };
+  const listings: Record<string, string[]> = {};
+  const shared = programs(e2e, read, (directory, extensions, excludes, includes, depth) => {
+    const found = ts.sys.readDirectory(directory, extensions, excludes, includes, depth);
+    listings[listingKey(root, directory, extensions, excludes, includes, depth)] = found.map(
+      (path) => relative(root, path)
+    );
+    return found;
+  });
+  const modules: Record<string, IndexEntry> = {};
+  for (const name of Object.keys(request.files).sort()) {
+    if (!MODULE.test(name)) continue;
+    const path = join(root, name);
+    const trace: Trace = { touched: new Set(), probes: new Set() };
+    let direct: string[];
+    try {
+      direct = directImports(path, traced(read, trace), shared.optionsOf, undefined, false);
+    } catch {
+      continue;
+    }
+    const names = (paths: Iterable<string>) => [...paths].map((file) => relative(root, file));
+    modules[name] = {
+      program: shared.programOf(path),
+      direct: names(direct),
+      touched: names(trace.touched),
+      // A package import looks for node_modules in every directory up to /, so the probes above the
+      // root count how deep the sandbox sits. No spec is there, and a group action whose index
+      // differs between sandboxes misses its cache: keep only the probes under the root.
+      probes: names(trace.probes).filter((probe) => probe !== ".." && !probe.startsWith("../")),
+    };
+  }
+  const index: ClosureIndex = {
+    directory: request.directory,
+    reads: request.reads,
+    read_files: request.read_files,
+    listings,
+    options: shared.options.map((options) => listingKey(root, options)),
+    modules,
+  };
+  writeFileSync(join(root, request.index), JSON.stringify(index));
+  const sources: Record<string, readonly [number, string | null]> = {};
+  for (const [name, file] of Object.entries(request.files)) {
+    const path = join(root, file);
+    const stat = statSync(path);
+    sources[name] = [
+      stat.mode & 0o7777,
+      stat.isDirectory() ? null : readFileSync(path).toString("base64"),
+    ];
+  }
+  writeFileSync(join(root, request.sources), JSON.stringify(sources));
+}
+
+export interface GroupRequest {
+  readonly index: string;
+  readonly sources: string;
+  readonly specs: readonly string[];
+  readonly spec_files: Readonly<Record<string, string>>;
+  readonly stack: Stack;
+  readonly out: string;
+}
+
+export function writeGroup(request: GroupRequest, root: string): void {
+  const index = JSON.parse(readFileSync(join(root, request.index), "utf8")) as ClosureIndex;
+  const sources = JSON.parse(readFileSync(join(root, request.sources), "utf8")) as Sources;
+  const packageDir = join(root, index.directory);
+  const e2e = join(packageDir, "e2e");
+  const readFiles = new Set(index.read_files);
+  const own = (name: string) => request.spec_files[name] !== undefined && !readFiles.has(name);
+  const texts = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    const name = relative(root, path);
+    if (!texts.has(name)) {
+      const shared = sources[name];
+      if (!own(name) && shared?.[1] === null)
+        throw new Error(`EISDIR: illegal operation on a directory, read '${name}'`);
+      texts.set(
+        name,
+        own(name)
+          ? readFileSync(join(root, request.spec_files[name]), "utf8")
+          : shared && Buffer.from(shared[1] ?? "", "base64").toString("utf8")
+      );
+    }
+    return texts.get(name);
+  };
+  const group = programs(e2e, read, (directory, extensions, excludes, includes, depth) => {
+    const key = listingKey(root, directory, extensions, excludes, includes, depth);
+    const shared = index.listings[key];
+    if (shared === undefined) throw new Error(`The closure index lists no files for ${key}`);
+    return [
+      ...new Set([
+        ...shared.map((name) => join(root, name)),
+        ...ts.sys.readDirectory(directory, extensions, excludes, includes, depth),
+      ]),
+    ];
+  });
+  const sameOptions =
+    group.options.length === index.options.length &&
+    group.options.every((options, program) => listingKey(root, options) === index.options[program]);
+  const walked = new Map<string, string[]>();
+  const cache: ImportCache = {
+    get(path) {
+      const found = walked.get(path);
+      if (found !== undefined) return found;
+      const entry = index.modules[relative(root, path)];
+      const resolution = group.optionsOf(path).moduleResolution;
+      if (
+        !sameOptions ||
+        entry === undefined ||
+        entry.program !== group.programOf(path) ||
+        resolution === undefined ||
+        !CACHE_FREE_RESOLUTION.has(resolution) ||
+        entry.touched.some(own) ||
+        entry.probes.some((name) => request.spec_files[name] !== undefined)
+      )
+        return undefined;
+      return entry.direct.map((name) => join(root, name));
+    },
+    set(path, direct) {
+      walked.set(path, direct);
+    },
+  };
+  const closure = groupClosure(
+    e2e,
+    request.specs.map((spec) => join(packageDir, spec)),
+    request.stack,
+    read,
+    cache,
+    group.optionsOf
+  );
+  for (const path of closureInputs(closure, index.reads, root, packageDir)) {
+    const shared = sources[path];
+    if (!own(path) && shared === undefined)
+      throw new Error(`${path} is read by the closure but is no input of the action`);
+    const target = join(root, request.out, path);
+    mkdirSync(dirname(target), { recursive: true });
+    if (own(path)) {
+      copyFileSync(join(root, request.spec_files[path]), target);
+    } else if (shared !== undefined) {
+      if (shared[1] === null)
+        throw new Error(`${path} is a directory read by path; the closure copies only files`);
+      writeFileSync(target, Buffer.from(shared[1], "base64"));
+      chmodSync(target, shared[0]);
+    }
+  }
 }
 
 if (import.meta.main) {
   const [requestPath] = process.argv.slice(2);
   if (!requestPath) throw new Error("usage: bun browser-imports.ts <request.json>");
-  writeGroupInputs(JSON.parse(readFileSync(requestPath, "utf8")) as ClosureRequest, process.cwd());
+  const request = JSON.parse(readFileSync(requestPath, "utf8")) as
+    | ClosureRequest
+    | IndexRequest
+    | GroupRequest;
+  if ("sources" in request && "index" in request && "files" in request)
+    writeIndex(request, process.cwd());
+  else if ("sources" in request) writeGroup(request, process.cwd());
+  else writeGroupInputs(request, process.cwd());
 }

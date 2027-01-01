@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -14,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A link freezes after Drain starts and the first caller cancels before the server confirms UNSUB
-// (as sessionRelays.restart's 5 s callCtx does). While UNSUB is held in transit, the server
-// delivers a third message into the inbox on the pull's still-open pull request. At 10 s, nats.go's
-// checkDrained ignores its nc.Flush() timeout and removes the inbox subscription (sub.IsValid()
-// becomes false). When the link heals, nats.go silently drops that third delivery and the server
-// then takes UNSUB. A later Release (as sessionRelays.handOver with a live no-deadline handOverCtx)
-// must report an error rather than answering nil while a delivered message was never returned.
-// The ack wait ends after the test deadline, so only Release's NAKs can deliver the queued
-// messages again. Both must return as second deliveries, while the third remains unacked.
 func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -54,7 +47,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	for i := range 2 {
 		stored = append(stored, publishStored(t, owner, agent, strconv.Itoa(i)))
 	}
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(3))
 	waitForQueued(t, pull, 2)
 	waitForAckPending(t, consumers, session, 2)
 	conn := pull.watch.conn
@@ -71,8 +64,6 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 		t.Fatalf("first Detach = %v, want %v", err, errTestCallerStopped)
 	}
 
-	// While the link is frozen, the server has not seen UNSUB, so a third message is delivered
-	// into the inbox on the pull's still-open pull request and held in the proxy.
 	third := publishStored(t, owner, agent, "2")
 	stored = append(stored, third)
 	testwait.Until(t, "the server to deliver the third message into the unconfirmed inbox", func() (string, bool) {
@@ -84,23 +75,18 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 			info.NumAckPending == 3 && info.Delivered.Stream == third && info.Delivered.Consumer == 3 && info.NumRedelivered == 0
 	})
 
-	// Wait for nats.go's checkDrained to time out its 10 s initial Flush and remove the inbox subscription.
 	testwait.Until(t, "nats.go checkDrained to remove the inbox subscription after its 10 s initial flush timeout", func() (bool, bool) {
 		valid := pull.sub.IsValid()
 		return valid, !valid
 	})
 
 	link.Restore()
-	// A PONG on the same connection follows the third delivery and the held UNSUB. The read loop
-	// has now processed that delivery without an inbox subscription, before Release can try a NAK.
 	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush the restored connection after the inbox was removed: %v", err)
 	}
-	// Production handOverCtx has no deadline until a stop.
-	returned, err := pull.Release(context.Background())
+	returned, err := pull.Release(context.Background(), nil)
 	t.Logf("Release after link restore: returned=%d err=%v (stored=%v)", returned, err, stored)
 	if err == nil {
-		// Ack every message Release returned so only unreturned deliveries remain in NumAckPending.
 		again := pullSession(t, consumers, session)
 		gotSeqs := make([]uint64, 0, returned)
 		for range returned {
@@ -138,8 +124,6 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 		t.Fatalf("Release returned %d messages, want the two queued sequences %v, not lost sequence %d: %v", returned, queued, third, err)
 	}
 
-	// Check the returned messages even when Release correctly reports an error. Their order is
-	// the server's, but their identities and second-delivery counts must match Release's NAKs.
 	again := pullSession(t, consumers, session)
 	back := make(map[uint64]uint64, len(queued))
 	for range queued {
@@ -158,11 +142,50 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	left := waitForAckPending(t, consumers, session, 1)
 	t.Logf("after acking returned sequences %v, lost sequence %d remains unacked on the server (NumAckPending=%d AckFloor=%d)", back, third, left.NumAckPending, left.AckFloor.Stream)
 
-	// A later marker proves Release returned no third delivery or extra copy ahead of it.
-	// The third message stays unacked because it was dropped, not returned to the next pull.
 	marker := requireMarkerNext(t, owner, again, agent)
 	if err := marker.Ack(); err != nil {
 		t.Fatalf("ack the marker after the returned messages: %v", err)
 	}
 	waitForAckPending(t, consumers, session, 1)
+}
+
+// The connection came back just before the hand-over, and nats.go has not reported the loss yet: the
+// server confirms the end of the inbox subscription on the new connection alone, and can hold the old
+// one with the request on it.
+func TestAPullDetachedBeforeItsLossIsReportedMayLeaveItsRequest(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_unreported_loss"
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	mine, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect a session consumers connection of this row's own: %v", err)
+	}
+	t.Cleanup(mine.Close)
+	pull := pullSession(t, mine, session)
+	pull.watch.life, pull.watch.changed = make(chan struct{}), nil
+
+	conn := pull.watch.conn
+	before := conn.Stats().Reconnects
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	waitUntil(t, "the connection to come back", func() (bool, string) {
+		return conn.IsConnected() && conn.Stats().Reconnects > before, conn.Status().String()
+	})
+	if err := pull.Detach(ctx); err != nil {
+		t.Fatalf("detach on the new connection: %v", err)
+	}
+	if pull.watch.lost() {
+		t.Fatal("the loss was reported, so this row does not hold the report back")
+	}
+	if !pull.MayLeaveRequest() {
+		t.Fatal("the pull says it left no request, while the connection that carried it was replaced")
+	}
 }

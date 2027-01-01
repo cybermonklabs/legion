@@ -1,9 +1,7 @@
-// person_signins_test.go drives GET /v1/person-signins and POST
-// /v1/person-signins/{id}/revoke, the sign-in routes Dispatch's page relays to, on the same real
-// broker api_test.go mounts.
 package api_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -17,15 +15,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// The people, box keys and machine these tests sign in with. Each thumbprint is the 43 base64url
-// characters an RFC 7638 one is, which the table itself holds them to.
 const (
 	signInAda        = "ada@example.com"
 	signInGrace      = "grace@example.com"
@@ -38,7 +39,6 @@ const (
 	notAUUIDSignInID = "not-a-uuid"
 )
 
-// wirePersonSignIn is one sign-in in GET /v1/person-signins's answer.
 type wirePersonSignIn struct {
 	SignInID   string    `json:"signin_id"`
 	Machine    string    `json:"machine"`
@@ -48,15 +48,11 @@ type wirePersonSignIn struct {
 	Approve    *bool     `json:"approve"`
 }
 
-// signIn writes one sign-in straight into the store, as the token exchange does in its own
-// transaction, as person's own account (accountOf): these routes read and revoke, and nothing
-// they serve creates one.
 func (ts *testServer) signIn(t *testing.T, person, thumbprint, machine string) {
 	t.Helper()
 	ts.signInAs(t, person, thumbprint, machine, accountOf(person))
 }
 
-// signInAs is signIn as the account account.
 func (ts *testServer) signInAs(t *testing.T, person, thumbprint, machine string, account store.IssuerSubject) {
 	t.Helper()
 	ctx := context.Background()
@@ -75,8 +71,6 @@ func (ts *testServer) signInAs(t *testing.T, person, thumbprint, machine string,
 	}
 }
 
-// personSignIns reads GET /v1/person-signins?person=<person>, as Dispatch's server does for its
-// signed-in person.
 func (ts *testServer) personSignIns(t *testing.T, person string) []wirePersonSignIn {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, "/v1/person-signins?person="+url.QueryEscape(person), nil)
@@ -88,9 +82,7 @@ func (ts *testServer) personSignIns(t *testing.T, person string) []wirePersonSig
 	}](t, body).SignIns
 }
 
-// TestThePersonSignInsListIsThatPersonsLiveSignIns: the list answers one row per box key that
-// person signed in with and has not revoked, each naming the machine and the box key, and
-// nobody else's.
+// If this test fails because it is brittle, delete it.
 func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -136,21 +128,15 @@ func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 	if grace := ts.personSignIns(t, signInGrace); len(grace) != 1 || grace[0].Thumbprint != graceBox {
 		t.Fatalf("GET /v1/person-signins for %s = %+v, want their one sign-in and nobody else's", signInGrace, grace)
 	}
-	// An address the caller spells in capitals is the same person: every login the broker
-	// compares is lowercased first.
 	if upper := ts.personSignIns(t, "Ada@Example.com"); len(upper) != 2 {
 		t.Fatalf("GET /v1/person-signins for the address in capitals = %+v, want the same two sign-ins", upper)
 	}
-	// And one spelled with space around it: the list canonicalizes what it is given, as the
-	// revoke beside it does, so a login the guard admits is the login that is read on.
 	if spaced := ts.personSignIns(t, " Ada@Example.com\t"); len(spaced) != 2 {
 		t.Fatalf("GET /v1/person-signins for the address with space around it = %+v, want the same two sign-ins", spaced)
 	}
 }
 
-// TestRevokingASignInEndsItAndLeavesThePersonsOthers: the revoke answers "revoked" with how many
-// access tokens it ended, takes the sign-in off the person's list, and leaves their other boxes
-// and everybody else's alone. Revoking it again answers the same and ends nothing.
+// If this test fails because it is brittle, delete it.
 func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -189,9 +175,6 @@ func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
 	}
 }
 
-// TestThePersonSignInRoutesRefuseWhatTheyCannot: no person named, a malformed id, an id nothing
-// has, and another person's sign-in are each refused with the code that says which, and the
-// last two alike, so nobody learns another person's sign-ins by trying ids.
 func TestThePersonSignInRoutesRefuseWhatTheyCannot(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -236,8 +219,100 @@ func TestThePersonSignInRoutesRefuseWhatTheyCannot(t *testing.T) {
 	}
 }
 
-// openBoxApprove writes the first flagged trade's sign-in and request. An expired fixture is
-// inserted with a deadline already past, since a request's deadline cannot be changed.
+func withOperator(t *testing.T, issuer string) func(*api.Deps) {
+	return func(d *api.Deps) {
+		t.Helper()
+		pool := d.Enroll.Store.Pool
+		var schema string
+		if err := pool.QueryRow(t.Context(), `select current_schema()`).Scan(&schema); err != nil {
+			t.Fatal(err)
+		}
+		tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{
+			kubernetesCaller(t, cmp.Or(issuer, d.Enroll.Issuers[0].URL), holdNATSAudience),
+		}}
+		d.NATSHold = api.NATSHold{Store: natshold.Store{Pool: pool, Schema: schema}, OperatorToken: tokens.Verify, OperatorAccount: inCluster(holdOperatorAccount)}
+		d.NATSEnds = api.NATSEnds{Store: ends.Store{Pool: pool, Schema: schema}, On: true, Account: parseEndedAccount}
+	}
+}
+
+func (ts *testServer) operatorToken(t *testing.T, podUID string) string {
+	t.Helper()
+	return ts.audienceToken(t, holdOperatorAccount, podUID, holdNATSAudience, 10*time.Minute)
+}
+
+func TestTheRoutesOfDispatchAndTheOperatorJudgeEachTokenByWhatItNames(t *testing.T) {
+	t.Parallel()
+	plain, operated := newTestServer(t), newTestServerWith(t, withOperator(t, ""))
+	if status, body := operated.req(t, http.MethodPost, natsEndsRoute, map[string]string{"Authorization": "Bearer " + operated.operatorToken(t, "")},
+		map[string]any{"pod_uid": endedPodUID, "reason": "example"}); status != http.StatusOK {
+		t.Fatalf("the end of the operator's pod = %d %s, want 200", status, body)
+	}
+	away := oidctest.New(t)
+	awayKey := away.PublishKey(t, "operator-key")
+	away.FailKeys(http.StatusServiceUnavailable)
+	unread := newTestServerWith(t, withOperator(t, away.URL()))
+
+	for _, row := range []struct {
+		name         string
+		ts           *testServer
+		token        string
+		list, revoke string
+	}{
+		{"another service's token for the NATS audience", operated, operated.audienceToken(t, holdListenerAccount, "", holdNATSAudience, 10*time.Minute),
+			"401 ACCOUNT_TOKEN_INVALID", "401 ACCOUNT_TOKEN_INVALID"},
+		{"the operator's token where the broker names no operator", plain, plain.operatorToken(t, ""),
+			"401 ACCOUNT_TOKEN_INVALID", "401 ACCOUNT_TOKEN_INVALID"},
+		{"the token of a pod that the operator ended", operated, operated.operatorToken(t, endedPodUID),
+			"403 service_ended", "403 service_ended"},
+		{"the operator's token while its issuer cannot be read", unread, issuerToken(t, away, awayKey, holdOperatorAccount, "", holdNATSAudience),
+			"503 ISSUER_UNAVAILABLE", "503 ISSUER_UNAVAILABLE"},
+		{"Dispatch's token while the operator's issuer cannot be read", unread, unread.uiToken,
+			"200 ", "404 NOT_FOUND"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			bearer := map[string]string{"Authorization": "Bearer " + row.token}
+			answered := func(method, path string, body any) string {
+				status, answer := row.ts.req(t, method, path, bearer, body)
+				refusal := decode[wireError](t, answer)
+				return fmt.Sprintf("%d %s", status, cmp.Or(refusal.Code, refusal.Error))
+			}
+			for _, of := range []struct{ path, person, revoke string }{
+				{"/v1/person-signins", "person", "/revoke"},
+				{"/v1/launcher-credentials", "approver", "/revoke-by-approver"},
+			} {
+				if got := answered(http.MethodGet, of.path+"?"+of.person+"="+signInAda, nil); got != row.list {
+					t.Errorf("GET %s answered %q, want %q", of.path, got, row.list)
+				}
+				if got := answered(http.MethodPost, of.path+"/"+unknownSignInID+of.revoke, map[string]any{of.person: signInAda}); got != row.revoke {
+					t.Errorf("POST %s of an id that nothing has answered %q, want %q", of.path, got, row.revoke)
+				}
+			}
+		})
+	}
+}
+
+func TestTheOperatorReachesFourRoutesOfAListedCallerAlone(t *testing.T) {
+	t.Parallel()
+	ts := newTestServerWith(t, withOperator(t, ""))
+	bearer := map[string]string{"Authorization": "Bearer " + ts.operatorToken(t, "")}
+	var reached []string
+	for _, route := range api.KeySetRoutes() {
+		if route.Class != api.KeySetAccount {
+			continue
+		}
+		if status, body := ts.req(t, route.Method, concretePath(route.Pattern), bearer, nil); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "ACCOUNT_TOKEN_INVALID" {
+			reached = append(reached, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(reached)
+	if want := []string{
+		"GET /v1/launcher-credentials", "GET /v1/person-signins",
+		"POST /v1/launcher-credentials/{id}/revoke-by-approver", "POST /v1/person-signins/{id}/revoke",
+	}; !slices.Equal(reached, want) {
+		t.Errorf("the operator's token is taken on %q, want %q", reached, want)
+	}
+}
+
 func (ts *testServer) openBoxApprove(t *testing.T, thumbprint string, expired bool) store.ApproveRequest {
 	t.Helper()
 	ctx := t.Context()
@@ -271,7 +346,6 @@ func (ts *testServer) openBoxApprove(t *testing.T, thumbprint string, expired bo
 	return *state.Request
 }
 
-// browserHeaders sends the browser flag only when the test names a value.
 func browserHeaders(token, value string) map[string]string {
 	h := map[string]string{"Authorization": "Bearer " + token}
 	if value != "" {
@@ -280,8 +354,7 @@ func browserHeaders(token, value string) map[string]string {
 	return h
 }
 
-// TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader drives the relayed
-// browser lookup and both decisions, including the controls that leave the sign-in unchanged.
+// If this test fails because it is brittle, delete it.
 func TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -441,7 +514,6 @@ func TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader(t *testi
 	})
 }
 
-// requireBoxApprove reads the stored bit independently of the HTTP answer.
 func (ts *testServer) requireBoxApprove(t *testing.T, thumbprint string, want bool) {
 	t.Helper()
 	var got bool

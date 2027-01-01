@@ -1,0 +1,14 @@
+# nats-barrier-admitted-kind-deny-dropped: the service issues Dispatch's grant without the protected-family denies, which alone deny it the stream barriers, so an admitted kind may publish both.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindIsDeniedTheBarriers
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -294,8 +294,6 @@
+ 
+ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
+ 	switch kind {
+-	case config.NATSDispatch:
+-		return natsgrant.FamilyGrantDispatch
+ 	case config.NATSDispatchListener:
+ 		return natsgrant.FamilyGrantDispatchListener
+ 	case config.NATSEdgeListener:

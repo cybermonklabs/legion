@@ -8,38 +8,39 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
+
+const TimelineProgram = "delivery"
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
 	generation, image_digest, config_fingerprint`
 
-// scanDeploy reads one row of deployColumns, and of each column after them into extra.
-func scanDeploy(row pgx.Row, extra ...any) (displaymodel.Deploy, error) {
-	var deploy displaymodel.Deploy
+func scanDeploy(row pgx.Row, extra ...any) (model.Deploy, error) {
+	var deploy model.Deploy
 	var actor []byte
 	if err := row.Scan(append([]any{&deploy.ID, &deploy.Repo, &deploy.Program, &deploy.Commit, &deploy.DeployedAt,
 		&deploy.Source, &deploy.RunID, &deploy.RunAttempt, &deploy.URL, &deploy.RecordedAt, &actor,
 		&deploy.Generation, &deploy.ImageDigest, &deploy.ConfigFingerprint}, extra...)...); err != nil {
-		return displaymodel.Deploy{}, err
+		return model.Deploy{}, err
 	}
 	if err := json.Unmarshal(actor, &deploy.RecordedBy); err != nil {
-		return displaymodel.Deploy{}, err
+		return model.Deploy{}, err
 	}
 	return deploy, nil
 }
 
-func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]displaymodel.Deploy, error) {
-	rows, err := q.Query(ctx, `select distinct on (program) `+deployColumns+` from deploys
-		where repo = $1 order by program, deployed_at desc, id desc`, repo)
+func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.Deploy, error) {
+	rows, err := q.Query(ctx, currentDeploysOfRepository, repo)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	deploys := []displaymodel.Deploy{}
+	deploys := []model.Deploy{}
 	for rows.Next() {
 		deploy, err := scanDeploy(rows)
 		if err != nil {
@@ -50,20 +51,17 @@ func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]displa
 	return deploys, rows.Err()
 }
 
-func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (displaymodel.Deploy, error) {
+func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
 	deploy, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
-		where repo = $1 and program = $2 order by deployed_at desc, id desc limit 1`, repo, program))
+		where id = (`+currentDeployOfPair+`)`, repo, program))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return displaymodel.Deploy{}, nil
+		return model.Deploy{}, nil
 	}
 	return deploy, err
 }
 
-// DeployNotNewest refuses a deploy older than its program's current one: a deployed_at before the
-// current deploy's, or, for a deploy that names a generation, a generation below the newest the
-// program has recorded (NewestGeneration).
 type DeployNotNewest struct {
-	Current          displaymodel.Deploy
+	Current          model.Deploy
 	NewestGeneration *int64
 }
 
@@ -74,16 +72,30 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
-// lockDeployProgram takes, for the rest of tx, the lock that orders the deploy writes of one
-// program of repo. Two programs of one repository record their deploys side by side.
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
+	if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Shared).Exec(ctx, tx); err != nil {
+		return err
+	}
+	_, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Exclusive).Exec(ctx, tx)
 	return err
 }
 
-// DeployFanOutChannel is the Postgres notification channel a deploy that owes its deploy.recorded
-// events announces itself on, at the commit of the write that recorded it. Each process's fan-out
-// worker listens on it (RunDeployFanOut).
+// LockCheckedDeploys excludes writers before the close compares current rows.
+// Lock repositories and programs in sorted order, before any row or owner lock.
+// An empty program list means selection depends on the whole repository's set.
+func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
+	if len(programs) == 0 {
+		_, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive).Exec(ctx, tx)
+		return err
+	}
+	for _, program := range programs {
+		if _, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Shared).Exec(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const DeployFanOutChannel = "dispatch_deploy_fan_out"
 
 func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
@@ -91,24 +103,11 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-// DeployWrittenEventType is the event Dispatch appends with each write of a deploy row, in the
-// write's transaction: a deploy RecordDeploy records, and a production run RecordProductionDeploys
-// records or a rerun of it moves to a new build. Its payload is the row as the write left it
-// (displaymodel.Deploy, the row GET /api/v1/deploys answers), so a reader of the log holds every
-// deploy, where deploy.recorded tells only the open issues that check the program live. A deploy is
-// a fact of the whole deployment, and an event needs an owner that names where it is published, so
-// the event is appended on each project that names the deploy's repository as one of its own
-// (events.RepositoryProjects), one event a project; a repository no project names gets none. It is
-// quiet (events.Quiet): it records a fact for the log's readers and wakes nobody.
-const DeployWrittenEventType = "deploy.written"
-
-// appendDeployWritten appends one deploy.written of each of deploys, the rows as their writes left
-// them, on each of projects, in tx (Broker.AppendOnProjects), and answers the events, which the
-// caller publishes once tx commits. The writer the event names is the deploy's own (recorded_by).
-func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, deploys ...displaymodel.Deploy) ([]model.Event, error) {
+func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, current bool, deploys ...model.Deploy) ([]model.Event, error) {
 	written := make([]model.Event, 0, len(projects)*len(deploys))
 	for _, deploy := range deploys {
-		appended, err := broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: DeployWrittenEventType, Actor: deploy.RecordedBy, Payload: deploy})
+		payload := model.NewDeployWrittenEventPayload(deploy, current)
+		appended, err := broker.AppendOnProjects(ctx, tx, projects, model.DeployWritten.New(model.Event{}, deploy.RecordedBy, payload))
 		if err != nil {
 			return nil, fmt.Errorf("deploy %d: %w", deploy.ID, err)
 		}
@@ -117,33 +116,31 @@ func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	return written, nil
 }
 
-// RecordDeploy records deploy as its program's deployed build and answers the deploy and whether it
-// is new. It takes the lock of the deploy's repository and program, and, for a new deploy, the
-// owner locks of the projects that name its repository, on each of which it appends deploy.written
-// in the same transaction (appendDeployWritten), takes no issue-owner lock, and commits, then
-// publishes those events through broker; the fan-out worker announces the deploy on each open issue
-// with a live result later (FanOutDeploys).
-//
-// A deploy that names a generation is keyed by (repository, program, generation): the same
-// generation again answers the stored row and records nothing; a generation below the program's
-// newest, or a deployed_at before the current deploy's, is DeployNotNewest, so a new generation it
-// records is the program's current deploy; and any other generation records a new deploy whatever
-// its commit, so a roll of the same build with a new config opens a new observation window. A
-// deploy with no generation keeps the rule of the senders deployed before generations: the current
-// deploy's commit again records nothing, and a deployed_at before the current deploy's is
-// DeployNotNewest. A deploy that records nothing appends no event.
-func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
+func publishAppended(broker *events.Broker, written []model.Event) {
+	for _, event := range written {
+		broker.Publish(event)
+	}
+}
+
+func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (model.Deploy, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	defer tx.Rollback(ctx)
 	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
+	}
+	if pointed, err := pointedDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+		return model.Deploy{}, false, err
+	} else if pointed == 0 {
+		if _, err := pointLatestDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+			return model.Deploy{}, false, err
+		}
 	}
 	stored, repeated, err := RepeatedDeploy(ctx, tx, deploy)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	if repeated {
 		return stored, false, nil
@@ -155,27 +152,27 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 		case err == nil:
 			return recorded, false, nil
 		case !errors.Is(err, pgx.ErrNoRows):
-			return displaymodel.Deploy{}, false, err
+			return model.Deploy{}, false, err
 		}
 		var newest *int64
 		if err := tx.QueryRow(ctx, `select max(generation) from deploys where repo = $1 and program = $2`,
 			deploy.Repo, deploy.Program).Scan(&newest); err != nil {
-			return displaymodel.Deploy{}, false, err
+			return model.Deploy{}, false, err
 		}
 		if newest != nil && *deploy.Generation < *newest {
-			return displaymodel.Deploy{}, false, &DeployNotNewest{NewestGeneration: newest}
+			return model.Deploy{}, false, &DeployNotNewest{NewestGeneration: newest}
 		}
 	}
 	current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	if current.ID != 0 && deploy.DeployedAt.Before(current.DeployedAt) {
-		return displaymodel.Deploy{}, false, &DeployNotNewest{Current: current}
+		return model.Deploy{}, false, &DeployNotNewest{Current: current}
 	}
 	actor, err := json.Marshal(deploy.RecordedBy)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	deploy, err = scanDeploy(tx.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by,
 			generation, image_digest, config_fingerprint, fanned_out_at)
@@ -183,54 +180,57 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 		deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.URL, actor,
 		deploy.Generation, deploy.ImageDigest, deploy.ConfigFingerprint))
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
+	}
+	promoted, err := keepRouteDeployPointer(ctx, tx, deploy)
+	if err != nil {
+		return model.Deploy{}, false, err
 	}
 	projects, err := events.RepositoryProjects(ctx, tx, deploy.Repo)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
-	written, err := appendDeployWritten(ctx, tx, broker, projects, deploy)
+	written, err := appendDeployWritten(ctx, tx, broker, projects, promoted, deploy)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
-	if err := notifyDeployFanOut(ctx, tx); err != nil {
-		return displaymodel.Deploy{}, false, err
+	if promoted {
+		if err := notifyDeployFanOut(ctx, tx); err != nil {
+			return model.Deploy{}, false, err
+		}
+	} else {
+		deploy.OrderOutcome = string(OrderUnresolved)
+		if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = $1`, deploy.ID); err != nil {
+			return model.Deploy{}, false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
-	for _, event := range written {
-		broker.Publish(event)
-	}
+	publishAppended(broker, written)
 	return deploy, true, nil
 }
 
-// RepeatedDeploy is the stored deploy a record of deploy would answer unchanged (created=false)
-// at deploy's own commit, and whether there is one: with a generation, that generation's row of
-// the program where its commit is deploy's; with none, the program's current deploy where its
-// commit is deploy's. It takes no lock: RecordDeploy reads it again under the program's lock.
-func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
+func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy model.Deploy) (model.Deploy, bool, error) {
 	if deploy.Generation != nil {
 		stored, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
 			where repo = $1 and program = $2 and generation = $3 and commit_sha = $4`,
 			deploy.Repo, deploy.Program, *deploy.Generation, deploy.Commit))
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			return displaymodel.Deploy{}, false, nil
+			return model.Deploy{}, false, nil
 		case err != nil:
-			return displaymodel.Deploy{}, false, err
+			return model.Deploy{}, false, err
 		}
 		return stored, true, nil
 	}
 	current, err := currentDeploy(ctx, q, deploy.Repo, deploy.Program)
 	if err != nil || current.ID == 0 || current.Commit != deploy.Commit {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	return current, true, nil
 }
 
-// productionDeployCandidatesQuery selects completed production jobs by the same class-derived
-// literal set as shippingJobs and Production.Conclusion.
 var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
 		from delivery_runs r
 		join lateral (select j.completed_at from delivery_run_jobs j
@@ -244,22 +244,25 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attemp
 				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
 		order by job.completed_at, r.run_id`
 
-// RecordProductionDeploys observes each successful production job in completion order. The
-// source completion is stored separately from deployed_at: a rerun of the current build must
-// be remembered without starting a new interval for its existing results. A deploy of a new build
-// owes its deploy.recorded events (fanned_out_at null), which the fan-out worker appends after the
-// commit; the first deploys a repository records, and a rerun of the current build, owe none. Each
-// row it writes, a new run's or a rerun's that moves its row, gets its deploy.written on each project
-// that names the deploy repository, in the same transaction (appendDeployWritten), published
-// through broker once it commits.
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
+	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, TimelineProgram); err != nil {
 		return 0, err
+	}
+	production := settings.Production()
+	var current bool
+	if err := tx.QueryRow(ctx, `select coalesce((select deploy_repo = $1 and production_job_names = $2::text[]
+			and production_apply_step_name is not distinct from $3::text
+		from delivery_settings where singleton for share), false)`,
+		settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil {
+		return 0, err
+	}
+	if !current {
+		return 0, nil
 	}
 	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
 		return 0, err
@@ -268,16 +271,13 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
 		return 0, err
 	}
-	production := settings.Production()
-	// Production.Job selects the earliest successful production job, breaking ties by name;
-	// Production.Conclusion excludes a configured apply step that did not succeed (model.go).
 	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
 		return 0, err
 	}
-	var candidates []displaymodel.Deploy
+	var candidates []model.Deploy
 	for rows.Next() {
-		deploy := displaymodel.Deploy{Repo: settings.DeployRepo, Program: "delivery", Source: "delivery_run", RecordedBy: DeployedEventActor}
+		deploy := model.Deploy{Repo: settings.DeployRepo, Program: TimelineProgram, Source: "delivery_run", RecordedBy: DeployedEventActor}
 		if err := rows.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt); err != nil {
 			rows.Close()
 			return 0, err
@@ -297,9 +297,9 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		return 0, err
 	}
 	owed := false
-	stored := make([]displaymodel.Deploy, 0, len(candidates))
+	stored := make([]model.Deploy, 0, len(candidates))
 	for _, deploy := range candidates {
-		current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
+		current, err := CurrentDeployByLatest(ctx, tx, deploy.Repo, deploy.Program)
 		if err != nil {
 			return 0, err
 		}
@@ -308,9 +308,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		if same {
 			deploy.DeployedAt = current.DeployedAt
 		}
-		// A row that owes no events is written fanned out; a rerun that moves a row to a new
-		// build owes them again from the first issue, and one that does not keeps the row's
-		// fan-out as it stands.
 		owes := !boot && !same
 		owed = owed || owes
 		row, err := scanDeploy(tx.QueryRow(ctx, `insert into deploys
@@ -328,15 +325,45 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		}
 		stored = append(stored, row)
 	}
+	pointer, err := keepDeployPointer(ctx, tx, settings.DeployRepo, TimelineProgram)
+	if err != nil {
+		return 0, err
+	}
 	projects, err := events.RepositoryProjects(ctx, tx, settings.DeployRepo)
 	if err != nil {
 		return 0, err
 	}
-	written, err := appendDeployWritten(ctx, tx, broker, projects, stored...)
-	if err != nil {
+	idle := make([]int64, 0, len(stored))
+	for _, row := range stored {
+		if row.ID != pointer {
+			idle = append(idle, row.ID)
+		}
+	}
+	if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = any($1) and fanned_out_at is null`, idle); err != nil {
 		return 0, err
 	}
-	if owed {
+	var written []model.Event
+	promoted := false
+	for _, row := range stored {
+		appended, err := appendDeployWritten(ctx, tx, broker, projects, row.ID == pointer, row)
+		if err != nil {
+			return 0, err
+		}
+		written = append(written, appended...)
+		promoted = promoted || row.ID == pointer
+	}
+	if !promoted && pointer != 0 {
+		row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1`, pointer))
+		if err != nil {
+			return 0, err
+		}
+		appended, err := appendDeployWritten(ctx, tx, broker, projects, true, row)
+		if err != nil {
+			return 0, err
+		}
+		written = append(written, appended...)
+	}
+	if owed && promoted {
 		if err := notifyDeployFanOut(ctx, tx); err != nil {
 			return 0, err
 		}

@@ -267,9 +267,6 @@ func (reader *headlineTagReader) tagEnd(at int) int {
 	return -1
 }
 
-// commentCloser is where the first `-->` at or after from starts, or -1 when none does. A search
-// that finds none moves uncommented back to from, and a search from uncommented or past it reads
-// nothing.
 func (reader *headlineTagReader) commentCloser(from int) int {
 	if from >= reader.uncommented {
 		return -1
@@ -278,6 +275,7 @@ func (reader *headlineTagReader) commentCloser(from int) int {
 	if closer < 0 {
 		reader.uncommented = from
 	}
+	countScanSearch(len(reader.source)-from, closer-from, len("-->"))
 	return closer
 }
 

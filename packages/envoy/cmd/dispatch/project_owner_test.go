@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// envoy-dispatch project-owner <KEY> <email> gives a project to another full member at any time:
-// here its owner is still a full member, and the project moves all the same, in one transaction
-// that appends project.access_changed as the command. It exits 2, writing nothing, for a key no
-// project holds, for a restricted member, for a login no people row holds, and for wrong
-// arguments.
-//
 //nolint:paralleltest // it installs pmdoc's process-wide block schema (the command's openMigrated).
 func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	ctx := context.Background()
@@ -81,9 +75,6 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
 		t.Fatalf("decode the event's payload %s: %v", payloadJSON, err)
 	}
-	// The owner itself is projects.owner's, read above; the event names the project, the change,
-	// the project's visibility after it and the delivery-rank revision the project holds, since
-	// every reader of the project's events reads it.
 	var revision int64
 	if err := database.Pool.QueryRow(ctx, `select `+store.ProjectRankRevisionOf("'WID'")).Scan(&revision); err != nil {
 		t.Fatalf("read WID's rank revision: %v", err)
@@ -121,5 +112,20 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 				t.Errorf("project-owner %q moved events from %d to %d", refused.args, before, after)
 			}
 		})
+	}
+
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'WID'`); err != nil {
+		t.Fatalf("make WID private: %v", err)
+	}
+	if code, out := run("WID", "olga@example.com"); code != 0 {
+		t.Fatalf("project-owner WID olga: exit %d, want 0:\n%s", code, out)
+	}
+	var notes string
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(string_agg(person || ' ' || project, ', '), '') from access_losses`).Scan(&notes); err != nil {
+		t.Fatalf("read the notes of lost access: %v", err)
+	}
+	if want := "carol@example.com WID"; notes != want {
+		t.Errorf("the notes after carol lost the private WID to olga = %q, want %q alone: olga still saw the public WID", notes, want)
 	}
 }

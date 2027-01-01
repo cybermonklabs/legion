@@ -1,52 +1,26 @@
 //go:build e2e
 
-// The live proof's driver for the handoff records of sjawhar/legion#2354: a phase's handoff is a
-// record on the Dispatch issue, which the daemon writes from the report a worker's one completion
-// carries, under the session the worker's claim registered. scripts/e2e/handoff-records.sh builds
-// this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
-//
-// Nothing of the record path is stood in for. Dispatch is the real server: this driver builds
-// packages/envoy's cmd/dispatch and runs it, as packages/dispatch/e2e/run-server.sh does, on a
-// database of its own on LEGION_TEST_PG_DSN's server, with NATS off and the agent token the daemon
-// and the CLI present; it stops it and starts it again on the same database and port for A10. The
-// daemon is the whole daemon (run, the function `legion start` calls, through startDaemonLogging),
-// booted with dispatch_url at that server, so every Dispatch read and write it makes - the issue
-// list, its status writes and messages, and the record each completion's report becomes - goes to
-// the real routes. The worker side is the daemon's own routes (registration, grants and POST
-// /legion/v1/handoff/complete) and the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts
-// under bun) run as a claim's registered session, which writes A6's records, Dispatch's own, and
-// reads records back. The plugin side a completion's commit comes from is the real
-// `findHandoffReport` (packages/pi-shared/src/handoff-record.ts), which the `completion head`
-// step runs under bun through scripts/e2e/completion-head.ts, as the pane's plugin runs it.
-//
-// What is stood in for lies outside the records. The broker is a native nats-server the script
-// starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
-// (handoffRecordsDaemonGitHub, which answers each repository with default branch main, lists the
-// one open pull request of the branch that completes rounds here at the head its implementer last
-// pushed, answers A7's pull request, whose base the reviewer's launch reads, and the reads of the
-// repository's role file each launch makes (answerRoleFileRead), and nothing else).
-// The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
-// listener is the package's noticeListener, and no agent runs: each claim is launched by the
-// package's fake runtime, which provisions its workspace
-// in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
-// (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the boot
-// relaunches are seeded through the store, as every daemon test seeds its fixture; every
-// assertion is a read of GET /legion/v1/state, of a route's answer, of what the CLI printed, of
-// Dispatch's own routes, or of the task a started worker's shim was prompted with.
 package daemon
 
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,8 +28,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/testnatsstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -68,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -76,80 +54,179 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// handoffRecordsUser is the person the driver sets Dispatch up as: the project, its default
-// repository and the issues, through the trusted identity header the scratch server takes.
 const handoffRecordsUser = "legion-e2e"
 
-// handoffBodyMax is Dispatch's handoff body cap (contracts DISPATCH_HANDOFF_BODY_MAX).
 const handoffBodyMax = 262144
 
-// handoffRecordsLive is one run of the proof: the booted daemon over the real Dispatch, the
-// stand-ins it reads, and the issues the steps drive.
+const handoffRecordsCheck = "implementation-proof"
+
 type handoffRecordsLive struct {
 	liveProof
-	rt       *fake.Runtime
-	built    *built
-	root     string
-	dispatch *handoffDispatch
-	github   string
-	cliHome  string
-	// a6 is the issue A6 writes to, on Dispatch alone; a3 and a10 are in planning, a7 in testing,
-	// and renew implementing, on the pull request whose rounds the rounds step completes. headNamed
-	// and headNone keep completed runs so their reports cannot infer a completion phase from the
-	// issue's standing.
+	rt                                          *fake.Runtime
+	built                                       *built
+	root                                        string
+	dispatch                                    *handoffDispatch
+	github                                      string
+	cliHome                                     string
+	taskClient                                  *dispatch.HTTPClient
 	a6, a3, a7, renew, a10, headNamed, headNone string
-	// claimants is each claim's latest registered claimant (its latest launch's pane), by token.
-	claimants map[claim.Token]*handoffClaimant
-	// a10Report is the report of the planner's completion A10 sends with Dispatch stopped, and
-	// again once it is back.
-	a10Report string
-	// renewHead is the head GitHub shows renew's pull request at, the commit its implementer last
-	// pushed: the daemon refuses an implementer's completion at any other commit.
-	renewHead handoffRecordsHead
+	a6IDs                                       [2]string
+	claimants                                   map[claim.Token]*handoffClaimant
+	planned, interrupted                        store.SavedTaskLaunch
+	interruptedFacts                            report.Facts
+	recovered                                   report.Receipt
+	recoveredWork                               string
+	tested                                      report.Receipt
+	testPull, roundsPull                        handoffRecordsPull
 }
 
-// TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
-// A10 runs after the others, since it stops Dispatch under the daemon, and the retry of its
-// completion last.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
 	r.step("a6-control-a-body-one-byte-over-the-cap-is-refused", r.a6OverCap)
+	r.bootHandoffWork()
 	r.step("a3-a-planners-completion-with-no-report-is-refused", r.a3Refused)
 	r.step("a3-control-the-planners-completion-with-its-report-is-recorded-under-its-session", r.a3Accepted)
 	r.step("a7-the-testers-report-is-the-record-the-reviewers-task-carries", r.a7ReportReachesTheReviewer)
 	r.step("rounds-each-round-of-the-implementer-is-a-record-of-its-own", r.rounds)
 	r.step("completion head", r.completionHead)
-	r.step("a10-with-dispatch-stopped-the-completion-is-refused", r.a10Down)
+	r.step("a10-with-dispatch-stopped-the-completion-stays-pending", r.a10Down)
 	r.step("a10-control-dispatch-restarted-the-same-completion-lands", r.a10Restarted)
 	r.step("retry-the-landed-completion-sent-again-changed-is-refused", r.retryChanged)
 }
 
-// newHandoffRecordsLive starts Dispatch, sets up its project, default repository and issues, seeds
-// the daemon's store with those issues where each step starts them, and boots the daemon at Dispatch.
+func TestHandoffRecordIdentityControls(t *testing.T) {
+	t.Parallel()
+	want := report.Receipt{
+		ID: "receipt-1", Issue: "HR-1", Run: "attempt-1", Launch: 2, Session: "original-worker",
+		HandoffID: "handoff-1", HandoffVersion: 1, Status: report.Accepted,
+		Facts: report.Facts{Summary: "planned", Body: `{"summary":"planned"}`},
+	}
+	t.Run("reply and stored receipts", func(t *testing.T) {
+		t.Parallel()
+		for _, change := range []struct {
+			field string
+			apply func(*report.Receipt)
+		}{
+			{"receipt ID", func(r *report.Receipt) { r.ID = "another-receipt" }},
+			{"handoff ID", func(r *report.Receipt) { r.HandoffID = "another-handoff" }},
+			{"handoff version", func(r *report.Receipt) { r.HandoffVersion++ }},
+			{"issue", func(r *report.Receipt) { r.Issue = "HR-2" }},
+			{"attempt", func(r *report.Receipt) { r.Run = "another-attempt" }},
+			{"launch", func(r *report.Receipt) { r.Launch++ }},
+			{"worker session", func(r *report.Receipt) { r.Session = "another-worker" }},
+			{"body", func(r *report.Receipt) { r.Body = `{"summary":"rewritten"}` }},
+		} {
+			mutant := want
+			change.apply(&mutant)
+			if sameHandoffReceipt(mutant, want) || sameAcceptedHandoff(mutant, want) {
+				t.Errorf("a changed %s matched", change.field)
+			}
+		}
+		if !sameHandoffReceipt(want, want) || !sameAcceptedHandoff(want, want) {
+			t.Fatal("the original receipt did not match")
+		}
+		applied := want
+		applied.Status = report.Applied
+		if sameAcceptedHandoff(applied, want) || !sameHandoffReceipt(applied, want) {
+			t.Fatal("the applied state must match the immutable fields only")
+		}
+	})
+	t.Run("approval before and after", func(t *testing.T) {
+		t.Parallel()
+		for _, approved := range []bool{false, true} {
+			spec := dispatch.WorkflowApprovalInput{ArtifactID: "spec-1", Name: "spec.md", Version: 1, Approved: approved}
+			basis := dispatch.WorkflowApprovalBasis{Required: true, Approved: approved, Cited: []dispatch.WorkflowApprovalInput{spec}}
+			basis.Cited[0].ArtifactID = "another-spec"
+			if citesSourceSpec(basis, spec) {
+				t.Fatal("another artifact with the same version and approval state matched")
+			}
+			basis.Cited[0] = spec
+			basis.Cited[0].Version++
+			if citesSourceSpec(basis, spec) {
+				t.Fatal("another version of the same artifact matched")
+			}
+			basis.Cited[0] = spec
+			if !citesSourceSpec(basis, spec) {
+				t.Fatal("the original spec did not match")
+			}
+		}
+		for _, candidate := range []handoffSpecReview{
+			{ArtifactID: "another-spec", Version: 1, State: "approved"},
+			{ArtifactID: "spec-1", Version: 2, State: "approved"},
+		} {
+			if candidate.matches("spec-1", 1) {
+				t.Fatalf("the changed review matched: %+v", candidate)
+			}
+		}
+		if !(handoffSpecReview{ArtifactID: "spec-1", Version: 1, State: "approved"}).matches("spec-1", 1) {
+			t.Fatal("the original approval response did not match")
+		}
+	})
+	t.Run("list and latest handoff identities", func(t *testing.T) {
+		t.Parallel()
+		var item handoffRecord
+		if err := json.Unmarshal([]byte(`{"id":"handoff-1","issue_key":"HR-1","phase":"plan","version":1,"step_session":"original-worker","author":{"kind":"session","id":"original-worker","act":{"session":"legion-daemon:HR","session_proven":true}}}`), &item); err != nil {
+			t.Fatal(err)
+		}
+		item.Author.Act.Session = dispatch.DaemonSession(want.Issue)
+		for _, change := range []func(*handoffRecord){
+			func(h *handoffRecord) { h.ID = "another-handoff" },
+			func(h *handoffRecord) { h.Version++ },
+			func(h *handoffRecord) { h.StepSession = "another-worker" },
+			func(h *handoffRecord) { h.Author.ID = "another-worker" },
+		} {
+			mutant := item
+			change(&mutant)
+			if matchesHandoffRecord(mutant, want, "plan") {
+				t.Fatalf("the changed handoff matched: %+v", mutant)
+			}
+		}
+		if !matchesHandoffRecord(item, want, "plan") {
+			t.Fatal("the original handoff did not match")
+		}
+	})
+	t.Run("reviewer principal", func(t *testing.T) {
+		t.Parallel()
+		request := handoffHTTPRequest{Status: http.StatusOK, CallerKind: "session", Caller: "reviewer", Credential: "broker-token:operator"}
+		other := request
+		other.Caller = "tester"
+		if other.readAs("reviewer") || !request.readAs("reviewer") {
+			t.Fatal("the same HTTP response under another authenticated caller matched")
+		}
+	})
+}
+
 func newHandoffRecordsLive(t *testing.T) *handoffRecordsLive {
 	t.Helper()
 	r := startOnDispatch(t, "scripts/e2e/handoff-records.sh", "HR", "Handoff records live proof")
 	r.setUpDispatch()
-	r.seed()
-	r.boot()
 	return r
 }
 
-// startOnDispatch readies a whole-daemon proof over the real Dispatch, for this driver and for
-// review_range_live_test.go's, which embeds what it returns. It starts Dispatch, writes its agent
-// token where the daemon reads it and names it the daemon's dispatch_url, and creates the run's
-// project, prefix and six characters of the run's own, titled name, with liveRepo set as its
-// default repository in Dispatch. The caller creates its issues (createIssue), seeds them
-// (seedIssues), sets github and boots the daemon (boot).
+func (r *handoffRecordsLive) bootHandoffWork() {
+	t := r.t
+	t.Helper()
+	r.seed()
+	r.dispatch.env = append(r.dispatch.env, "DISPATCH_GITHUB_API_BASE="+r.github,
+		"DISPATCH_APP_CLIENT_ID=Iv1.scratch", "DISPATCH_APP_PEM_B64="+scratchAppKey(t))
+	r.dispatch.natsURL = r.cfg.NatsURLs[0]
+	if _, err := testnatsstream.Provision([]string{r.dispatch.natsURL}, testnatsstream.Settings{Environment: environLookup(r.dispatch.env)}); err != nil {
+		t.Fatalf("provision the scratch Dispatch event stream: %v", err)
+	}
+	r.dispatch.acceptProofsAt(r.dispatch.base)
+	r.cfg.ControllerWakeInterval = time.Second
+	r.taskClient = typedPlanDispatchClient(t, r.cfg)
+	r.dispatch.seedCheckPull(t.Context(), r.cfg.Project, r.a7, r.testPull)
+	r.dispatch.approveTesterCheck(r.a7, handoffRecordsCheck)
+	r.boot()
+}
+
 func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsLive {
 	t.Helper()
 	proof := newLiveProof(t, script)
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
-	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = prefix + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 8
@@ -168,38 +245,32 @@ func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsL
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": name}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": name}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	return r
 }
 
-// boot boots the whole daemon at the run's Dispatch, with r.github as GitHub's REST API.
 func (r *handoffRecordsLive) boot() {
 	r.t.Helper()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
-	r.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s; daemon at dispatch_url %s",
+	r.note("Dispatch %s with its own database, project %s with default repository %s; daemon at dispatch_url %s",
 		r.dispatch.base, r.cfg.Project, liveRepo, r.cfg.DispatchURL)
 }
 
-// setUpDispatch creates the run's issues on Dispatch.
 func (r *handoffRecordsLive) setUpDispatch() {
 	r.t.Helper()
 	r.a6 = r.createIssue("A6: a 40 KB handoff round trip", "backlog", []string{})
-	r.a3 = r.createIssue("A3: the planner's completion and its report", "in_progress", []string{"legion"})
-	r.a7 = r.createIssue("A7: the tester's report reaches the reviewer", "in_progress", []string{"legion"})
-	r.renew = r.createIssue("Rounds: the implementer's second round", "in_progress", []string{"legion"})
-	r.a10 = r.createIssue("A10: Dispatch stops under a completion", "in_progress", []string{"legion"})
-	// Dispatch refuses a second issue whose title shares most of a first one's words as a possible
-	// duplicate, so the step's two issues are titled apart.
+	r.a3 = r.createIssue("A3: the planner's completion and its report", "in_progress", []string{})
+	r.a7 = r.createIssue("A7: the tester's report reaches the reviewer", "in_progress", []string{})
+	r.renew = r.createIssue("Rounds: the implementer's second round", "in_progress", []string{})
+	r.a10 = r.createIssue("A10: Dispatch stops under a completion", "in_progress", []string{})
 	r.headNamed = r.createIssue("completion head: reports naming the commit their work was done against", "backlog", []string{})
 	r.headNone = r.createIssue("the control for bodies carrying no such field", "backlog", []string{})
 }
 
-// createIssue creates an issue titled title in the run's project on Dispatch, with status and
-// labels, and returns its key.
 func (r *handoffRecordsLive) createIssue(title, status string, labels []string) string {
 	r.t.Helper()
 	var created struct {
@@ -213,8 +284,36 @@ func (r *handoffRecordsLive) createIssue(title, status string, labels []string) 
 	return created.Key
 }
 
-// seed records the four workflow issues as the daemon would hold them (seedIssues): a3 and a10 in
-// planning, a7 in testing and renew implementing, the last two on open pull requests.
+func (r *handoffRecordsLive) approveSourceSpec(issue, artifact string) handoffSpecReview {
+	t := r.t
+	t.Helper()
+	if artifact == "" {
+		t.Fatalf("Dispatch has no primary spec for %s", issue)
+	}
+	var review handoffSpecReview
+	r.dispatch.user(http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews",
+		map[string]any{"state": "approved", "version": 1}, http.StatusCreated, &review)
+	if review.ID == "" || !review.matches(artifact, 1) {
+		t.Fatalf("the review of %s's spec = %+v, want approval of %s at version 1", issue, review, artifact)
+	}
+	return review
+}
+
+type handoffSpecReview struct {
+	ID         string `json:"id"`
+	ArtifactID string `json:"artifact_id"`
+	Version    int    `json:"version"`
+	State      string `json:"state"`
+}
+
+func (review handoffSpecReview) matches(artifact string, version int) bool {
+	return artifact != "" && review.ArtifactID == artifact && review.Version == version && review.State == "approved"
+}
+
+func citesSourceSpec(basis dispatch.WorkflowApprovalBasis, spec dispatch.WorkflowApprovalInput) bool {
+	return spec.ArtifactID != "" && basis.Required && basis.Approved == spec.Approved && slices.Contains(basis.Cited, spec)
+}
+
 func (r *handoffRecordsLive) seed() {
 	t := r.t
 	t.Helper()
@@ -222,84 +321,114 @@ func (r *handoffRecordsLive) seed() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The implementer's completion of implementing reads GitHub for the open pull request on its
-	// branch, so GitHub lists the one the record holds for the issue that completes rounds here, at
-	// the head the record holds until its implementer pushes a round. A7's tester passes, and the
-	// reviewer that pass starts is launched at the head the record holds, a full commit ID, over the
-	// base tip GitHub answers for that pull request (readReviewBase), so GitHub answers A7's.
-	renew := handoffRecordsPull{number: int(number) + 2, branch: claim.IssueBranch(r.renew), head: "head-" + r.renew}
-	r.renewHead.pushed(renew.head)
-	a7 := handoffRecordsPull{number: int(number) + 1, branch: claim.IssueBranch(r.a7), head: headCommit(r.a7, "test round"), base: headCommit(r.a7, "base tip")}
-	r.github = handoffRecordsDaemonGitHub(t, renew.branch, renew.number, &r.renewHead, a7)
-	r.seedIssues([]dispatchSeed{
-		{key: r.a3, phase: phase.Planning, role: claim.RolePlanner},
-		{key: r.a7, phase: phase.Testing, role: claim.RoleTester, pr: a7.number, head: a7.head},
-		{key: r.renew, phase: phase.Implementing, role: claim.RoleImplementer, pr: renew.number, head: renew.head},
-		{key: r.a10, phase: phase.Planning, role: claim.RolePlanner},
-	})
+	r.testPull = handoffRecordsPull{number: int(number) + 1, branch: claim.IssueBranch(r.a7),
+		head: headCommit(r.a7, "test round"), base: headCommit(r.a7, "base tip")}
+	r.roundsPull = handoffRecordsPull{number: r.testPull.number + 1, branch: claim.IssueBranch(r.renew),
+		head: headCommit(r.renew, "round 1"), base: r.testPull.base}
+	r.github = handoffRecordsDaemonGitHub(t, "", 0, nil, r.testPull)
+	r.seedLegacyWorker(r.a3, phase.Planning, claim.RolePlanner)
+	r.seedLegacyWorker(r.a10, phase.Planning, claim.RolePlanner)
+	r.seedLegacyWorker(r.a7, phase.Testing, claim.RoleTester)
+	r.seedLegacyWorker(r.renew, phase.Implementing, claim.RoleImplementer)
 }
 
-// dispatchSeed is one workflow issue seedIssues records: its key, the phase it stands in, the role
-// that works that phase, and its open pull request's number and head, none when pr is 0.
-type dispatchSeed struct {
-	key   string
-	phase phase.Phase
-	role  claim.Role
-	pr    int
-	head  string
+func (d *handoffDispatch) seedCheckPull(ctx context.Context, project, issue string, pull handoffRecordsPull) {
+	t := d.t
+	t.Helper()
+	db, err := pgx.Connect(ctx, d.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	if _, err := db.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
+		values ($1, $2, 3570) on conflict (project, repo) do nothing`, project, liveRepo); err != nil {
+		t.Fatalf("record the scratch GitHub repository identity: %v", err)
+	}
+	tag, err := db.Exec(ctx, `insert into pull_request_heads
+		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
+		 attribution_source, attribution_complete, event_at, checked_at, verified_head_repository,
+		 verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
+		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(),
+		 $1, $3, now(), 3570, $9)
+		on conflict (repo, number) do update set head_sha = excluded.head_sha, event_at = excluded.event_at,
+		 checked_at = excluded.checked_at, verified_repository_head_sha = excluded.verified_repository_head_sha,
+		 verified_repository_event_at = excluded.verified_repository_event_at
+		where pull_request_heads.issue_key = excluded.issue_key`, liveRepo, pull.number, pull.head, pull.branch, pull.base, issue,
+		issue+" handoff fixture", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number), int64(pull.number))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the scratch GitHub pull request #%d at %s: %d rows, %v", pull.number, pull.head, tag.RowsAffected(), err)
+	}
+	if _, err := db.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
+		t.Fatalf("queue the check projection of the scratch GitHub head: %v", err)
+	}
 }
 
-// seedIssues records issues as the daemon would hold them: each the root of its own tree with its
-// admission slot and its lifecycle under the workflow, on generation 1 with its title, rank and
-// sequence as Dispatch lists them, on its open pull request when it has one; and each phase's
-// worker as a launch a previous daemon began and never recorded, serving run 1, which the boot
-// relaunches.
-func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
+func (d *handoffDispatch) approveTesterCheck(issue, check string) {
+	d.t.Helper()
+	var created struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	d.user(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+		"name": "verification.md",
+		"content": ":::check{#" + check + " when=\"before_merge\" surface=\"cli\" run=\"check implementation\"}\n" +
+			"The implementation passes its independent check.\n:::\n",
+	}, http.StatusCreated, &created)
+	d.user(http.MethodPost, "/api/v2/artifacts/"+created.Artifact.ID+"/reviews",
+		map[string]any{"state": "approved", "version": 1}, http.StatusCreated, nil)
+}
+
+func (r *handoffRecordsLive) seedLegacyWorker(issue string, at phase.Phase, role claim.Role) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
+	const entry = 1
+	listed := r.dispatch.issue(issue)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		for _, s := range issues {
-			listed := r.dispatch.issue(s.key)
-			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-				Key: s.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.key, Project: r.cfg.Project,
-				Title: listed.Title, Phase: s.phase, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: listed.Rank,
-				LastDispatchSeq: listed.LastSeq,
-			}, s.phase); err != nil {
-				return err
-			}
-			if s.pr != 0 {
-				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
-					State: record.PullRequestOpen, Issue: s.key, Repo: liveRepo, Number: s.pr, Branch: claim.IssueBranch(s.key), HeadSHA: s.head, Failing: []string{},
-				}); err != nil {
-					return err
-				}
-			}
-			if err := r.admit(ctx, tx, s.key); err != nil {
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
+			Key: issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue, Project: r.cfg.Project,
+			Title: listed.Title, Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: listed.Rank,
+			LastDispatchSeq: listed.LastSeq,
+		}, at); err != nil {
+			return err
+		}
+		var pull handoffRecordsPull
+		switch issue {
+		case r.a7:
+			pull = r.testPull
+		case r.renew:
+			pull = r.roundsPull
+		}
+		if pull.number > 0 {
+			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+				State: record.PullRequestOpen, Issue: issue, Repo: liveRepo, Number: pull.number,
+				Branch: pull.branch, HeadSHA: pull.head, Failing: []string{},
+			}); err != nil {
 				return err
 			}
 		}
-		return nil
+		if _, err := recordtest.SeedEntry(ctx, tx, r.records, issue, role, record.RunEntry{Entry: entry}, time.Time{}); err != nil {
+			return err
+		}
+		return r.admit(ctx, tx, issue)
 	}); err != nil {
 		t.Fatalf("seed the issues: %v", err)
 	}
-	for _, s := range issues {
-		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, s.key, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the lifecycle of %s: %v", s.key, err)
-		}
-		token := r.token(s.key, s.role)
-		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-			Token: token, Project: r.project, Tree: s.key, Issue: s.key, Role: s.role, Generation: 1, State: supervise.StateLaunching,
-			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
-		}); err != nil {
-			t.Fatalf("record the %s's unfinished launch on %s: %v", s.role, s.key, err)
-		}
-		writePrompt(t, r.cfg, token)
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", issue, err)
 	}
+	token := r.token(issue, role)
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1, State: supervise.StateLaunching,
+		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+		GivenEntry: entry, ServedEntry: entry,
+	}); err != nil {
+		t.Fatalf("record the %s's unfinished launch on %s: %v", role, issue, err)
+	}
+	writePrompt(t, r.cfg, token)
 }
 
-// Step A6. A 40 KB handoff written with `dispatch handoff-write` reads back with `dispatch
-// handoff-read` byte for byte, and two writes are versions 1 and 2.
 func (r *handoffRecordsLive) a6RoundTrip() {
 	t := r.t
 	const session = "ses_a6_writer"
@@ -310,43 +439,53 @@ func (r *handoffRecordsLive) a6RoundTrip() {
 	if one.version != 1 || two.version != 2 {
 		t.Fatalf("the two writes are versions %d and %d, want 1 and 2", one.version, two.version)
 	}
+	r.a6IDs = [2]string{two.id, one.id}
 	r.note("handoff-write: %s", one.line)
 	r.note("handoff-write: %s", two.line)
 	for _, c := range []struct {
-		version string
-		body    []byte
-		args    []string
+		write handoffWritten
+		body  []byte
+		args  []string
 	}{
-		{"2 (newest)", second, nil},
-		{"1", first, []string{"--version", "1"}},
+		{two, second, nil},
+		{one, first, []string{"--version", "1"}},
 	} {
 		meta, body := r.read(session, r.a6, "implement", c.args...)
-		if !bytes.Equal(body, c.body) {
-			t.Fatalf("handoff-read of version %s gave %d bytes (sha256 %s), want the %d written (sha256 %s)",
-				c.version, len(body), digest(body), len(c.body), digest(c.body))
+		if !cliHandoffMeta(meta, r.a6, "implement", c.write.id, c.write.version, session) || !bytes.Equal(body, c.body) {
+			t.Fatalf("handoff-read gave %q with %d bytes (sha256 %s), want version %d (id %s) by %s and the %d bytes written (sha256 %s)",
+				meta, len(body), digest(body), c.write.version, c.write.id, session, len(c.body), digest(c.body))
 		}
-		r.note("handoff-read version %s: %s", c.version, meta)
+		r.note("handoff-read version %d: %s", c.write.version, meta)
 		r.note("   body %d bytes, sha256 %s, byte-identical to the file written", len(body), digest(body))
 	}
+	latest := r.dispatch.latest(r.a6, "implement")
+	if latest.ID != two.id || latest.Version != two.version || latest.Author.ID != session || latest.Body != string(second) {
+		t.Fatalf("the v2 latest handoff = version %d (id %s) by %s with %d bytes, want version %d (id %s) by %s and the body byte for byte",
+			latest.Version, latest.ID, latest.Author.ID, len(latest.Body), two.version, two.id, session)
+	}
+	r.note("v2 latest read kept version %d (id %s) and the exact %d-byte body", latest.Version, latest.ID, len(latest.Body))
 }
 
-// Step A6's control. A body of the cap plus one byte is refused, by Dispatch, which owns every
-// bound: the CLI sends it and exits non-zero carrying the server's 413 CAP_EXCEEDED (contracts'
-// handoffProblem checks no length of its own), and Dispatch itself, sent the same body raw,
-// answers 413 CAP_EXCEEDED. The issue still holds two versions.
 func (r *handoffRecordsLive) a6OverCap() {
 	t := r.t
 	const session = "ses_a6_writer"
 	body := capBody(handoffBodyMax + 1)
 	file := r.bodyFile("over-cap", body)
+	mark := len(r.dispatch.output.String())
 	out, code := r.cli(session, "handoff-write", "--issue", r.a6, "--phase", "implement", "--body-file", file)
 	over := fmt.Sprintf("1 bytes over the %d-byte limit", handoffBodyMax)
-	if code == 0 || !strings.Contains(out, "CAP_EXCEEDED") || !strings.Contains(out, over) {
-		t.Fatalf("handoff-write of %d bytes exited %d: %q, want a refusal naming CAP_EXCEEDED and %q", len(body), code, out, over)
+	if code == 0 || !strings.Contains(out, "REQUEST_TOO_LARGE") || !strings.Contains(out, over) {
+		t.Fatalf("handoff-write of %d bytes exited %d: %q, want a refusal naming REQUEST_TOO_LARGE and %q", len(body), code, out, over)
 	}
+	post := r.dispatch.awaitHandoffRequests(mark, http.MethodPost, "/api/v2/issues/"+r.a6+"/handoffs")
+	if post[0].Status != http.StatusRequestEntityTooLarge || post[0].Code != "REQUEST_TOO_LARGE" || post[0].Caller != session {
+		t.Fatalf("Dispatch logged the CLI write as %+v, want HTTP 413 REQUEST_TOO_LARGE for %s", post[0], session)
+	}
+	r.note("Dispatch logged the CLI POST for %s with status %d %s", r.a6, post[0].Status, post[0].Code)
 	r.note("handoff-write of a %d-byte body exited %d: %s", len(body), code, strings.Join(strings.Fields(out), " "))
-	status, answer := r.dispatch.agentPost("/api/v1/issues/"+r.a6+"/handoffs/implement", map[string]any{
-		"actor": map[string]string{"kind": "session", "id": session}, "body": string(body),
+	status, answer := r.dispatch.agentPost("/api/v2/issues/"+r.a6+"/handoffs", map[string]any{
+		"actor": map[string]string{"kind": "session", "id": session},
+		"phase": "implement", "body": string(body),
 	})
 	var refusal struct {
 		Code  string `json:"code"`
@@ -355,151 +494,401 @@ func (r *handoffRecordsLive) a6OverCap() {
 	if err := json.Unmarshal(answer, &refusal); err != nil {
 		t.Fatalf("decode Dispatch's answer %s: %v", answer, err)
 	}
-	if status != http.StatusRequestEntityTooLarge || refusal.Code != "CAP_EXCEEDED" {
-		t.Fatalf("Dispatch answered the raw %d-byte write %d %s, want 413 CAP_EXCEEDED", len(body), status, answer)
+	if status != http.StatusRequestEntityTooLarge || refusal.Code != "REQUEST_TOO_LARGE" || !strings.Contains(refusal.Error, over) {
+		t.Fatalf("Dispatch answered the raw %d-byte write %d %s, want 413 REQUEST_TOO_LARGE naming %q", len(body), status, answer, over)
 	}
-	r.note("POST /api/v1/issues/%s/handoffs/implement with the same body, raw: %d %s: %s", r.a6, status, refusal.Code, refusal.Error)
+	r.note("POST /api/v2/issues/%s/handoffs with the same body, raw: %d %s: %s", r.a6, status, refusal.Code, refusal.Error)
 	listed := r.dispatch.handoffs(r.a6)
-	if len(listed) != 2 || listed[0].Version != 2 {
+	if len(listed) != 2 || listed[0].Version != 2 || listed[1].Version != 1 {
 		t.Fatalf("after the refusals %s lists %+v, want versions 2 and 1 only", r.a6, listed)
 	}
-	r.note("GET /api/v1/issues/%s/handoffs still lists versions %d and %d", r.a6, listed[0].Version, listed[1].Version)
+	matchesIDs := func(records []handoffRecord) bool {
+		return [2]string{records[0].ID, records[1].ID} == r.a6IDs
+	}
+	for i := range listed {
+		changed := slices.Clone(listed)
+		changed[i].ID = uuid.NewString()
+		if matchesIDs(changed) {
+			t.Fatalf("the identity check accepted a different ID at version %d", changed[i].Version)
+		}
+	}
+	r.note("control: substituting either ID while keeping versions 2 and 1 fails the identity check")
+	if !matchesIDs(listed) {
+		t.Fatalf("after the refusals %s lists IDs %q and %q, want the original IDs %q", r.a6, listed[0].ID, listed[1].ID, r.a6IDs)
+	}
+	r.note("GET /api/v2/issues/%s/handoffs kept version 2 (id %s) and version 1 (id %s)", r.a6, listed[0].ID, listed[1].ID)
 }
 
-// Step A3. The planner's completion that carries no report is refused 400
-// HANDOFF_REPORT_REQUIRED, the issue stays in planning, and Dispatch holds no record of it.
 func (r *handoffRecordsLive) a3Refused() {
 	t := r.t
 	planner := r.claimant(claim.RolePlanner, r.a3, "ses_a3_planner")
 	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned"})
+	if status != http.StatusConflict || failure.Code != "HANDOFF_NO_RUN" {
+		t.Fatalf("the unimported planner's completion = %d %+v, want 409 HANDOFF_NO_RUN", status, failure)
+	}
+	r.holdNoPlannerReport(planner.issue, "")
+	r.note("unimported planner %s: %d %s", planner.session, status, failure.Code)
+	r.planned = r.importPlanner(planner)
+
+	status, failure = planner.complete(api.HandoffCompleteRequest{Summary: "planned"})
 	if status != http.StatusBadRequest || failure.Code != "HANDOFF_REPORT_REQUIRED" {
 		t.Fatalf("the planner's completion with no report = %d %+v, want 400 HANDOFF_REPORT_REQUIRED", status, failure)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s with no report: %d %s: %s", planner.session, status, failure.Code, failure.Error)
-	r.holdPhase(r.a3, phase.Planning)
-	if listed := r.dispatch.handoffs(r.a3); len(listed) != 0 {
-		t.Fatalf("after the refusal GET /api/v1/issues/%s/handoffs = %+v, want no record", r.a3, listed)
-	}
-	r.note("GET /api/v1/issues/%s/handoffs lists no record", r.a3)
+	r.holdNoPlannerReport(planner.issue, r.planned.Attempt)
+	r.note("imported planner %s, attempt %s: %d %s", planner.session, r.planned.Attempt, status, failure.Code)
 }
 
-// Step A3's control. The same completion carrying the planner's report is taken: the daemon
-// writes the report as version 1 of the issue's plan record, under the planner's registered
-// session and byte for byte, and the issue moves to implementing.
 func (r *handoffRecordsLive) a3Accepted() {
 	t := r.t
 	planner := r.claimants[r.token(r.a3, claim.RolePlanner)]
-	report := string(r.smallBody(r.a3, "plan", "the planner's report"))
-	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: report})
-	if status != http.StatusOK {
-		t.Fatalf("the planner's completion with its report = %d %+v, want 200", status, failure)
+	facts := r.plannerFacts(r.a3, "the planner's report")
+	r.stageImportedReport(planner, facts)
+	receipt := r.awaitImportedReport(r.planned, facts, "plan", 1)
+	spec := dispatch.WorkflowApprovalInput{ArtifactID: r.dispatch.issue(r.a3).PrimaryArtifactID, Name: "spec.md", Version: 1}
+	testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		before := readTypedPlan(t, r.taskClient, r.a3)
+		plan, found := taskAttemptOf(before, receipt.Run)
+		work := typedPlanSlot(t, before, "work")
+		if !found || !plan.PassStands || plan.Report == nil || !sameHandoffReceipt(*plan.Report, receipt) ||
+			!citesSourceSpec(before.Approval, spec) ||
+			work.Ready || work.LaunchReady || work.Attempt != "" || len(r.plannerSuccessors(r.a3)) != 0 {
+			t.Fatalf("before approval of %+v, planner pass=%t, approval=%+v, work=%+v, want the passing plan with no work ready or started",
+				spec, found && plan.PassStands, before.Approval, work)
+		}
+		return false
+	})
+	r.note("before approval of spec %s version %d, planner receipt %s stands and work has no attempt", spec.ArtifactID, spec.Version, receipt.ID)
+	review := r.approveSourceSpec(r.a3, spec.ArtifactID)
+	spec.Approved = true
+	_, successor, _ := r.awaitNativeHandoff(r.a3, "work", claim.RoleImplementer, "implementer", "")
+	r.assertWorkStartedAfterApproval(successor, review)
+	after := readTypedPlan(t, r.taskClient, r.a3)
+	plan, found := taskAttemptOf(after, receipt.Run)
+	if !citesSourceSpec(after.Approval, spec) || !found || !plan.PassStands || plan.Report == nil ||
+		!sameHandoffReceipt(*plan.Report, receipt) {
+		t.Fatalf("after approval of %+v, approval=%+v, planner=%+v, want the original passing receipt %s and handoff %s",
+			spec, after.Approval, plan, receipt.ID, receipt.HandoffID)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s with its report: %d", planner.session, status)
-	got := r.waitPhase(r.a3, phase.Implementing)
-	r.note("read back: %s is in %s", r.a3, got.Phase)
-	r.recorded(r.a3, "plan", 1, planner.session, report)
+	r.note("after approval of spec %s version %d, planner receipt %s and handoff %s still stand",
+		spec.ArtifactID, spec.Version, receipt.ID, receipt.HandoffID)
+	r.assertPlannerSuccessor(r.a3, successor.Attempt)
 }
 
-// Step A7. The tester's passing completion carries its report, which the daemon writes as version
-// 1 of the issue's test record under the tester's session; the reviewer the pass starts is
-// prompted with a task that names that version, the tester's session and the report itself
-// (workflow's startReport), and reads the same record back with `dispatch handoff-read`.
+func (r *handoffRecordsLive) assertWorkStartedAfterApproval(work store.SavedTaskLaunch, review handoffSpecReview) {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	db, err := pgx.Connect(ctx, r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	var approved, started time.Time
+	err = db.QueryRow(ctx, `select review.recorded_at, attempt.started_at
+		from artifact_reviews review cross join workflow_task_attempts attempt
+		where review.id = $1::uuid and review.artifact_id = $2::uuid and review.version = $3
+		  and review.state = 'approved'
+		  and attempt.issue_key = $4 and attempt.id = $5::uuid and attempt.task_key = $6`,
+		review.ID, review.ArtifactID, review.Version, work.Issue, work.Attempt, work.Task).
+		Scan(&approved, &started)
+	if err != nil || approved.IsZero() || !started.After(approved) {
+		t.Fatalf("work attempt %s started at %s, primary spec approval %s was recorded at %s: %v",
+			work.Attempt, started, review.ID, approved, err)
+	}
+	r.note("Dispatch recorded spec approval %s at %s before work attempt %s started at %s",
+		review.ID, approved.UTC().Format(time.RFC3339Nano), work.Attempt, started.UTC().Format(time.RFC3339Nano))
+}
+
 func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	t := r.t
-	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_tester")
-	report := string(r.smallBody(r.a7, "test", "every criterion holds"))
-	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", Report: report})
-	if status != http.StatusOK {
-		t.Fatalf("the tester's passing completion with its report = %d %+v, want 200", status, failure)
+	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_imported_tester")
+	start := r.awaitClaimantLaunch(tester.token, tester.generation-1)
+	workspace, err := rolestart.WorkspaceDir(start.Repository, start.Issue)
+	if err != nil || start.Generation != tester.generation {
+		t.Fatalf("read the original tester's workspace from launch %d: %s, %v", start.Generation, workspace, err)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s with its report (verdict pass): %d", tester.session, status)
-	written := r.recorded(r.a7, "test", 1, tester.session, report)
-	// The tester's turn ends with its completion, as a worker's does.
+	head := r.testPull.head
+	body := headBody(r.a7, "test", head)
+	_, completion := r.completionReport(supervise.Claim{Token: tester.token, Issue: r.a7,
+		Session: tester.session, Role: claim.RoleTester, ServingGeneration: 1}, phase.Testing, phase.Testing, body,
+		"LEGION_WORKSPACE="+workspace)
+	if completion.Commit == nil || *completion.Commit != head || completion.Report == nil || *completion.Report != string(body) {
+		t.Fatalf("tester completion helper produced %+v, want the exact report naming %s", completion, head)
+	}
+	test := dispatch.WorkflowTask{ID: "test", Role: "tester", Agent: "tester", Type: "testing",
+		Merges: new(false), Needs: []string{}, Repository: liveRepo, PullRequest: r.testPull.number}
+	reviewTask := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Agent: "reviewer", Type: "review",
+		Merges: new(false), Needs: []string{"test"}, Attests: []string{"test"}}
+	launch := r.importHandoffWorker(tester, test, reviewTask)
+	r.testerCheck(tester, head, "pass")
+	testwait.Eventually(t, "the tester's recorded check to pass at the pull head", func() bool {
+		return handoffCheckPasses(readTypedPlan(t, r.taskClient, r.a7), head)
+	})
+	r.awaitImportedHandoffPrompt(tester, launch)
+	facts := report.Facts{Summary: "Every criterion holds.", Verdict: "pass", Commit: *completion.Commit, Body: *completion.Report}
+	r.stageImportedReport(tester, facts)
 	tester.endTurn()
-	got := r.waitPhase(r.a7, phase.Reviewing)
-	r.note("read back: %s is in %s", r.a7, got.Phase)
+	r.tested = r.awaitImportedReport(launch, facts, "test", 1)
 
-	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
-	// internal/workflow holds the words of the task's handoff sentence
-	// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this proof reads only the values
-	// the daemon fills into it: the command that reads the version it wrote, the session it wrote
-	// that version for and the report.
-	task := reviewer.awaitPrompt(handoffLine(r.a7, "test", written.Version))
-	if !strings.Contains(task.Message, tester.session) || !strings.Contains(task.Message, strings.TrimSpace(report)) {
-		t.Fatalf("the reviewer was prompted %q, want it to name the tester's session %s and carry the report %q", task.Message, tester.session, report)
+	reviewer, review, prompt := r.awaitNativeHandoff(r.a7, "review", claim.RoleReviewer, "reviewer", "")
+	args := r.assertNativeHandoffInput(review, prompt, r.tested, "test")
+	credential := r.handoffReader(reviewer.session, reviewer.session)
+	mark := len(r.dispatch.output.String())
+	meta, read := r.readCLI(credential, args...)
+	paths := []string{"/api/v2/issues/" + r.a7 + "/handoffs", "/api/v2/handoffs/" + r.tested.HandoffID}
+	for _, request := range r.dispatch.awaitHandoffRequests(mark, http.MethodGet, paths...) {
+		if !request.readAs(reviewer.session) {
+			t.Fatalf("Dispatch logged the reviewer read as %+v, want HTTP 200 authenticated as %s", request, reviewer.session)
+		}
 	}
-	r.note("the reviewer's shim was prompted: %q", task.Message)
-	meta, body := r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(written.Version))
-	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", written.Version, written.ID)) || !strings.Contains(meta, tester.session) || string(body) != report {
-		t.Fatalf("the reviewer's handoff-read printed %q and a body of %d bytes, want version %d (id %s) by %s and the report byte for byte",
-			meta, len(body), written.Version, written.ID, tester.session)
+	if !cliHandoffMeta(meta, r.a7, "test", r.tested.HandoffID, r.tested.HandoffVersion, tester.session) || !bytes.Equal(read, body) {
+		t.Fatalf("reviewer's handoff-read printed %q and %q, want tester %s's exact handoff %s and body",
+			meta, read, tester.session, r.tested.HandoffID)
 	}
-	r.note("handoff-read as %s: %s", reviewer.session, meta)
+	other := r.handoffReader(reviewer.session, tester.session)
+	mark = len(r.dispatch.output.String())
+	otherMeta, otherBody := r.readCLI(other, args...)
+	if otherMeta != meta || !bytes.Equal(otherBody, read) {
+		t.Fatal("changing the credential principal changed the report used by the caller control")
+	}
+	for _, request := range r.dispatch.awaitHandoffRequests(mark, http.MethodGet, paths...) {
+		if !request.readAs(tester.session) || request.readAs(reviewer.session) {
+			t.Fatalf("Dispatch logged the wrong-principal control as %+v, want %s despite CLI session %s", request, tester.session, reviewer.session)
+		}
+	}
+	r.note("control: Dispatch identified %s when the same CLI session used the tester's credential", tester.session)
+	r.note("reviewer %s received report %s and read its original handoff %s (tested revision %s)",
+		reviewer.session, r.tested.ID, r.tested.HandoffID, head)
 }
 
-// Step rounds. The implementer's round-1 completion carries its report, which the daemon writes as
-// version 1 of the issue's implement record; the tester the daemon starts is prompted with that
-// version and report, and fails the round with a report of its own, which sends the issue back to
-// implementing; the implementer's round-2 completion, at its new head and with its new report, is
-// written as version 2, and the tester's next task names version 2 and carries that report.
 func (r *handoffRecordsLive) rounds() {
 	t := r.t
-	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
-	// Each round completes inside the turn of its own task: the shim holds a prompt until the step
-	// reads it, so a round that read no task would end the earlier turn and leave its own running.
-	task := implementer.awaitPrompt()
-	r.note("the implementer's shim was prompted: %q", task.Message)
-	first := string(r.smallBody(r.renew, "implement", "round 1"))
-	r.renewHead.pushed("round-1-" + r.renew)
-	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, Report: first})
-	if status != http.StatusOK {
-		t.Fatalf("the implementer's round-1 completion = %d %+v, want 200", status, failure)
-	}
-	r.note("POST /legion/v1/handoff/complete as %s with its round-1 report: %d", implementer.session, status)
-	r.recorded(r.renew, "implement", 1, implementer.session, first)
-	// The implementer's turn ends with its completion, as the tester's does below.
-	implementer.endTurn()
-	r.waitPhase(r.renew, phase.Testing)
-	r.note("read back: %s is in testing", r.renew)
-
-	tester := r.claimant(claim.RoleTester, r.renew, "ses_renew_tester")
-	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 1), strings.TrimSpace(first))
-	r.note("the tester's shim was prompted: %q", task.Message)
-	failed := string(r.smallBody(r.renew, "test", "round 1 fails"))
-	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", Report: failed})
-	if status != http.StatusOK {
-		t.Fatalf("the tester's failing completion = %d %+v, want 200", status, failure)
-	}
-	r.note("POST /legion/v1/handoff/complete as %s with its report (verdict fail): %d", tester.session, status)
-	r.recorded(r.renew, "test", 1, tester.session, failed)
+	firstWorker := r.claimant(claim.RoleImplementer, r.renew, "ses_rounds_imported_implementer")
+	r.approveSourceSpec(r.renew, r.dispatch.issue(r.renew).PrimaryArtifactID)
+	r.dispatch.approveTesterCheck(r.renew, handoffRecordsCheck)
+	pull := r.roundsPull
+	firstHead := pull.head
+	r.dispatch.seedCheckPull(t.Context(), r.cfg.Project, r.renew, pull)
+	work := dispatch.WorkflowTask{ID: "work", Role: "implementer", Agent: "implementer", Type: "implementation",
+		Merges: new(false), Needs: []string{}, Repository: liveRepo, PullRequest: pull.number}
+	check := dispatch.WorkflowTask{ID: "test", Role: "tester", Agent: "tester", Type: "testing",
+		Merges: new(false), Needs: []string{"work"}, Attests: []string{"work"}}
+	first := r.importHandoffWorker(firstWorker, work, check)
+	r.awaitImportedHandoffPrompt(firstWorker, first)
+	facts := report.Facts{Summary: "Implemented round 1.", Commit: firstHead, Body: string(headBody(r.renew, "implement", firstHead))}
+	r.stageImportedReport(firstWorker, facts)
+	firstWorker.endTurn()
+	one := r.awaitImportedReport(first, facts, "implement", 1)
+	tester, test, prompt := r.awaitNativeHandoff(r.renew, "test", claim.RoleTester, "tester", "")
+	r.assertNativeHandoffInput(test, prompt, one, "implement")
+	r.testerCheck(tester, firstHead, "fail")
+	failed := r.submitNativeHandoff(test, "test", 1, report.Facts{
+		Summary: "Round 1 fails.", Verdict: "fail", Commit: firstHead, FailedTasks: []string{"work"},
+		Body: string(r.smallBody(r.renew, "test", "round 1 fails")),
+	})
 	tester.endTurn()
-	r.waitPhase(r.renew, phase.Implementing)
-	r.note("read back: %s is back in implementing", r.renew)
-	task = implementer.awaitPrompt()
-	r.note("the implementer's shim was prompted: %q", task.Message)
+	r.awaitTesterDecision(failed, "fail")
 
-	second := string(r.smallBody(r.renew, "implement", "round 2"))
-	r.renewHead.pushed("round-2-" + r.renew)
-	status, failure = implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: "round-2-" + r.renew, Report: second})
-	if status != http.StatusOK {
-		t.Fatalf("the implementer's round-2 completion = %d %+v, want 200", status, failure)
+	secondWorker, second, prompt := r.awaitNativeHandoff(r.renew, "work", claim.RoleImplementer, string(firstWorker.token), first.Attempt)
+	if !strings.Contains(prompt, failed.ID) || !strings.Contains(prompt, strings.TrimSpace(failed.Body)) {
+		t.Fatalf("the second implementation did not receive the original failure %s: %q", failed.ID, prompt)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s with its round-2 report: %d", implementer.session, status)
-	r.recorded(r.renew, "implement", 2, implementer.session, second)
-	implementer.endTurn()
-	r.waitPhase(r.renew, phase.Testing)
-	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 2), strings.TrimSpace(second))
-	r.note("read back: %s is in testing again; the tester's shim was prompted: %q", r.renew, task.Message)
+	secondHead := headCommit(r.renew, "round 2")
+	pull.head = secondHead
+	r.dispatch.seedCheckPull(t.Context(), r.cfg.Project, r.renew, pull)
+	two := r.submitNativeHandoff(second, "implement", 2, report.Facts{
+		Summary: "Implemented round 2.", Commit: secondHead, Body: string(headBody(r.renew, "implement", secondHead)),
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull.number, RepositoryID: 3570, PullID: int64(pull.number)},
+	})
+	secondWorker.endTurn()
+	if one.ID == two.ID || one.HandoffID == two.HandoffID || one.Commit == two.Commit {
+		t.Fatalf("the two rounds share a receipt, handoff, or revision: %+v and %+v", one, two)
+	}
+	nextTester, next, prompt := r.awaitNativeHandoff(r.renew, "test", claim.RoleTester, "tester", test.Attempt)
+	r.assertNativeHandoffInput(next, prompt, two, "implement")
+	r.assertHandoffDetail(one, "implement")
+	r.assertHandoffDetail(two, "implement")
+	if strings.Contains(prompt, strings.TrimSpace(one.Body)) {
+		t.Fatalf("the second tester received the superseded result %s", one.ID)
+	}
+	r.testerCheck(nextTester, secondHead, "pass")
+	passed := r.submitNativeHandoff(next, "test", 2, report.Facts{
+		Summary: "Round 2 passes.", Commit: secondHead, Body: string(headBody(r.renew, "test", secondHead)),
+	})
+	nextTester.endTurn()
+	r.awaitTesterDecision(passed, "pass")
 }
 
-// Step completion head. The completion the real findHandoffReport builds from a report that names
-// a head carries that head as its commit, beside the report itself, for the tester, the planner
-// and the reviewer alike, each completing the phase the daemon names for its retained claim;
-// control: a report naming no head gives a completion with no commit at all, and a claim of
-// another issue gets no completion. Keeping both issues done distinguishes each claim's
-// completion phase from aggregate standing.
+func (r *handoffRecordsLive) awaitTesterDecision(receipt report.Receipt, want string) {
+	t := r.t
+	t.Helper()
+	var a dispatch.WorkflowAttempt
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		view := readTypedPlan(t, r.taskClient, receipt.Issue)
+		a, _ = taskAttemptOf(view, receipt.Run)
+		if a.Decision != want || a.TestedCommit != receipt.Commit || a.CheckSerial == 0 {
+			return false
+		}
+		if want == "fail" {
+			return slices.Contains(a.ChecksNotPassed, handoffRecordsCheck)
+		}
+		return a.PassStands && handoffCheckPasses(view, receipt.Commit)
+	}) {
+		t.Fatalf("test report %s at %s: decision %q from checks at %s with serial %d, want %s",
+			receipt.ID, receipt.Commit, a.Decision, a.TestedCommit, a.CheckSerial, want)
+	}
+	r.note("Dispatch decided %s for test report %s from the checks at %s", want, receipt.ID, receipt.Commit)
+}
+
+func handoffCheckPasses(view dispatch.WorkflowSnapshot, head string) bool {
+	return slices.ContainsFunc(view.Checks, func(set dispatch.WorkflowCheckSet) bool {
+		return set.Repository == liveRepo && set.Head == head && set.Serial > 0 && set.Current &&
+			slices.ContainsFunc(set.Checks, func(check dispatch.WorkflowCheck) bool {
+				return check.ID == handoffRecordsCheck && check.State == "yes" && check.Cursor > 0
+			})
+	})
+}
+
+func (r *handoffRecordsLive) testerCheck(tester *handoffClaimant, head, verdict string) {
+	r.t.Helper()
+	shell := cliShell{t: r.t, dir: r.cliHome, session: tester.session, base: r.dispatch.base, token: r.dispatch.token}
+	shell.recordTesterCheck(r.root, tester.issue, handoffRecordsCheck, head, verdict)
+}
+
+func (r *handoffRecordsLive) awaitImportedHandoffPrompt(worker *handoffClaimant, launch store.SavedTaskLaunch) {
+	t := r.t
+	t.Helper()
+	testwait.WithinPolling(t, 2*time.Minute, testwait.Poll, "the original imported "+launch.Task+" prompt", func() bool {
+		select {
+		case prompt := <-worker.prompts:
+			if prompt.TaskLaunch == nil {
+				worker.endTurn()
+				return false
+			}
+			if *prompt.TaskLaunch != launch.TaskLaunch {
+				t.Fatalf("session %s received launch %+v, want the original imported launch %+v",
+					worker.session, prompt.TaskLaunch, launch.TaskLaunch)
+			}
+			r.note("session %s received the original imported prompt for attempt %s launch %d",
+				worker.session, launch.Attempt, launch.Launch)
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+func (r *handoffRecordsLive) awaitNativeHandoff(issue, task string, role claim.Role, agent, previous string) (*handoffClaimant, store.SavedTaskLaunch, string) {
+	t := r.t
+	t.Helper()
+	var worker *handoffClaimant
+	var saved store.SavedTaskLaunch
+	var text string
+	testwait.WithinPolling(t, 2*time.Minute, testwait.Poll, "the native "+task+" prompt for "+issue, func() bool {
+		for _, call := range r.rt.Calls() {
+			spawn := call.Spec
+			if (call.Method != "Spawn" && call.Method != "Resume") || spawn.Issue != issue || spawn.Role != role {
+				continue
+			}
+			c := r.claimants[spawn.Claim]
+			if c != nil && c.generation > spawn.Generation {
+				continue
+			}
+			if c == nil || c.generation < spawn.Generation {
+				if c != nil && r.built.connected(c.token) {
+					c.letGo()
+					continue
+				}
+				c = r.registerClaimant(spawn, "ses_handoff_"+uuid.NewString())
+			}
+			select {
+			case prompt := <-c.prompts:
+				start := prompt.TaskLaunch
+				if start == nil {
+					c.endTurn()
+					continue
+				}
+				if start.Issue != issue || start.Attempt == previous {
+					t.Fatalf("worker %s received the wrong launch for the next %s task: %+v", c.session, task, start)
+				}
+				binding, err := composedReportBinding(prompt.Message, composedWorkerStart{
+					Issue: issue, Attempt: start.Attempt, Launch: start.Launch,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				view := readTypedPlan(t, r.taskClient, issue)
+				a, found := taskAttemptOf(view, start.Attempt)
+				if !found || !a.Current || a.TaskKey != start.Task || a.Definition.ID != task ||
+					a.Definition.Role != string(role) || a.Previous != previous ||
+					!slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
+						return l.Number == start.Launch && l.Session == c.session && l.Agent == agent &&
+							!l.Retired && l.BindingID == "" && l.ReportWriteRoute == report.DurableWriteRoute
+					}) {
+					t.Fatalf("Dispatch has no current %s attempt for prompt %+v with agent %s after %q: %+v", task, start, agent, previous, a)
+				}
+				saved, found, err = r.st.LatestTaskLaunch(t.Context(), issue, a.TaskKey, a.ID)
+				if err != nil || !found || saved.Claim != c.token || saved.Session != c.session || saved.Launch != start.Launch ||
+					saved.BindingID != binding || saved.ProcessGeneration != c.generation || saved.ProcessLocator == nil {
+					t.Fatalf("the %s prompt did not join the saved launch: %+v, %v", task, saved, err)
+				}
+				worker, text = c, prompt.Message
+				return true
+			default:
+			}
+		}
+		return false
+	})
+	return worker, saved, text
+}
+
+func (r *handoffRecordsLive) submitNativeHandoff(launch store.SavedTaskLaunch, word string, version int, facts report.Facts) report.Receipt {
+	t := r.t
+	t.Helper()
+	got, err := r.taskClient.SubmitRunReport(t.Context(), launch.Issue, launch.Attempt, report.Submission{
+		Launch: launch.Launch, BindingID: launch.BindingID, Session: launch.Session, Facts: facts,
+	})
+	if err != nil || !got.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, launch.Session) || !got.Facts.SameAs(facts) {
+		t.Fatalf("report on the actual %s launch = %+v, %v, want original launch %+v and facts %+v", word, got, err, launch, facts)
+	}
+	r.assertReportHandoff(got, word, version)
+	return got
+}
+
+func (r *handoffRecordsLive) assertNativeHandoffInput(launch store.SavedTaskLaunch, prompt string, receipt report.Receipt, word string) []string {
+	t := r.t
+	t.Helper()
+	view := readTypedPlan(t, r.taskClient, launch.Issue)
+	a, found := taskAttemptOf(view, launch.Attempt)
+	source, hasSource := taskAttemptOf(view, receipt.Run)
+	ref := fmt.Sprintf("Input report %s (attempt %s, launch %d).", receipt.ID, receipt.Run, receipt.Launch)
+	if !found || !slices.Contains(a.Inputs, dispatch.WorkflowInput{Attempt: receipt.Run, Attests: true}) ||
+		!hasSource || source.Report == nil || !sameHandoffReceipt(*source.Report, receipt) ||
+		!slices.ContainsFunc(source.Launches, func(l dispatch.WorkflowLaunch) bool {
+			return l.Number == receipt.Launch && l.Session == receipt.Session
+		}) || !strings.Contains(prompt, ref) || !strings.Contains(prompt, receipt.Commit) ||
+		!strings.Contains(prompt, receipt.Body) {
+		t.Fatalf("attempt %s consumed inputs %+v with prompt %q, want receipt %s at %s with the original body",
+			launch.Attempt, a.Inputs, prompt, receipt.ID, receipt.Commit)
+	}
+	identity := fmt.Sprintf("Handoff %s from session %s. Read it with `", receipt.HandoffID, receipt.Session)
+	_, commandTail, found := strings.Cut(prompt, identity)
+	command, _, closed := strings.Cut(commandTail, "`")
+	args := strings.Fields(command)
+	want := []string{"dispatch", "handoff-read", "--issue", receipt.Issue, "--phase", word,
+		"--version", strconv.Itoa(receipt.HandoffVersion)}
+	if !found || !closed || !slices.Equal(args, want) {
+		t.Fatalf("attempt %s has handoff command %q in %q, want %q for %s", launch.Attempt, command, prompt, want, receipt.Session)
+	}
+	return args[1:]
+}
+
 func (r *handoffRecordsLive) completionHead() {
 	t := r.t
+	kept, err := r.taskClient.RunReportReceipt(t.Context(), r.a7, r.tested.Run, r.tested.ID)
+	if err != nil || kept.Commit != r.testPull.head || !sameHandoffReceipt(kept, r.tested) {
+		t.Fatalf("the tester's actual completion receipt = %+v, %v, want the original launch at %s", kept, err, r.testPull.head)
+	}
 	roles := []struct {
 		phase phase.Phase
 		word  string
@@ -515,7 +904,7 @@ func (r *handoffRecordsLive) completionHead() {
 		c := named[each.role]
 		head := headCommit(r.headNamed, each.word)
 		body := headBody(r.headNamed, each.word, head)
-		line, report := r.completionReport(c, each.phase, body)
+		line, report := r.completionReport(c, phase.Done, each.phase, body)
 		r.note("the completion findHandoffReport builds as the %s of %s completing %s from a report naming head %s: %s", each.role, r.headNamed, each.phase, head, line)
 		if report.Commit == nil || *report.Commit != head || report.Report == nil || *report.Report != string(body) {
 			t.Fatalf("the %s's completion of %s is %s, want its commit to be the head its %s report names, %s, beside the report itself", each.role, r.headNamed, line, each.word, head)
@@ -524,7 +913,7 @@ func (r *handoffRecordsLive) completionHead() {
 	for _, each := range roles {
 		c := none[each.role]
 		body := r.smallBody(r.headNone, each.word, "a report naming no head")
-		line, report := r.completionReport(c, each.phase, body)
+		line, report := r.completionReport(c, phase.Done, each.phase, body)
 		r.note("control: the completion findHandoffReport builds as the %s of %s completing %s from a report naming no head: %s", each.role, r.headNone, each.phase, line)
 		if report.Commit != nil || strings.Contains(line, `"commit":`) || report.Report == nil || *report.Report != string(body) {
 			t.Fatalf("the %s's completion of %s, whose %s report names no head, is %s, want no commit in it at all, beside the report itself", each.role, r.headNone, each.word, line)
@@ -547,7 +936,6 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 	listed := r.dispatch.issue(key)
 	claims := make(map[claim.Role]supervise.Claim, 3)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		// Matching Dispatch's status makes later issue events edits that preserve the done standing.
 		seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 			Title: listed.Title, Generation: 1, Status: "done", DispatchStatus: listed.Status, Rank: listed.Rank,
@@ -567,12 +955,9 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 			session := "ses_head_" + strings.ToLower(key) + "_" + string(role)
 			c := supervise.Claim{
 				Token: run.Claim, Project: r.project, Tree: key, Issue: key, Role: run.Role,
-				Generation: 1, State: supervise.StateRetired, Session: session, SessionFile: handoffSessionFile(session),
+				Generation: 1, State: supervise.StateQueued, Session: session, SessionFile: handoffSessionFile(session),
 				ServingGeneration: run.Ref.Generation(), GivenEntry: run.Entry.Entry, ServedEntry: run.Entry.Entry,
 				PluginContract: api.DaemonAPIVersion(),
-			}
-			if err := r.st.PutClaimTx(ctx, tx, c); err != nil {
-				return err
 			}
 			claims[role] = c
 			r.note("%s's retained %s claim %s owns task %s, %s place %d run %d, entry %d",
@@ -582,116 +967,411 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 	}); err != nil {
 		r.t.Fatalf("seed the completed runs of %s: %v", key, err)
 	}
+	for role, c := range claims {
+		if _, err := r.st.PutClaim(ctx, c); err != nil {
+			r.t.Fatalf("write %s's retained %s claim: %v", key, role, err)
+		}
+	}
 	return claims
 }
 
-// Step A10. With the Dispatch process stopped, the planner's completion carrying its report is
-// refused 502 DISPATCH_WRITE_FAILED, since Dispatch took no record of it, and the issue stays in
-// planning.
 func (r *handoffRecordsLive) a10Down() {
 	t := r.t
 	planner := r.claimant(claim.RolePlanner, r.a10, "ses_a10_planner")
-	r.a10Report = string(r.smallBody(r.a10, "plan", "written once Dispatch answers"))
-	r.dispatch.stop()
-	r.note("stopped the Dispatch process (SIGINT); %s refuses connections", r.dispatch.base)
-	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: r.a10Report})
-	if status != http.StatusBadGateway || failure.Code != "DISPATCH_WRITE_FAILED" {
-		t.Fatalf("the completion with Dispatch stopped = %d %+v, want 502 DISPATCH_WRITE_FAILED", status, failure)
+	r.interrupted = r.importPlanner(planner)
+	r.interruptedFacts = r.plannerFacts(r.a10, "written once Dispatch answers")
+	r.approveSourceSpec(r.a10, r.dispatch.issue(r.a10).PrimaryArtifactID)
+	r.assertNoPlannerReport(r.a10, r.interrupted.Attempt)
+	if !r.dispatch.stop() {
+		t.Fatal("scratch Dispatch did not stop")
 	}
-	r.note("POST /legion/v1/handoff/complete as %s with its report: %d %s: %s", planner.session, status, failure.Code, failure.Error)
-	r.holdPhase(r.a10, phase.Planning)
+	if response, err := r.dispatch.client.Get(r.dispatch.base + "/api/v2/openapi"); err == nil {
+		response.Body.Close()
+		t.Fatalf("the stopped scratch Dispatch still answered HTTP %d", response.StatusCode)
+	}
+	r.stageImportedReport(planner, r.interruptedFacts)
+	testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		pending := r.pendingPlannerReports(r.a10)
+		if len(pending) != 1 || pending[0].Attempt != r.interrupted.Attempt ||
+			pending[0].Launch != r.interrupted.Launch || pending[0].Session != r.interrupted.Session ||
+			!pending[0].Facts.SameAs(r.interruptedFacts) {
+			t.Fatalf("with Dispatch stopped, pending reports are %+v, want only the original completion of %+v", pending, r.interrupted)
+		}
+		if r.issue(r.a10).Phase != phase.Planning || len(r.plannerSuccessors(r.a10)) != 0 {
+			t.Fatal("the stopped Dispatch allowed the planner's successor to start")
+		}
+		return false
+	})
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatalf("read the still-running Dispatch store: %v", err)
+	}
+	defer db.Close(t.Context())
+	var reports, handoffs int
+	if err := db.QueryRow(t.Context(), `select
+		(select count(*) from workflow_run_reports where issue_key = $1),
+		(select count(*) from handoffs where issue_key = $1)`, r.a10).
+		Scan(&reports, &handoffs); err != nil || reports != 0 || handoffs != 0 {
+		t.Fatalf("the stopped Dispatch store holds %d reports and %d handoffs for %s: %v", reports, handoffs, r.a10, err)
+	}
+	r.note("the original completion of attempt %s launch %d remains staged without a Dispatch receipt", r.interrupted.Attempt, r.interrupted.Launch)
 }
 
-// Step A10's control. Dispatch restarted on the same database and port, the same completion is
-// taken and moves the issue to implementing, and the issue's handoff list - what Conversation
-// reads - holds one plan record, version 1, written for the planner's session with the report.
 func (r *handoffRecordsLive) a10Restarted() {
-	t := r.t
-	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
 	r.dispatch.start()
-	r.note("started Dispatch again on the same database at %s", r.dispatch.base)
-	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: r.a10Report})
-	if status != http.StatusOK {
-		t.Fatalf("the same completion with Dispatch back = %d %+v, want 200", status, failure)
-	}
-	r.note("POST /legion/v1/handoff/complete as %s with the same report: %d", planner.session, status)
-	got := r.waitPhase(r.a10, phase.Implementing)
-	r.note("read back: %s is in %s", r.a10, got.Phase)
-	r.recorded(r.a10, "plan", 1, planner.session, r.a10Report)
-	for _, h := range r.dispatch.handoffs(r.a10) {
-		r.note("GET /api/v1/issues/%s/handoffs: %s version %d (id %s) by %s %s at %s", r.a10, h.Phase, h.Version, h.ID, h.Author.Kind, h.Author.ID, h.CreatedAt)
-	}
+	r.recovered = r.awaitImportedReport(r.interrupted, r.interruptedFacts, "plan", 1)
+	r.assertOnlyRecoveredReport()
+	_, successor, _ := r.awaitNativeHandoff(r.a10, "work", claim.RoleImplementer, "implementer", "")
+	r.recoveredWork = successor.Attempt
+	r.assertPlannerSuccessor(r.a10, r.recoveredWork)
 }
 
-// Step retry. The planner's A10 completion, taken, sent again with the same report, as a worker
-// whose answer was lost sends it, is answered 409 HANDOFF_ALREADY_RECORDED; sent again with
-// another report it is refused 409 HANDOFF_RETRY_CHANGED; neither writes a second record or moves
-// the issue.
 func (r *handoffRecordsLive) retryChanged() {
 	t := r.t
+	launch := r.interrupted
 	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
-	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: r.a10Report})
-	if status != http.StatusConflict || failure.Code != "HANDOFF_ALREADY_RECORDED" {
-		t.Fatalf("the taken completion sent again with its report = %d %+v, want 409 HANDOFF_ALREADY_RECORDED", status, failure)
+	if planner == nil || planner.session != launch.Session {
+		t.Fatalf("retry requires the original planner session %s", launch.Session)
 	}
-	r.note("control: POST /legion/v1/handoff/complete as %s with the same report again: %d %s: %s", planner.session, status, failure.Code, failure.Error)
-	changed := string(r.smallBody(r.a10, "plan", "the same completion with another report"))
-	status, failure = planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: changed})
+	changed := r.interruptedFacts
+	changed.Body = string(r.smallBody(r.a10, "plan", "the same completion with another report"))
+	status, failure := planner.completeReport(r.interruptedFacts)
+	if status != http.StatusOK {
+		t.Fatalf("the original planner's unchanged completion retry = %d %+v, want 200", status, failure)
+	}
+	r.assertRecoveredReport()
+	r.note("planner %s retried the original completion through the daemon: %d", planner.session, status)
+	status, failure = planner.completeReport(changed)
 	if status != http.StatusConflict || failure.Code != "HANDOFF_RETRY_CHANGED" {
-		t.Fatalf("the taken completion sent again with another report = %d %+v, want 409 HANDOFF_RETRY_CHANGED", status, failure)
+		t.Fatalf("the original planner's changed completion retry = %d %+v, want 409 HANDOFF_RETRY_CHANGED", status, failure)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s with another report: %d %s: %s", planner.session, status, failure.Code, failure.Error)
-	r.recorded(r.a10, "plan", 1, planner.session, r.a10Report)
-	r.holdPhase(r.a10, phase.Implementing)
+	r.assertRecoveredReport()
+	r.note("planner %s retried with a changed report through the daemon: %d %s", planner.session, status, failure.Code)
+
+	write := report.Submission{Launch: launch.Launch, BindingID: launch.BindingID, Session: launch.Session, Facts: r.interruptedFacts}
+	got, err := r.taskClient.SubmitRunReport(t.Context(), r.a10, launch.Attempt, write)
+	if err != nil || !sameAcceptedHandoff(got, r.recovered) {
+		t.Fatalf("replay of the original report = %+v, %v, want original reply %+v", got, err, r.recovered)
+	}
+	r.assertRecoveredReport()
+	r.note("unchanged replay returned %s receipt %s for handoff %s version %d",
+		got.Status, got.ID, got.HandoffID, got.HandoffVersion)
+	write.Facts = changed
+	_, err = r.taskClient.SubmitRunReport(t.Context(), r.a10, launch.Attempt, write)
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
+		t.Fatalf("changed facts for the original launch = %v, want 409 RUN_REPORT_CONFLICT", err)
+	}
+	r.assertRecoveredReport()
+	r.note("changed replay returned %d %s and kept the original receipt %s", refusal.Status, refusal.Code, r.recovered.ID)
+	testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		r.assertPlannerSuccessor(r.a10, r.recoveredWork)
+		return false
+	})
 }
 
-// recorded requires that Dispatch holds version as the newest of key's records of word, and as
-// many records of word as that version counts, the newest written by the issue's daemon for
-// session (writtenForStep) with report as its body byte for byte, and answers it.
-func (r *handoffRecordsLive) recorded(key, word string, version int, session, report string) handoffRecord {
+func (r *handoffRecordsLive) assertRecoveredReport() {
 	r.t.Helper()
+	kept := r.awaitImportedReport(r.interrupted, r.interruptedFacts, "plan", 1)
+	if !sameAcceptedHandoff(kept, r.recovered) {
+		r.t.Fatalf("after replay, the durable and projected report is %+v, want the original %+v", kept, r.recovered)
+	}
+	r.assertHandoffDetail(kept, "plan")
+	r.assertOnlyRecoveredReport()
+	r.assertPlannerSuccessor(r.a10, r.recoveredWork)
+}
+
+func (r *handoffRecordsLive) assertOnlyRecoveredReport() {
+	t := r.t
+	t.Helper()
+	handoffs := r.dispatch.handoffs(r.a10)
+	if len(handoffs) != 1 || !matchesHandoffRecord(handoffs[0], r.recovered, "plan") {
+		t.Fatalf("%s lists handoffs %+v, want only the original planner handoff %s", r.a10, handoffs, r.recovered.HandoffID)
+	}
+
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+	var ids []string
+	err = db.QueryRow(t.Context(), `select coalesce(array_agg(id::text), '{}') from workflow_run_reports
+		where issue_key = $1`, r.a10).Scan(&ids)
+	if err != nil || !slices.Equal(ids, []string{r.recovered.ID}) {
+		t.Fatalf("%s has report IDs %v, %v, want only %s", r.a10, ids, err, r.recovered.ID)
+	}
+	var raw []byte
+	err = db.QueryRow(t.Context(), `select original_reply from workflow_run_report_acceptances
+		where receipt_id = $1::uuid and convert_from(original_reply, 'UTF8')::jsonb->>'status' = 'accepted'`, r.recovered.ID).Scan(&raw)
+	var original report.Receipt
+	if err != nil {
+		t.Fatalf("read the original accepted reply for %s: %v", r.recovered.ID, err)
+	}
+	if err := json.Unmarshal(raw, &original); err != nil || !sameAcceptedHandoff(r.recovered, original) {
+		t.Fatalf("the retained original reply = %+v, %v, want the exact durable reply %+v", original, err, r.recovered)
+	}
+}
+
+func sameHandoffReceipt(got, want report.Receipt) bool {
+	return got.ID == want.ID && got.HandoffID != "" && got.HandoffID == want.HandoffID &&
+		got.HandoffVersion > 0 && got.HandoffVersion == want.HandoffVersion &&
+		got.ForLaunch(want.Issue, want.Run, want.Launch, want.Session) && got.Facts.SameAs(want.Facts)
+}
+
+func sameAcceptedHandoff(got, want report.Receipt) bool {
+	return sameHandoffReceipt(got, want) && got.Status == want.Status && got.Reason == want.Reason
+}
+
+func (r *handoffRecordsLive) importPlanner(c *handoffClaimant) store.SavedTaskLaunch {
+	plan := dispatch.WorkflowTask{ID: "plan", Role: "planner", Agent: "planner", Type: "planning",
+		Merges: new(false), Needs: []string{}}
+	work := dispatch.WorkflowTask{ID: "work", Role: "implementer", Agent: "implementer", Type: "implementation",
+		Merges: new(false), Needs: []string{"plan"}}
+	return r.importHandoffWorker(c, plan, work)
+}
+
+func (r *handoffRecordsLive) importHandoffWorker(c *handoffClaimant, current, next dispatch.WorkflowTask) store.SavedTaskLaunch {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	rows, err := r.st.Pool().Query(ctx, `select to_jsonb(run.*), to_jsonb(plan_row.*),
+		jsonb_build_object('token', worker.token, 'session', worker.session, 'generation', worker.generation,
+			'role', worker.role, 'state', worker.state, 'locator', worker.locator,
+			'serving_generation', worker.serving_generation, 'served_entry', worker.served_entry,
+			'ended_at', worker.process_ended_at, 'ended_generation', worker.process_ended_generation)
+		from retained_runs run
+		join retained_tasks plan_row on plan_row.issue = run.issue and plan_row.generation = run.generation and plan_row.task = run.task
+		join claims worker on worker.issue = run.issue and worker.token = run.claim
+		where run.issue = $1 and run.claim = $2 and run.role = $3 and run.kind = 'step' and run.run = 'open'
+		  and worker.session = $4 and worker.generation = $5`, c.issue, c.token, current.Role, c.session, c.generation)
+	if err != nil {
+		t.Fatalf("read the original retained run of %s: %v", c.session, err)
+	}
+	var run store.LegacyTaskRun
+	var task store.LegacyTaskState
+	var worker store.LegacyTaskClaim
+	_, err = pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		return struct{}{}, row.Scan(&run, &task, &worker)
+	})
+	if err != nil || !run.Counted() || run.Entry <= 0 || run.Place <= 0 || task.Position != run.Place ||
+		worker.ServingGeneration != run.Generation || worker.ServedEntry != run.Entry || worker.Locator == nil {
+		t.Fatalf("read the original retained run of %s: run %+v, task %+v, worker %+v, error %v",
+			c.session, run, task, worker, err)
+	}
+	var process runtime.Locator
+	if err := json.Unmarshal(*worker.Locator, &process); err != nil {
+		t.Fatalf("decode the retained process locator of %s: %v", c.session, err)
+	}
+	source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{
+		Runs:   []store.LegacyTaskRun{run},
+		Claims: []store.LegacyTaskClaim{worker},
+		Tasks:  []store.LegacyTaskState{task},
+	}}
+	source.Issue.Repo, source.Issue.GitHubRepo = liveRepo, liveRepo
+	captured, err := json.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.BlockID, next.BlockID = task.BlockID, task.BlockID
+	tasks, err := json.Marshal([]legacyTaskDefinition{
+		{WorkflowTask: current, Generation: run.Generation, LegacyTask: run.Task, Place: run.Place, Kind: run.Kind},
+		{WorkflowTask: next, Generation: run.Generation, LegacyTask: run.Task, Place: run.Place + 1, Kind: run.Kind},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewString()
+	if _, err := r.st.Pool().Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+		values ($1, $2, $3::uuid, $4, $5::jsonb, $6::jsonb)`, c.issue, r.cfg.Project, id, run.Generation, tasks, captured); err != nil {
+		t.Fatalf("keep the captured legacy %s of %s: %v", current.Role, c.issue, err)
+	}
+	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
+	var stage store.TaskWorkflowImportStage
+	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, time.Second), testwait.Poll,
+		"the daemon to authenticate and complete the captured import of "+c.issue, func() bool {
+			var err error
+			stage, err = store.ReadTaskWorkflowImport(ctx, r.st.Pool(), c.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stage.Imported
+		})
+	if stage.ID != id || stage.Generation != run.Generation {
+		t.Fatalf("completed import %+v, want the %s capture %s generation %d", stage, current.Role, id, run.Generation)
+	}
+	view := readTypedPlan(t, r.taskClient, c.issue)
+	attempt, found := taskAttemptOf(view, run.ID(c.issue))
+	if !found || !attempt.Current || attempt.Definition.ID != current.ID || attempt.Definition.Role != run.Role || attempt.Report != nil ||
+		len(attempt.Launches) != 1 || attempt.Launches[0].Session != c.session ||
+		attempt.Launches[0].Number != c.generation || attempt.Launches[0].Agent != string(c.token) || attempt.Launches[0].Retired {
+		t.Fatalf("Dispatch holds %+v, want the original imported attempt %s of %s generation %d session %s",
+			attempt, run.ID(c.issue), c.token, c.generation, c.session)
+	}
+	saved, found, err := r.st.LatestTaskLaunch(ctx, c.issue, attempt.TaskKey, attempt.ID)
+	if err != nil || !found || saved.ProcessGeneration != c.generation || saved.Launch != c.generation ||
+		saved.Claim != c.token || saved.Session != c.session || saved.BindingID == "" ||
+		!reflect.DeepEqual(saved.ProcessLocator, &process) || saved.EndedAt != nil {
+		t.Fatalf("the daemon holds launch %+v, %v, want the imported attempt's original claim and session", saved, err)
+	}
+	r.note("imported %s kept task %s place %d run %d entry %d, attempt %s, launch %d, process generation %d and session %s",
+		run.Role, run.Task, run.Place, run.Starts, run.Entry, saved.Attempt, saved.Launch, saved.ProcessGeneration, saved.Session)
+	return saved
+}
+
+func (r *handoffRecordsLive) pendingPlannerReports(issue string) []store.StagedTaskWorkflowReport {
+	r.t.Helper()
+	pending, err := store.ReadTaskWorkflowReports(r.t.Context(), r.st.Pool(), issue)
+	if err != nil {
+		r.t.Fatalf("read pending reports of %s: %v", issue, err)
+	}
+	return pending
+}
+
+func (r *handoffRecordsLive) assertNoPlannerReport(issue, attempt string) {
+	t := r.t
+	t.Helper()
+	if pending := r.pendingPlannerReports(issue); len(pending) != 0 {
+		t.Fatalf("%s staged a refused completion: %+v", issue, pending)
+	}
+	if got := r.dispatch.handoffs(issue); len(got) != 0 {
+		t.Fatalf("%s recorded a refused completion: %+v", issue, got)
+	}
+	if got := r.issue(issue).Phase; got != phase.Planning {
+		t.Fatalf("%s stood in %s after refusing completion, want planning", issue, got)
+	}
+	if attempt != "" {
+		view := readTypedPlan(t, r.taskClient, issue)
+		a, found := taskAttemptOf(view, attempt)
+		next := typedPlanSlot(t, view, "work")
+		if !found || !a.Current || a.Report != nil || next.Ready || next.LaunchReady || next.Attempt != "" {
+			t.Fatalf("a refusal changed the planner or released its successor: %+v, %+v", a, next)
+		}
+	}
+	if got := r.plannerSuccessors(issue); len(got) != 0 {
+		t.Fatalf("%s launched a successor before recording the plan: %+v", issue, got)
+	}
+}
+
+func (r *handoffRecordsLive) holdNoPlannerReport(issue, attempt string) {
+	r.t.Helper()
+	testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		r.assertNoPlannerReport(issue, attempt)
+		return false
+	})
+}
+
+func (r *handoffRecordsLive) plannerFacts(issue, summary string) report.Facts {
+	return report.Facts{Summary: summary, Body: string(r.smallBody(issue, "plan", summary))}
+}
+
+func (r *handoffRecordsLive) stageImportedReport(c *handoffClaimant, facts report.Facts) {
+	r.t.Helper()
+	status, failure := c.completeReport(facts)
+	if status != http.StatusOK {
+		r.t.Fatalf("stage the completion of %s = %d %+v, want 200", c.session, status, failure)
+	}
+}
+
+func (r *handoffRecordsLive) awaitImportedReport(launch store.SavedTaskLaunch, facts report.Facts, word string, version int) report.Receipt {
+	t := r.t
+	t.Helper()
+	var receipt report.Receipt
+	testwait.Eventually(t, "the imported completion of "+launch.Issue+" to settle", func() bool {
+		view := readTypedPlan(t, r.taskClient, launch.Issue)
+		a, found := taskAttemptOf(view, launch.Attempt)
+		if !found || a.Report == nil || len(r.pendingPlannerReports(launch.Issue)) != 0 {
+			return false
+		}
+		receipt = *a.Report
+		return true
+	})
+	if !receipt.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, launch.Session) || !receipt.Facts.SameAs(facts) {
+		t.Fatalf("Dispatch receipt %+v does not hold the original imported launch %+v and facts %+v", receipt, launch, facts)
+	}
+	var durable report.Receipt
+	var storedSession string
+	var storedFacts report.Facts
+	err := r.st.Pool().QueryRow(t.Context(), `select session, facts, receipt from task_workflow_import_reports
+		where issue = $1 and attempt = $2::uuid and launch = $3`, launch.Issue, launch.Attempt, launch.Launch).
+		Scan(&storedSession, &storedFacts, &durable)
+	if err != nil || storedSession != launch.Session || !storedFacts.SameAs(facts) || !sameHandoffReceipt(durable, receipt) {
+		t.Fatalf("the daemon kept %s's facts %+v and receipt %+v, %v, want launch %+v and receipt %+v",
+			storedSession, storedFacts, durable, err, launch, receipt)
+	}
+	kept, err := r.taskClient.RunReportReceipt(t.Context(), launch.Issue, launch.Attempt, durable.ID)
+	if err != nil || !sameHandoffReceipt(kept, durable) {
+		t.Fatalf("the stored Dispatch receipt = %+v, %v, want the receipt of the original launch %+v", kept, err, durable)
+	}
+	r.assertReportHandoff(durable, word, version)
+	return durable
+}
+
+func (r *handoffRecordsLive) plannerSuccessors(issue string) []fake.Call {
+	var successors []fake.Call
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == claim.RoleImplementer {
+			successors = append(successors, call)
+		}
+	}
+	return successors
+}
+
+func (r *handoffRecordsLive) assertPlannerSuccessor(issue, want string) {
+	t := r.t
+	t.Helper()
+	view := readTypedPlan(t, r.taskClient, issue)
+	count := 0
+	for _, a := range view.Attempts {
+		if a.Definition.ID == "work" {
+			count++
+		}
+	}
+	starts := len(r.plannerSuccessors(issue))
+	if want == "" || count != 1 || typedPlanSlot(t, view, "work").Attempt != want || starts != 1 {
+		t.Fatalf("%s has %d work attempts and %d implementation starts, want only %s: %+v", issue, count, starts, want, view.Attempts)
+	}
+	r.note("Dispatch and the runtime kept one work successor %s for %s", want, issue)
+}
+
+func (r *handoffRecordsLive) assertReportHandoff(receipt report.Receipt, word string, version int) {
+	r.t.Helper()
+	key, session := receipt.Issue, receipt.Session
 	latest := r.dispatch.latest(key, word)
 	of := 0
+	var listed handoffRecord
 	for _, h := range r.dispatch.handoffs(key) {
 		if h.Phase == word {
 			of++
+			if h.Version == version {
+				listed = h
+			}
 		}
 	}
-	if of != version || latest.Version != version || !writtenForStep(latest.Author.Kind, latest.Author.ID, latest.StepSession, key, session) ||
-		latest.Body != report {
-		r.t.Fatalf("Dispatch holds %d %s records of %s, the newest %+v; want version %d the newest of %d, written by %s for session %s, its body the report %q",
-			of, word, key, latest, version, version, dispatch.DaemonSession(key), session, report)
+	if of != version || latest.Version != version || !matchesHandoffRecord(latest, receipt, word) ||
+		!matchesHandoffRecord(listed, receipt, word) || latest.Body != receipt.Body {
+		r.t.Fatalf("Dispatch holds %d %s records of %s, latest %+v, listed %+v; want version %d from worker %s and receipt %s",
+			of, word, key, latest, listed, version, session, receipt.ID)
 	}
-	r.note("Dispatch's %s record of %s: version %d (id %s) of %d, written by %s for session %s, its body the report byte for byte (sha256 %s)",
-		word, key, latest.Version, latest.ID, of, latest.Author.ID, latest.StepSession, digest([]byte(latest.Body)))
-	return latest
+	r.note("Dispatch kept receipt %s for launch %d of %s, handoff %s version %d, worker %s, body SHA-256 prefix %s",
+		receipt.ID, receipt.Launch, receipt.Run, latest.ID, version, session, digest([]byte(latest.Body)))
 }
 
-// holdPhase holds that key is still in want, for liveSettle, as the refusal left it.
-func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase) {
+func (r *handoffRecordsLive) assertHandoffDetail(receipt report.Receipt, word string) {
 	r.t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(key).Phase; got != want {
-			r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var got handoffRecord
+	r.dispatch.agentGet("/api/v2/handoffs/"+receipt.HandoffID, &got)
+	if !matchesHandoffRecord(got, receipt, word) || got.Body != receipt.Body {
+		r.t.Fatalf("Dispatch handoff detail %+v does not hold the report %+v", got, receipt)
 	}
-	r.note("read back: %s is still in %s", key, want)
 }
 
-// waitPhase waits for key to reach want.
-func (r *handoffRecordsLive) waitPhase(key string, want phase.Phase) api.Issue {
-	r.t.Helper()
-	var last api.Issue
-	testwait.Eventually(r.t, fmt.Sprintf("%s in %s", key, want), func() bool {
-		last = r.issue(key)
-		return last.Phase == want
-	})
-	return last
+func matchesHandoffRecord(got handoffRecord, receipt report.Receipt, phase string) bool {
+	return got.ID != "" && got.ID == receipt.HandoffID && got.Version == receipt.HandoffVersion &&
+		got.IssueKey == receipt.Issue && got.Phase == phase && got.StepSession == receipt.Session &&
+		got.Author.Kind == "session" && got.Author.ID == receipt.Session && got.Author.Act != nil &&
+		got.Author.Act.Session == dispatch.DaemonSession(receipt.Issue) && got.Author.Act.SessionProven
 }
 
-// token is the claim token of role on issue, as the daemon spells it.
 func (r *handoffRecordsLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -701,25 +1381,20 @@ func (r *handoffRecordsLive) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// handoffWritten is one record `dispatch handoff-write` reported.
 type handoffWritten struct {
 	id      string
 	version int
 	line    string
 }
 
-// write runs `dispatch handoff-write` as session with body, and returns the record it reported.
 func (r *handoffRecordsLive) write(session, issue, word string, body []byte) handoffWritten {
 	r.t.Helper()
 	out, code := r.cli(session, "handoff-write", "--issue", issue, "--phase", word, "--body-file", r.bodyFile(session+"-"+word, body))
 	return parseWritten(r.t, out, code)
 }
 
-// parseWritten reads the record `dispatch handoff-write` printed: `Recorded the <phase> handoff of
-// <KEY>, version <n> (id <uuid>)`.
 func parseWritten(t *testing.T, out string, code int) handoffWritten {
 	t.Helper()
-	// The whole first line the command printed, its surrounding space trimmed.
 	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	var word, key, id string
 	var version int
@@ -729,10 +1404,15 @@ func parseWritten(t *testing.T, out string, code int) handoffWritten {
 	return handoffWritten{id: strings.TrimSuffix(id, ")"), version: version, line: line}
 }
 
-// read runs `dispatch handoff-read` as session and returns its metadata line and the body below it.
 func (r *handoffRecordsLive) read(session, issue, word string, extra ...string) (string, []byte) {
 	r.t.Helper()
-	out, code := r.cliOut(session, append([]string{"handoff-read", "--issue", issue, "--phase", word}, extra...)...)
+	args := append([]string{"handoff-read", "--issue", issue, "--phase", word}, extra...)
+	return r.readCLI(cliShell{t: r.t, dir: r.cliHome, session: session, base: r.dispatch.base, token: r.dispatch.token}, args...)
+}
+
+func (r *handoffRecordsLive) readCLI(shell cliShell, args ...string) (string, []byte) {
+	r.t.Helper()
+	out, code := shell.bun(nil, dispatchCLI(r.root), args...)
 	meta, body, found := bytes.Cut(out.stdout, []byte("\n"))
 	if code != 0 || !found {
 		r.t.Fatalf("handoff-read exited %d: %s%s", code, out.stdout, out.stderr)
@@ -740,8 +1420,35 @@ func (r *handoffRecordsLive) read(session, issue, word string, extra ...string) 
 	return string(meta), body
 }
 
-// bodyFile writes body (when not nil) to the run's own file name, outside any checkout, and
-// returns its path.
+func cliHandoffMeta(meta, issue, word, id string, version int, author string) bool {
+	prefix := fmt.Sprintf("%s %s handoff, version %d (id %s), written by session %s", issue, word, version, id, author)
+	return id != "" && (strings.HasPrefix(meta, prefix+" at ") || strings.HasPrefix(meta, prefix+" for session "))
+}
+
+func (r *handoffRecordsLive) handoffReader(session, principal string) cliShell {
+	t := r.t
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	tokenFile, keyFile := filepath.Join(dir, "token"), filepath.Join(dir, "key.pem")
+	token := sharedScratchBroker().mint(principal, r.cfg.Project, false, keyThumbprint(t, key))
+	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cliShell{t: t, dir: dir, session: session, base: r.dispatch.base,
+		env: []string{"DISPATCH_BROKER_TOKEN_FILE=" + tokenFile, "DISPATCH_BROKER_DPOP_KEY_FILE=" + keyFile}}
+}
+
 func (r *handoffRecordsLive) bodyFile(name string, body []byte) string {
 	r.t.Helper()
 	path := filepath.Join(r.cliHome, "bodies", name+".json")
@@ -757,36 +1464,26 @@ func (r *handoffRecordsLive) bodyFile(name string, body []byte) string {
 	return path
 }
 
-// cliOutput is what one CLI run printed on each stream.
 type cliOutput struct {
 	stdout, stderr []byte
 }
 
-// cli runs the dispatch CLI as session and returns both streams together and its exit code.
 func (r *handoffRecordsLive) cli(session string, args ...string) (string, int) {
 	r.t.Helper()
 	out, code := r.cliOut(session, args...)
 	return string(out.stdout) + string(out.stderr), code
 }
 
-// cliOut runs `bun packages/envoy-client/bin/dispatch.ts args...` as an omp session's shell runs
-// `dispatch`.
 func (r *handoffRecordsLive) cliOut(session string, args ...string) (cliOutput, int) {
 	r.t.Helper()
 	return r.bun(session, nil, dispatchCLI(r.root), args...)
 }
 
-// bun runs `bun program args...` as an omp session's shell runs a program of its pane's, with the
-// run's Dispatch and its agent token (cliShell), and extra after the shell's own variables.
 func (r *handoffRecordsLive) bun(session string, extra []string, program string, args ...string) (cliOutput, int) {
 	r.t.Helper()
 	return cliShell{t: r.t, dir: r.cliHome, session: session, base: r.dispatch.base, token: r.dispatch.token}.bun(extra, program, args...)
 }
 
-// liveCheckout is the checkout a live proof's script runs from, whose packages/envoy its driver
-// builds Dispatch from. testbuild.RootEnv names it, and the proof's script exports it, because the
-// driver binary runs from the caller's directory, not the package's. Unset (a plain `go test -tags
-// e2e`, which runs in the package directory), the checkout is four directories up.
 func liveCheckout(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(testbuild.RootEnv)
@@ -800,8 +1497,6 @@ func liveCheckout(t *testing.T) string {
 	return root
 }
 
-// liveCLICheckout is liveCheckout for a live proof that also runs the dispatch CLI of the
-// checkout's packages/envoy-client under bun. It fails the test when bun is not on PATH.
 func liveCLICheckout(t *testing.T) string {
 	t.Helper()
 	root := liveCheckout(t)
@@ -811,25 +1506,21 @@ func liveCLICheckout(t *testing.T) string {
 	return root
 }
 
-// dispatchCLI is the dispatch CLI's entry under root, a checkout liveCLICheckout answers, which
-// bun runs.
 func dispatchCLI(root string) string {
+	if plugins := proofPluginsDir(); plugins != "" {
+		return filepath.Join(plugins, "claude-envoy", "dist", "dispatch.js")
+	}
 	return filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
 }
 
-// cliShell is an omp session's shell as it runs a program of its pane's: DISPATCH_HOST omp,
-// DISPATCH_SESSION_ID the session, Dispatch named by DISPATCH_URL (base) and DISPATCH_TOKEN
-// (token). Nothing else of the caller's environment reaches the program but PATH: its working
-// directory, its home, its configuration file (absent, so the variables are the whole of its
-// Dispatch settings) and its session state are under dir, the run's own, so no operator's file or
-// session is read.
 type cliShell struct {
 	t                         *testing.T
 	dir, session, base, token string
+	env                       []string
+	bound                     context.Context
+	cut                       func(why string)
 }
 
-// bun runs `bun program args...` in the shell, with extra after the shell's own variables, and
-// answers both streams and the exit code.
 func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput, int) {
 	s.t.Helper()
 	bun, err := hosttool.Path("bun")
@@ -839,16 +1530,30 @@ func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput
 	return s.run(extra, bun, append([]string{program}, args...)...)
 }
 
-// run runs `name args...` in the shell, with extra after the shell's own variables, where a
-// variable extra names again replaces the shell's (os/exec keeps the last), and answers both
-// streams and the exit code.
+func (s cliShell) recordTesterCheck(root, issue, check, head, verdict string) {
+	s.t.Helper()
+	out, code := s.bun(nil, dispatchCLI(root), "result", "--issue", issue, "--check", check,
+		"--verdict", verdict, "--commit", head, "--surface", "cli", "--run", "check implementation",
+		"--observed", "The implementation check returned "+verdict+".",
+		"--negative-control", "The implementation with the original defect fails the check.")
+	if code != 0 {
+		s.t.Fatalf("record %s for %s's check %s at %s from %s: exit %d: %s%s",
+			verdict, issue, check, head, s.session, code, out.stdout, out.stderr)
+	}
+}
+
 func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, int) {
 	s.t.Helper()
 	home := filepath.Join(s.dir, "home")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		s.t.Fatal(err)
 	}
-	command := exec.Command(name, args...)
+	bound := s.bound
+	if bound == nil {
+		bound = testwait.Context(s.t)
+	}
+	command := exec.CommandContext(bound, name, args...)
+	command.WaitDelay = time.Second
 	command.Dir = s.dir
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -862,12 +1567,22 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 		"DISPATCH_HOST=omp",
 		"DISPATCH_SESSION_ID=" + s.session,
 		"DISPATCH_URL=" + s.base,
-		"DISPATCH_TOKEN=" + s.token,
 	}
+	if s.token != "" {
+		command.Env = append(command.Env, "DISPATCH_TOKEN="+s.token)
+	}
+	command.Env = append(command.Env, s.env...)
 	command.Env = append(command.Env, extra...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
+	if bound.Err() != nil {
+		why := fmt.Sprintf("run %s %s: gave up waiting for it to exit when its bound ended: %v", name, strings.Join(args, " "), err)
+		if s.cut != nil {
+			s.cut(why)
+		}
+		s.t.Fatal(why)
+	}
 	code := 0
 	if err != nil {
 		exit, ok := err.(*exec.ExitError)
@@ -879,29 +1594,24 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	return cliOutput{stdout: stdout.Bytes(), stderr: stderr.Bytes()}, code
 }
 
-// completionHeadReport is the completion a `handoff_complete` would send, as
-// scripts/e2e/completion-head.ts prints the real findHandoffReport's answer: a completion carrying
-// no commit prints no `commit` field at all, and Commit stays nil.
 type completionHeadReport struct {
 	Commit *string `json:"commit"`
 	Report *string `json:"report"`
 }
 
-// completionReport is the completion c's pane would send for the report given, as
-// completion-head.ts prints it, after the daemon's record of c's issue, read for c, names want as
-// the phase c completes.
-func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phase, given []byte) (string, completionHeadReport) {
+func (r *handoffRecordsLive) completionReport(c supervise.Claim, standing, want phase.Phase, given []byte, extra ...string) (string, completionHeadReport) {
 	r.t.Helper()
 	path := "/legion/v1/issues/" + c.Issue + "/record?claim=" + string(c.Token)
 	status, body := r.d.request(http.MethodGet, path, nil, true)
 	var current api.Issue
 	if err := json.Unmarshal(body, &current); err != nil || status != http.StatusOK ||
-		current.Key != c.Issue || current.Generation != c.ServingGeneration || current.Phase != phase.Done || current.CompletionPhase != want {
-		r.t.Fatalf("GET %s = %d %s, decode %v; want %s generation %d done with completionPhase %s",
-			path, status, body, err, c.Issue, c.ServingGeneration, want)
+		current.Key != c.Issue || current.Generation != c.ServingGeneration || current.Phase != standing || current.CompletionPhase != want {
+		r.t.Fatalf("GET %s = %d %s, decode %v; want %s generation %d in %s with completionPhase %s",
+			path, status, body, err, c.Issue, c.ServingGeneration, standing, want)
 	}
 	r.note("GET %s: issue %s generation %d stands in %s; this claim completes %s", path, current.Key, current.Generation, current.Phase, current.CompletionPhase)
-	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + c.Issue, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile},
+	env := append([]string{"LEGION_ISSUE=" + c.Issue, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile}, extra...)
+	out, code := r.bun(c.Session, env,
 		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role),
 		r.bodyFile(c.Session+"-report", given))
 	line := strings.TrimSpace(string(out.stdout))
@@ -915,9 +1625,6 @@ func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phas
 	return line, report
 }
 
-// bigBody is a handoff of at least 40 KB for issue, distinct per n: a JSON object with today's
-// fields and a proof list long enough to reach the size, holding non-ASCII text and escapes a
-// re-encoding would change, indented, and ending in a newline.
 func (r *handoffRecordsLive) bigBody(issue string, n int) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "{\n  \"schemaVersion\": 1,\n  \"phase\": \"implement\",\n  \"issue\": %q,\n", issue)
@@ -932,28 +1639,20 @@ func (r *handoffRecordsLive) bigBody(issue string, n int) []byte {
 	return []byte(b.String())
 }
 
-// smallBody is a short handoff of issue's phase word, its summary what.
 func (r *handoffRecordsLive) smallBody(issue, word, what string) []byte {
 	return []byte(fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": %q, \"proof\": [{\"criterion\": \"live\", \"observed\": %q}]}\n", word, issue, what, what))
 }
 
-// headBody is a handoff report of issue's phase word as a file-backed role gives one: smallBody's
-// fields and `head`, the commit the work it reports was done against.
 func headBody(issue, word, head string) []byte {
 	return []byte(fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": %q, \"head\": %q, \"proof\": [{\"criterion\": \"live\", \"observed\": %q}]}\n",
 		word, issue, "worked against "+head, head, "the head this report names"))
 }
 
-// headCommit is the commit a record of word on issue names as its head: 40 lower-case hexadecimal
-// characters, the shape every role's prompt asks for, derived from this run's own issue key and
-// the phase's word, so no two records of the run name one commit and no constant of this file can
-// be read back as a head.
 func headCommit(issue, word string) string {
 	sum := sha256.Sum256([]byte(issue + " " + word))
 	return hex.EncodeToString(sum[:])[:40]
 }
 
-// capBody is a JSON object of exactly size bytes.
 func capBody(size int) []byte {
 	const opening, closing = `{"pad":"`, `"}`
 	return []byte(opening + strings.Repeat("a", size-len(opening)-len(closing)) + closing)
@@ -964,9 +1663,6 @@ func digest(b []byte) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// handoffClaimant is one role's claim as its pane reaches it: the shim connected with the launch's
-// boot token, the session registered and ready, and a reader that answers what the daemon asks of
-// the shim and hands each prompt to the step, starting its turn as the agent would.
 type handoffClaimant struct {
 	r          *handoffRecordsLive
 	token      claim.Token
@@ -974,43 +1670,27 @@ type handoffClaimant struct {
 	session    string
 	generation uint64
 	secret     string
+	boot       string
 	sh         *shim
 	mu         sync.Mutex
 	turnSince  time.Time
-	// replaced is whether a relaunch let this pane go (relaunchClaimant): its write half is shut,
-	// so it sends the daemon nothing more, while its reader goes on to the connection's end.
-	replaced bool
-	prompts  chan shimwire.Prompt
+	promptID   string
+	replaced   bool
+	prompts    chan shimwire.Prompt
 }
 
-// claimant waits for the daemon to launch role's claim on issue and brings it to ready as session.
 func (r *handoffRecordsLive) claimant(role claim.Role, issue, session string) *handoffClaimant {
 	r.t.Helper()
 	launch := r.awaitClaimantLaunch(r.token(issue, role), 0)
 	return r.registerClaimant(launch, session)
 }
 
-// relaunchClaimant waits for a newer launch, lets the old pane go, and registers the new pane on
-// the same session. The fake runtime records the replacement but does not end the old pane's
-// connection, so the old pane shuts its own write half, as a process that exits does: the daemon
-// reads the end of the stream and closes its side, and the old pane's reader goes on reading every
-// frame the daemon sent it before that close, to the connection's end, so a prompt the daemon sent
-// the old generation still reaches its prompts (sentNothingMore).
-func (r *handoffRecordsLive) relaunchClaimant(previous *handoffClaimant) *handoffClaimant {
-	r.t.Helper()
-	launch := r.awaitClaimantLaunch(previous.token, previous.generation)
-	previous.letGo()
-	testwait.Eventually(r.t, "the old shim of "+string(previous.token)+" to disconnect", func() bool {
-		return !r.built.connected(previous.token)
-	})
-	return r.registerClaimant(launch, previous.session)
-}
-
-// letGo shuts the write half of c's connection, under the lock every write takes, and marks it
-// replaced, so no answer of its reader is written after it.
 func (c *handoffClaimant) letGo() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.replaced {
+		return
+	}
 	c.replaced = true
 	half, ok := c.sh.conn.(interface{ CloseWrite() error })
 	if !ok {
@@ -1021,8 +1701,6 @@ func (c *handoffClaimant) letGo() {
 	}
 }
 
-// awaitClaimantLaunch waits for the fake runtime to record a launch of token whose generation is
-// greater than after, and answers the latest such launch.
 func (r *handoffRecordsLive) awaitClaimantLaunch(token claim.Token, after uint64) runtime.SpawnSpec {
 	r.t.Helper()
 	return testwait.Until(r.t, fmt.Sprintf("a launch of %s after generation %d", token, after), func() (runtime.SpawnSpec, bool) {
@@ -1035,7 +1713,6 @@ func (r *handoffRecordsLive) awaitClaimantLaunch(token claim.Token, after uint64
 	})
 }
 
-// registerClaimant starts the launch's shim, registers its session, and reports ready.
 func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session string) *handoffClaimant {
 	t := r.t
 	t.Helper()
@@ -1045,10 +1722,13 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	r.built.mu.Unlock()
 	c := &handoffClaimant{
 		r: r, token: token, issue: launch.Issue, session: session, generation: launch.Generation,
-		sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8),
+		boot: launch.BootToken,
+		sh:   dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8),
 	}
 	testwait.Eventually(t, "the shim of "+string(token)+" connected", func() bool {
-		return r.d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(r.d.claim(token), supervise.StateShimConnected, func() supervise.ClaimState {
+			return storedClaimState(t, r.st.Pool(), token)
+		})
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: handoffSessionFile(session),
@@ -1073,18 +1753,11 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	return c
 }
 
-// handoffSessionFile is the Oh My Pi session file a claimant registers for session, which a
-// relaunch of its claim resumes.
 func handoffSessionFile(session string) string {
 	return "/sessions/" + session + ".jsonl"
 }
 
-// serve reads every frame the daemon sends the shim until the connection closes or the test ends
-// it (shim.serve): it answers the protocol negotiation and the state probe (idle, or streaming
-// while a turn runs), and takes each prompt - answering it and starting the turn, as Oh My Pi
-// does - for the step to read.
 func (c *handoffClaimant) serve() {
-	// The reader dialShim read the hello_ack through, which may already hold the frames after it.
 	reader := c.sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -1105,9 +1778,21 @@ func (c *handoffClaimant) serve() {
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		case shimwire.Prompt:
+			if f.TaskLaunch != nil {
+				status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/task", claim.TaskDeliveryRequest{
+					BootCaller: claim.BootCaller{BootToken: c.boot}, Generation: c.generation,
+					DeliveryID: f.DeliveryID, TaskLaunch: *f.TaskLaunch,
+				}, false)
+				var confirmed api.ClaimTaskResponse
+				if status != http.StatusOK || json.Unmarshal(body, &confirmed) != nil || confirmed.DeliveryID != f.DeliveryID {
+					c.r.t.Errorf("authorize the native prompt %s of %s: %d %s", f.DeliveryID, c.token, status, body)
+					return
+				}
+			}
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			c.mu.Lock()
 			c.turnSince = time.Now()
+			c.promptID = f.ID
 			c.mu.Unlock()
 			c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
 			select {
@@ -1119,8 +1804,6 @@ func (c *handoffClaimant) serve() {
 	}
 }
 
-// send writes one frame to the daemon; the reader and the step both write. A pane a relaunch let
-// go (letGo) writes nothing: its write half is shut, as a process that has exited writes nothing.
 func (c *handoffClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1132,13 +1815,10 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn waits for the daemon to record the turn's start before posting its report. It logs
-// a refused report and still sends agent_end because the plugin reports activity on a
-// best-effort basis.
 func (c *handoffClaimant) endTurn() {
 	c.r.t.Helper()
 	c.mu.Lock()
-	since := c.turnSince
+	since, promptID := c.turnSince, c.promptID
 	c.mu.Unlock()
 	if since.IsZero() {
 		return
@@ -1151,55 +1831,12 @@ func (c *handoffClaimant) endTurn() {
 		c.r.t.Logf("the turn-end report of %s was not sent: %v", c.token, err)
 	}
 	c.mu.Lock()
-	c.turnSince = time.Time{}
+	c.turnSince, c.promptID = time.Time{}, ""
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
+	c.send(shimwire.PromptResult{ID: promptID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
 }
 
-// awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
-// of want, and returns it. A prompt before it that does not is noted and passed over, so a caller
-// that names its round's task reads that task and no other message the daemon sent the claim; a
-// caller naming nothing takes the next prompt. It waits two minutes, or what is left of the test
-// binary's deadline less a second when that is sooner (testwait.Bounded), and its failure names
-// the bound it waited.
-func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
-	c.r.t.Helper()
-	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
-	deadline := time.After(bound)
-	for {
-		select {
-		case prompt := <-c.prompts:
-			if holdsAll(prompt.Message, want) {
-				return prompt
-			}
-			c.r.note("%s was first prompted with another task: %q", c.token, prompt.Message)
-		case <-deadline:
-			c.r.t.Fatalf("%s was prompted with no task holding %q within %s", c.token, want, bound)
-			return shimwire.Prompt{}
-		}
-	}
-}
-
-// holdsAll says whether text holds each of parts.
-func holdsAll(text string, parts []string) bool {
-	for _, part := range parts {
-		if !strings.Contains(text, part) {
-			return false
-		}
-	}
-	return true
-}
-
-// handoffLine is the part of a task's handoff line that names the handoff of word on key at
-// version: the command that reads the version the daemon accepted (workflow's task). It is that
-// command and not the line's words, which internal/workflow holds
-// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so a proof reads what a task names.
-func handoffLine(key, word string, version int) string {
-	return fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", key, word, version)
-}
-
-// grant is a capability grant minted for this claim now, as its `legion` tool mints one per
-// operation.
 func (c *handoffClaimant) grant() string {
 	t := c.r.t
 	t.Helper()
@@ -1215,8 +1852,6 @@ func (c *handoffClaimant) grant() string {
 	return granted.GrantID
 }
 
-// complete posts a completion for this claim with a grant minted for it now, as the `legion`
-// tool's handoff_complete does, and returns the status and the refusal, if any.
 func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Failure) {
 	t := c.r.t
 	t.Helper()
@@ -1231,28 +1866,71 @@ func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Fai
 	return status, failure
 }
 
-// handoffDispatch is the real Dispatch server this run builds and runs (startScratchDispatchOn's,
-// with NATS off), and the requests the driver sends it. Its port is kept across a restart, since
-// the daemon's dispatch_url and the CLI's DISPATCH_URL name it.
+func (c *handoffClaimant) completeReport(facts report.Facts) (int, api.Failure) {
+	c.r.t.Helper()
+	return c.complete(api.HandoffCompleteRequest{Summary: facts.Summary, Report: facts.Body,
+		Commit: facts.Commit, Verdict: facts.Verdict, ReturnTo: facts.ReturnTo, FailedTasks: facts.FailedTasks})
+}
+
 type handoffDispatch struct {
 	*scratchDispatch
 	client *http.Client
 }
 
-// startHandoffDispatch starts the run's Dispatch server from root's packages/envoy on a database
-// of its own. Dispatch's own log goes beside the daemon's in the evidence directory when the
-// script names one.
+type handoffHTTPRequest struct {
+	Message    string `json:"message"`
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	Status     int    `json:"status"`
+	Code       string `json:"code"`
+	Caller     string `json:"caller"`
+	CallerKind string `json:"caller_kind"`
+	Credential string `json:"credential"`
+}
+
+func (request handoffHTTPRequest) readAs(session string) bool {
+	return request.Status == http.StatusOK && request.CallerKind == "session" && request.Caller == session &&
+		strings.HasPrefix(request.Credential, "broker-token:")
+}
+
+func (d *handoffDispatch) awaitHandoffRequests(mark int, method string, paths ...string) []handoffHTTPRequest {
+	d.t.Helper()
+	var matched []handoffHTTPRequest
+	testwait.Eventually(d.t, fmt.Sprintf("Dispatch access log %s %v after byte %d", method, paths, mark), func() bool {
+		matched = nil
+		for line := range strings.Lines(d.output.String()[mark:]) {
+			var request handoffHTTPRequest
+			if json.Unmarshal([]byte(line), &request) == nil && request.Message == "dispatch: request" &&
+				request.Method == method && slices.Contains(paths, request.Path) {
+				matched = append(matched, request)
+			}
+		}
+		return len(matched) >= len(paths)
+	})
+	if len(matched) != len(paths) {
+		d.t.Fatalf("Dispatch logged %+v, want one %s for each of %v", matched, method, paths)
+	}
+	for i, path := range paths {
+		if matched[i].Path != path {
+			d.t.Fatalf("Dispatch logged %+v, want %s requests in order %v", matched, method, paths)
+		}
+	}
+	return matched
+}
+
 func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
 	t.Helper()
-	options := scratchDispatchOptions{root: root}
+	return startHandoffDispatchOn(t, scratchDispatchOptions{root: root})
+}
+
+func startHandoffDispatchOn(t *testing.T, options scratchDispatchOptions) *handoffDispatch {
+	t.Helper()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 10 * time.Second}}
 }
 
-// user sends one request as the person handoffRecordsUser and requires want, decoding the answer
-// into into when it is not nil.
 func (d *handoffDispatch) user(method, path string, body any, want int, into any) {
 	d.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -1276,7 +1954,6 @@ func (d *handoffDispatch) user(method, path string, body any, want int, into any
 	}
 }
 
-// agentPost posts body with the agent's bearer token and returns Dispatch's answer as it is.
 func (d *handoffDispatch) agentPost(path string, body any) (int, []byte) {
 	d.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -1292,7 +1969,6 @@ func (d *handoffDispatch) agentPost(path string, body any) (int, []byte) {
 	return d.do(request)
 }
 
-// agentGet reads path with the agent's bearer token into into, requiring 200.
 func (d *handoffDispatch) agentGet(path string, into any) {
 	d.t.Helper()
 	request, err := http.NewRequest(http.MethodGet, d.base+path, nil)
@@ -1323,7 +1999,6 @@ func (d *handoffDispatch) do(request *http.Request) (int, []byte) {
 	return response.StatusCode, answer
 }
 
-// handoffDispatchIssue is the part of a Dispatch issue the seed copies into the daemon's record.
 type handoffDispatchIssue struct {
 	Title             string `json:"title"`
 	Status            string `json:"status"`
@@ -1338,8 +2013,6 @@ func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
 	return issue
 }
 
-// handoffRecord is a handoff as Dispatch's routes answer it. StepSession is the step's session a
-// record the issue's daemon wrote as itself names (Dispatch's step_session), "" on a session's own.
 type handoffRecord struct {
 	ID          string `json:"id"`
 	IssueKey    string `json:"issue_key"`
@@ -1351,96 +2024,117 @@ type handoffRecord struct {
 	Author      struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
+		Act  *struct {
+			Session       string `json:"session"`
+			SessionProven bool   `json:"session_proven"`
+		} `json:"act"`
 	} `json:"author"`
 }
 
-// writtenForStep says whether a handoff record of key is one the issue's daemon wrote as itself
-// for session's step: its author is the session of the daemon of key's project
-// (dispatch.DaemonSession), which only that daemon's broker token proves, and it names session as
-// its step_session.
 func writtenForStep(kind, author, stepSession, key, session string) bool {
 	return kind == "session" && author == dispatch.DaemonSession(key) && stepSession == session
 }
 
-// handoffs is GET /api/v1/issues/<key>/handoffs, newest first: what Conversation lists.
 func (d *handoffDispatch) handoffs(key string) []handoffRecord {
-	var listed []handoffRecord
-	d.agentGet("/api/v1/issues/"+key+"/handoffs", &listed)
-	return listed
+	d.t.Helper()
+	path := "/api/v2/issues/" + key + "/handoffs"
+	var page struct {
+		Items []handoffRecord `json:"items"`
+		Total int             `json:"total"`
+	}
+	d.agentGet(path, &page)
+	if page.Items == nil || len(page.Items) != page.Total {
+		d.t.Fatalf("GET %s: received %d handoffs in the fixture list, want all %d in items", path, len(page.Items), page.Total)
+	}
+	return page.Items
 }
 
-// latest is GET /api/v1/issues/<key>/handoffs/<word>/latest, with its body.
 func (d *handoffDispatch) latest(key, word string) handoffRecord {
-	var latest handoffRecord
-	d.agentGet("/api/v1/issues/"+key+"/handoffs/"+word+"/latest", &latest)
-	return latest
+	d.t.Helper()
+	path := "/api/v2/issues/" + key + "/handoffs?phase=" + word + "&sort=-version&limit=1&include=body"
+	var page struct {
+		Items []handoffRecord `json:"items"`
+	}
+	d.agentGet(path, &page)
+	if len(page.Items) != 1 || page.Items[0].IssueKey != key || page.Items[0].Phase != word {
+		d.t.Fatalf("GET %s: received %+v, want one handoff of %s in phase %s", path, page.Items, key, word)
+	}
+	return page.Items[0]
 }
 
-// handoffRecordsDaemonGitHub is GitHub's REST API as the daemon reads it through this proof: every
-// repository has default branch main, and the open pull requests of branch are the one numbered
-// number, at the head head holds, which the implementer's completion of implementing reads before
-// it moves its issue on. The pull request reviewed (GET /pulls/{number}) answers at its head, on
-// its base tip, mergeable and clean: the reviewer's launch reads that base (readReviewBase), and
-// the daemon's own read of that pull request (readIssuePullRequest) finds the head the record
-// holds. Each launch of one of Legion's roles reads its repository's role file before it starts
-// (repositoryRoles.fetch), which answerRoleFileRead answers after the stand-in's own answers. Every
-// other route is a 404: nothing else of GitHub is read here.
 func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead, reviewed handoffRecordsPull) string {
 	t.Helper()
+	repository := "/repos/" + liveRepo
+	core := newRigGitHubCore(t, reviewed.base)
+	core.parents[reviewed.head] = []string{reviewed.base}
+	core.refs[reviewed.branch] = reviewed.head
+	routes := http.NewServeMux()
+	core.registerRoutes(routes, repository)
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 		switch parts := strings.Split(rest, "/"); {
+		case head == nil && r.Method == http.MethodGet && r.URL.Path == "/app":
+			_, _ = io.WriteString(w, `{"id":77,"slug":"dispatch-scratch"}`)
+		case head == nil && r.Method == http.MethodGet && r.URL.Path == repository+"/actions/workflows":
+			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
 		case r.Method == http.MethodGet && isRepository && len(parts) == 2:
-			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+			if head != nil {
+				_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, parts[0]+"/"+parts[1])
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"id":3570,"full_name":%q,"default_branch":"main"}`, parts[0]+"/"+parts[1])
 		case r.Method == http.MethodGet && isRepository && len(parts) == 3 && parts[2] == "pulls":
+			if head == nil {
+				_, _ = io.WriteString(w, "[]")
+				return
+			}
 			repo := parts[0] + "/" + parts[1]
 			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
 				number, branch, head.at(), repo, repo)
 		case r.Method == http.MethodGet && isRepository && len(parts) == 4 && parts[2] == "pulls" && parts[3] == strconv.Itoa(reviewed.number):
+			if head == nil {
+				_, _ = fmt.Fprintf(w, `{"id":%d,"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"id":3570,"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"id":3570,"full_name":%q}},"mergeable":true,"mergeable_state":"clean"}`,
+					reviewed.number, reviewed.number, reviewed.branch, reviewed.head, liveRepo, reviewed.base, liveRepo)
+				return
+			}
 			writeOpenPull(w, parts[0]+"/"+parts[1], reviewed.number, reviewed.branch, reviewed.head, reviewed.base)
+		case head == nil && r.Method == http.MethodGet && r.URL.Path == repository+"/pulls/"+strconv.Itoa(reviewed.number)+"/commits":
+			_, _ = fmt.Fprintf(w, `[{"sha":%q}]`, reviewed.head)
 		default:
 			if answerRoleFileRead(w, r) {
 				return
 			}
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			if head != nil {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+				return
+			}
+			routes.ServeHTTP(w, r)
 		}
 	}})
 }
 
-// writeOpenPull writes GitHub's answer to GET /pulls/{number} for an open pull request of repo:
-// number, open on branch at head over the base tip base, mergeable and clean, with the clock the
-// stand-ins' list answers carry. A reviewer's launch reads its base from it (readReviewBase), and
-// the daemon's own read of the pull request (readIssuePullRequest) its head.
 func writeOpenPull(w io.Writer, repo string, number int, branch, head, base string) {
 	_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
 		number, branch, head, repo, base, repo)
 }
 
-// handoffRecordsPull is one pull request of the proof: its number, the branch it is open on, the
-// head it stands at, and, for the one the stand-in answers whole, the base tip it is on, its head
-// and its base each a full commit ID.
 type handoffRecordsPull struct {
 	number             int
 	branch, head, base string
 }
 
-// handoffRecordsHead is the head GitHub shows a pull request at: the commit the implementer last
-// pushed to its branch (pushed), read by the stand-in's answer while the daemon serves (at).
 type handoffRecordsHead struct {
 	mu  sync.Mutex
 	sha string
 }
 
-// pushed is the implementer's push of sha to the pull request's branch, which GitHub then shows
-// the pull request at.
 func (h *handoffRecordsHead) pushed(sha string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.sha = sha
 }
 
-// at is the head GitHub shows the pull request at now.
 func (h *handoffRecordsHead) at() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

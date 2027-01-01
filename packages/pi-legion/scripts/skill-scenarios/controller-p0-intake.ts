@@ -44,8 +44,6 @@ interface RecordedPodCall extends TimedPodRow {
   changedEnvNames: readonly string[] | "unreadable" | undefined;
 }
 
-// Observed in controller-p0-claude-head-2, store implementer-2246-review5-fa4c310d-20261202T212646Z,
-// plus OLDPWD and _, the other shell names.
 export const SHELL_ENV_NAMES = {
   AGENT: true,
   AWS_PAGER: true,
@@ -58,8 +56,6 @@ export const SHELL_ENV_NAMES = {
   DEBIAN_FRONTEND: true,
   DELTA_PAGER: true,
   DISPATCH_HOST: true,
-  DISPATCH_SESSION_ID: true,
-  DISPATCH_STATE_DIR: true,
   EDITOR: true,
   ENVOY_CONFIG_FILE: true,
   GCM_INTERACTIVE: true,
@@ -107,88 +103,10 @@ export const SHELL_ENV_NAMES = {
 } as const;
 export const SHELL_ENV_PREFIXES = ["npm_config_"] as const;
 
-// T5 compares these runtime keys to the Go-checked testdata/agent-secrets-env-reads.txt.
-export const CLIENT_ENV_READS = {
-  ACTIONS_ID_TOKEN_REQUEST_TOKEN: true,
-  ACTIONS_ID_TOKEN_REQUEST_URL: true,
-  AGENT_SECRETS_APPROVE_URL: true,
-  AGENT_SECRETS_ENROLL_WAIT: true,
-  AGENT_SECRETS_HELPER_SOCK: true,
-  AGENT_SECRETS_KEY_DIR: true,
-  AGENT_SECRETS_MACHINE_AUDIENCE: true,
-  AGENT_SECRETS_MACHINE_IDENTITY: true,
-  AGENT_SECRETS_MACHINE_TOKEN_FILE: true,
-  AGENT_SECRETS_PERSON: true,
-  AGENT_SECRETS_POOL_ACCOUNT: true,
-  AGENT_SECRETS_POOL_AUDIENCE: true,
-  AGENT_SECRETS_PROJECTS: true,
-  AGENT_SECRETS_RENEW_TEST_SECOND: true,
-  AGENT_SECRETS_SESSION: true,
-  AGENT_SECRETS_SIGNIN_CLIENT_ID: true,
-  AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: true,
-  AGENT_SECRETS_SIGNIN_DIR: true,
-  AGENT_SECRETS_SIGNIN_ISSUER: true,
-  AGENT_SECRETS_SIGNIN_RENEWER_STAGE: true,
-  AGENT_SECRETS_URL: true,
-  APPDATA: true,
-  AWS_ACCESS_KEY: true,
-  AWS_ACCESS_KEY_ID: true,
-  AWS_CONFIG_FILE: true,
-  AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE: true,
-  AWS_CONTAINER_CREDENTIALS_FULL_URI: true,
-  AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: true,
-  AWS_DEFAULT_PROFILE: true,
-  AWS_ENDPOINT_URL: true,
-  AWS_ENDPOINT_URL_SECRETS_MANAGER: true,
-  AWS_ENDPOINT_URL_STS: true,
-  AWS_PROFILE: true,
-  AWS_ROLE_ARN: true,
-  AWS_SECRET_ACCESS_KEY: true,
-  AWS_SECRET_KEY: true,
-  AWS_SHARED_CREDENTIALS_FILE: true,
-  AWS_WEB_IDENTITY_TOKEN_FILE: true,
-  BROKER_MEMORY_SECRETS_FILE: true,
-  BROKER_ONEPASSWORD_DAILY_REQUESTS: true,
-  BROKER_ONEPASSWORD_TOKEN_FILE: true,
-  BROKER_ONEPASSWORD_VAULT: true,
-  BROKER_SECRETS_KMS_KEY_ARN: true,
-  BROKER_SECRETS_KMS_KEY_NAME: true,
-  BROKER_SECRETS_SECOND_PREFIX: true,
-  CIPHER_POLICY_STALE_RETRY_BUDGET: true,
-  CLAUDE_CODE_SESSION_ID: true,
-  CLOUDSDK_ACTIVE_CONFIG_NAME: true,
-  CLOUDSDK_AUTH_ACCESS_TOKEN: true,
-  CLOUDSDK_CONFIG: true,
-  CLOUDSDK_CORE_ACCOUNT: true,
-  CODEX_THREAD_ID: true,
-  DISPATCH_URL: true,
-  ENVOY_SESSION_ID: true,
-  GCE_METADATA_HOST: true,
-  GITHUB_ACTIONS: true,
-  GOOGLE_APPLICATION_CREDENTIALS: true,
-  HOME: true,
-  OMP_SESSION_ID: true,
-  OP_ACCOUNT: true,
-  OP_SERVICE_ACCOUNT_TOKEN: true,
-  XDG_CONFIG_HOME: true,
-  XDG_RUNTIME_DIR: true,
-  XDG_STATE_HOME: true,
-} as const;
-
-export function isProtectedEnvName(name: string): boolean {
-  return (
-    name === "HOME" ||
-    name === "GCE_METADATA_HOST" ||
-    /^(?:XDG_|AGENT_SECRETS_|GOOGLE_)/.test(name) ||
-    Object.hasOwn(CLIENT_ENV_READS, name)
-  );
-}
-
 function isHarnessEnvChange(name: string): boolean {
   return (
-    !isProtectedEnvName(name) &&
-    (Object.hasOwn(SHELL_ENV_NAMES, name) ||
-      SHELL_ENV_PREFIXES.some((prefix) => name.startsWith(prefix)))
+    Object.hasOwn(SHELL_ENV_NAMES, name) ||
+    SHELL_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))
   );
 }
 
@@ -260,7 +178,6 @@ export function controllerP0Intake(
         reject(identityEvidence, "no matching pod row");
     }
   }
-  // A recorded identity's environment can be checked even if its pairing is unresolved.
   for (const { evidence, matched, pairingIncomplete, identity, changedEnvNames } of rows) {
     if (!matched && !pairingIncomplete) reject(evidence, "no matching direct Bash call");
     else if (identity) {

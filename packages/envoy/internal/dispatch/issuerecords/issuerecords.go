@@ -1,10 +1,7 @@
-// Package issuerecords reads the records a timeline of each issue of some projects is derived
-// from, the issues' events, hand-offs and Legion steps and the projects' visibility, and writes
-// them as JSON lines, one record a line, for a reader outside Dispatch that derives the timeline
-// itself.
 package issuerecords
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,51 +9,36 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// ErrUnknownProject is a key the read was asked for that no project holds.
 var ErrUnknownProject = errors.New("no project holds the key")
 
-// Options choose the issues whose records Write reads.
 type Options struct {
-	// Projects are the keys of the projects whose issues are read. With none, the read takes every
-	// public project: a private project's issues are read only for a caller that names its key.
 	Projects []string
-	// Since, where it is not zero, keeps the issues updated at or after it, and those with a
-	// hand-off, or a write of a run of a Legion step, at or after it: a run's write appends no
-	// event, so it moves no issue's updated_at.
-	Since time.Time
+	Since    time.Time
 }
 
 type Counts struct {
 	Projects, Issues, Events, Handoffs, Steps int
 }
 
-// Project is the line of one project: its key and its visibility, public or private, which a
-// reader carries with each of its rows.
 type Project struct {
 	Record     string `json:"record"`
 	Key        string `json:"key"`
 	Visibility string `json:"visibility"`
 }
 
-// Event is the line of one event of an issue, with the members GET /api/v1/issues/{key}/events
-// answers it with: its actor as the event log stores it, and its payload as stored but for the
-// marks every read of the log puts on an event of an edited or a deleted comment or issue message
-// (refs.MarkEventPayload), so a deleted post's own events carry none of its words and an edited
-// post's carry its last edit. An ask's events are printed with their stored payload, which may or
-// may not hold opened_event_id, referenced_by_count, revision, the part id of each option and of
-// the answer, anchor_artifact and approval_artifact, as the write stored them; the events route
-// derives these at read time from the ask as it stands (the API's attachAskEventFields), and
-// answers an ask.answered's null or absent selected as [], which this line keeps as stored.
 type Event struct {
 	Record     string          `json:"record"`
 	ID         int64           `json:"id"`
@@ -71,18 +53,11 @@ type Event struct {
 	Payload    json.RawMessage `json:"payload"`
 }
 
-// Step is the line of one run of a Legion step of an issue, as GET /api/v1/issues/{key}/steps
-// answers each run.
 type Step struct {
 	Record string `json:"record"`
 	model.StepRecord
 }
 
-// Handoff is the line of one hand-off of an issue, every column its row holds: its id, which the
-// issue's handoff.recorded event names, its body as stored, which the reader parses for what it
-// needs, such as what a stage waits for, and, as every hand-off read of the API carries them where
-// the row holds them, its check_states_serial and its step_session, the session of the step a
-// hand-off the Legion daemon wrote as itself reports.
 type Handoff struct {
 	Record            string          `json:"record"`
 	ID                string          `json:"id"`
@@ -96,19 +71,16 @@ type Handoff struct {
 	Body              string          `json:"body"`
 }
 
-// Write reads, in one read-only transaction that sees one snapshot, the projects opts names, the
-// issues of those projects, every event, every hand-off and every run of a Legion step of each
-// issue, and writes one line for each to out: the projects by key, then each issue's events by
-// seq, issue by issue in key order, then each issue's hand-offs by phase and version, then each
-// issue's runs in the order they ran. The same records give the same lines, so a second run over
-// them writes the same bytes.
 func Write(ctx context.Context, database *store.Store, opts Options, out io.Writer) (Counts, error) {
 	var counts Counts
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		return counts, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
+		return counts, err
+	}
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)
 
@@ -125,6 +97,11 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		counts.Projects++
 	}
 
+	visible, err := readVisibleProjects(ctx, tx, keys)
+	if err != nil {
+		return counts, err
+	}
+
 	var since *time.Time
 	if !opts.Since.IsZero() {
 		since = &opts.Since
@@ -134,9 +111,12 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		return counts, err
 	}
 	counts.Issues = len(issues)
+	if !visible.every() {
+		if visible.resultSources, err = readResultSources(ctx, tx, issues); err != nil {
+			return counts, err
+		}
+	}
 
-	// The marks are read before the events, since the transaction's one connection reads no other
-	// statement while the events' rows stream.
 	posts, err := eventPosts(ctx, tx, issues)
 	if err != nil {
 		return counts, err
@@ -172,6 +152,20 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 				}
 			}
 		}
+		if !visible.every() {
+			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Type, line.Payload) {
+				continue
+			}
+			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
+				return counts, fmt.Errorf("leave the hidden projects out of event %d: %w", line.ID, err)
+			}
+			if line.Actor, err = visible.redactAgents(line.Actor); err != nil {
+				return counts, fmt.Errorf("leave the hidden projects out of event %d's actor: %w", line.ID, err)
+			}
+		}
+		if line.Payload, err = contracts.WithoutReferenceProjects(line.Payload); err != nil {
+			return counts, fmt.Errorf("leave the servers' fields out of event %d: %w", line.ID, err)
+		}
 		if err := encoder.Encode(line); err != nil {
 			return counts, err
 		}
@@ -197,6 +191,14 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			return counts, fmt.Errorf("read a hand-off: %w", err)
 		}
 		line.CreatedAt = line.CreatedAt.UTC()
+		if !visible.every() {
+			if line.Author, err = visible.redactAgents(line.Author); err != nil {
+				return counts, fmt.Errorf("leave the hidden projects out of hand-off %s: %w", line.ID, err)
+			}
+			if line.StepSession != nil {
+				*line.StepSession = visible.session(*line.StepSession)
+			}
+		}
 		if err := encoder.Encode(line); err != nil {
 			return counts, err
 		}
@@ -212,7 +214,11 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 	}
 	for _, issue := range issues {
 		for _, run := range runs[issue] {
-			if err := encoder.Encode(Step{Record: "step", StepRecord: run.Record()}); err != nil {
+			record := run.Record()
+			if !visible.every() {
+				record.Agent, record.Session = visible.role(record.Agent), visible.session(record.Session)
+			}
+			if err := encoder.Encode(Step{Record: "step", StepRecord: record}); err != nil {
 				return counts, err
 			}
 			counts.Steps++
@@ -246,6 +252,206 @@ func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]Projec
 	return projects, nil
 }
 
+type visibleProjects struct {
+	keys, hidden   []string
+	hiddenSessions map[string]bool
+	resultSources  map[string]contracts.DispatchCheckResultSource
+}
+
+func readVisibleProjects(ctx context.Context, q store.Queryer, read []string) (visibleProjects, error) {
+	var visible visibleProjects
+	rows, err := q.Query(ctx, `select key, visibility = 'public' or key = any($1) from projects`, read)
+	if err != nil {
+		return visible, fmt.Errorf("read which projects the records may name: %w", err)
+	}
+	var key string
+	var seen bool
+	if _, err := pgx.ForEachRow(rows, []any{&key, &seen}, func() error {
+		if seen {
+			visible.keys = append(visible.keys, key)
+		} else {
+			visible.hidden = append(visible.hidden, key)
+		}
+		return nil
+	}); err != nil {
+		return visible, fmt.Errorf("read which projects the records may name: %w", err)
+	}
+	if visible.every() {
+		return visible, nil
+	}
+	rows, err = q.Query(ctx, `select id from agent_sessions where project_key <> all($1)`, visible.keys)
+	if err != nil {
+		return visible, fmt.Errorf("read which sessions the records may not name: %w", err)
+	}
+	visible.hiddenSessions = map[string]bool{}
+	var session string
+	if _, err := pgx.ForEachRow(rows, []any{&session}, func() error {
+		visible.hiddenSessions[session] = true
+		return nil
+	}); err != nil {
+		return visible, fmt.Errorf("read which sessions the records may not name: %w", err)
+	}
+	return visible, nil
+}
+
+func (v visibleProjects) every() bool { return len(v.hidden) == 0 }
+
+func (v visibleProjects) sees(project string) bool { return slices.Contains(v.keys, project) }
+
+func (v visibleProjects) seesChild(eventType string, stored json.RawMessage) bool {
+	payload, err := model.DecodeEventPayload(eventType, stored)
+	if err != nil {
+		payload = model.UndecodedEventPayload(stored)
+	}
+	child, _ := model.SecondIssue(model.Event{Type: eventType, Payload: payload})
+	project, named := contracts.IssueProject(child)
+	return named && v.sees(project)
+}
+
+func (v visibleProjects) redact(project, eventType string, payload json.RawMessage) (json.RawMessage, error) {
+	if !bytes.HasPrefix(payload, []byte("{")) {
+		return payload, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return nil, err
+	}
+	redacted, err := contracts.ProjectableDispatchEvent(eventType).Apply(payload, fields, v.sees, nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	changed := false
+	switch {
+	case contracts.IsDispatchResultEvent(eventType):
+		withoutIssue, err := contracts.ProjectableDispatchRelationships(eventType).Apply(payload, fields, "", v.sees, nil)
+		if err != nil {
+			return nil, err
+		}
+		if withoutIssue != nil {
+			redacted = withoutIssue
+		}
+	case eventType == model.ResultSuperseded.Type():
+		changed = len(v.hidden) > 0 && contracts.HideDispatchResult(fields)
+	case eventType == model.CheckStateChangedEventType:
+		changed, err = v.hideResults(project, fields)
+	default:
+		changed, err = hideDeliveries(eventType, fields)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		if redacted, err = contracts.EncodeInStoredOrder(payload, fields); err != nil {
+			return nil, err
+		}
+	}
+	if redacted == nil {
+		redacted = payload
+	}
+	return v.redactAgents(redacted)
+}
+
+const (
+	derivedResultPrefix = "ci-run:"
+	derivedResultRole   = "ci"
+)
+
+func (v visibleProjects) hideResults(project string, state map[string]json.RawMessage) (bool, error) {
+	if _, told := state[contracts.CheckResultSourcesField]; !told && len(state["results"]) > 0 {
+		var results []string
+		err := json.Unmarshal(state["results"], &results)
+		if err != nil {
+			return false, err
+		}
+		sources := make([]contracts.DispatchCheckResultSource, len(results))
+		for index, result := range results {
+			if strings.HasPrefix(result, derivedResultPrefix) {
+				sources[index] = contracts.DispatchCheckResultSource{Project: project, Role: derivedResultRole}
+			} else {
+				sources[index] = v.resultSources[result]
+			}
+		}
+		if state[contracts.CheckResultSourcesField], err = json.Marshal(sources); err != nil {
+			return false, err
+		}
+	}
+	return contracts.HideDispatchCheckResults(state, v.sees, false)
+}
+
+func hideDeliveries(eventType string, fields map[string]json.RawMessage) (bool, error) {
+	switch {
+	case eventType == "message.delivery", eventType == "comment.delivery":
+		return hideDelivery(fields), nil
+	case !strings.HasPrefix(eventType, "comment.") && !strings.HasPrefix(eventType, "suggestion.") && !strings.HasPrefix(eventType, "message."),
+		len(fields["deliveries"]) == 0:
+		return false, nil
+	}
+	var deliveries []json.RawMessage
+	if err := json.Unmarshal(fields["deliveries"], &deliveries); err != nil {
+		return false, err
+	}
+	changed := false
+	for index, stored := range deliveries {
+		var delivery map[string]json.RawMessage
+		err := json.Unmarshal(stored, &delivery)
+		if err != nil {
+			return false, err
+		}
+		if !hideDelivery(delivery) {
+			continue
+		}
+		if deliveries[index], err = contracts.EncodeInStoredOrder(stored, delivery); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	var err error
+	fields["deliveries"], err = json.Marshal(deliveries)
+	return err == nil, err
+}
+
+func hideDelivery(delivery map[string]json.RawMessage) bool {
+	const failed = `"` + contracts.HiddenDeliveryCause + `"`
+	changed := false
+	for member, shown := range map[string]string{"title": `""`, "error": failed, "resolve_error": failed} {
+		var text string
+		if json.Unmarshal(delivery[member], &text) == nil && text != "" {
+			delivery[member], changed = json.RawMessage(shown), true
+		}
+	}
+	return changed
+}
+
+func (v visibleProjects) hides(agent contracts.DispatchWorkflowActor) bool {
+	return agent.HiddenFrom("", v.sees) || v.hiddenSessions[agent.ID]
+}
+
+func (v visibleProjects) redactAgents(encoded json.RawMessage) (json.RawMessage, error) {
+	agents, err := contracts.FindDispatchAgents(encoded)
+	if err != nil {
+		return nil, err
+	}
+	shown, _ := agents.Hide(v.hides)
+	return shown, nil
+}
+
+func (v visibleProjects) session(id string) string {
+	if v.hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id}) {
+		return contracts.DispatchHiddenWorkflowActorID
+	}
+	return id
+}
+
+func (v visibleProjects) role(name string) string {
+	if slices.ContainsFunc(legionclaim.RoleProjects(name), func(project string) bool { return slices.Contains(v.hidden, project) }) {
+		return contracts.DispatchHiddenWorkflowActorID
+	}
+	return name
+}
+
 func readIssues(ctx context.Context, q store.Queryer, projects []string, since *time.Time) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select i.key from issues i
@@ -263,9 +469,29 @@ func readIssues(ctx context.Context, q store.Queryer, projects []string, since *
 	return issues, nil
 }
 
-// eventPosts are the posts the issues' events name, by the kind of post, as refs.EventPostOf reads
-// a post from a payload: its `id`, a non-empty string, of an event of a kind of
-// refs.EventPostKinds.
+func readResultSources(ctx context.Context, q store.Queryer, issues []string) (map[string]contracts.DispatchCheckResultSource, error) {
+	rows, err := q.Query(ctx, `
+		select r.id::text, i.project_key, r.role
+		from check_results r join issues i on i.key = r.issue_key
+		where r.id::text in (
+			select jsonb_array_elements_text(e.payload->'results') from events e
+			where e.issue_key = any($1) and e.type = $2 and jsonb_typeof(e.payload->'results') = 'array')`,
+		issues, model.CheckStateChangedEventType)
+	if err != nil {
+		return nil, fmt.Errorf("read where the results of the issues' checks were recorded: %w", err)
+	}
+	sources := map[string]contracts.DispatchCheckResultSource{}
+	var id string
+	var source contracts.DispatchCheckResultSource
+	if _, err := pgx.ForEachRow(rows, []any{&id, &source.Project, &source.Role}, func() error {
+		sources[id] = source
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read where the results of the issues' checks were recorded: %w", err)
+	}
+	return sources, nil
+}
+
 func eventPosts(ctx context.Context, q store.Queryer, issues []string) (map[refs.ItemKind][]string, error) {
 	rows, err := q.Query(ctx, `
 		select distinct type, payload->>'id' from events

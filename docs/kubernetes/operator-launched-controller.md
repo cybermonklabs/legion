@@ -44,11 +44,11 @@ In order, and keeping nothing until the daemon has answered, the command:
    The daemon compares the token in constant time, then refuses a contract that is not its own with 409, naming both, before it mints anything, so a `legion` and a daemon from different releases never cut the running controller off.
    Otherwise it mints a fresh controller capability, which replaces the previous one and its registration and ends every controller grant: the last start wins.
    The answer also carries the daemon's `gates.design` as the list of steps it gates (`designGateSteps`, empty for a deployment that gates none), and an answer that names no list, or one naming a step that is not `criteria` or `spec`, is refused with a request to upgrade the daemon.
-   It carries `watchedWorkflows`, an empty list because the daemon handles failed runs itself.
-   A nonempty list from an older daemon still appears in the controller's prompt.
-   If the daemon omits the field, the command asks for a daemon upgrade.
+   It also carries `roleProfile`, `rebuilt`, and, where the project's default repository holds them, that repository's controller role file (`repositoryRole`) and its `.omp/skills` and `.claude/skills` files (`repositorySkills`), read at its default-branch commit:
+   the command puts the role file in the controller's prompt and writes the skills under `<state_dir>/controller`.
 
-4. writes the secret 0600 under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions;
+4. writes the secret 0600 to `secrets/<controller claim>-<run>` under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions: the file is this run's own, and the command removes it when it ends;
+   the controller's own commands (`legion controller cancel-turn`, `compact`, `new-conversation` and `replace-pod`) log in with this secret until a later start replaces it;
 
 5. asks `POST /legion/v1/controller/github-credential` with the capability step 3 minted (`{"secret": <capability>}`).
    The daemon checks the capability and answers the review App's read-only tokens for its installed owners, rendered as a gh bundle under `<state_dir>/gh`.

@@ -11,13 +11,10 @@ import {
   getIssueEvents,
   listAskFollowers,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openAskRecipients, openCardRecipients } from "./ask-card";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// Two sessions write to one ask over the API with the agent bearer token: the asker and a
-// replier. Both follow the ask (its answer and replies reach them directly) until a human
-// removes one from the card.
 const asker = { kind: "session" as const, id: "e2e-follow-asker" };
 const replier = { kind: "session" as const, id: "e2e-follow-replier" };
 
@@ -48,15 +45,13 @@ test("the ask card lists every session that wrote to the ask and a human can unf
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
-    // The re-follow at the end of the row arrives over the event feed, whose refetch the page
-    // holds to one per second (`MIN_REFETCH_INTERVAL_MS`): a page timer its own clock fires.
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    // The routing list is in the popover the chevron beside the asker's name opens, under its
-    // `Reaches N` heading; the card itself carries no line of it.
-    await expect(card.getByRole("region", { name: "Recipients" })).toHaveCount(0);
-    const followers = await openAskRecipients(card);
+    const shut = card.locator("[data-held-foot]").getByRole("region", { name: "Recipients" });
+    await expect(shut.locator("[data-ask-reaches]")).toHaveAttribute("aria-expanded", "false");
+    await expect(shut.getByRole("list")).toHaveCount(0);
+    const followers = await openCardRecipients(card);
     await expect(followers).toContainText("Reaches 2");
     await expect(followers.getByText("Asker (e2e)", { exact: true })).toBeVisible();
     await expect(followers.getByText("Replier (e2e)", { exact: true })).toBeVisible();
@@ -64,7 +59,6 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await expect(followers.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect(followers.locator(`[title='${replier.id}']`)).toHaveCount(1);
 
-    // The human removes the replier; the card, the API, and the event log agree.
     await followers
       .getByRole("listitem")
       .filter({ has: page.locator(`[title='${replier.id}']`) })
@@ -82,10 +76,6 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await expect
       .poll(
         async () => ((await listAskFollowers(ask.id)).followers ?? []).map((row) => row.session_id),
-        // The server answered the unfollow before the card dropped the chip above, so this is
-        // true within a round trip: Playwright's default intervals, `[100, 250, 500, 1000]`, look
-        // again at 100, 350 and 850 ms and then every second, and this ladder at 50, 100, 200 and
-        // 400 ms and then every half second.
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toEqual([asker.id]);
@@ -97,7 +87,6 @@ test("the ask card lists every session that wrote to the ask and a human can unf
       payload: { ask_id: ask.id, session_id: replier.id },
     });
 
-    // The replier rejoins over the API; the open card picks it up from the live event feed.
     await followAsk(ask.id, replier.id, replier);
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(followers).toContainText("Reaches 2");
@@ -107,10 +96,7 @@ test("the ask card lists every session that wrote to the ask and a human can unf
   }
 });
 
-// A session that never wrote to the ask still hears every event on it when its Envoy
-// interests cover the owning issue's topic family. The card lists it beside the followers,
-// and removing it goes through the issue-subscriber route: the one that stops delivery.
-test("the ask card lists the issue's subscribers and removing one cuts the issue subscription", async ({
+test("the ask card lists the issue's subscribers and marks one whose unsubscribe is requested", async ({
   browser,
 }) => {
   const watcher = "e2e-issue-watcher";
@@ -137,7 +123,7 @@ test("the ask card lists the issue's subscribers and removing one cuts the issue
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     await expect(
       recipients.getByRole("list", { name: "Followers" }).locator(`[title='${asker.id}']`)
@@ -148,29 +134,87 @@ test("the ask card lists the issue's subscribers and removing one cuts the issue
     await expect(viaIssue.locator(`[title='${watcher}']`)).toHaveCount(1);
     await expect(viaIssue.getByRole("button", { name: "Unfollow" })).toHaveCount(0);
 
-    const unsubscribed = page.waitForRequest(
+    const requested = page.waitForRequest(
       (request) =>
         request.method() === "DELETE" &&
-        request.url().endsWith(`/api/v1/issues/${issue.key}/subscribers/${watcher}`)
+        request.url().endsWith(`/api/v2/issues/${issue.key}/subscribers/${watcher}`)
     );
     await viaIssue.getByRole("button", { name: "Unsubscribe" }).click();
     const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
     await expect(dialog).toContainText(
-      `Unsubscribe Watcher (e2e) from ${issue.key}? They will be told.`
+      `Unsubscribe Watcher (e2e) from ${issue.key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
     );
     await dialog.getByRole("button", { name: "Confirm" }).click();
-    await unsubscribed;
+    expect((await requested).headers()["idempotency-key"]).toBeTruthy();
 
-    await expect(recipients).toContainText("Reaches 1");
-    await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(0);
+    await expect(viaIssue.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+    await expect(viaIssue.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+    await expect(recipients).toContainText("the agent's program has not confirmed it yet");
+    await expect(recipients).toContainText("Reaches 2");
+    await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(1);
     await expect(recipients.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect
       .poll(async () => (await getUnsubscribeCalls()).some((call) => call.session_id === watcher))
       .toBe(true);
-    // The follower route was never touched: the asker still follows.
     expect(((await listAskFollowers(ask.id)).followers ?? []).map((row) => row.session_id)).toEqual(
       [asker.id]
     );
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two questions are each opened, left by three ways and confirmed, and both writes are read back.
+test("in the panel at the asker's name, Unfollow and Unsubscribe ask over the open panel, which takes the focus back and stays", async ({
+  browser,
+}) => {
+  const watcher = "e2e-panel-watcher";
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Who hears it from the panel" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+    { actor: asker, as: "agent" }
+  );
+  await setLiveSessions([
+    { session_id: asker.id, title: "Asker (e2e)" },
+    { session_id: watcher, title: "Watcher (e2e)" },
+  ]);
+  await setInterests([
+    { session_id: watcher, topics: [`notifications.dispatch.issue.${issue.key}.>`] },
+  ]);
+
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  try {
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const recipients = await openAskRecipients(
+      page.locator(`[data-turn] [data-ask-card="${ask.id}"]`)
+    );
+    for (const action of ["Unsubscribe", "Unfollow"]) {
+      const opener = recipients.getByRole("button", { name: action });
+      const question = page.getByRole("dialog", { exact: true, name: action });
+      for (const [way, leave] of [
+        ["Cancel", () => question.getByRole("button", { name: "Cancel" }).click()],
+        ["Escape", () => page.keyboard.press("Escape")],
+        ["a press beside the question", () => page.mouse.click(8, 8)],
+      ] as const) {
+        await opener.click();
+        await expect(question, `${action} asks, before ${way}`).toBeVisible();
+        await leave();
+        await expect(question, `${way} closes the question`).toHaveCount(0);
+        await expect(opener, `${action} has the focus after ${way}`).toBeFocused();
+      }
+      await opener.click();
+      await question.getByRole("button", { name: "Confirm" }).click();
+      await expect(question).toHaveCount(0);
+      await expect(opener, `${action} is done`).toHaveCount(0);
+    }
+    await expect(recipients.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+    await expect
+      .poll(async () => (await getUnsubscribeCalls()).some((call) => call.session_id === watcher))
+      .toBe(true);
+    expect((await listAskFollowers(ask.id)).followers ?? []).toEqual([]);
   } finally {
     await alice.close();
   }

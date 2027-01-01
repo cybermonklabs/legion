@@ -1,7 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent";
+import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { PiApi } from "../../../packages/pi-shared/src/pi-types";
 import { claimEnvoyRole } from "../../../packages/pi-shared/src/role-claim-bridge";
 import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
@@ -32,7 +32,8 @@ type FixtureSession = NonNullable<AgentRef["session"]> & {
   ): Promise<unknown>;
   followUp(prompt: string, images: undefined, options: { synthetic: boolean }): Promise<void>;
   getEnabledToolNames(): string[];
-  getMountedXdevToolNames(): string[];
+  getMountedToolCommandNames?(): string[];
+  getMountedXdevToolNames?(): string[];
   setActiveToolPresentation(tools: string[], mounted: string[]): Promise<void>;
   setVibeModeState(state: { enabled: true } | undefined): void;
   subscribe(listener: (event: { type: string; message?: unknown }) => void): () => void;
@@ -61,7 +62,6 @@ export default function liveConversation(pi: PiApi): void {
       if (kind === "user" && !modePrompts.has(body)) return;
       const bodyDigest = digest(body);
       if (isPiModeKind(kind) && body !== "") modeBodies.set(body.trim(), bodyDigest);
-      // This callback records host order before the journal's asynchronous writes.
       appendFileSync(
         log,
         `${JSON.stringify({
@@ -96,9 +96,8 @@ export default function liveConversation(pi: PiApi): void {
         const saved = {
           live,
           enabled: live.getEnabledToolNames(),
-          mounted: live.getMountedXdevToolNames(),
+          mounted: live.getMountedToolCommandNames?.() ?? live.getMountedXdevToolNames?.() ?? [],
         };
-        // Prewalk asks the model to continue after each tool turn until it hands off.
         await live.setActiveToolPresentation([], []);
         modeTools = saved;
       } else if (action === "restore" && modeTools?.live === live) {
@@ -146,7 +145,6 @@ export default function liveConversation(pi: PiApi): void {
         );
       }
       pi.appendEntry("experimental_context_notes", { text: `${marker}-NOTE`, version: 1 });
-      // The file mention is resolved by the host from its isolated working directory.
       await Bun.write(join(ctx.cwd, "conversation-mention.txt"), `${marker}-FILE`);
     },
   });
@@ -224,8 +222,6 @@ export default function liveConversation(pi: PiApi): void {
       };
       for (let index = 1; index <= cards; index++) {
         const content = `${marker}-${index}`;
-        // The card Envoy shows a delivery as, steered into the idle session without a turn. The
-        // host can hand the send back before its branch holds the card.
         await pi.sendMessage(
           { content, customType: "envoy-message", display: true },
           { deliverAs: "steer", triggerTurn: false }
@@ -261,8 +257,6 @@ export default function liveConversation(pi: PiApi): void {
   });
   let request = 0;
   pi.on("context", async (event, ctx) => {
-    // Synthetic Dispatch context has timestamp zero. Correlate what this request saw to
-    // the host's own current input timestamp, without saving either message's content.
     request++;
     const messages = event.messages.map(fields);
     const input = messages.findLast(

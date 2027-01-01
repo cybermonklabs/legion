@@ -25,6 +25,7 @@ var (
 	_ identity.MentioningConfig   = Config{}
 	_ identity.NATSAudienceConfig = Config{}
 	_ identity.IssuerNamingConfig = Config{}
+	_ identity.ArmedConfig        = Config{}
 )
 
 // AccountForm is how a Kubernetes account is written wherever the broker's settings name one.
@@ -91,11 +92,17 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// entry's projects whatever the exchange request names: the project scope named and its one
 	// project, for which that check judges the token as it judges a person's named token for that
 	// project, or the project scope public and the private projects, beside which it reaches every
-	// public project. At this release Dispatch does not read a public token's list, so such a token
-	// writes wherever a token that names no project may. A request may name no project or only
+	// public project. Such a token writes wherever a token that names no project may, and in the
+	// private projects the entry lists; a private project it does not list answers as one that does
+	// not exist. A request may name no project or only
 	// projects of the entry, and one naming any other is refused. It writes under the session the
 	// entry fixes; an entry that fixes none requires the pod to name its own session, which a
-	// registration (BROKER_POD_REGISTRARS) may choose for it. Beside one bare issuer URL in
+	// registration (BROKER_POD_REGISTRARS) may choose for it. An entry may fix several sessions, its
+	// session field listing them joined by ">", which no session name holds, such as
+	// system:serviceaccount:example-ns:example-probe=public=example-probe>example-probe-sender: each
+	// request then names one session of the list and its token writes under that one, and a request
+	// naming any other session or none is refused with 400 invalid_request. A broker of a build
+	// older than the list refuses to start on such an entry. Beside one bare issuer URL in
 	// BROKER_K8S_OIDC_ISSUER, the session is everything after an entry's second "=" and the entry
 	// takes that issuer with no issuer field. Where BROKER_K8S_OIDC_ISSUER holds named entries, an
 	// entry names its issuers in a fourth "="-separated field, after its session field (empty for
@@ -111,7 +118,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// field; an account that is not system:serviceaccount:<namespace>:<name>, or is a namespace's
 	// default account; an account listed twice; projects of any other spelling; an account
 	// BROKER_EXCHANGE_ACCOUNTS or BROKER_EXCHANGE_READ_ACCOUNTS lists too, since one account has one
-	// answer; and an account BROKER_POD_OPERATORS maps to a person. The broker refuses to boot,
+	// answer; and an account BROKER_POD_OPERATORS maps to a person. Refused at start, naming the
+	// entry's account: a list of sessions with an empty name or one name twice, and
+	// a session another exchange entry fixes. The broker refuses to boot,
 	// naming this setting and BROKER_EXCHANGE_K8S_ISSUER, for an entry that names an issuer
 	// BROKER_EXCHANGE_K8S_ISSUER does not name, names one issuer twice, or names none while
 	// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer; and, naming this setting, for an
@@ -296,8 +305,6 @@ func (c Config) PodsServed(setting string) error {
 	if len(c.Issuers) > 0 {
 		return nil
 	}
-	// Each setting's own words, which an operator greps for: the registrars' names what its pods'
-	// tokens are verified against as well, since it lists both sides.
 	if setting == "BROKER_POD_REGISTRARS" {
 		return fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its registrars log in with and its pods' tokens are verified against", setting)
 	}
@@ -340,13 +347,6 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 	}
 	return mentions
 }
-
-// This provider's entries register no owner of a secret, so it answers no Services: an account
-// entry names a person or acts as the account itself, a job entry names the account, and a read
-// entry's service is what its minted token calls itself, not an owner a secret may name
-// (cmd/cipherd's serviceNames, which registers what the providers answer, and config's
-// mappedAccountRefusal, which holds a person's login service apart from it). Only BROKER_SERVICES
-// and the google provider's fleets register owners.
 
 // ParseAccount reads account as a Kubernetes service account's subject, answering false for text
 // of another form, which another provider may claim. It refuses, naming setting and the entry
@@ -478,7 +478,7 @@ func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIss
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, AccountEntry{Account: fields[0], Project: fields[1], Person: fields[2], Session: fields[3], Issuers: taken})
+		entries = append(entries, AccountEntry{Account: fields[0], Project: fields[1], Person: fields[2], Session: exchange.FixedSessions(fields[3]), Issuers: taken})
 	}
 	return entries, nil
 }
@@ -499,8 +499,6 @@ func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.Name
 	var entries []ReadEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
-		// An entry with no session comes back with a blank one, which the blank check refuses as
-		// it refuses any other blank field: a read entry's session is required.
 		fields, names, ok := exchangeEntryFields(text, 3, issuers)
 		if !ok || fields[0] == "" || fields[1] == "" || fields[2] == "" {
 			return nil, readIssuerForm.notOfForm(setting, text, issuers)
@@ -550,7 +548,7 @@ func parseJobAccounts(setting, value string, issuers, exchangeTakes []oidc.Named
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, AccountEntry{Account: entry.Account, Job: entry.Job, Session: entry.Session, Issuers: taken})
+		entries = append(entries, AccountEntry{Account: entry.Account, Job: entry.Job, Session: exchange.FixedSessions(entry.Session), Issuers: taken})
 	}
 	return entries, nil
 }
@@ -564,13 +562,10 @@ func parseJobAccounts(setting, value string, issuers, exchangeTakes []oidc.Named
 // and says why a token of the later setting cannot share it. LoadConfig calls it once, after it
 // reads all three settings.
 func listingRefusal(accounts []AccountEntry, reads []ReadEntry, jobs []AccountEntry) error {
-	// listedBy is the setting that lists each account.
 	listedBy := make(map[string]string, len(accounts))
 	for _, entry := range accounts {
 		listedBy[entry.Account] = "BROKER_EXCHANGE_ACCOUNTS"
 	}
-	// list indexes account by setting, and refuses it when an earlier setting lists it, with
-	// reason, which says why a token of setting cannot share it.
 	list := func(setting, account, reason string) error {
 		if first, listed := listedBy[account]; listed {
 			return fmt.Errorf("%s and %s both name the service account %s; %s, so name it in one of them", setting, first, account, reason)
@@ -705,6 +700,13 @@ func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, err
 		built.Callers[identity.UseNATS] = p.CallerVerifier([]string{c.NATSAudience})
 	}
 	return built, nil
+}
+
+// WithWaitArm is this configuration with arm as its WaitArm (identity.ArmedConfig), as
+// identity/boot's Settings.WithWaitArm hands it over.
+func (c Config) WithWaitArm(arm oidc.WaitArm) identity.ProviderConfig {
+	c.WaitArm = arm
+	return c
 }
 
 // Exchanges reports whether a pod exchanges its token: BROKER_EXCHANGE_K8S_AUDIENCE is the

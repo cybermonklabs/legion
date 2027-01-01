@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubreceipts"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -22,9 +23,9 @@ import (
 //nolint:paralleltest // production owns the process-wide GitHub REST transport.
 func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	fixture := filepath.Join("..", "..", "..", "envoy", "githubrate", "testdata", "native")
-	var manifest githubrate.NativeManifest
-	var membership githubrate.NativeMembership
+	fixture := filepath.Join("..", "..", "..", "envoy", "githubreceipts", "testdata", "native")
+	var manifest githubreceipts.NativeManifest
+	var membership githubreceipts.NativeMembership
 	read := func(name string, into any) {
 		t.Helper()
 		body, err := os.ReadFile(filepath.Join(fixture, name))
@@ -49,8 +50,6 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 			Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 			Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 		}
-		// The project's live record names acme/widgets, which the sampled reader's read lease on
-		// acme names; held, its task stopped, so no role works it.
 		live := runningRoot(cfg.Project+"-1", phase.Held)
 		live.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
 		putPreviousRun(t, cfg, previousRun{issues: []record.Issue{live}})
@@ -61,7 +60,6 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	}) {
 		t.Fatalf("the subtest boot_and_stop failed; the daemon's log:\n%s", logs.String())
 	}
-	// The subtest's boot helper has drained and stopped the actual workflow.
 	raw := logs.String()
 	var opened, closed githubrate.Receipt
 	for _, line := range strings.Split(raw, "\n") {
@@ -84,7 +82,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	manifest.Start, manifest.End, manifest.ApprovedAt = opened.At, closed.At, opened.At.Add(-time.Minute)
 	manifest.Membership, manifest.Receipts = "membership.json", []string{"emitted.jsonl"}
 	membership.Start, membership.End = opened.At, closed.At
-	membership.Participants = []githubrate.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
+	membership.Participants = []githubreceipts.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
 	dir := t.TempDir()
 	write := func(name string, value any) {
 		t.Helper()
@@ -101,7 +99,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "emitted.jsonl"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	result := githubrate.ReadNativeCost(filepath.Join(dir, "manifest.json"))
+	result := githubreceipts.ReadNativeCost(filepath.Join(dir, "manifest.json"))
 	if result.Verdict != "PASS" {
 		t.Fatalf("daemon's complete stream failed the shared reader: %+v", result)
 	}

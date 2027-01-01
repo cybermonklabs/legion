@@ -8,27 +8,23 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// searchTextVersionsVersion creates the keyword table and its fill's cursor row's table.
 const searchTextVersionsVersion = 20261120021308
 
-// searchTextVersionsSpecVersion creates the issue versions' spec vector marks and keyword process
-// registration tables, and adds search_text_versions_fill.token.
 const searchTextVersionsSpecVersion = 20261202072449
 
-// textVersionsTestLayout is the layout a cut is written in, to the microsecond in UTC, spelled
-// here rather than read from the code under test.
+const searchTextVersionsEndedVersion = 20261230191500
+
 const textVersionsTestLayout = "2006-01-02T15:04:05.000000Z"
 
-// textVersionsLiteral is the literal a cut is written into the relation as.
 func textVersionsLiteral(cut time.Time) string {
 	return "'" + cut.UTC().Format(textVersionsTestLayout) + "'::timestamptz"
 }
 
-// A foreign key locks the table it names: every table a keyword version names holds rows, and
-// every page reads server_processes, so none of the three keyword tables nor the keyword
-// registration table carries one.
 func TestTheKeywordTableHasNoForeignKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -55,12 +51,6 @@ func TestTheKeywordTableHasNoForeignKey(t *testing.T) {
 	}
 }
 
-// The fill writes every keyword version and its background pass every spec vector mark; no
-// migration writes either. A database holding issues, comments, messages, asks and their events,
-// as the release before the keyword table wrote them, holds no row in either keyword table once
-// the table's migration has run over it. A keyword version written then, as the fill writes one,
-// is still the same row in the same file of the table once the marks' migration has run, and no
-// mark names it: that migration neither writes the table nor rewrites it.
 func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -102,7 +92,6 @@ func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 	).Scan(&issues, &comments, &messages, &asks, &events, &versions, &cursors); err != nil {
 		t.Fatalf("count the rows: %v", err)
 	}
-	// The seed is still there, so the migration ran over items it could have written versions of.
 	if issues != 1 || comments != 1 || messages != 1 || asks != 1 || events != 4 {
 		t.Fatalf("seeded rows after the migration: %d issues, %d comments, %d messages, %d asks, %d events; want 1, 1, 1, 1 and 4",
 			issues, comments, messages, asks, events)
@@ -111,7 +100,6 @@ func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 		t.Fatalf("after %d: search_text_versions holds %d rows and search_text_versions_fill %d, want none", searchTextVersionsVersion, versions, cursors)
 	}
 
-	// The issue's version, as the fill writes it: whole, from the event's title.
 	if _, err := store.Pool.Exec(ctx, `
 		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
 		select 'issue', 'CORE-1', 'CORE-1', 'CORE', e.id, e.seq, e.created_at, e.payload->>'title', 'event',
@@ -142,9 +130,62 @@ func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 	if marks != 0 {
 		t.Errorf("after %d: search_text_versions_spec holds %d rows, want none", searchTextVersionsSpecVersion, marks)
 	}
+
+	if err := store.migrate(ctx, migrationsThrough(t, searchTextVersionsEndedVersion-1)); err != nil {
+		t.Fatalf("migrate to %d: %v", searchTextVersionsEndedVersion-1, err)
+	}
+	const insertAsBefore = `
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select kind, id, issue_key, project_key, event_id, event_seq + 1, started_at + interval '1 hour', body, body_from, search
+		  from search_text_versions order by event_seq desc limit 1`
+	if _, err := store.Pool.Exec(ctx, insertAsBefore+`; insert into search_text_versions_fill (id, event_id, rules) values (1, 4, 2)`); err != nil {
+		t.Fatalf("write as the release before %d: %v", searchTextVersionsEndedVersion, err)
+	}
+	const everyVersion = `select pg_relation_filenode('search_text_versions')::text || string_agg(' ' || xmin::text || ' ' || event_seq, '' order by event_seq)
+		from search_text_versions`
+	if err := store.Pool.QueryRow(ctx, everyVersion).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, searchTextVersionsEndedVersion)); err != nil {
+		t.Fatalf("migrate to %d: %v", searchTextVersionsEndedVersion, err)
+	}
+	if err := store.Pool.QueryRow(ctx, everyVersion).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Errorf("%d changed the keyword table: its file and each row's xmin and seq were %q, and are %q", searchTextVersionsEndedVersion, before, after)
+	}
+	state := func() (written bool, open int) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select (select ends_written from search_text_versions_fill), count(*) filter (where ended_at = 'infinity')
+			from search_text_versions`).Scan(&written, &open); err != nil {
+			t.Fatal(err)
+		}
+		return written, open
+	}
+	if written, open := state(); written || open != 2 {
+		t.Errorf("after %d the stored versions have their ends: %t, with %d open; want no ends yet, and both open", searchTextVersionsEndedVersion, written, open)
+	}
+	if _, err := store.Pool.Exec(ctx, insertAsBefore); err != nil {
+		t.Fatalf("write as the release before %d, on its schema: %v", searchTextVersionsEndedVersion, err)
+	}
+	var ends string
+	if err := store.Pool.QueryRow(ctx, `select string_agg(case when v.ended_at = 'infinity' then 'open' when v.ended_at = above.started_at then 'closed' else 'wrong' end, ' ' order by v.event_seq)
+		from search_text_versions v left join search_text_versions above on (above.kind, above.id, above.event_seq) = (v.kind, v.id, v.event_seq + 1)`).Scan(&ends); err != nil {
+		t.Fatal(err)
+	}
+	if ends != "open closed open" {
+		t.Errorf("after an insert of the release before, the ends of its item's versions are %q, want the version right below the new one closed and the older one left to the write of the ends", ends)
+	}
+	if _, err := store.Pool.Exec(ctx, `delete from search_text_versions; delete from search_text_versions_fill;
+		insert into search_text_versions_fill (id, event_id, rules) values (1, 0, 2)`); err != nil {
+		t.Fatalf("start the fill again as the release before does: %v", err)
+	}
+	if written, _ := state(); !written {
+		t.Error("a table that the fill starts again after the migration does not count its ends as written")
+	}
 }
 
-// The relation's columns, their types and their order are what its readers build on.
 func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -193,19 +234,11 @@ func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
 	}
 }
 
-// A version holds at T when it started at or before T and no later version of its item, in seq
-// order, started at or before T. Two comments and an ask are written straight into the table:
-// one comment's three versions in seq order, the other comment's reversed pair (its later seq
-// started first, as a transaction that began before another and committed after it writes), and
-// an ask that shares the first comment's id, so an item is its kind and id together. Each time
-// probed is a version's start, the microsecond before it, or a time past every start.
 func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	base := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
-	// Starts fall on odd microseconds, so a cut written to the second, or rounded, would read
-	// the microsecond before a start as the start itself.
 	start := func(minute int) time.Time {
 		return base.Add(time.Duration(minute)*time.Minute + 123457*time.Microsecond)
 	}
@@ -216,8 +249,8 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 	}
 	for _, row := range []version{
 		{"comment", "c1", 1, 10},
-		{"comment", "c1", 3, 20},
 		{"comment", "c1", 7, 30},
+		{"comment", "c1", 3, 20},
 		{"comment", "c2", 2, 25},
 		{"comment", "c2", 5, 15},
 		{"ask", "c1", 4, 12},
@@ -231,9 +264,9 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 		}
 	}
 
-	held := func(cut time.Time) map[string]int {
+	held := func(cut time.Time, endsMissing bool) map[string]int {
 		t.Helper()
-		rows, err := store.Pool.Query(ctx, `select kind, id, event_seq from `+TextVersions{Cut: cut}.SQL()+` v`)
+		rows, err := store.Pool.Query(ctx, `select kind, id, event_seq from `+TextVersions{Cut: cut, EndsMissing: endsMissing}.SQL()+` v`)
 		if err != nil {
 			t.Fatalf("read the relation at %s: %v", cut, err)
 		}
@@ -277,22 +310,19 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 		{"at c1's third version", start(30), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4}},
 		{"a day past every version", start(30).Add(24 * time.Hour), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4}},
 	} {
-		if got := held(probe.cut); !reflect.DeepEqual(got, probe.want) {
-			t.Errorf("%s (%s): the relation gives %v, want %v", probe.name, probe.cut.Format(time.RFC3339Nano), got, probe.want)
+		for _, endsMissing := range []bool{false, true} {
+			if got := held(probe.cut, endsMissing); !reflect.DeepEqual(got, probe.want) {
+				t.Errorf("%s (%s), ends missing %t: the relation gives %v, want %v", probe.name, probe.cut.Format(time.RFC3339Nano), endsMissing, got, probe.want)
+			}
 		}
 	}
 }
 
-// No read gives a deleted post's words, so the relation answers a deleted comment's and a deleted
-// message's own deleted_at on every version of it, at a cut before the delete as at one after,
-// and null on every version of a post that stands, of an issue and of an ask. A comment and a
-// message are deleted, another of each stands, and each of the four, an issue and an ask has its
-// versions written straight into the table; one more comment version names an id that is no
-// uuid, which names no post and answers null.
 func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	deletedAt := time.Date(2026, 11, 1, 10, 30, 0, 123457000, time.UTC)
 	var deletedComment, standingComment, deletedMessage, standingMessage, ask string
@@ -385,16 +415,6 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 	}
 }
 
-// A search over the relation reads the table's indexes: a statement shaped as the present
-// search's comment arm (match, rank and snippet over the vector and body, the comment joined by
-// its id), which matches the stored vector, match_search, by the query's words alone, its
-// querytree with each phrase operator made & (api.searchAsOfQueryWords), and keeps the versions
-// whose whole vector, search, matches the query, as a search at a past time does, finds its
-// matches through the GIN index and tests each for a later version of its item through the item
-// index or the primary key, looked up by the item, with sequential scans off. The table holds
-// versions of every kind, analyzed, few of which match, so the planner prices the plan as it
-// would over a filled table rather than over an empty one, where reading every comment's versions
-// in the item index costs as little as any other plan.
 func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -412,39 +432,42 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 		  from items i, generate_series(1, 4) as v (seq),
 		       lateral (select case when i.item % 400 = 0 then 'Rotate the signing key, step ' || v.seq
 		                            else 'Notes on the release train, item ' || i.item || ', step ' || v.seq end as body) b;
-		analyze search_text_versions;
 	`); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
-	plan := explainWithoutSeqScan(t, store, `
-		with q as (select websearch_to_tsquery('english', '"signing key"') as tsq)
-		select v.id, c.issue_key, ts_rank_cd(v.search, q.tsq, 32) as r,
-		       ts_headline('english', v.body, q.tsq, 'MaxWords=24, MinWords=12, MaxFragments=1') as snippet
-		  from `+TextVersions{Cut: time.Date(2026, 11, 19, 21, 0, 0, 0, time.UTC)}.SQL()+` v
-		  join public.comments c on c.id = v.id::uuid, q
-		 where v.kind = 'comment' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery and v.search @@ q.tsq
-		 order by r desc, v.id
-		 limit 100`)
-	t.Logf("plan:\n%s", plan)
-	if !strings.Contains(plan, "search_text_versions_search") {
-		t.Errorf("the match does not read search_text_versions_search:\n%s", plan)
+	if err := testdb.ExecSetupMaintenance(ctx, store.Pool, `analyze search_text_versions`); err != nil {
+		t.Fatalf("fill the keyword table: %v", err)
 	}
-	if !strings.Contains(plan, "search_text_versions_item_start") && !strings.Contains(plan, "search_text_versions_pkey") {
-		t.Errorf("the test for a later version reads neither search_text_versions_item_start nor search_text_versions_pkey:\n%s", plan)
-	}
-	// Looked up by the item, rather than read whole and matched afterwards.
-	if !strings.Contains(plan, "(id = v.id)") {
-		t.Errorf("the test for a later version does not look its item up in the index:\n%s", plan)
+	for _, endsMissing := range []bool{false, true} {
+		plan := explainWithoutSeqScan(t, store, `
+			with q as (select websearch_to_tsquery('english', '"signing key"') as tsq)
+			select v.id, c.issue_key, ts_rank_cd(v.search, q.tsq, 32) as r,
+			       ts_headline('english', v.body, q.tsq, 'MaxWords=24, MinWords=12, MaxFragments=1') as snippet
+			  from `+TextVersions{Cut: time.Date(2026, 11, 19, 21, 0, 0, 0, time.UTC), EndsMissing: endsMissing}.SQL()+` v
+			  join public.comments c on c.id = v.id::uuid, q
+			 where v.kind = 'comment' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery and v.search @@ q.tsq
+			 order by r desc, v.id
+			 limit 100`)
+		t.Logf("ends missing %t, plan:\n%s", endsMissing, plan)
+		if !strings.Contains(plan, "search_text_versions_search") {
+			t.Errorf("ends missing %t: the match does not read search_text_versions_search:\n%s", endsMissing, plan)
+		}
+		if looksUp := strings.Contains(plan, " on search_text_versions l"); looksUp != endsMissing {
+			t.Errorf("ends missing %t: the plan looks for a later version: %t:\n%s", endsMissing, looksUp, plan)
+		}
+		if endsMissing && !strings.Contains(plan, "(id = v.id)") {
+			t.Errorf("the test for a later version does not look its item up in the index:\n%s", plan)
+		}
+		if endsMissing && !strings.Contains(plan, "search_text_versions_item_start") && !strings.Contains(plan, "search_text_versions_pkey") {
+			t.Errorf("the test for a later version reads neither search_text_versions_item_start nor search_text_versions_pkey:\n%s", plan)
+		}
 	}
 }
 
-// TextVersionsAt refuses a cut the fill has not reached with an error naming the reach, and
-// answers a cut at the reach with the relation at that cut.
 func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// The refusal's words, at the times the contract spells them.
 	example := &TextVersionsNotReachedError{
 		Cut:     time.Date(2026, 11, 19, 21, 0, 0, 0, time.UTC),
 		Reach:   time.Date(2026, 11, 19, 20, 0, 0, 0, time.UTC),
@@ -458,9 +481,8 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	reach := databaseNow(t, store.Pool).UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	past := reach.Add(time.Microsecond)
 
-	// No cursor row: the fill has reached no time.
 	var refusal *TextVersionsNotReachedError
-	if _, err := store.TextVersionsAt(ctx, reach); !errors.As(err, &refusal) || refusal.Reached {
+	if _, err := store.TextVersionsAt(ctx, reach, RoleStatementTimeout); !errors.As(err, &refusal) || refusal.Reached {
 		t.Fatalf("TextVersionsAt with no cursor row = %v, want a refusal that has reached nothing", err)
 	}
 	if got, want := refusal.Error(), "the keyword table's fill has reached no time yet"; got != want {
@@ -470,11 +492,6 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Fatalf("TextVersionsReach with no cursor row = reached %v, %v; want nothing reached", reached, err)
 	}
 
-	// A cursor row storing the reach, and above its cursor an event written one microsecond past
-	// the reach, which the fill has not written. A cut past the stored reach makes TextVersionsAt
-	// compute the reach again, and on a quiet database that would come to about now - 1 s, past
-	// every cut this test asks for; the unwritten event holds the computed reach before its own
-	// created_at, at the stored reach, so the refusal below is the fill's and not the clock's.
 	seedCoreWithADefaultAssignee(t, store)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into events (project_key, seq, type, actor, payload, notify, created_at)
@@ -486,10 +503,8 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Fatalf("store the fill's cursor and reach: %v", err)
 	}
 
-	// A cursor row that earlier rules wrote lacks the rows of the events those rules passed, so it
-	// has reached no time, even a cut at its stored reach, until the fill reads them again.
 	refusal = nil
-	if _, err := store.TextVersionsAt(ctx, reach); !errors.As(err, &refusal) || refusal.Reached {
+	if _, err := store.TextVersionsAt(ctx, reach, RoleStatementTimeout); !errors.As(err, &refusal) || refusal.Reached {
 		t.Fatalf("TextVersionsAt at the reach of a row of rules %d = %v, want a refusal that has reached nothing", TextVersionsRules-1, err)
 	}
 	if _, reached, err := store.TextVersionsReach(ctx); err != nil || reached {
@@ -499,7 +514,7 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Fatalf("record the rules the relation needs: %v", err)
 	}
 
-	_, err := store.TextVersionsAt(ctx, past)
+	_, err := store.TextVersionsAt(ctx, past, RoleStatementTimeout)
 	wrapped := fmt.Errorf("search at %s: %w", past, err)
 	refusal = nil
 	if !errors.As(wrapped, &refusal) {
@@ -513,24 +528,23 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 
-	// A cut at the reach, given in another zone, is answered, and the relation is written at it in
-	// UTC; so is a cut inside the reach's microsecond, which the SQL writes as the reach.
 	for _, cut := range []time.Time{reach.In(time.FixedZone("UTC-8", -8*60*60)), reach.Add(999 * time.Nanosecond)} {
-		versions, err := store.TextVersionsAt(ctx, cut)
+		versions, err := store.TextVersionsAt(ctx, cut, RoleStatementTimeout)
 		if err != nil {
 			t.Fatalf("TextVersionsAt(%s) at the reach %s: %v", cut.Format(time.RFC3339Nano), reach, err)
 		}
 		if sql := versions.SQL(); !strings.Contains(sql, textVersionsLiteral(reach)) {
 			t.Errorf("TextVersionsAt(%s).SQL() does not hold %s:\n%s", cut.Format(time.RFC3339Nano), textVersionsLiteral(reach), sql)
 		}
+		if versions.EndsMissing {
+			t.Errorf("TextVersionsAt(%s) says that ends are missing in a table the fill started after the ends", cut.Format(time.RFC3339Nano))
+		}
 	}
 
-	// Once the fill has written the event and moved its cursor past it, storing no later reach,
-	// the same cut past the stored reach is answered: the reach computed again passes it.
 	if _, err := store.Pool.Exec(ctx, `update search_text_versions_fill set event_id = (select max(id) from events)`); err != nil {
 		t.Fatalf("move the cursor past the event: %v", err)
 	}
-	if _, err := store.TextVersionsAt(ctx, past); err != nil {
+	if _, err := store.TextVersionsAt(ctx, past, RoleStatementTimeout); err != nil {
 		t.Fatalf("TextVersionsAt one microsecond past the stored reach, with nothing left unwritten: %v", err)
 	}
 	computed, reached, err := store.TextVersionsReach(ctx)
@@ -541,22 +555,11 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	}
 }
 
-// The relation answers each version's whole vector as search, and the vector its row stores as
-// match_search (migration 20261202072449). The rows and their marks are written straight into the
-// tables, as the keyword fill's background pass leaves them (the fill marks no row), each mark
-// with the token of the fill's cursor row, which the pass writes: an issue version that
-// search_text_versions_spec marks 'version' stores ts_filter(whole, '{a}') || strip(av.search), av
-// its spec version's row of artifact_versions, and the relation gives its whole vector back, as
-// issue_search_vector writes it; an issue version marked 'row', an unmarked one and a comment's
-// version store their whole vector, which both columns answer. A 'version' row whose spec
-// version's row the test deletes answers the vector it stores.
 func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
-	// Four issues, each with its spec, whose title shares words with the spec: a narrowed row
-	// keeps the title's positions of them alone.
 	if _, err := store.Pool.Exec(ctx, `
 		with issues as (
 		       insert into issues (key, project_key, number, title, created_by, rank)
@@ -603,8 +606,6 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 		t.Fatalf("mark the issue versions: %v", err)
 	}
 
-	// Each version's stored vector, its whole vector, and whether the whole vector recomposes from
-	// its spec version's vector, as the pass compares them.
 	type vectors struct {
 		stored, whole string
 		recomposes    bool
@@ -645,6 +646,12 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 	if tag, err := store.Pool.Exec(ctx, `
 		delete from artifact_versions v using artifacts a where a.id = v.artifact_id and a.issue_key = 'CORE-4'`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("delete CORE-4's spec version: %v (%d rows)", err, tag.RowsAffected())
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select kind, id, issue_key, project_key, event_id + 10, event_seq + 10, started_at + interval '2 hours', body, body_from, search
+		  from search_text_versions where kind = 'issue'`); err != nil {
+		t.Fatalf("replace each issue version, as the pass narrows no other: %v", err)
 	}
 
 	got := map[string][2]string{}

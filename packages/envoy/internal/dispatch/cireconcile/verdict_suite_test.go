@@ -8,19 +8,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// verdictApp is the verdict App's id, as GitHub's own JSON carries it: the App that writes
-// `legion-verdict` and that GitHub makes a check suite for on every push.
 const verdictApp = 5341240
 
-// Pin the fixture identity independently of the production filter.
 const actionsApp = 15368
 
-// A read leaves every App's legion-verdict run out of the record, and the configured verdict
-// App's completed suite too, even when the App is GitHub Actions and its suites could otherwise
-// hold the head. The check run still settles it.
 func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -68,30 +65,22 @@ func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T
 	}
 }
 
-// With no verdict App set, a pass records only the check suites whose App can hold a head
-// (contracts.GithubSuiteCanHold): GitHub Actions' and one naming no App. The completed suites of
-// Apps 900 and 901 are left out, while every check run of theirs, the merge window's
-// `merge-window` among them, is recorded. Once the head has settled on App 900's merge-window run,
-// a pass that reads App 900's completed suite changes nothing and publishes no second settlement,
-// which a pass that recorded the suite would do: the change re-arms the settled record. App 900 is
-// the merge window's App here (windowHarness), given only to the listener's store: the listener's
-// webhook first writes App 900's merge-window run marked as the window's own, and the pass's
-// writer, which sets no mark, keeps the one stored, so its read of the run the webhook wrote
-// changes nothing. The first subtest's pass reads its merge-window run with no webhook before it,
-// so that run is recorded ordinary.
 func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 	t.Parallel()
 	t.Run("the pass records Actions' and unnamed suites and every run", func(t *testing.T) {
 		t.Parallel()
 		h := windowHarness(t, "900")
 		h.listHead()
+		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
+		run["check_suite"] = object{"id": 800}
 		h.github.setCheckRuns(gitHubRepository, headSHA,
-			checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z"),
+			run,
 			checkRun(2, "merge-window", "completed", "failure", 900, "2026-11-29T03:01:01Z"),
 			checkRun(3, "deploy-preview", "completed", "success", 901, "2026-11-29T03:01:02Z"),
 		)
 		unnamed := checkSuite(801, "completed", "success", 0, "2026-11-29T03:01:04Z")
 		delete(unnamed, "app")
+		unnamed["latest_check_runs_count"] = 0
 		h.github.setCheckSuites(gitHubRepository, headSHA,
 			checkSuite(800, "completed", "success", actionsApp, "2026-11-29T03:01:03Z"),
 			unnamed,
@@ -116,6 +105,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		h := windowHarness(t, "900")
 		h.listHead()
 		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
+		run["check_suite"] = object{"id": 800}
 		suite := checkSuite(800, "completed", "success", actionsApp, "2026-11-29T03:01:05Z")
 		window := checkRun(2, "merge-window", "completed", "failure", 900, "2026-11-29T03:02:00Z")
 		windowSuite := checkSuite(900, "completed", "failure", 900, "2026-11-29T03:02:01Z")
@@ -127,9 +117,19 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		h.post("check_run", webhookBody("check_run", window), "d3")
 		for {
 			settled := h.settlement(settlements, "on the merge-window run")
-			if slices.ContainsFunc(settled.CheckRuns, func(ref cistore.CheckRunRef) bool { return ref.Name == "merge-window" }) {
+			if slices.ContainsFunc(settled.CheckRuns, func(ref cirecord.CheckRunRef) bool { return ref.Name == "merge-window" }) {
 				break
 			}
+		}
+		writer, err := h.reconciler.Open()
+		if err != nil {
+			t.Fatalf("bind the CI record writer: %v", err)
+		}
+		facts := contracts.SuiteEventObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA,
+			SuiteID: "800", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "5001", Attempt: 1, RunStartedAt: "2026-11-29T03:00:00Z"}
+		if _, err := writer.RecordWorkflowRuns(h.ctx, contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA},
+			[]contracts.SuiteEventObservation{facts}, nil); err != nil {
+			t.Fatalf("record the facts of the suite Actions' run names: %v", err)
 		}
 		_, before := h.settledRecord()
 		after := h.subscribe()
@@ -163,9 +163,6 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 	})
 }
 
-// windowHarness is newHarness with app as the merge window's App (harness.mergeWindowApp), which
-// startListener gives only to the listener's store: the listener first marks a window run, and a
-// writer the reconciler binds keeps a mark the listener stored but never sets one.
 func windowHarness(t *testing.T, app string) *harness {
 	t.Helper()
 	h := newHarnessBeforeTheListener(t, "")
@@ -207,6 +204,53 @@ func TestOnlyTheVerdictAppsVerdictIsRecorded(t *testing.T) {
 				t.Fatalf("tester held=%v run=%+v, want trusted run 2 present=%v", held, tester, tc.wantTester)
 			}
 			requireVerdictWarning(t, h, "tester", otherApp, tc.appID)
+		})
+	}
+}
+
+func TestARunTheVerdictRuleLeavesOutStillCountsInItsSuite(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, strconv.Itoa(verdictApp))
+	h.listHead()
+	h.github.setCheckRuns(gitHubRepository, headSHA,
+		checkRun(1, "build", "completed", "success", actionsApp, "2026-11-05T03:01:00Z"),
+		checkRun(2, "tester", "completed", "skipped", actionsApp, "2026-11-05T03:01:01Z"))
+	suite := checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z")
+	suite["latest_check_runs_count"] = 2
+	h.github.setCheckSuites(gitHubRepository, headSHA, suite)
+	settlements := h.subscribe()
+
+	h.pass()
+
+	settled := h.settlement(settlements, "after the pass read a suite of one recorded and one left-out run")
+	if len(settled.CheckRunDetails) != 1 || settled.CheckRunDetails[0].Name != "build" {
+		t.Fatalf("settlement = %+v, want build alone", settled.CheckRunDetails)
+	}
+	state, _, _ := h.record()
+	if got := state.Suites["900"].LatestRuns; got != 2 || len(state.DroppedRuns["900"]) != 1 {
+		t.Fatalf("the record counts %d runs of the suite with %v left out, want GitHub's 2 with run 2", got, state.DroppedRuns)
+	}
+}
+
+func TestAListedSuiteKeepsTheRunCountGitHubGives(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		count *int64
+		runs  int
+		none  bool
+	}{
+		{"absent", nil, 0, false},
+		{"zero", new(int64), 0, true},
+		{"three", github.Ptr(int64(3)), 3, false},
+		{"negative", github.Ptr(int64(-1)), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, mapped := githubCheckSuiteObservation(&github.CheckSuite{ID: github.Ptr(int64(900)), HeadSHA: github.Ptr(headSHA), Status: github.Ptr("completed"),
+				App: &github.App{ID: github.Ptr(int64(actionsApp))}, LatestCheckRunsCount: tc.count}, "acme", "widgets", "7")
+			if !mapped || got.SuiteLatestRuns != tc.runs || got.SuiteNoRuns != tc.none {
+				t.Fatalf("the suite maps to %d runs, none %t, want %d, %t", got.SuiteLatestRuns, got.SuiteNoRuns, tc.runs, tc.none)
+			}
 		})
 	}
 }

@@ -1,71 +1,29 @@
 #!/usr/bin/env bash
-# e2e-merge-state.sh — the live proof that a session subscribed to a pull request's topics gets one
-# conflict event from a running Envoy listener once a push makes the pull request's head conflict
-# with its base, and none falsely (internal/mergestate). e2e-local.sh --merge-state runs it.
-#
-# It starts what e2e-local.sh starts, built from this checkout (a NATS server of its own build,
-# fixturebuckets and the listener with the GitHub webhook route), and beside them the real
-# envoy-dispatch with its merge-state reader, on a database of the run's own, a GitHub stand-in that
-# Dispatch's App client reaches through DISPATCH_GITHUB_API_BASE with a throwaway App key the run
-# generates (e2e-merge-state.ts github), and a session that takes its messages from its own durable
-# consumer (e2e-merge-state.ts session). The stand-in answers `mergeable` as each step sets it;
-# every other part is the code that ships, at its own timers. Dispatch runs under
-# DISPATCH_DEV_SIGNIN=1, whose boot refuses a GitHub API base that is not loopback, so the App's
-# JWT reaches the stand-in and nothing else.
-#
-# Each step prints `== <step>`, what it read, and `ok <step>`; the first that fails prints
-# `FAIL <step>: <why>` and ends the run:
-#   first-read       the session subscribes to notifications.github.<owner>.<repo>.pr.<n>.>, and
-#                    the listener's scan owes the pull request a read, which Dispatch makes after
-#                    resolving the repository through the installation's catalog
-#   mergeable-true   a signed push to the base, answered MERGEABLE: a read follows it, and no
-#                    conflict event reaches the session through a whole confirmation window
-#   base-conflict    a signed push to the base, answered CONFLICTING: exactly one conflict event of
-#                    the head, after two CONFLICTING reads at least a minute apart
-#   same-head        a second signed push to the base with the same head, still CONFLICTING: a
-#                    read follows it, and no second event comes through a whole confirmation window
-#   new-head         a signed pull_request synchronize to a new head that still conflicts: exactly
-#                    one more event, of the new head
-#   durable-consumer the session's consumer is the durable s-<session id>, it acked both events,
-#                    and the stream stores each on the session's own subject
-#   stand-in-auth    the stand-in refused no App JWT and no installation token of Dispatch's
-# The three controls of the listener check are mergeable-true, same-head and new-head's exact count.
-#
-# A confirmation needs two CONFLICTING reads of one head and base mergestate.ConfirmWait (a minute)
-# apart, and no setting shortens it, so the run takes several minutes; the bounds below are read
-# from internal/mergestate's own timers.
-#
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash packages/envoy/scripts/e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] \
-#       [--dispatch-bin <path>]
-#
-# LEGION_TEST_PG_DSN must name a loopback PostgreSQL with pgvector: the run creates a database of
-# its own there and drops it at the end. The checkout's Bun dependencies must be installed
-# (`bun install --frozen-lockfile --ignore-scripts`), since both Bun programs import nats.
-# Every port is one the kernel chose: natsd's and the stand-in's are read from their own logs, the
-# listener's and Dispatch's are held from the choice until each serves on it (held-port.py).
-# Evidence (every process's log, the stand-in's requests, the session's frames and offers, each
-# webhook body and answer, the stream read and phases.jsonl) stays in --out, a new directory under
-# TMPDIR unless one is named; the binaries, keys and NATS store go in a work directory removed at
-# the end.
+
+
+
 set -euo pipefail
-# This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
-# no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
-# NATS_NKEY_SEED or NATS_NKEY_SEED_FILE.
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
+mapfile -t steps < <(sed -nE '/^begin first-read$/,$s/^[[:space:]]*begin //p' "${BASH_SOURCE[0]}")
+
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Usage: e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>]
+                          [--until <step>]
 
 Run the listener and envoy-dispatch with its merge-state reader against a NATS server, a database
 and a GitHub stand-in of the run's own, and prove that a session subscribed to a pull request's
-topics gets one conflict event per conflicting head, none for a mergeable head and none twice.
+topics gets one conflict event per conflicting head, none for a mergeable head and none twice, and
+that one query reads the pull requests of two repositories, that no two queries come together, and
+that envoy-dispatch gives the reader's hold up when it stops.
 
   --out <dir>             evidence directory, which must not exist or must be empty
                           (default: a new directory under TMPDIR)
   --listener-bin <path>   run this listener instead of building ./cmd/listener
   --dispatch-bin <path>   run this envoy-dispatch instead of building ./cmd/dispatch
+  --until <step>          end the run with success after this step, shutdown and query-pace. One of:
+                          ${steps[*]}
 
 Needs LEGION_TEST_PG_DSN (a loopback PostgreSQL with pgvector), go, bun, curl, jq, openssl, psql
 and python3, and the checkout's Bun dependencies installed.
@@ -75,13 +33,15 @@ EOF
 out_dir=""
 listener_bin=""
 dispatch_bin=""
+last_step=${steps[-1]}
+ran=()
 while (($#)); do
   case "$1" in
     --help | -h)
       usage
       exit 0
       ;;
-    --out | --listener-bin | --dispatch-bin)
+    --out | --listener-bin | --dispatch-bin | --until)
       if (($# < 2)); then
         printf 'ERR: %s needs a value\n' "$1" >&2
         usage >&2
@@ -91,6 +51,7 @@ while (($#)); do
         --out) out_dir=$2 ;;
         --listener-bin) listener_bin=$2 ;;
         --dispatch-bin) dispatch_bin=$2 ;;
+        --until) last_step=$2 ;;
       esac
       shift 2
       ;;
@@ -102,6 +63,17 @@ while (($#)); do
   esac
 done
 
+due=()
+for step in "${steps[@]}"; do
+  due+=("$step")
+  [ "$step" != "$last_step" ] || break
+done
+if [ "${due[-1]}" != "$last_step" ]; then
+  printf 'ERR: --until names no step: %s\n' "$last_step" >&2
+  usage >&2
+  exit 2
+fi
+
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$script_dir/../../.." && pwd)
 envoy_dir=$root/packages/envoy
@@ -111,18 +83,19 @@ check=setup
 
 begin() {
   check=$1
+  ran+=("$check")
   printf '== %s\n' "$check"
 }
 note() { printf '   %s\n' "$*"; }
-pass() { printf 'ok %s\n' "$check"; }
+pass() {
+  printf 'ok %s\n' "$check"
+  if [ "$check" = "$last_step" ]; then finish; fi
+}
 fail() {
   printf 'FAIL %s: %s\n' "$check" "$*" >&2
   exit 1
 }
 
-# A Legion pane exports the real listener, the real Dispatch and an nkey for the real NATS; nothing
-# this run starts inherits any of it. PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with them:
-# require_loopback_dsn in scripts/e2e/lib/loopback-dsn.sh says why.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -130,7 +103,6 @@ for name in "${inherited[@]}"; do
   esac
 done
 
-# What lib/rig.sh reads of its caller: work, evidence and timeout_hook, with note and fail above.
 work=""
 evidence=""
 timeout_hook=""
@@ -139,19 +111,19 @@ timeout_hook=""
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# internal/mergestate's timers: ConfirmWait, Listener.ScanInterval, Reader.PassInterval and
-# Listener.PublishInterval. Each bound below is the longest the code may take to act, plus a margin
-# for a loaded host.
 readonly confirm_wait=60 scan_interval=30 pass_interval=5 publish_interval=5
-readonly first_read_bound=$((scan_interval + 2 * pass_interval + 50))
+readonly new_reader_wait=10 least_query_gap_ms=3000 shutdown_bound=10
+readonly first_read_bound=$((scan_interval + 2 * pass_interval + 50 + new_reader_wait))
 readonly read_bound=$((2 * pass_interval + 20))
 readonly quiet_window=$((confirm_wait + pass_interval + publish_interval + 20))
 readonly event_bound=$((confirm_wait + 3 * pass_interval + publish_interval + 30))
 
 readonly owner=example-org repo=example-repo number=42 base_branch=main
+readonly second_repo=second-repo second_number=7
 readonly head_one=4a1f0c7e9b2d4f6a8c0e1b3d5f7a9c2e4b6d8f01
 readonly head_two=7c3e5a9b1d2f4c6e8a0b2d4f6a8c0e1b3d5f7a92
 readonly topic="notifications.github.$owner.$repo.pr.$number.>"
+readonly second_topic="notifications.github.$owner.$second_repo.pr.$second_number.>"
 readonly session_id=ses_e2e_merge_state
 readonly client_id=Iv1.e2emergestate
 
@@ -163,9 +135,6 @@ github_pid=""
 dispatch_pid=""
 session_pid=""
 
-# cleanup stops what the run started by the pid and start time it recorded (stop_pid,
-# lib/process-tree.sh), drops the run's database, removes the work directory it made and prints the
-# run's last line through lib/run-verdict.sh. The evidence directory stays.
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
@@ -199,8 +168,11 @@ begin prerequisites
 for tool in go bun curl jq openssl psql python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-[ -d "$root/node_modules/nats" ] ||
-  fail "the checkout's Bun dependencies are not installed: run bun install --frozen-lockfile --ignore-scripts at $root"
+read_exec_env
+(exec_with_env PATH="$PATH" HOME=/nonexistent TMPDIR="${TMPDIR:-/tmp}" \
+  NATS_FROM="$root/scripts/package.json" -- bun --no-install -e \
+  'const load = require("node:module").createRequire(process.env.NATS_FROM); load("@nats-io/transport-node"); load("@nats-io/jetstream")') ||
+  fail "the merge-state helper cannot load @nats-io/transport-node and @nats-io/jetstream from $root/scripts/package.json: run bun install --frozen-lockfile --ignore-scripts at $root"
 for binary in "$listener_bin" "$dispatch_bin"; do
   [ -z "$binary" ] || [ -x "$binary" ] || fail "$binary is not an executable file"
 done
@@ -229,13 +201,11 @@ note "evidence $evidence; database $database (LEGION_TEST_PG_DSN not printed)"
 pass
 
 begin build
-# The listener and Dispatch are built from this checkout unless the run was given builds of their
-# own, which a control run against another commit gives.
 {
   [ -n "$listener_bin" ] || go -C "$envoy_dir" build -o "$work/bin/listener" ./cmd/listener
   [ -n "$dispatch_bin" ] || go -C "$envoy_dir" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch
-  go -C "$envoy_dir" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
-  go -C "$envoy_dir" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/build.log" 2>&1 || fail "a build failed; see $evidence/logs/build.log"
 listener_bin=${listener_bin:-$work/bin/listener}
 dispatch_bin=${dispatch_bin:-$work/bin/envoy-dispatch}
@@ -253,8 +223,8 @@ start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to listen" \
   report_address "$evidence/logs/nats.log" 'Listening for client connections on '
 nats_url=nats://$(report_address "$evidence/logs/nats.log" 'Listening for client connections on ')
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
-note "JetStream on $nats_url, with the buckets a listener copies"
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -ci-evidence
+note "JetStream on $nats_url, with the operator-managed buckets and Dispatch's CI streams"
 pass
 
 begin listener
@@ -273,8 +243,6 @@ listener_healthy() {
   body=$(curl -fsS --max-time 2 "$listener_url/healthz") && [[ $body == *'"status":"healthy"'* ]]
 }
 await_start listener "$listener_pid" 60 "the listener to answer healthy" listener_healthy
-# The listener opens its merge-state bucket after its webhook routes, and logs this line once the
-# bucket is open, its subscribed records are owed a fresh read and its publish and scan loops run.
 await_start listener "$listener_pid" 90 "the listener's merge-state store to be ready" \
   grep -qF 'listener merge state ready' "$evidence/logs/listener.log"
 note "listener on $listener_url, GitHub webhooks signed with the run's secret"
@@ -286,6 +254,7 @@ openssl rsa -in "$work/app-key.pem" -pubout -out "$work/app-key.pub.pem" 2>/dev/
   fail "openssl could not write the App's public key"
 start_with_settings github PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" \
   E2E_GITHUB_OWNER="$owner" E2E_GITHUB_REPO="$repo" E2E_GITHUB_NUMBER="$number" \
+  E2E_GITHUB_SECOND_REPO="$second_repo" E2E_GITHUB_SECOND_NUMBER="$second_number" \
   E2E_GITHUB_CLIENT_ID="$client_id" E2E_GITHUB_PUBLIC_KEY_FILE="$work/app-key.pub.pem" \
   E2E_GITHUB_REQUESTS_FILE="$github_requests" E2E_GITHUB_HEAD="$head_one" \
   E2E_GITHUB_BASE="$base_branch" E2E_GITHUB_MERGEABLE=MERGEABLE \
@@ -298,8 +267,6 @@ pass
 
 begin dispatch
 dispatch_port=""
-# DATABASE_URL carries the DSN's password and DISPATCH_APP_PEM_B64 the App's key, so xtrace is off
-# while the settings are expanded; start_held hands each over through the environment alone.
 case $- in *x*) traced=1 ;; *) traced=0 ;; esac
 set +x
 setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
@@ -309,7 +276,7 @@ setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_WEB_DIST="$work/web-dist" \
   DISPATCH_APP_CLIENT_ID="$client_id" DISPATCH_APP_PEM_B64="$(cat "$work/app-key.pem")" \
   DISPATCH_GITHUB_API_BASE="$github_url" \
-  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url"
+  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
 setting_flags
@@ -334,12 +301,9 @@ start_with_settings session PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" \
   -- bun "$helper" session
 await_start session "$session_pid" 30 "the session to hold its delivery subject" \
   grep -qx ready "$evidence/logs/session.log"
-# Every registration asks for the session's own consumer, as a plugin does, and carries one epoch:
-# the later ones are the same connection's heartbeats, which keep the session live through a run
-# longer than the listener's live window.
 subscribe_body=$(jq -nc --arg session_id "$session_id" --arg dir "$work/session" --arg topic "$topic" \
-  --arg epoch "e2e-merge-state-$$" \
-  '{session_id:$session_id,dir:$dir,title:"Envoy merge-state proof",topics:[$topic],driving:true,self_subscribed:true,delivery:{consumer:true,epoch:$epoch}}')
+  --arg second_topic "$second_topic" --arg epoch "e2e-merge-state-$$" \
+  '{session_id:$session_id,dir:$dir,title:"Envoy merge-state proof",topics:[$topic,$second_topic],driving:true,self_subscribed:true,delivery:{consumer:true,epoch:$epoch}}')
 register_session() {
   curl -fsS --max-time 10 -X POST -H 'Content-Type: application/json' -H "@$work/envoy-auth-header" \
     "$listener_url/v1/interests/subscribe" -d "$subscribe_body" >"$evidence/subscribe-$1.json" ||
@@ -351,38 +315,42 @@ register_session() {
 }
 pass
 
-# last_request prints the sequence of the stand-in's last answered request, 0 before any.
 last_request() { jq -s 'map(.seq) | max // 0' "$github_requests"; }
 
-# reads_after SEQ prints each merge-state read of the pull request the stand-in answered after its
-# request SEQ, one JSON line each: its sequence, its time and what it answered.
 reads_after() {
   jq -c --argjson after "$1" --arg n "$number" \
     'select(.seq > $after and .status == 200 and ((.graphql.answers // {}) | has($n))) | {seq, at_ms} + .graphql.answers[$n]' \
     "$github_requests"
 }
 
-# read_after SEQ MERGEABLE HEAD succeeds once a read after SEQ answered MERGEABLE for HEAD.
+queries_after() {
+  jq -c --argjson after "$1" \
+    'select(.seq > $after and .status == 200 and .graphql != null) | {seq, at_ms, repositories: .graphql.repositories}' \
+    "$github_requests"
+}
+
+queried_after() {
+  local mark=$1
+  shift
+  queries_after "$mark" | jq -se --args 'any(.[]; $ARGS.positional - .repositories == [])' "$@" >/dev/null
+}
+
 read_after() {
   [ "$(reads_after "$1" | jq -s --arg m "$2" --arg h "$3" '[.[] | select(.mergeable == $m and .head == $h)] | length')" -gt 0 ]
 }
 
-# events prints each merge-state event the session took from its consumer, one JSON line each.
 events() {
-  jq -c '(.envelope.payload | if type == "string" then (fromjson? // {}) else (. // {}) end) as $p
+  jq -c 'objects | (.envelope.payload | if type == "string" then ((fromjson? | objects) // {}) else ((. | objects) // {}) end) as $p
     | select($p.kind == "merge_state")
     | {seq, at_ms, subject, topic: .envelope.topic, event_id: .envelope.event_id,
        dedupe_key: .envelope.dedupe_key, repo: $p.repo, number: $p.number, head: $p.head_sha,
        base: $p.base_ref, mergeable: $p.mergeable, confirmed_at: $p.confirmed_at}' "$frames_file"
 }
 
-# event_count [HEAD] prints how many merge-state events the session took, of HEAD alone if named.
 event_count() { events | jq -s --arg h "${1:-}" '[.[] | select($h == "" or .head == $h)] | length'; }
 
 has_event() { [ "$(event_count "$1")" -ge 1 ]; }
 
-# check_event HEAD fails unless the session took exactly one event of HEAD, and it is the event the
-# listener owes: on the session's own subject, naming the pull request, its base and CONFLICTING.
 check_event() {
   events | jq -se --arg h "$1" --arg s "$session_id" --arg r "$owner/$repo" --arg n "$number" --arg b "$base_branch" \
     '[.[] | select(.head == $h)] | length == 1 and (.[0] | .subject == ("notifications.agent." + $s)
@@ -390,8 +358,6 @@ check_event() {
     >/dev/null || fail "the event of head ${1:0:7} is not the one event the listener owes: $(events | jq -sc --arg h "$1" '[.[] | select(.head == $h)]')"
 }
 
-# confirmed_after SEQ HEAD fails unless the event of HEAD followed two CONFLICTING reads of HEAD
-# after SEQ at least ConfirmWait apart, and prints the two reads' times and the event's.
 confirmed_after() {
   local at pair first last
   at=$(events | jq -rs --arg h "$2" 'map(select(.head == $h))[0].at_ms')
@@ -427,7 +393,7 @@ send_webhook() {
 }
 
 push_base() {
-  jq -n --arg owner "$owner" --arg repo "$repo" --arg ref "refs/heads/$base_branch" --arg before "$2" --arg after "$3" \
+  jq -n --arg owner "$owner" --arg repo "${4:-$repo}" --arg ref "refs/heads/$base_branch" --arg before "$2" --arg after "$3" \
     '{ref:$ref,before:$before,after:$after,commits:[{id:$after,added:[],removed:[],modified:["README.md"]}],
       head_commit:{id:$after,message:"Move the base"},pusher:{name:"octocat"},sender:{login:"octocat",type:"User"},
       repository:{name:$repo,full_name:($owner + "/" + $repo),owner:{login:$owner},default_branch:"main"}}' \
@@ -448,7 +414,6 @@ synchronize_head() {
   send_webhook "$1" pull_request "$evidence/webhooks/$1.json"
 }
 
-# phase NAME KEY=JSON... appends one line to phases.jsonl: the step, its seconds and what it read.
 phase_started=$SECONDS
 phase() {
   local name=$1 entry pair
@@ -461,6 +426,49 @@ phase() {
   phase_started=$SECONDS
 }
 
+dispatch_gone() { ! kill -0 "$dispatch_pid" 2>/dev/null; }
+
+stop_dispatch() {
+  begin shutdown
+  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log ended
+  kill -TERM "$dispatch_pid" || fail "envoy-dispatch was gone before the end of the run; see $log"
+  until_true "$shutdown_bound" "envoy-dispatch to exit after SIGTERM" dispatch_gone
+  wait "$dispatch_pid" || status=$?
+  dispatch_pid=""
+  [ "$status" = 0 ] || fail "envoy-dispatch exited $status after SIGTERM; see $log"
+  read_entry_fields
+  ended=$(jq -Rr "$entry_fields"'. as $line | line_fields
+    | select(.message == "merge state hold ended" and .reason == "shutdown") | $line' "$log") && [ -n "$ended" ] ||
+    fail "envoy-dispatch exited and logged no end of the merge-state reader's hold for the shutdown; see $log"
+  printf '%s\n' "$ended"
+  ! grep -F 'merge state hold not released' "$log" || fail "the merge-state reader's hold was not released (above)"
+  note "envoy-dispatch exited $((SECONDS - stopped))s after SIGTERM"
+  pass
+}
+
+finish() {
+  local step
+  for step in "${due[@]}"; do
+    [[ " ${ran[*]} " == *" $step "* ]] || fail "the step $step did not run"
+  done
+  stop_dispatch
+  begin query-pace
+  local count nearest
+  count=$(queries_after 0 | jq -s length)
+  if [ "$count" = 1 ] && [ "${due[*]}" = first-read ]; then
+    note "1 merge-state query in a run that ends at first-read: there is no second one to hold apart"
+  else
+    nearest=$(queries_after 0 | jq -s 'map(.at_ms) | sort | [.[1:], .[:-1]] | transpose | map(.[0] - .[1]) | min')
+    [ "$nearest" != null ] || fail "fewer than two merge-state queries reached the stand-in"
+    ((nearest >= least_query_gap_ms)) ||
+      fail "two merge-state queries arrived $nearest ms apart, less than $least_query_gap_ms"
+    note "$count merge-state queries, the nearest two $nearest ms apart: no two came together"
+  fi
+  pass
+  run_end
+  exit 0
+}
+
 begin first-read
 phase_started=$SECONDS
 register_session subscribe
@@ -468,7 +476,30 @@ until_true "$first_read_bound" "the first merge-state read of $owner/$repo#$numb
   read_after 0 MERGEABLE "$head_one"
 first=$(reads_after 0 | jq -sc '.[0]')
 note "first read: $first"
+until_true "$read_bound" "the first merge-state read of $owner/$second_repo#$second_number" \
+  queried_after 0 "$owner/$second_repo"
 phase first-read "read=$first"
+pass
+
+begin two-repositories
+register_session two-repositories
+together=""
+for try in 1 2 3; do
+  mark=$(last_request)
+  before=$(printf '%039d%d' 0 "$try")
+  after=$(printf '%039d%d' 1 "$try")
+  push_base "base-push-first-repository-$try" "$before" "$after"
+  push_base "base-push-second-repository-$try" "$before" "$after" "$second_repo"
+  until_true "$read_bound" "a read of $owner/$repo after the pushes" queried_after "$mark" "$owner/$repo"
+  until_true "$read_bound" "a read of $owner/$second_repo after the pushes" queried_after "$mark" "$owner/$second_repo"
+  note "queries after the pushes: $(queries_after "$mark" | jq -sc 'map(.repositories)')"
+  if queried_after "$mark" "$owner/$repo" "$owner/$second_repo"; then
+    together=$try
+    break
+  fi
+done
+[ -n "$together" ] || fail "no query named both $owner/$repo and $owner/$second_repo after a push to each, in 3 tries"
+phase two-repositories "tries=$together"
 pass
 
 begin mergeable-true
@@ -545,8 +576,6 @@ begin durable-consumer
 seqs=$(events | jq -rs 'map(.seq) | join(",")')
 highest=$(events | jq -s 'map(.seq) | max')
 read_exec_env
-# The listener acks a frame once the session answers done, so the consumer's floor reaches the last
-# event shortly after the session wrote it.
 stream_acked() {
   local answer
   answer=$( (exec_with_env PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" \
@@ -572,5 +601,3 @@ refused=$(jq -s '[.[] | select((.auth // "") | startswith("refused"))] | length'
 note "$(jq -s '[.[] | select(.auth == "app")] | length' "$github_requests") App JWT request(s) and $(jq -s '[.[] | select(.auth == "installation")] | length' "$github_requests") installation-token request(s) verified"
 note "$(reads_after 0 | jq -s length) merge-state read(s) in all; paths the stand-in does not serve: $(jq -sc '[.[] | select(.unexpected) | .method + " " + .path] | unique' "$github_requests")"
 pass
-
-run_end

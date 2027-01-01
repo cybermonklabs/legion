@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestTheReceiverGrantReadsNoCIStore(t *testing.T) {
 	grant := natsgrant.IntakeReceiver()
 	require.Equal(t, []string{bus.IntakeReceiverInbox + ".>"}, grant.Subscribe)

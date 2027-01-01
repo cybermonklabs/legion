@@ -13,15 +13,15 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// uncheckedIdentityAnswer is the JSON the listener answers with a 503 to an identity token it could
-// not check (cmd/listener's refuseIdentityToken).
 const uncheckedIdentityAnswer = `{"code":"identity_unchecked","error":"this identity token could not be checked; try again in a minute"}`
 
-// uncheckedListener is a listener stand-in that answers the first unchecked sends 503 with
-// Retry-After: 1, or retryAfter where it is set, and body, then answers every send as one the
-// stream stored. It records each send's Authorization and when it came.
 type uncheckedListener struct {
 	unchecked  int
 	body       string
@@ -57,12 +57,6 @@ func (l *uncheckedListener) tries() ([]string, []time.Time) {
 	return append([]string(nil), l.presented...), append([]time.Time(nil), l.at...)
 }
 
-// A call the listener answers 503 with the code identity_unchecked is made again on Dispatch's
-// identity after each Retry-After while the client's window holds the wait (Client.do): a send for
-// a role answered so twice and then taken is delivered, with all three tries on Dispatch's
-// identity and none on the shared token. A send answered so throughout ends inside the window
-// with that 503, as ErrUnavailable and ErrUnreachable. A 503 without that code ends the call
-// after one try.
 func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	identity := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
@@ -72,7 +66,7 @@ func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T
 		listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 		t.Cleanup(listener.Close)
 		client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), WithTimeout(window),
-			WithLogger(slog.New(slog.DiscardHandler)))
+			withLogger(slog.New(slog.DiscardHandler)))
 		began := time.Now()
 		result, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
 		return result, time.Since(began), err
@@ -131,11 +125,78 @@ func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T
 	})
 }
 
-// A Retry-After too long for the call's window ends the call with that 503 after its one try,
-// whatever its size: one of more seconds than a time.Duration holds, and one a time.Duration holds
-// that, added to the time the call has taken, is more than one holds. Neither may wrap round to a
-// wait below zero, or to a sum inside the window: the call would be made again at once, and again
-// for as long as the listener answers so, or wait for centuries.
+// TestACallWhoseCallerLeavesBetweenItsTriesWarnsOfNothing ends the caller while its call waits for the next try, and
+// while it waits for the token. A list says that its caller left. A send never reads as one that may have landed.
+func TestACallWhoseCallerLeavesBetweenItsTriesWarnsOfNothing(t *testing.T) {
+	listener := httptest.NewServer(http.HandlerFunc((&uncheckedListener{unchecked: 1 << 30, body: uncheckedIdentityAnswer}).serve))
+	t.Cleanup(listener.Close)
+	minting, release := make(chan struct{}, 8), make(chan struct{})
+	metadata := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		minting <- struct{}{}
+		<-release
+	}))
+	t.Cleanup(metadata.Close)
+	t.Cleanup(func() { close(release) })
+	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
+	path, _ := identityTokenFile(t)
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, wait := range []struct {
+		name     string
+		identity Option
+		reached  func(*testing.T, *clocktest.Fake)
+	}{
+		{"the pause after an unchecked identity", WithAccountTokenFile(path), func(t *testing.T, fake *clocktest.Fake) {
+			t.Helper()
+			fake.AwaitArmedAt(t, "the pause before the next try", start.Add(time.Second))
+		}},
+		{"the wait for the Google identity token", WithGoogleIdentity("envoy-listener"), func(t *testing.T, _ *clocktest.Fake) {
+			t.Helper()
+			testwait.Receive(t, "the mint to reach the metadata server", minting)
+		}},
+	} {
+		for _, call := range []struct {
+			name string
+			list bool
+			make func(context.Context, *Client) error
+		}{
+			{"the list of agents", true, func(ctx context.Context, client *Client) error {
+				_, err := client.Sessions(ctx)
+				return err
+			}},
+			{"the list of subscribers", true, func(ctx context.Context, client *Client) error {
+				_, err := client.ListInterests(ctx, "")
+				return err
+			}},
+			{"a send", false, func(ctx context.Context, client *Client) error {
+				_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
+				return err
+			}},
+		} {
+			t.Run(call.name+", "+wait.name, func(t *testing.T) {
+				fake := clocktest.New(start)
+				var logs logtest.Buffer
+				client := New(listener.URL, wait.identity, WithToken("shared"), WithClock(fake), withLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+				ctx, leave := context.WithCancel(t.Context())
+				defer leave()
+				ended := make(chan error, 1)
+				go func() { ended <- call.make(ctx, client) }()
+				wait.reached(t, fake)
+				leave()
+				err := testwait.Receive(t, "the call to end", ended)
+				if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrReceiptTimeout) {
+					t.Errorf("the call ends with %v, want ErrUnavailable and no ErrReceiptTimeout", err)
+				}
+				if call.list && !errors.Is(err, context.Canceled) {
+					t.Errorf("the list ends with %v, want it to say that its caller left", err)
+				}
+				if logs.String() != "" {
+					t.Errorf("the caller's leaving was logged:\n%s", logs.String())
+				}
+			})
+		}
+	}
+}
+
 func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
@@ -143,17 +204,13 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 	for _, retryAfter := range []string{"9300000000", "9223372036"} {
 		t.Run("Retry-After: "+retryAfter, func(t *testing.T) {
 			stand := &uncheckedListener{unchecked: 1 << 30, body: uncheckedIdentityAnswer, retryAfter: retryAfter}
-			// The listener takes a second to answer, so the call has taken more than the 0.85 s that
-			// a Retry-After of 9223372036 s leaves of what a time.Duration holds.
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				time.Sleep(time.Second)
+				testwait.Span(t, time.Second, "each answer takes time of the call's window, so a client that tries again until the window's end is seen in the time the call took")
 				stand.serve(w, r)
 			}))
 			t.Cleanup(listener.Close)
 			client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), WithTimeout(window),
-				WithLogger(slog.New(slog.DiscardHandler)))
-			// A client that makes the call again, or waits for centuries, is stopped here, so the row
-			// fails rather than hangs.
+				withLogger(slog.New(slog.DiscardHandler)))
 			ctx, cancel := context.WithTimeout(context.Background(), 2*window)
 			defer cancel()
 			began := time.Now()
@@ -168,8 +225,6 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 	}
 }
 
-// A 503 whose body read fails asks for no paced try, whatever of the body was read, and the body
-// identityUnchecked puts back gives what was read and then the read's error.
 func TestA503WhoseBodyReadFailsAsksForNoRetryAndKeepsTheError(t *testing.T) {
 	for _, row := range []struct{ name, read string }{
 		{"cut short", `{"code":"identity_un`},

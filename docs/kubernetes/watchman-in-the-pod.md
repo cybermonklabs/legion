@@ -3,6 +3,7 @@
 Every jj command first snapshots the working copy, and with no file monitor that snapshot reads the metadata of every file of the tree.
 On an issue volume that takes seconds for a tree of a hundred thousand files and tens of seconds for a tree of a few hundred thousand, on every command, even when nothing changed.
 Each issue pod therefore runs watchman as jj's file monitor for the issue's workspace: jj asks watchman which files changed since the clock its last snapshot kept, and reads only those.
+A virtual-mode pod runs none: its workspace is a vwsd mount, whose `vws` working copy runs no file monitor ([A virtual workspace](a-virtual-workspace.md#file-monitor)).
 
 - **The image** carries watchman at `/usr/local/bin/watchman`, the release `worker.Dockerfile`'s `ARG WATCHMAN_TOOL` pins, and an empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log ([Worker image](worker-image.md#worker-image)).
 
@@ -63,7 +64,7 @@ Each issue pod therefore runs watchman as jj's file monitor for the issue's work
 
 - **What walks the tree once more.**
   A jj snapshot made without watchman leaves no clock in the tree state, and the next jj command through watchman then reads the whole tree once.
-  The launcher's own workspace read, which decides whether the pod still holds unpushed work ([Idle release](idle-release.md#idle-release)), is such a snapshot on purpose: it runs jj with no configuration a role wrote, and it does not lean on watchman to find work it would otherwise lose.
+  The launcher's own workspace read is such a snapshot on purpose: it runs jj with no configuration a role wrote, and it does not lean on watchman to find work it would otherwise lose.
   So does a role's jj run with `--config fsmonitor.backend=none`.
 
 - **inotify.**
@@ -76,6 +77,7 @@ Each issue pod therefore runs watchman as jj's file monitor for the issue's work
 
 - **A watchman that hangs.**
   The launcher starts watchman again only when it ends; a watchman that stays up but does not answer is not detected, and a role's jj that asks it waits.
+  The `legion` tool stops a jj command of its own that has not ended after 120 seconds, and its error names the command.
   A watchman that still answers its socket ends with `watchman … shutdown-server` (with the paths above); one that does not ends with a `kill` of its pid as the container sees it (above).
   Either way the launcher starts it again; a role can also run one jj command without it, `jj --config fsmonitor.backend=none <command>`.
 

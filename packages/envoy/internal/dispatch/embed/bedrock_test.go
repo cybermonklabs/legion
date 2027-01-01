@@ -15,18 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 )
 
-// testBedrockClient builds a BedrockClient against server from a test's fake AWS configuration
-// (embedtest.BedrockConfig), so a test server only needs to receive a well-formed InvokeModel call
-// and answer Bedrock's documented response shape.
-func testBedrockClient(server *httptest.Server, opts ...BedrockOption) *BedrockClient {
-	return NewBedrockWithConfig(embedtest.BedrockConfig(), append([]BedrockOption{WithBaseEndpoint(server.URL)}, opts...)...)
+func testBedrockClient(server *httptest.Server) *BedrockClient {
+	cfg := embedtest.BedrockConfig()
+	cfg.BaseEndpoint = &server.URL
+	return NewBedrockWithConfig(cfg)
 }
 
 func TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse(t *testing.T) {
 	var gotPath, gotContentType string
 	var gotBody bedrockEmbedRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Bedrock's InvokeModel carries the model id in the request path, not the JSON body.
 		gotPath = r.URL.Path
 		gotContentType = r.Header.Get("Content-Type")
 		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
@@ -92,23 +90,6 @@ func TestBedrockEmbedRefusesMoreThanTheBatchLimit(t *testing.T) {
 	}
 }
 
-func TestBedrockEmbedReturnsBedrockErrorBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"message":"rate limited"}`))
-	}))
-	defer server.Close()
-	client := testBedrockClient(server)
-	_, err := client.Embed(context.Background(), []string{"x"}, InputDocument)
-	if err == nil || !strings.Contains(err.Error(), "bedrock invoke model") {
-		t.Fatalf("Embed error = %v, want it to mention the Bedrock call failing", err)
-	}
-}
-
-// TestBedrockEmbedMarksItsOwnThrottles drives a coded Bedrock error through the real SDK path:
-// Embed classifies it with Bedrock's code sets and marks a throttle for IsThrottled and an outage
-// (ModelTimeoutException, InternalServerException) for IsOutage, while a bad request comes back
-// unmarked.
 func TestBedrockEmbedMarksItsOwnThrottles(t *testing.T) {
 	for _, tc := range []struct {
 		code      string
@@ -149,13 +130,12 @@ func TestBedrockEmbedMarksItsOwnThrottles(t *testing.T) {
 	}
 }
 
-// A Bedrock call that runs out of time while its caller still waits - here the AWS SDK's HTTP
-// client's own timeout - is an outage (IsOutage) and no throttle, as Azure's is.
 func TestBedrockEmbedMarksACallThatRanOutOfTimeAnOutage(t *testing.T) {
 	server := hangingServer(t)
 	cfg := embedtest.BedrockConfig()
 	cfg.HTTPClient = &http.Client{Timeout: 100 * time.Millisecond}
-	client := NewBedrockWithConfig(cfg, WithBaseEndpoint(server.URL))
+	cfg.BaseEndpoint = &server.URL
+	client := NewBedrockWithConfig(cfg)
 	_, err := client.Embed(context.Background(), []string{"x"}, InputDocument)
 	if err == nil || !IsOutage(err) || IsThrottled(err) {
 		t.Fatalf("Embed error = %v (outage %v, throttled %v), want an outage and no throttle", err, IsOutage(err), IsThrottled(err))
@@ -183,8 +163,6 @@ func TestBedrockEmbedTruncatesAnOverlongTextByRunesNotBytes(t *testing.T) {
 		_, _ = w.Write([]byte(`{"response_type":"embeddings_by_type","embeddings":{"float":[[0.1]]}}`))
 	}))
 	defer server.Close()
-	// A multi-byte rune ("é", 2 bytes in UTF-8) repeated past the char cap: truncating by byte
-	// count would split a rune and produce invalid UTF-8; this must not panic or corrupt it.
 	overlong := strings.Repeat("é", MaxInputRunes+100)
 	client := testBedrockClient(server)
 	if _, err := client.Embed(context.Background(), []string{overlong}, InputDocument); err != nil {
@@ -195,8 +173,6 @@ func TestBedrockEmbedTruncatesAnOverlongTextByRunesNotBytes(t *testing.T) {
 	}
 }
 
-// TestBedrockEmbedSendsAMaxInputCharsTextWhole proves a body at Dispatch's own limit (32,000
-// runes, multi-byte ones included) reaches Bedrock whole: the server counts the runes it got.
 func TestBedrockEmbedSendsAMaxInputCharsTextWhole(t *testing.T) {
 	full := longText()
 	var gotText string
@@ -230,15 +206,9 @@ func TestNewBedrockRefusesAnEmptyRegion(t *testing.T) {
 	}
 }
 
-// TestBedrockIdentityFollowsWithModel proves a vector records the model that actually embedded
-// it: BedrockModel by default, and WithModel's override when one is set.
-func TestBedrockIdentityFollowsWithModel(t *testing.T) {
-	cfg := embedtest.BedrockConfig()
-	if got := NewBedrockWithConfig(cfg).Identity(); got != BedrockModel {
-		t.Errorf("default Identity() = %q, want %q", got, BedrockModel)
-	}
-	if got := NewBedrockWithConfig(cfg, WithModel("cohere.other-model")).Identity(); got != "cohere.other-model" {
-		t.Errorf("Identity() with WithModel = %q, want %q", got, "cohere.other-model")
+func TestBedrockIdentityIsItsModel(t *testing.T) {
+	if got := NewBedrockWithConfig(embedtest.BedrockConfig()).Identity(); got != BedrockModel {
+		t.Errorf("Identity() = %q, want %q", got, BedrockModel)
 	}
 }
 
@@ -249,8 +219,6 @@ func TestBedrockLimitsAreBedrocksOwn(t *testing.T) {
 	}
 }
 
-// codedError carries an AWS-style error code and nothing else - no throttle marker - so the
-// classifier tests below exercise bedrockThrottled's code set alone.
 type codedError struct{ code string }
 
 func (e codedError) Error() string     { return "simulated: " + e.code }

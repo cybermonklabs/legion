@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Uploads each file of e2e/fixtures/file-kinds/ to a new issue of a running Dispatch, as an agent,
-# under the type types.tsv declares for it, reads each one back through its version address byte
-# for byte, and prints the address of each file's page, so a person opens on that server each view
-# of an uploaded file (INFRA-3895).
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed), PROJECT (an existing project key), and optionally KEEP and RECORDER.
-# The script writes one issue in PROJECT, `File views acceptance <UTC minute>`, and closes it on
-# exit, also when a check fails, unless KEEP=1, which leaves it open for a person to read its pages.
-# RECORDER is the address written in place of `__RECORDER__` in a fixture that holds it; such a
-# fixture with RECORDER unset is a FAIL.
-# Each passing check prints `PASS: <check> <what>` and each uploaded file `PAGE <name> <address>`;
-# the first failing check prints `FAIL: <check> <what>: <observed>` and the script exits 1. The
-# check is the id of INFRA-3895's verification.md that types.tsv names for the file.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
@@ -48,7 +31,6 @@ fixtures="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../fixtures/file-kinds" && 
 readonly fixtures
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 cleanup() {
@@ -64,13 +46,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 title="File views acceptance $(date -u +%Y-%m-%dT%H:%MZ)"
-send POST /api/v1/issues \
+send POST /api/v2/issues \
   "$(jq -cn --arg p "$project" --arg t "$title" --argjson a "$(actor)" '{project: $p, title: $t, actor: $a}')"
 [[ "$status" == 2?? ]] || fail setup "create the issue" "HTTP $status: $(body)"
 key="$(jq -er .key "$work/body")" || fail setup "create the issue" "no key in: $(body)"
 pass setup "created $key in $project"
 
-# Each line of types.tsv is `<name>\t<declared type>\t<check id>`.
 while IFS=$'\t' read -r name type check <&3; do
   [[ -n "$name" ]] || continue
   upload="$fixtures/$name"
@@ -80,16 +61,16 @@ while IFS=$'\t' read -r name type check <&3; do
     sed "s|__RECORDER__|$recorder|g" "$fixtures/$name" >"$upload"
   fi
 
-  status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H "@$work/auth" \
+  status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H @- \
     -F "name=$name" -F "actor=$(actor)" -F "file=@$upload;type=$type" \
-    "$base/api/v1/issues/$key/artifacts" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+    "$base/api/v1/issues/$key/artifacts" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
   want_status 201 "$check" "upload $name as $type"
   id="$(jq -er .artifact.id "$work/body")" || fail "$check" "upload $name" "no artifact id in: $(body)"
   slug="$(jq -er .artifact.slug "$work/body")" || fail "$check" "upload $name" "no slug in: $(body)"
   pass "$check" "uploaded $name as $type"
 
-  status="$(curl -sS -o "$work/read" -w '%{http_code}' -H "@$work/auth" \
-    "$base/api/v1/artifacts/$(q "$id")/versions/1" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  status="$(curl -sS -o "$work/read" -w '%{http_code}' -H @- \
+    "$base/api/v1/artifacts/$(q "$id")/versions/1" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
   want_status 200 "$check" "read $name back"
   cmp -s "$upload" "$work/read" || fail "$check" "read $name back" "its bytes differ from the upload's"
   pass "$check" "read $name back byte for byte"

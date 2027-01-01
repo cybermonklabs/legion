@@ -1,35 +1,26 @@
-// A take is independent of the turns JSON snapshot: the server and short-lived hooks may write
-// different ids at the same time. Each empty, immutable file is one take, published by O_EXCL.
 import { mkdirSync, writeFileSync } from "node:fs"
-import { lstat, readFile } from "node:fs/promises"
+import { lstat } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { readKeptText } from "./kept-file"
 
 export interface TakenMessage {
   readonly sessionId: string
   readonly messageId: string
 }
 
-/** The suffix of a session's take directory under `turns/`, and of each take marker in it. */
 export const TAKEN_SUFFIX = ".taken"
 
-/** The suffix of a session's directory of queued Codex take attributions under `turns/`. No
- *  reader reads one (each queued message's take is kept in the inbox, `recordQueued`), and the
- *  stale-session sweep removes any it finds on disk. */
 export const QUEUED_SUFFIX = ".queued"
 
 export function takenMessagesDirectory(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}${TAKEN_SUFFIX}`)
 }
 
-/** The name of `messageId`'s take marker in its session's take directory. The suffix keeps "."
- *  and ".." ids inside the directory too. */
 export function takenMarkerName(messageId: string): string {
   return `${encodeURIComponent(messageId)}${TAKEN_SUFFIX}`
 }
 
-/** Publishes the marker before returning: a delivery settled after this call can never leave a
- *  later answers reader without its take. The promise keeps callers' existing error handling. */
 export async function recordTakenMessage(
   stateDirectory: string,
   { sessionId, messageId }: TakenMessage,
@@ -51,20 +42,23 @@ export async function recordTakenMessage(
   }
 }
 
-async function validMarker(directory: string, name: string): Promise<void> {
-  const marker = await lstat(join(directory, name))
-  if (!marker.isFile() || marker.size !== 0 || (marker.mode & 0o400) === 0) {
-    throw new Error(`${directory} holds an unreadable or invalid take marker`)
-  }
-  if ((await readFile(join(directory, name))).byteLength !== 0) {
-    throw new Error(`${directory} holds an invalid take marker`)
-  }
+function readMark(text: string): true {
+  if (text !== "") throw new Error("a take marker is an empty file")
+  return true
 }
 
-/** The take markers of `candidates`, the messages a reader asks about, in `sessionId`'s take
- *  directory: missing means not taken, so a session's older takes cost a lookup nothing. Any
- *  malformed or unreadable marker of a candidate rejects, so its caller can exclude targeted items
- *  without changing unrelated reference-list items. */
+async function isMarked(file: string): Promise<boolean> {
+  const marker = await lstat(file).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return undefined
+    throw error
+  })
+  if (marker === undefined) return false
+  if (!marker.isFile() || (marker.mode & 0o400) === 0) {
+    throw new Error(`the take marker ${file} cannot be read`)
+  }
+  return (await readKeptText(file, readMark)) === true
+}
+
 export async function readTakenMessages(
   stateDirectory: string,
   sessionId: string,
@@ -73,14 +67,7 @@ export async function readTakenMessages(
   const directory = takenMessagesDirectory(stateDirectory, sessionId)
   const taken = new Set<string>()
   for (const id of candidates) {
-    if (id === "") continue
-    try {
-      await validMarker(directory, takenMarkerName(id))
-    } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) continue
-      throw error
-    }
-    taken.add(id)
+    if (id !== "" && (await isMarked(join(directory, takenMarkerName(id))))) taken.add(id)
   }
   return taken
 }

@@ -2,33 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";
+import { frameIdentity } from "../host/frame-identity";
+import { heldAs, repeats, STILL_HELD } from "../host/identity";
 
-/**
- * The session's side of the relay's notice of a message too large to relay: the listener sends a
- * session an envelope of the shared schema, of source envoy, in place of a frame NATS refuses for
- * its size, so every plugin reads it as it reads any message. packages/envoy's
- * TestTheTooLargeNoticeFixtureIsTheBuildersOwn (cmd/listener/relay_too_large_fixture_test.go) records the
- * relay builder's own notices of one fixed GitHub event in
- * packages/contracts/fixtures/relay-too-large-notice.json, in the full form and the bare one, each
- * beside what a reader checks it by, taken from the message the notice stands for and not from the
- * notice. Each is rendered here through renderInbound, as pi-envoy and claude-envoy render a frame.
- */
 interface NoticeCase {
   readonly name: string;
   readonly session: string;
-  /** The subject the stream stored the message on, which the frame's Envoy-Subject names. */
   readonly subject: string;
   readonly stream_seq: number;
-  /** The message's stored bytes. */
   readonly size: number;
-  /** The message's own event id, topic, repository and trace id. */
   readonly event_id: string;
   readonly topic: string;
   readonly repo: string;
   readonly trace_id: string;
-  /** Whether the notice is the bare one, which carries no text of the message. */
   readonly bare: boolean;
-  /** The notice as the relay sends it, the frame's data. */
   readonly notice: string;
 }
 
@@ -56,6 +43,28 @@ describe("the relay's notice of a message too large to relay", () => {
     ]);
   });
 
+  test("a notice that the listener makes again for another copy of the same message is a repeat, and one for another message is not", () => {
+    const full = fixture.cases.find(({ bare }) => !bare);
+    if (full === undefined) throw new Error("the fixture holds no full notice");
+    const { session, subject } = full;
+    const again = (eventId: string) => {
+      const envelope = JSON.parse(full.notice);
+      const payload = JSON.parse(envelope.payload);
+      return JSON.stringify({
+        ...envelope,
+        event_id: "the-second-notice",
+        dedupe_key: "envoy.too_large.the-second-notice",
+        source_event_id: eventId,
+        payload: JSON.stringify({ ...payload, stream_seq: payload.stream_seq + 1 }),
+      });
+    };
+    const identityOf = (raw: string) =>
+      frameIdentity(session, renderInbound(raw, session, subject));
+    const shown = heldAs(identityOf(full.notice), STILL_HELD);
+    expect(repeats(shown, identityOf(again(full.event_id)), 0)).toBe(true);
+    expect(repeats(shown, identityOf(again("another-event")), 0)).toBe(false);
+  });
+
   for (const notice of fixture.cases) {
     test(`renders the ${notice.name} notice as a card that says what was not delivered`, () => {
       const rendered = renderInbound(notice.notice, notice.session, notice.subject);
@@ -69,7 +78,6 @@ describe("the relay's notice of a message too large to relay", () => {
       expect(message?.stream_seq).toBe(notice.stream_seq);
       expect(message?.size).toBe(notice.size);
       expect(Number(message?.frame_size)).toBeGreaterThan(notice.size);
-      // The notice stands for a message whose frame was too large to relay.
       expect(Number(message?.max_payload)).toBeGreaterThan(0);
       expect(Number(message?.frame_size)).toBeGreaterThan(Number(message?.max_payload));
       if (notice.bare) {
@@ -91,7 +99,6 @@ describe("the relay's notice of a message too large to relay", () => {
       expect(envelope?.topic).toBe(notice.bare ? notice.subject : notice.topic);
       expect(envelope?.dedupe_key?.startsWith("envoy.too_large.")).toBe(true);
       expect(envelope?.event_id).toBeDefined();
-      // trace_id is a field the reader's schema passes through rather than names.
       const traceID = (envelope as Record<string, unknown> | undefined)?.trace_id;
       if (notice.bare) {
         expect(traceID).not.toBe(notice.trace_id);

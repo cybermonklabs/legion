@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_comments.go
-// The GitHub stand-in's issue comments: POST /repos/{o}/{r}/issues/{n}/comments makes one and GET
-// of the same path lists them, paged as GitHub pages a list, and GraphQL's addComment makes one on
-// the pull request or issue its subjectId names. A pull request's conversation comments are its
-// issue's, as on GitHub. DropNextWrite makes the next comment and then cuts its answer before a
-// byte of it is sent, which is the lost answer a write's key must survive: the comment exists and
-// its caller never learns so.
 package proxyrulestest
 
 import (
@@ -55,25 +48,6 @@ func (g *GitHubStand) Comments(owner, repository string, number int64) []GitHubC
 // and the number.
 func commentsKey(owner, repository string, number int64) string {
 	return strings.ToLower(owner+"/"+repository) + "#" + strconv.FormatInt(number, 10)
-}
-
-// issueCommentsRoute is the route of POST and GET /repos/{o}/{r}/issues/{n}/comments: issues at
-// write to make one, at read to list them; false for every other request.
-func issueCommentsRoute(seen Request) (githubRoute, bool) {
-	parts := strings.Split(strings.TrimPrefix(seen.Path, "/"), "/")
-	if len(parts) != 6 || parts[0] != "repos" || parts[3] != "issues" || parts[5] != "comments" || parts[1] == "" || parts[2] == "" {
-		return githubRoute{}, false
-	}
-	if _, err := strconv.ParseInt(parts[4], 10, 64); err != nil {
-		return githubRoute{}, false
-	}
-	switch seen.Method {
-	case http.MethodPost:
-		return githubRoute{name: "issue-comments", owner: parts[1], repository: parts[2], id: parts[4], permission: "issues", level: "write"}, true
-	case http.MethodGet:
-		return githubRoute{name: "issue-comments", owner: parts[1], repository: parts[2], id: parts[4], permission: "issues", level: "read"}, true
-	}
-	return githubRoute{}, false
 }
 
 // answerIssueComments makes a comment from a POST's JSON body {"body": …} and answers it 201, or

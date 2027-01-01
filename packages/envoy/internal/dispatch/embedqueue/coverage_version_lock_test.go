@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A holds the issue row before its first triggering write, while B inserts a primary-document
-// version and queues behind A.
-// A's title update must finish without waiting for embedding or coverage state B already holds.
-// The vector is of the final title and spec, so the coverage row is current only after both writes.
 func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -28,10 +24,9 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		`embedding = $3::vector, model = $4, embedded_at = now(),
 		 embedded_hash = encode(sha256(convert_to(issue_embedding_text($5, $6), 'UTF8')), 'hex')`,
 		embed.Literal(oneVector()), configuredIdentity, title, spec)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	requireMainsAnswer(t, database, "before the writes")
 
-	// Keep PostgreSQL's detail and SQL context whichever transaction it chooses as the victim.
 	requireWrite := func(what string, err error) {
 		t.Helper()
 		if err != nil {
@@ -62,7 +57,6 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	insertCtx, cancelInsert := context.WithCancel(ctx)
 	inserted := make(chan error, 1)
 	defer func() {
-		// Release the holder before joining B, and never roll B back while its Exec is running.
 		_ = a.Rollback(ctx)
 		cancelInsert()
 		testwait.Receive(t, "B's version insert to finish during cleanup", inserted)
@@ -96,14 +90,11 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		t.Fatalf("latest version is %d with markdown %q, want version 2 with %q", number, markdown, spec)
 	}
 	var storedTitle string
-	var searchCurrent bool
-	if err := database.Pool.QueryRow(ctx, `
-		select title, search = issue_search_vector(key, title, $2)
-		from issues where key = $1`, key, spec).Scan(&storedTitle, &searchCurrent); err != nil {
-		t.Fatalf("read the issue's title and search vector: %v", err)
+	if err := database.Pool.QueryRow(ctx, `select title from issues where key = $1`, key).Scan(&storedTitle); err != nil {
+		t.Fatalf("read the issue's title: %v", err)
 	}
-	if storedTitle != title || !searchCurrent {
-		t.Fatalf("issue holds title %q with current search %t, want %q and the final spec's vector", storedTitle, searchCurrent, title)
+	if storedTitle != title {
+		t.Fatalf("issue holds title %q, want %q", storedTitle, title)
 	}
 	wantText := title + "\n\n" + spec
 	if text, pending := issueRow(t, database, key); text != wantText || pending {

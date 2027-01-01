@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,76 +13,62 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// recordingStore is a receiver's store that keeps what it is asked to store and answers each
-// publish with publish's answer, or as a stream that stored it where publish is nil.
-type recordingStore struct {
-	mu      sync.Mutex
-	calls   []string
-	publish func(ctx context.Context, msg *nats.Msg) (bool, error)
+type recordingQueue struct {
+	mu       sync.Mutex
+	messages []delivery.Message
+	put      func(context.Context, delivery.Message) error
 }
 
-func (s *recordingStore) record(call string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls = append(s.calls, call)
-}
-
-func (s *recordingStore) PutBody(_ context.Context, name string, _ []byte) error {
-	s.record("put " + name)
-	return nil
-}
-
-func (s *recordingStore) DeleteBody(_ context.Context, name string) error {
-	s.record("delete " + name)
-	return nil
-}
-
-func (s *recordingStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
-	s.record("publish " + msg.Subject)
-	if s.publish != nil {
-		return s.publish(ctx, msg)
+func (q *recordingQueue) Put(ctx context.Context, msg delivery.Message) error {
+	q.mu.Lock()
+	q.messages = append(q.messages, msg)
+	q.mu.Unlock()
+	if q.put != nil {
+		return q.put(ctx, msg)
 	}
-	return false, nil
+	return nil
 }
 
-func (s *recordingStore) Calls() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.calls...)
+func (*recordingQueue) Take(context.Context, int) ([]queue.Taken, error) {
+	panic("receiver tried to take from a work queue")
 }
 
-// routeRig is a receiver over a recordingStore of its own, its lines in logs and its metrics in
-// registry, served in-process.
+func (q *recordingQueue) Calls() []delivery.Message {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]delivery.Message(nil), q.messages...)
+}
+
 type routeRig struct {
-	store    *recordingStore
+	store    *recordingQueue
 	logs     *logtest.Buffer
 	registry *metrics.Registry
 	receiver *receiver.Receiver
 	handler  http.Handler
 }
 
-// newRouteRig starts a receiver over a recordingStore of the rig's own, with change applied to its
-// configuration.
 func newRouteRig(t *testing.T, change func(*receiver.Config)) *routeRig {
 	t.Helper()
-	rig := &routeRig{store: &recordingStore{}, logs: &logtest.Buffer{}, registry: metrics.New()}
+	rig := &routeRig{store: &recordingQueue{}, logs: &logtest.Buffer{}, registry: metrics.New()}
 	config := receiver.Config{
 		GitHubSecret: intaketest.GitHubSecret,
 		SlackSecret:  intaketest.SlackSecret,
-		Store:        rig.store,
+		CI:           rig.store,
+		Other:        rig.store,
 		Clock:        clock.Real(),
 		Logger:       logger(rig.logs),
 		Metrics:      rig.registry,
@@ -94,15 +82,12 @@ func newRouteRig(t *testing.T, change func(*receiver.Config)) *routeRig {
 	return rig
 }
 
-// serve answers request in-process.
 func (r *routeRig) serve(request *http.Request) *httptest.ResponseRecorder {
 	answer := httptest.NewRecorder()
 	r.handler.ServeHTTP(answer, request)
 	return answer
 }
 
-// answerWatch is a recorder that calls began once, at the handler's first status, byte or flush:
-// the moment a real server can start sending the answer.
 type answerWatch struct {
 	*httptest.ResponseRecorder
 	began func()
@@ -129,8 +114,6 @@ func (w *answerWatch) Flush() {
 	w.ResponseRecorder.Flush()
 }
 
-// serveAfter answers request in-process and reports whether done held when the answer began. A
-// handler that starts its answer early and finishes the work before it returns reports false.
 func (r *routeRig) serveAfter(request *http.Request, done *atomic.Bool) (answer *httptest.ResponseRecorder, doneFirst bool) {
 	watch := &answerWatch{ResponseRecorder: httptest.NewRecorder()}
 	watch.began = func() { doneFirst = done.Load() }
@@ -138,10 +121,6 @@ func (r *routeRig) serveAfter(request *http.Request, done *atomic.Bool) (answer 
 	return watch.ResponseRecorder, doneFirst
 }
 
-// badlySigned is, for each route, a request of body to path whose signature is not the one the
-// route's secret gives, or absent where absent: GitHub's X-Hub-Signature-256 and Slack's v0
-// signature over its timestamp. A route added to the table later fails the walks below until it
-// has an entry here.
 var badlySigned = map[delivery.Route]func(t *testing.T, path string, body []byte, absent bool) *http.Request{
 	delivery.GitHub: func(t *testing.T, path string, body []byte, absent bool) *http.Request {
 		request := intaketest.GitHubRequest(t, path, "issue_comment", "72d3162e-cc78-11e3-81ab-4c9367dc0958", body, nil)
@@ -161,9 +140,6 @@ var badlySigned = map[delivery.Route]func(t *testing.T, path string, body []byte
 	},
 }
 
-// Every route of the receiver's table answers 405 with Allow: POST to each method but POST, and
-// stores nothing for it (R4). The walk reads receiver.Routes, so a route added later is covered
-// with no edit here.
 func TestEveryIntakeRouteAnswers405ToAMethodOtherThanPost(t *testing.T) {
 	t.Parallel()
 	routes := receiver.Routes()
@@ -182,11 +158,6 @@ func TestEveryIntakeRouteAnswers405ToAMethodOtherThanPost(t *testing.T) {
 	}
 }
 
-// Every route of the receiver's table checks its signature on the raw bytes before it parses
-// anything (R4): a body that is not JSON, with a bad signature or none, is answered 401, as it
-// would be had the body parsed, and reaches no store. A receiver that parsed first would answer
-// such a body 400. The walk reads receiver.Routes, so a route added later is covered, and fails
-// until badlySigned can sign for it.
 func TestEveryIntakeRouteChecksItsSignatureBeforeItParses(t *testing.T) {
 	t.Parallel()
 	routes := receiver.Routes()
@@ -211,20 +182,14 @@ func TestEveryIntakeRouteChecksItsSignatureBeforeItParses(t *testing.T) {
 	}
 }
 
-// provocation makes one refusal of reason on route: the receiver's configuration it needs, and
-// the request. A signed request carries intaketest's App hook, so its refusal is counted under
-// that hook; one refused before its signature is checked is counted under receiver.UnverifiedHook.
 type provocation struct {
-	status int
-	signed bool
-	// server sends the request to a receiver.Server over the network, where net/http itself
-	// answers before any handler runs.
+	status    int
+	signed    bool
 	server    bool
-	configure func(*testing.T, *receiver.Config, *recordingStore)
+	configure func(*testing.T, *receiver.Config, *recordingQueue)
 	request   func(t *testing.T, route delivery.Route, path string) *http.Request
 }
 
-// signedRequest is a signed request of body on route.
 func signedRequest(t *testing.T, route delivery.Route, path string, body []byte) *http.Request {
 	t.Helper()
 	if route == delivery.Slack {
@@ -233,8 +198,6 @@ func signedRequest(t *testing.T, route delivery.Route, path string, body []byte)
 	return intaketest.GitHubRequest(t, path, "issue_comment", senderID(route), body, nil)
 }
 
-// senderID is the sender's id the rows' requests carry on route: GitHub's X-GitHub-Delivery, or
-// the event_id of slackEvent.
 func senderID(route delivery.Route) string {
 	if route == delivery.Slack {
 		return "Ev0PV52K21"
@@ -242,10 +205,8 @@ func senderID(route delivery.Route) string {
 	return "72d3162e-cc78-11e3-81ab-4c9367dc0958"
 }
 
-// slackEvent is an event_callback whose event_id is senderID(delivery.Slack).
 const slackEvent = `{"token":"z26uFbvR1xHJEdHE1OQiO6t8","team_id":"T061EG9RZ","api_app_id":"A0FFV41KK","event":{"type":"app_mention","user":"U061F7AUR","text":"<@U0LAN0Z89> is it everything a river should be?","ts":"1515449522.000016","channel":"C123ABC456","event_ts":"1515449522000016"},"type":"event_callback","event_id":"Ev0PV52K21","event_time":1515449522000016,"authed_users":["U0LAN0Z89"]}`
 
-// eventBody is a valid body of route.
 func eventBody(t *testing.T, route delivery.Route) []byte {
 	t.Helper()
 	if route == delivery.Slack {
@@ -254,37 +215,29 @@ func eventBody(t *testing.T, route delivery.Route) []byte {
 	return intaketest.GitHubFixture(t, "issue-comment-created.json")
 }
 
-// publishing is a configuration whose store answers each publish with err.
-func publishing(err error) func(*testing.T, *receiver.Config, *recordingStore) {
-	return func(_ *testing.T, _ *receiver.Config, store *recordingStore) {
-		store.publish = func(context.Context, *nats.Msg) (bool, error) { return false, err }
+func putting(err error) func(*testing.T, *receiver.Config, *recordingQueue) {
+	return func(_ *testing.T, config *receiver.Config, q *recordingQueue) {
+		config.GitHubBound, config.SlackBound = 50*time.Millisecond, 50*time.Millisecond
+		q.put = func(context.Context, delivery.Message) error { return err }
 	}
 }
 
-// refusingStream is a configuration whose store is the real one of a rig whose delivery stream
-// nats-server refuses each delivery to (refuseEveryDelivery).
-func refusingStream(t *testing.T, config *receiver.Config, _ *recordingStore) {
-	rig := intaketest.NewRig(t)
-	refuseEveryDelivery(t, rig)
-	store, err := receiver.NATSStore(rig.JS)
-	require.NoError(t, err)
-	config.Store = store
-}
-
-// provocations makes each reason of receiver.Reasons once on a route. A reason added to the list
-// later fails the walk until it has an entry here.
 var provocations = map[receiver.Reason]provocation{
-	receiver.FullStore:    {status: http.StatusServiceUnavailable, signed: true, configure: publishing(receiver.ErrStoreFull)},
-	receiver.StoreTimeout: {status: http.StatusServiceUnavailable, signed: true, configure: publishing(context.DeadlineExceeded)},
-	receiver.StoreError:   {status: http.StatusServiceUnavailable, signed: true, configure: refusingStream},
+	receiver.StoreTimeout: {status: http.StatusServiceUnavailable, signed: true, configure: putting(context.DeadlineExceeded)},
+	receiver.StoreError: {
+		status: http.StatusServiceUnavailable,
+		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
+			request := signedRequest(t, route, path, eventBody(t, route))
+			request.Body = io.NopCloser(iotest.ErrReader(errors.New("body read failed")))
+			return request
+		},
+	},
 	receiver.NoRoom: {
 		status: http.StatusServiceUnavailable,
-		configure: func(_ *testing.T, config *receiver.Config, _ *recordingStore) {
+		configure: func(_ *testing.T, config *receiver.Config, _ *recordingQueue) {
 			config.BodyBudget, config.RoomWait = 64<<10, time.Millisecond
 		},
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
-			// Above the whole budget and below each route's own bound, so only the budget's
-			// room refuses it.
 			return signedRequest(t, route, path, bytes.Repeat([]byte(" "), 128<<10))
 		},
 	},
@@ -303,7 +256,6 @@ var provocations = map[receiver.Reason]provocation{
 	receiver.Malformed: {
 		status: http.StatusExpectationFailed, server: true,
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
-			// net/http answers an Expect other than 100-continue 417 before any handler runs.
 			request := signedRequest(t, route, path, eventBody(t, route))
 			request.Header.Set("Expect", "x-intake-test")
 			return request
@@ -330,7 +282,6 @@ var provocations = map[receiver.Reason]provocation{
 	receiver.HeadersTooLarge: {
 		status: http.StatusRequestHeaderFieldsTooLarge, server: true,
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
-			// Twice the receiver's bound and its net/http read slop, so only the bound refuses it.
 			request := signedRequest(t, route, path, eventBody(t, route))
 			request.Header.Set("X-Padding", strings.Repeat("p", 128<<10))
 			return request
@@ -338,20 +289,12 @@ var provocations = map[receiver.Reason]provocation{
 	},
 }
 
-// Every reason the receiver refuses for (R6) is counted once in envoy_intake_refusals_total by its
-// route, its hook and itself, and as one refused delivery in envoy_intake_deliveries_total, and
-// writes one "intake refused" line with the sender's id, the route, the hook, the reason and the
-// time. A request refused before its signature is checked is counted under the hook "unverified",
-// so no unsigned request adds a label value. The walk reads receiver.Reasons on each route of
-// receiver.Routes, so a reason or a route added later is covered, and fails until provocations can
-// make it.
 func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 	t.Parallel()
 	reasons := receiver.Reasons()
 	require.NotEmpty(t, reasons, "the receiver's reason list is empty, so the walk held nothing")
 	for _, route := range receiver.Routes() {
 		for _, reason := range reasons {
-			// GitHub preserves raw signed bodies and has no JSON-object refusal.
 			if reason == receiver.BadRequest && route.Route != delivery.Slack {
 				continue
 			}
@@ -359,9 +302,8 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 				t.Parallel()
 				provoke, ok := provocations[reason]
 				require.True(t, ok, "the test cannot make the refusal %s: add it to provocations", reason)
-				var store *recordingStore
 				rig := newRouteRig(t, func(config *receiver.Config) {
-					store = config.Store.(*recordingStore)
+					store := config.Other.(*recordingQueue)
 					if provoke.configure != nil {
 						provoke.configure(t, config, store)
 					}
@@ -389,7 +331,7 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 
 				hook := receiver.UnverifiedHook
 				if provoke.signed && route.Route == delivery.GitHub {
-					hook = delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
+					hook = request.Header.Get("X-GitHub-Hook-ID")
 				}
 				refusal := map[string]string{"route": string(route.Route), "reason": string(reason)}
 				if route.Route == delivery.GitHub || !provoke.signed {
@@ -430,12 +372,12 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 			})
 		}
 	}
-	for _, reason := range []receiver.Reason{receiver.FullStore, receiver.StoreTimeout, receiver.StoreError} {
+	for _, reason := range []receiver.Reason{receiver.StoreTimeout} {
 		t.Run("missing-ID slack "+string(reason), func(t *testing.T) {
 			body := []byte(`{"type":"app_rate_limited","team_id":"TTEST"}`)
 			provoke := provocations[reason]
 			rig := newRouteRig(t, func(config *receiver.Config) {
-				provoke.configure(t, config, config.Store.(*recordingStore))
+				provoke.configure(t, config, config.Other.(*recordingQueue))
 			})
 			answer := rig.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now()))
 			require.Equal(t, provoke.status, answer.Code)
@@ -452,5 +394,4 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 	}
 }
 
-// logger is the receiver's JSON logger over logs.
 func logger(logs *logtest.Buffer) *slog.Logger { return slog.New(slog.NewJSONHandler(logs, nil)) }

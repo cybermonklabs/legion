@@ -126,8 +126,28 @@ for (const state of ["readOnly", "disabled", "held", "composing", "keyCode229"] 
   });
 }
 
-/** How many list items CommonMark puts around the item whose own first line reads `text`, the item
- *  itself counted; 0 when no list item reads it, as when its line is another item's paragraph. */
+for (const key of ["m", "\u044c"]) {
+  test(`Control and the M key, which gives ${key}, lets the next Tab leave a list`, () => {
+    const field = document.body.appendChild(document.createElement("textarea"));
+    try {
+      field.value = "- Before\n- Target";
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+      field.addEventListener("keydown", (event) => textareaListKey(event, field));
+      const send = (init: KeyboardEventInit) => {
+        const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+        field.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      expect(send({ code: "KeyM", ctrlKey: true, key })).toBe(true);
+      expect(send({ key: "Tab" })).toBe(false);
+      expect(field.value).toBe("- Before\n- Target");
+    } finally {
+      field.remove();
+    }
+  });
+}
+
 function itemDepth(markdown: string, text: string): number {
   let found = 0;
   const walk = (node: MarkdownNode, depth: number) => {
@@ -145,10 +165,6 @@ function applyListKey(text: string, caret: number, outdent: boolean): string | u
   return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
 }
 
-// Tab nests the item one level, in the Markdown CommonMark reads. An ordered list interrupts a
-// paragraph only when it starts at 1, so a numbered item indented under a sibling with no sublist
-// yet must open a list that can, or its line becomes more of the sibling's paragraph and the item
-// is gone. A list in a quote is a list too, and a tab after a marker reaches the next tab stop.
 for (const before of [
   "1. Before\n2. Target\n3. After",
   "9. Before\n10. Target\n11. After",
@@ -166,8 +182,6 @@ for (const before of [
   });
 }
 
-// Tab indents a new empty item, Shift+Tab then outdents it rather than moving the focus, and
-// the text typed next lands in the item at the level the keys left it.
 for (const [parent, marker] of [
   ["- Parent", "- "],
   ["1. Parent", "2. "],
@@ -184,11 +198,6 @@ for (const [parent, marker] of [
   });
 }
 
-// A bare marker, with no space after it, nested on the line after its parent's words is no list
-// item to CommonMark: `-` underlines the parent's words as a heading, and `*` or `1.` is more of
-// them. Shift+Tab still finds the item, so the focus stays in the box, and outdents it. An outdent
-// keeps the item's number, as it does for a marker with a space, and `1.` after `1.` is the next
-// item of the same list.
 for (const [before, nested, outdented] of [
   ["- Parent\n-", "- Parent\n  -", "- Parent\n-"],
   ["* Parent\n*", "* Parent\n  *", "* Parent\n*"],
@@ -203,10 +212,6 @@ for (const [before, nested, outdented] of [
   });
 }
 
-// Shift+Tab outdents its own item and changes no other item's level. The item's later
-// siblings stay at their level as its children, as the Proof editor's lift leaves them: a
-// document stores `2. Charlie\n   1. Delta` for the first row. Left as they were, `   3. Delta`
-// becomes more of Charlie's paragraph, and `  2. Charlie` follows Bravo out to the first level.
 for (const [before, word, later] of [
   ["1. Alpha\n   1. Bravo\n   2. Charlie\n   3. Delta", "Charlie", "Delta"],
   ["- Alpha\n  1. Bravo\n  2. Charlie", "Bravo", "Charlie"],

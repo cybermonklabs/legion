@@ -24,27 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// countLateFinal's transaction holds the project barrier exclusive, as every fact does, until it
-// commits. It runs through the runner (store.TransactScoped), which takes the pool's fact gate
-// before it begins that transaction, so a count that waits for the barrier holds no pool connection
-// while it waits (store.Pool.FactGate): at most one count, the one the gate let begin, holds a
-// connection and waits on the barrier. Here a long fact, a transaction of the store's own pool,
-// holds the barrier, and several counts of launches that ended at once run against it. While the
-// barrier is held, exactly one of them holds a connection waiting on it; the rest wait for the
-// gate, holding none, so the number of pool connections queued on the barrier stays one.
-//
-// The mutation that makes it fail: let the runner ask the pool for no fact gate (scopedAttempt
-// begins its transaction straight away). Then every count begins its transaction, takes a
-// connection and waits on the held barrier, so this many connections queue on it at once and the
-// peak below is the number of counts, not one — which is the pool exhaustion this guards against:
-// a burst of ended launches holds every connection behind one long fact.
 func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// A pool large enough that, without the gate, every count can take a connection and wait on the
-	// barrier — so the mutation's peak is the count, not the pool size — while the gate keeps it to
-	// one.
 	const counts = 4
 	const poolConns = 8
 
@@ -63,9 +46,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 	}
 	t.Cleanup(st.Close)
 
-	// observer reads the database's lock waits from a session of its own, so it answers even when
-	// every connection of the count pool is held. A count waiting on the barrier is a backend with
-	// an ungranted advisory lock; the long fact's barrier is granted, so it is not counted.
 	observer := databaseSession(t, dsn, "legion late-count test observer")
 	barrierWaiters := func() int {
 		var n int
@@ -77,9 +57,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 		return n
 	}
 
-	// A long fact holds the barrier exclusive, so every count queues behind it. It is a transaction
-	// of the store's own pool, counted in facts as every fact's is (the barrier refuses any other);
-	// the pool keeps poolConns-1 connections for the counts, more than counts.
 	lockTx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the barrier holder's transaction: %v", err)
@@ -112,27 +89,26 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 		}()
 	}
 
-	// The mechanism is engaged once a count reaches the held barrier.
 	testwait.Eventually(t, "a late count to wait on the held barrier", func() bool {
 		return barrierWaiters() >= 1
 	})
 
-	// Over a window, the gate keeps exactly one count holding a connection and waiting on the
-	// barrier. Without the gate the other counts take connections and join the wait, so the peak is
-	// the count.
-	peak := 0
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if w := barrierWaiters(); w > peak {
-			peak = w
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if peak != 1 {
-		t.Fatalf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, peak)
+	queued := testwait.Until(t, fmt.Sprintf("each of the %d late counts to wait for the fact gate or on the held barrier", counts), func() (int, bool) {
+		waiters := barrierWaiters()
+		return waiters, st.Pool().FactGateWaiting()+waiters == counts
+	})
+	if queued != 1 {
+		t.Fatalf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, queued)
 	}
 
-	// Freed, the counts take the barrier in turn and finish; none is left holding a connection.
+	var waiters int
+	if testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
+		waiters = barrierWaiters()
+		return waiters > 1
+	}) {
+		t.Errorf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, waiters)
+	}
+
 	if err := lockTx.Rollback(ctx); err != nil {
 		t.Fatalf("release the barrier: %v", err)
 	}
@@ -144,22 +120,24 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 	}
 }
 
-// A daemon started after a final committed but its count did not must recover that count at boot.
 func TestABootCountsStoredLateFinals(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	agent := r.token(issue, claim.RolePlanner)
+	boundary := time.Now().UTC()
 	count := record.LateCount{
 		Project: r.cfg.Project,
 		Issue:   issue,
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1,
 			Kind: "step", Role: "planner", Agent: string(agent), Generation: 1},
-		Spans:  []record.CountSpan{{Start: &shimwire.Totals{}}},
-		Awaits: []record.AwaitedEnd{{Span: 0, Generation: 1}},
+		Spans:       []record.CountSpan{{Start: &shimwire.Totals{}}},
+		Awaits:      []record.AwaitedEnd{{Span: 0, Generation: 1}},
+		EndBoundary: boundary,
 	}
 	key := record.LaunchKey{Claim: agent, Generation: 1}
-	final := record.LaunchRead{Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
+	final := record.LaunchRead{At: time.Now().UTC(), StableSince: boundary,
+		Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
 	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.KeepLateCount(ctx, tx, count); err != nil {
@@ -179,8 +157,6 @@ func TestABootCountsStoredLateFinals(t *testing.T) {
 	}
 }
 
-// A final may commit before the step end that awaits it commits its count. The production count
-// waits for the project barrier so it sees that count after the end commits.
 func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -198,14 +174,17 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	boundary := time.Now().UTC()
 	count := record.LateCount{
 		Project: "LEGION", Issue: "LEGION-208",
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1,
 			Kind: "step", Role: "planner", Agent: string(agent), Generation: 1},
 		Spans: []record.CountSpan{{Start: &shimwire.Totals{}}}, Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}},
+		EndBoundary: boundary,
 	}
 	key := record.LaunchKey{Claim: agent, Generation: 2}
-	final := record.LaunchRead{Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
+	final := record.LaunchRead{StableSince: boundary,
+		Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
 	fact, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -221,6 +200,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	if err := records.KeepLateCount(ctx, fact, count); err != nil {
 		t.Fatal(err)
 	}
+	final.At = time.Now().UTC()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return records.KeepFinal(ctx, tx, key, final, "")
 	}); err != nil {
@@ -233,8 +213,6 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 		close(done)
 	}()
 	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
-		// The production count's backend queues on the barrier the ending transaction holds, so
-		// pg_blocking_pids names factPID for it (never a database-wide waiter count).
 		var waiting bool
 		err := observer.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, factPID).Scan(&waiting)
 		return err == nil && waiting

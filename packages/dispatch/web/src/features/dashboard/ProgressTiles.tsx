@@ -1,35 +1,34 @@
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { TextButton } from "@legion/design/ui";
+import { type ReactNode, type RefObject, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
-import { MOVING_STATUSES } from "../../components/status-glyph";
+import { drawnInProgress } from "../../components/list/status-glyph";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
-  pageLineBorder,
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
+import { controlOrRow, useFirstNewRow } from "../issue-page/first-new-row";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
+import { ShowNext } from "../issue-page/ShowNext";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
+import { PartHeading } from "./PartHeading";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
-/** One of the four tiles, by its name in `DASHBOARD_WORDS.tiles`. */
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
 
-/** One entry of a tile's list: the node its number counts, by its reference, which the entry
- *  links and is named by, and the words it is drawn by until the batched name read answers. */
 interface TileEntry {
   readonly before?: string;
   readonly fallback: string;
   readonly ref: string;
 }
 
-/** A part of a tile's bar, a share of its whole in one colour. */
 interface BarPart {
   readonly className: string;
   readonly count: number;
@@ -43,7 +42,6 @@ interface TileView {
   readonly whole: number;
 }
 
-/** The four tiles' numbers, wholes, bars and entries, from the reads Dashboard holds. */
 export function tileViews({
   asks,
   coverage,
@@ -81,13 +79,11 @@ export function tileViews({
       whole: passed.whole,
     },
     {
-      // Done is drawn in the passed colour, a child whose work moves in the progress colour
-      // (`MOVING_STATUSES`), and every other status in the bar's own grey.
       bar: children.statuses.map(({ count, status }) => ({
         className:
           status === "done"
             ? pageSegmentDoneBg
-            : MOVING_STATUSES.has(status)
+            : drawnInProgress(status)
               ? pageSegmentProgressBg
               : pageSegmentBg,
         count,
@@ -114,11 +110,8 @@ export function tileViews({
   ];
 }
 
-/** A tile's bar: its number against its whole, as a meter, each part in its own colour. The
- *  number beside it says the same in words, so the colours repeat it. */
 function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
   return (
-    // A bar split into parts, one per status of the children, which a `<meter>` cannot draw.
     // biome-ignore lint/a11y/useSemanticElements: a native meter draws one fill, not the parts
     <span
       aria-label={name}
@@ -142,25 +135,29 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
   );
 }
 
-/** The list under a tile: each entry a link to the node, named as every link to it is named,
- *  but a post, an ask, by its own words (`KnownReferences.pointers`), as a `#id` naming it reads
- *  it, never by its citation, which reads the same for every question one asker asked; 20 at a
- *  time with a control that says how many are left. A name is the
- *  node's own, and the page's word for the node's type stands in until the batched name read
- *  answers, and for an ask until its words have projected. A name wraps
- *  inside its entry, a long unbroken one included, and is never cut: Dashboard draws no tooltip
- *  to hold a cut name whole (the layout rule's point 2, `web/src/AGENTS.md`). Below 1280 px,
- *  where a pointer of the device is coarse, the touch floor in `styles.css` makes a link
- *  `inline-flex`, where a cut would draw no ellipsis.
- *  So the link is held to its column, and a child's key keeps its gap from the title there,
- *  where the key is a flex item of its own whose trailing space is dropped. */
-function TileList({ id, name, tile }: { id: string; name: string; tile: TileView }): ReactNode {
+function TileList({
+  id,
+  name,
+  tile,
+  toggle,
+}: {
+  id: string;
+  name: string;
+  tile: TileView;
+  toggle: RefObject<HTMLButtonElement | null>;
+}): ReactNode {
   const [pages, setPages] = useState(1);
   const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
+  const { control, list } = useFirstNewRow<HTMLUListElement>({
+    onShow: () => setPages((count) => count + 1),
+    rows: shown.map((entry) => entry.ref),
+    stays: () => toggle.current,
+    stopOf: controlOrRow,
+  });
   return (
     <div className="mt-2 space-y-2">
-      <ul aria-label={name} className="space-y-1 text-sm" id={id}>
+      <ul aria-label={name} className="space-y-1 text-sm" id={id} ref={list}>
         {shown.map((entry) => {
           const route = parseNodeReference(entry.ref);
           const href = route === undefined ? undefined : referenceHref(route);
@@ -185,18 +182,12 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
           );
         })}
       </ul>
-      {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-xs font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={() => setPages((count) => count + 1)}
-          type="button"
-          {...pageChrome}
-        >
-          {`${DASHBOARD_WORDS.next_twenty} · `}
-          <span {...authorText}>{left}</span>
-          {` ${DASHBOARD_WORDS.left}`}
-        </button>
-      ) : null}
+      <ShowNext
+        {...control}
+        label={DASHBOARD_WORDS.next_twenty}
+        left={left}
+        variant="secondary-small"
+      />
     </div>
   );
 }
@@ -204,44 +195,41 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
 function Tile({ tile }: { tile: TileView }): ReactNode {
   const [open, setOpen] = useState(false);
   const listId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
   const name = DASHBOARD_WORDS.tiles[tile.key];
   return (
-    <div className={`rounded-xl border p-3 ${pageHairBorder}`}>
-      <button
-        aria-controls={open ? listId : undefined}
-        aria-expanded={open}
-        className="flex w-full flex-col items-start gap-2 text-left"
-        onClick={() => setOpen((shown) => !shown)}
-        type="button"
-      >
-        <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
-          {name}
-        </span>
-        <span className="flex items-baseline gap-1">
-          <span
-            className={`text-2xl leading-none font-semibold tabular-nums ${pageInkText}`}
-            {...authorText}
-          >
-            {tile.count}
+    <div className={`rounded-lg border p-3 ${pageHairBorder}`}>
+      <div className="flex">
+        <TextButton
+          aria-controls={open ? listId : undefined}
+          aria-expanded={open}
+          onClick={() => setOpen((shown) => !shown)}
+          ref={toggle}
+          tone="inherit"
+          wrap
+        >
+          <span className="flex flex-col items-start gap-2">
+            <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
+              {name}
+            </span>
+            <span className="flex items-baseline gap-1">
+              <span className={`text-xl font-semibold tabular-nums ${pageInkText}`} {...authorText}>
+                {tile.count}
+              </span>
+              <span className={`text-xs tabular-nums ${pageQuietText}`} {...pageChrome}>
+                {" / "}
+                <span {...authorText}>{tile.whole}</span>
+              </span>
+            </span>
+            <Bar name={name} tile={tile} />
           </span>
-          <span className={`text-xs tabular-nums ${pageQuietText}`} {...pageChrome}>
-            {" / "}
-            <span {...authorText}>{tile.whole}</span>
-          </span>
-        </span>
-        <Bar name={name} tile={tile} />
-      </button>
-      {open ? <TileList id={listId} name={name} tile={tile} /> : null}
+        </TextButton>
+      </div>
+      {open ? <TileList id={listId} name={name} tile={tile} toggle={toggle} /> : null}
     </div>
   );
 }
 
-/**
- * Dashboard's third part (dispatch://INFRA-5702/spec#b-r-tiles): four tiles, each a number with a
- * bar of that number against its whole - the statements met, the checks passed, the children
- * done and the open questions whose turn is not the reader's - and a press opens under a tile the
- * list of what its number counts.
- */
 export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
   const { asks, coverage, issue, results, viewer } = reads;
   const tiles = useMemo(
@@ -249,14 +237,9 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
     [asks, coverage, issue, results, viewer]
   );
   return (
-    <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
-      <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
-        {...pageChrome}
-      >
-        {DASHBOARD_WORDS.parts.progress}
-      </h2>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <section aria-label={DASHBOARD_WORDS.parts.progress} className="@container/tiles space-y-2">
+      <PartHeading>{DASHBOARD_WORDS.parts.progress}</PartHeading>
+      <div className="grid grid-cols-2 gap-3 @max-[13rem]/tiles:grid-cols-1 lg:grid-cols-4">
         {tiles.map((tile) => (
           <Tile key={tile.key} tile={tile} />
         ))}

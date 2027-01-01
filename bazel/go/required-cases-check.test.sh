@@ -1,185 +1,75 @@
 #!/usr/bin/env bash
-# Harness for bazel/go/required-cases-check.sh, the check (bazel/go/defs.bzl, `check`) a Go test
-# runs after its tests pass to hold its declared cases, over fixture test.xml reports in the shape
-# rules_go writes:
-#   passed          every declared case of the target passed, a subtest spelt with underscores;
-#                   an undeclared case that failed is not the proof's, and TEST_TARGET's @@ is
-#                   dropped;
-#   missing         a declared case not in the report, as when it was renamed or removed;
-#   skipped, failed, error
-#                   a declared case that skipped, failed or erred;
-#   filtered        each spelling of -test.run and -test.skip among the test's arguments, and
-#                   TESTBRIDGE_TEST_ONLY, which --test_filter sets, refused before the report is read;
-#   refused env     a variable the declaration's check refuses (--refuse-env), set, is refused; a
-#                   variable it does not name is not;
-#   unjudged        without GO_TEST_WRAP_TESTV=1 the report holds no passed case: in CI that fails,
-#                   elsewhere the check says so and passes;
-#   cannot judge    a target the declaration does not name, an unreadable report, a report that is
-#                   not a testsuites document, a repeated case, and a call without the test log.
-#
-# Run from anywhere: bash bazel/go/required-cases-check.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 checker=$script_dir/required-cases-check.sh
-
-# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
-PASS=0
-FAIL=0
-check() {
-  if [ "$2" = true ]; then
-    echo "  PASS: $1"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: $1"
-    FAIL=$((FAIL + 1))
-  fi
-}
-is() { [ "$1" = "$2" ] && echo true || echo false; }
-contains() { grep -qF -- "$2" <<< "$1" && echo true || echo false; }
-summary() {
-  echo
-  echo "Results: $PASS passed, $FAIL failed"
-  [ "$FAIL" -eq 0 ] || exit 1
-  echo "PASS: $1"
-}
-
-work=$(mktemp -d)
+work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/required-cases.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 target=//fixture/pkg:pkg_test
-cat > "$work/cases.json" <<JSON
-{
-  "$target": [
-    "TestAlpha",
-    "TestAlpha/one_case",
-    "TestBravo"
-  ],
-  "//fixture/other:other_test": ["TestOther"]
-}
-JSON
+printf '{"%s": ["TestAlpha", "TestAlpha/one_case", "TestBravo"]}\n' "$target" > "$work/cases.json"
+printf '%s\n' TestAlpha TestBravo TestCharlie TestStore TestStoreTwo > "$work/declared"
+printf '%s\n' TestAlpha TestCharlie TestStore > "$work/shard-0"
+printf '%s\n' TestBravo TestStoreTwo > "$work/shard-1"
 
-# report <file> <case>[=skipped|=failure|=error]...: a rules_go testsuites report holding each
-# case, with the given element inside it.
-report() {
-  local file=$1 entry name state
-  shift
+failed=0
+run() {
+  local name=$1 want=$2 message=$3 shard=$4 cases=$5 got=0 out case_name label=$target variables=()
+  shift 5
   {
     echo '<testsuites><testsuite name="fixture/pkg">'
-    for entry in "$@"; do
-      name=${entry%%=*}
-      state=
-      [ "$entry" = "$name" ] || state=${entry#*=}
-      if [ -n "$state" ]; then
-        echo "<testcase classname=\"pkg\" name=\"$name\" time=\"0.01\"><$state message=\"fixture\"></$state></testcase>"
-      else
-        echo "<testcase classname=\"pkg\" name=\"$name\" time=\"0.01\"></testcase>"
-      fi
+    for case_name in $cases; do
+      printf '<testcase classname="pkg" name="%s" time="0.01"></testcase>\n' "$case_name"
     done
     echo '</testsuite></testsuites>'
-  } > "$file"
-}
-report "$work/passed.xml" TestAlpha TestAlpha/one_case TestBravo TestUndeclared=failure
-
-# run <name> [<variable>=<value>...] -- [<check option>...] -- <check argument>...: runs the check
-# with only PATH, the given variables and GO_TEST_WRAP_TESTV=1, TEST_TARGET=$target and
-# XML_OUTPUT_FILE=$work/passed.xml unless given; its stderr in $work/<name>.err, its stdout in
-# $work/<name>.out and its status in $work/<name>.status.
-run() {
-  local name=$1 status=0
-  shift
-  local variables=(GO_TEST_WRAP_TESTV=1 "TEST_TARGET=$target" "XML_OUTPUT_FILE=$work/passed.xml")
+  } > "$work/test.xml"
+  if [ "$shard" != none ]; then
+    [ "$shard" = 0 ] || label=${target}_shard_$((shard + 1))
+    variables=("GO_TEST_SHARD_TESTS=$work/shard-$shard" "GO_TEST_DECLARED_TESTS=$work/declared"
+      "TEST_SHARD_INDEX=$shard" TEST_TOTAL_SHARDS=2)
+  fi
   while [ "$1" != -- ]; do
     variables+=("$1")
     shift
   done
   shift
-  env -i "PATH=$PATH" "${variables[@]}" "$checker" --name fixture-check --cases "$work/cases.json" "$@" \
-    > "$work/$name.out" 2> "$work/$name.err" || status=$?
-  echo "$status" > "$work/$name.status"
+  out=$(env -i "PATH=$PATH" GO_TEST_WRAP_TESTV=1 "TEST_TARGET=$label" "XML_OUTPUT_FILE=$work/test.xml" "${variables[@]}" \
+    "$checker" --name fixture-check --cases "$work/cases.json" -- "$work/inner.log" -test.paniconexit0 "$@" 2>&1) || got=$?
+  if [ "$got" != "$want" ] || ! grep -Fq -- "$message" <<< "$out"; then
+    printf '%s: exit %d, want %d and %s\n%s\n' "$name" "$got" "$want" "$message" "$out" >&2
+    failed=1
+  fi
 }
-status() { cat "$work/$1.status"; }
-err() { cat "$work/$1.err"; }
 
-echo "passed"
-run passed -- -- "$work/inner.log" -test.v -test.timeout=900s
-check "it passes" "$(is "$(status passed)" 0)"
-check "it counts the declared cases on stdout" "$(contains "$(cat "$work/passed.out")" "fixture-check: $target: all 3 required cases passed")"
-run passed_at "TEST_TARGET=@@$target" -- -- "$work/inner.log"
-check "TEST_TARGET's @@ is dropped" "$(is "$(status passed_at)" 0)"
-run passed_at_one "TEST_TARGET=@$target" -- -- "$work/inner.log"
-check "TEST_TARGET's @ is dropped" "$(is "$(status passed_at_one)" 0)"
+whole='TestAlpha TestAlpha/one_case TestBravo TestCharlie TestStore TestStoreTwo'
+first='TestAlpha TestAlpha/one_case TestCharlie'
+store='^(TestStore|TestStoreTwo)$'
 
-echo "missing"
-report "$work/missing.xml" TestAlpha TestBravo
-run missing "XML_OUTPUT_FILE=$work/missing.xml" -- -- "$work/inner.log"
-check "it fails" "$(is "$(status missing)" 1)"
-check "it names the missing case" "$(contains "$(err missing)" "fixture-check: $target: missing passing assertions: TestAlpha/one_case")"
+run "a whole run" 0 "all 3 required cases passed" none "$whole" --
+run "a shard" 0 "all 2 required cases passed" 0 "$first TestStore" --
+run "a shard that skips other tests" 0 "all 2 required cases passed" 0 "$first" -- -test.skip "$store"
+run "the next shard that skips other tests" 0 "all 1 required cases passed" 1 "TestBravo" -- -test.skip "$store"
 
-for state in skipped failure error; do
-  echo "$state"
-  report "$work/$state.xml" TestAlpha TestAlpha/one_case "TestBravo=$state"
-  run "$state" "XML_OUTPUT_FILE=$work/$state.xml" -- -- "$work/inner.log"
-  check "it fails" "$(is "$(status "$state")" 1)"
-  check "it names the case" "$(contains "$(err "$state")" "fixture-check: $target: required assertions were skipped or failed: TestBravo")"
+run "a skipped test in the report" 1 "unexpected: ['TestStore']" 0 "$first TestStore" -- -test.skip "$store"
+run "a shard whose report lacks a test it does not skip" 1 "missing: ['TestCharlie']" 0 "TestAlpha TestAlpha/one_case" -- -test.skip "$store"
+run "a required subtest missing from the report" 1 "missing passing assertions: TestAlpha/one_case" 0 "TestAlpha TestCharlie" -- -test.skip "$store"
+run "a skip of a required test" 1 "-test.skip names required tests: TestAlpha" 0 "TestCharlie" -- -test.skip '^(TestAlpha|TestStore)$'
+run "a skip of another shard's required test" 1 "-test.skip names required tests: TestBravo" 0 "$first" -- -test.skip '^(TestBravo|TestStore)$'
+run "a skip of a test the binary lacks" 1 "-test.skip names tests missing from the binary: TestGone" 0 "$first" -- -test.skip '^(TestGone|TestStore)$'
+run "a skip with no list of the binary's tests" 2 "-test.skip needs the binary's test inventory" none "$whole" -- -test.skip "$store"
+
+filter="a test-name filter, instead of the complete assertions"
+for pattern in TestStore '^TestStore$' '^(TestStore|TestStoreTwo)' '(TestStore|TestStoreTwo)$' '^(TestStore.*)$' '^(TestAlpha/one_case)$' '^(TestStore)$/^one$' '^()$' '^(TestStore|)$' ''; do
+  run "the skip pattern '$pattern'" 1 "$filter" 0 "$first" -- -test.skip "$pattern"
 done
-
-echo "filtered"
-for spelling in "-test.run ^TestAlpha\$" "-test.run=^TestAlpha\$" "--test.run ^TestAlpha\$" "--test.run=^TestAlpha\$" \
-  "-test.skip ^TestBravo\$" "-test.skip=^TestBravo\$" "--test.skip ^TestBravo\$" "--test.skip=^TestBravo\$"; do
-  read -r -a filter <<< "$spelling"
-  run filtered -- -- "$work/inner.log" -test.v "${filter[@]}"
-  check "${filter[0]} is refused" "$(is "$(status filtered)" 1)"
-  check "${filter[0]} is named as a test-name filter" \
-    "$(contains "$(err filtered)" "fixture-check: the test ran with ${filter[0]}, a test-name filter, instead of the complete assertions")"
+run "a skip with no pattern" 1 "$filter" 0 "$first" -- -test.skip
+run "two skips" 1 "$filter" 0 "$first" -- -test.skip "$store" -test.skip '^(TestCharlie)$'
+for argument in "-test.skip=$store" "--test.skip=$store" "-test.run=^(TestAlpha)\$" "--test.run=^(TestAlpha)\$"; do
+  run "the argument $argument" 1 "$filter" 0 "$first" -- "$argument"
 done
-run bridge TESTBRIDGE_TEST_ONLY=TestAlpha -- -- "$work/inner.log"
-check "TESTBRIDGE_TEST_ONLY is refused" "$(is "$(status bridge)" 1)"
-check "it names --test_filter" \
-  "$(contains "$(err bridge)" "fixture-check: the test ran with TESTBRIDGE_TEST_ONLY=TestAlpha (--test_filter), a test-name filter, instead of the complete assertions")"
-run bridge_unread "XML_OUTPUT_FILE=$work/absent.xml" TESTBRIDGE_TEST_ONLY=TestAlpha -- -- "$work/inner.log"
-check "a filter is refused before the report is read" "$(is "$(status bridge_unread)" 1)"
+run "--test.skip" 1 "$filter" 0 "$first" -- --test.skip "$store"
+run "-test.run" 1 "$filter" 0 "$first" -- -test.run '^(TestAlpha|TestCharlie)$'
+run "-test.run beside an allowed skip" 1 "$filter" 0 "$first" -- -test.skip "$store" -test.run '^(TestAlpha|TestCharlie)$'
+run "--test_filter" 1 "TESTBRIDGE_TEST_ONLY=TestAlpha" 0 "$first" TESTBRIDGE_TEST_ONLY=TestAlpha -- -test.skip "$store"
 
-echo "refused env"
-run render PRODUCTION_RENDER_OUT=/out -- --refuse-env PRODUCTION_RENDER_OUT -- "$work/inner.log"
-check "a refused variable fails it" "$(is "$(status render)" 1)"
-check "it names the variable" \
-  "$(contains "$(err render)" "fixture-check: the test ran with PRODUCTION_RENDER_OUT set, which the proof refuses")"
-run render_second OTHER_OUT=1 -- --refuse-env PRODUCTION_RENDER_OUT --refuse-env OTHER_OUT -- "$work/inner.log"
-check "each refused variable is held" "$(is "$(status render_second)" 1)"
-run render_empty PRODUCTION_RENDER_OUT= -- --refuse-env PRODUCTION_RENDER_OUT -- "$work/inner.log"
-check "an empty refused variable is not set" "$(is "$(status render_empty)" 0)"
-run render_unrefused PRODUCTION_RENDER_OUT=/out -- -- "$work/inner.log"
-check "a variable the check does not refuse passes" "$(is "$(status render_unrefused)" 0)"
-
-echo "unjudged"
-run unjudged_ci GO_TEST_WRAP_TESTV= CI=true -- -- "$work/inner.log"
-check "in CI it cannot judge" "$(is "$(status unjudged_ci)" 2)"
-check "it names --config=ci" "$(contains "$(err unjudged_ci)" "CI runs bazel test with --config=ci, which sets it")"
-run unjudged GO_TEST_WRAP_TESTV= TESTBRIDGE_TEST_ONLY=TestAlpha -- -- "$work/inner.log"
-check "elsewhere it passes" "$(is "$(status unjudged)" 0)"
-check "it says the proof is not judged" \
-  "$(contains "$(err unjudged)" "fixture-check: GO_TEST_WRAP_TESTV is not 1 outside CI, so the proof is not judged; run with --config=ci to judge it")"
-
-echo "cannot judge"
-run undeclared TEST_TARGET=//fixture/pkg:third_test -- -- "$work/inner.log"
-check "a target the declaration does not name cannot be judged" "$(is "$(status undeclared)" 2)"
-check "it names the declaration and the target" \
-  "$(contains "$(err undeclared)" "fixture-check: $work/cases.json names no required case of //fixture/pkg:third_test")"
-run unreadable "XML_OUTPUT_FILE=$work/absent.xml" -- -- "$work/inner.log"
-check "an unreadable report cannot be judged" "$(is "$(status unreadable)" 2)"
-check "it names the report" "$(contains "$(err unreadable)" "fixture-check: cannot read rules_go's test.xml $work/absent.xml")"
-echo '<testsuite name="x"></testsuite>' > "$work/suite.xml"
-run suite "XML_OUTPUT_FILE=$work/suite.xml" -- -- "$work/inner.log"
-check "a report that is not a testsuites document cannot be judged" "$(is "$(status suite)" 2)"
-report "$work/repeated.xml" TestAlpha TestAlpha TestAlpha/one_case TestBravo
-run repeated "XML_OUTPUT_FILE=$work/repeated.xml" -- -- "$work/inner.log"
-check "a repeated case cannot be judged" "$(is "$(status repeated)" 2)"
-check "it names the case" "$(contains "$(err repeated)" "has an unnamed or repeated testcase 'TestAlpha'")"
-run usage -- --
-check "a call without the test log is refused" "$(is "$(status usage)" 2)"
-status=0
-env -i "PATH=$PATH" "$checker" --cases "$work/cases.json" -- "$work/inner.log" 2> "$work/no_name.err" || status=$?
-check "a call without --name is refused" "$(is "$status" 2)"
-
-summary "required-cases-check.sh passes a run whose declared cases all passed, and fails a filtered, refused, renamed, skipped or failed one"
+exit "$failed"

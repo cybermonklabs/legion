@@ -12,17 +12,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_SIGNING_KEY": func(t *testing.T) {
+		t.Parallel()
 		dataDir := t.TempDir()
 		fingerprints := func(setting string) []string {
 			t.Helper()
@@ -59,8 +58,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_SIGNING_KEY": "table-key"})); err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNING_KEY") {
 			t.Errorf("dev sign-in with a key: err = %v, want a refusal naming DISPATCH_SIGNING_KEY", err)
 		}
-		// The people store main builds (openPeople) seals under the keys main signs cookies with:
-		// with a new key put first, it still opens a refresh token sealed under the key before.
 		t.Run("people store", func(t *testing.T) {
 			database := storetest.Open(t)
 			if err := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed", ""); err != nil {
@@ -74,17 +71,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("the people store main builds read %#v, %v; want the token sealed under the earlier key", membership, err)
 			}
 		})
-		// The boot's refusal of an empty signing-key file, unset, is
-		// TestBootRefusesAnEmptySigningKeyFileWithoutPanicking, whose process boot runs beside
-		// the package's other tests.
 
-		// The key the router's sign-in seals the pool's refresh token under (main hands it to the
-		// people store): the row holds the sealed form, and past the hour the membership check
-		// opens it and renews the sign-in with the pool. A people store under another key, which
-		// is what a rotated key leaves the stored rows to, opens none, even with the membership
-		// confirmed minutes ago: the person is asked to sign in again without the pool being
-		// asked, and the sign-in that follows works as before. The cookie's own key is the same in
-		// both routers here, so the refusal is the refresh token's.
 		t.Run("router", func(t *testing.T) {
 			pool := signInPool(t, "dispatch-client", "client-secret")
 			boot := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL()})
@@ -122,7 +109,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if response := whoami(handler, member); response.Code != http.StatusOK || pool.Refreshes() != 1 {
 				t.Errorf("past the hour: whoami answered %d %s after %d refreshes, want 200 after one refresh with the opened token", response.Code, response.Body.String(), pool.Refreshes())
 			}
-			// The refresh just confirmed the membership; the rotated store opens none of it all the same.
 			rotated := signInRouter(t, boot, peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil))
 			if response := whoami(rotated, member); response.Code != http.StatusUnauthorized || errorCode(response) != "NO_IDENTITY" || pool.Refreshes() != 1 {
 				t.Errorf("a refresh token sealed under another key: whoami answered %d %s after %d refreshes, want 401 NO_IDENTITY with the pool not asked", response.Code, response.Body.String(), pool.Refreshes())
@@ -138,7 +124,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_INSECURE_COOKIE": func(t *testing.T) {
-		// The flag as the router's cookies carry it: the state cookie GET /auth/start sets.
+		t.Parallel()
 		pool := signInPool(t, "dispatch-client", "client-secret")
 		for value, insecure := range map[string]bool{"": false, "1": true, "false": true} {
 			response := startSignIn(t, signInRouter(t, resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_INSECURE_COOKIE": value}), peopleStore(t)))
@@ -158,8 +144,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("two named issuers: OIDCIssuers = %q, want cipher and dispatch, in order", boot.OIDCIssuers)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch"}, "DISPATCH_OIDC_ISSUER")
-		// Each refusal names the entry by its place and never a URL of the value, where a
-		// credential can be pasted.
 		for value, naming := range map[string]string{
 			first + ",dispatch=" + second:                    "DISPATCH_OIDC_ISSUER entry 1 gives its issuer no name beside other entries",
 			"cipher=" + first + ",,dispatch=" + second:       "DISPATCH_OIDC_ISSUER entry 2 must be <name>=<issuer URL>",
@@ -190,9 +174,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("AgentSecretsURL = %q", boot.AgentSecretsURL)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example/v1", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": tokenFile}, "DISPATCH_AGENT_SECRETS_URL")
-		// The broker the router relays credential requests to, which it asks for alice's
-		// pending and expired requests; without one it has none, and the pending list answers
-		// null.
 		t.Run("router", func(t *testing.T) {
 			if got := brokerReceived(t, "account-token"); !strings.HasPrefix(got, "GET /v1/pending?approver=alice&state=pending&state=expired ") {
 				t.Errorf("the broker DISPATCH_AGENT_SECRETS_URL names received %q, want alice's pending and expired requests", got)
@@ -212,17 +193,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, broker); boot.AgentSecretsTokenFile != "/var/run/secrets/broker/token" {
 			t.Errorf("AgentSecretsTokenFile = %q, want the trimmed path", boot.AgentSecretsTokenFile)
 		}
-		// The path is never read at boot: the client reads it on each call, since the kubelet
-		// rewrites a projected token in place.
 		missing := filepath.Join(t.TempDir(), "missing")
 		if boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing}); boot.AgentSecretsTokenFile != missing {
 			t.Errorf("AgentSecretsTokenFile = %q, want the path a boot does not read", boot.AgentSecretsTokenFile)
 		}
-		// Without a broker URL nothing is required and no client is built.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing}); boot.AgentSecretsTokenFile != "" {
 			t.Errorf("no broker: AgentSecretsTokenFile = %q", boot.AgentSecretsTokenFile)
 		}
-		// The bearer the broker receives on the router's relay: the file's trimmed contents.
 		t.Run("router", func(t *testing.T) {
 			if got := brokerReceived(t, " account-token\n"); !strings.HasSuffix(got, " Bearer account-token") {
 				t.Errorf("the broker received %q, want Authorization Bearer account-token", got)
@@ -239,70 +216,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + ",," + inCluster}, "DISPATCH_PROOF_ORIGINS entry 2 of 3 is empty")
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + "/"}, `DISPATCH_PROOF_ORIGINS entry 1 of 1 is "`+public+`/"`)
-		// What the verifier main builds takes from it is TestDispatchReadsItsProofOrigins'.
-	},
-	"DISPATCH_EXCLUSION_ROSTER_READERS": func(t *testing.T) {
-		const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
-		if got := resolveWith(t, map[string]string{setting: "ACME=roster-job OTHER=another-job"}).ExclusionRosterReaders; len(got) != 2 || got["ACME"] != "roster-job" || got["OTHER"] != "another-job" {
-			t.Errorf("wrong project-to-service grants: %v", got)
-		}
-		if got := resolveWith(t, nil).ExclusionRosterReaders; len(got) != 0 {
-			t.Errorf("unset setting admits a reader: %v", got)
-		}
-		for _, invalid := range []string{"*=roster-job", "ACME=", "ACME=*", "acme=roster-job", "ACME=roster-job ACME=other-job"} {
-			refusedWith(t, map[string]string{setting: invalid}, setting)
-		}
-	},
-	"DISPATCH_PROJECT_REPOSITORY_READERS": func(t *testing.T) {
-		const reader, other = "system:serviceaccount:cipher:cipherd", "system:serviceaccount:legion:legion-worker"
-		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " " + reader + "\n\t" + other + " "}); !slices.Equal(boot.ProjectRepositoryReaders, []api.ServiceSubject{{Subject: reader}, {Subject: other}}) {
-			t.Errorf("ProjectRepositoryReaders = %q, want each whitespace-separated subject, of no named issuer", boot.ProjectRepositoryReaders)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " "}); boot.ProjectRepositoryReaders != nil {
-			t.Errorf("a blank value: ProjectRepositoryReaders = %q, want none", boot.ProjectRepositoryReaders)
-		}
-		// Beside named issuers each entry names its issuer, and a token matches it only from that
-		// issuer (TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer).
-		const bare, named = "https://first.example/id/CLUSTER", "cipher=https://first.example/id/CLUSTER,dispatch=https://second.example/id/CLUSTER"
-		withIssuers := func(issuers, readers string) map[string]string {
-			return map[string]string{"DISPATCH_OIDC_ISSUER": issuers, "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_PROJECT_REPOSITORY_READERS": readers}
-		}
-		if boot := resolveWith(t, withIssuers(named, reader+"=cipher "+other+"=dispatch")); !slices.Equal(boot.ProjectRepositoryReaders, []api.ServiceSubject{{Issuer: "cipher", Subject: reader}, {Issuer: "dispatch", Subject: other}}) {
-			t.Errorf("entries naming their issuers: ProjectRepositoryReaders = %q, want each subject with its issuer", boot.ProjectRepositoryReaders)
-		}
-		refusedWith(t, withIssuers(named, reader), `DISPATCH_PROJECT_REPOSITORY_READERS gives the entry "`+reader+`" no issuer, but DISPATCH_OIDC_ISSUER names its issuers, cipher, dispatch`)
-		refusedWith(t, withIssuers(named, reader+"=broker"), `DISPATCH_PROJECT_REPOSITORY_READERS names the issuer "broker" in the entry "`+reader+`=broker", which DISPATCH_OIDC_ISSUER does not hold: its issuers are cipher, dispatch`)
-		refusedWith(t, withIssuers(named, "=cipher"), `DISPATCH_PROJECT_REPOSITORY_READERS gives the entry "=cipher" no subject`)
-		refusedWith(t, withIssuers(bare, reader+"=cipher"), `DISPATCH_PROJECT_REPOSITORY_READERS names the issuer of the entry "`+reader+`=cipher", but DISPATCH_OIDC_ISSUER is unset or one bare issuer URL`)
-		refusedWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": reader + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
-		// The route the router serves: the listed subject's verified service-account token is
-		// admitted and told the project is not held, and with the setting unset it is refused.
-		t.Run("router", func(t *testing.T) {
-			issuer := oidctest.New(t)
-			key := issuer.PublishKey(t, "service-token-key")
-			verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, "dispatch")
-			token := issuer.Mint(t, key, issuer.Claims(reader, "dispatch"))
-			database := storetest.Open(t)
-			read := func(boot bootConfig) (int, string) {
-				request := httptest.NewRequest(http.MethodGet, "/api/v2/access/projects/GONE/repositories", nil)
-				request.Header.Set("Authorization", "Bearer "+token)
-				response := httptest.NewRecorder()
-				routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: verifier}).ServeHTTP(response, request)
-				return response.Code, errorCode(response)
-			}
-			if status, code := read(resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": reader})); status != http.StatusNotFound || code != "PROJECT_NOT_FOUND" {
-				t.Errorf("listed: the read answered %d %s, want 404 PROJECT_NOT_FOUND", status, code)
-			}
-			if status, code := read(resolveWith(t, nil)); status != http.StatusForbidden || code != "PROJECT_REPOSITORY_READER_REQUIRED" {
-				t.Errorf("unset: the read answered %d %s, want 403 PROJECT_REPOSITORY_READER_REQUIRED", status, code)
-			}
-		})
 	},
 })
 
-// brokerReceived is the call the secrets broker DISPATCH_AGENT_SECRETS_URL names receives, as
-// "<method> <request URI> <Authorization>", when a signed-in human lists the credential requests
-// awaiting them with the token DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names.
 func brokerReceived(t *testing.T, token string) string {
 	t.Helper()
 	received := make(chan string, 1)

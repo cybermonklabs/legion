@@ -5,15 +5,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deployEventsOf counts the deploy.recorded events of each issue.
 func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[string]int {
 	t.Helper()
 	rows, err := q.Query(ctx, `select issue_key, count(*) from events where type = 'deploy.recorded' group by issue_key`)
@@ -36,7 +38,6 @@ func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[stri
 	return counts
 }
 
-// statementLog records the text of every statement started on the pool it traces.
 type statementLog struct {
 	mu   sync.Mutex
 	sent []string
@@ -51,7 +52,6 @@ func (l *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (l *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// count is how many statements sent hold every one of parts.
 func (l *statementLog) count(parts ...string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -68,9 +68,7 @@ func (l *statementLog) count(parts ...string) int {
 	return n
 }
 
-// TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50: a deploy is announced once on each open
-// issue of its repository with a live production or graph result of its program, in transactions
-// of at most 50 issues, and on no other issue; a second pass appends nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -128,9 +126,38 @@ func TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50(t *testing.T) {
 	}
 }
 
-// TestAFanOutThatStoppedResumesAfterItsCursor: a worker that committed one batch and stopped leaves
-// the deploy's cursor at that batch's last issue, and the next worker announces the deploy on the
-// issues after it alone, so each issue holds one event.
+func TestAFanOutThatWaitedLeavesOutTheIssueThatClosedMeanwhile(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	closes, stays := seedLiveCheck(t, ctx, pool, 1001, ""), seedLiveCheck(t, ctx, pool, 1002, "")
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+		t.Fatal(err)
+	}
+	holder := holdIssueOwnerLock(t, ctx, pool, closes)
+	fanned := make(chan error, 1)
+	go func() {
+		_, err := FanOutDeploys(ctx, pool, events.NewBroker())
+		fanned <- err
+	}()
+	testwait.Eventually(t, "the fan-out to wait for the issue that the test holds", func() bool { return advisoryWaiter(t, ctx, pool) })
+	if _, err := holder.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, closes); err != nil {
+		t.Fatalf("close %s: %v", closes, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the fan-out", fanned); err != nil {
+		t.Fatal(err)
+	}
+	if got := deployEventsOf(t, ctx, pool); got[closes] != 0 || got[stays] != 1 {
+		t.Errorf("the deploy's events are %v, want one on %s and none on %s, which closed during the wait", got, stays, closes)
+	}
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where fanned_out_at is null`).Scan(&owed); err != nil || owed != 0 {
+		t.Errorf("%d deploys still owe their events, %v: want none", owed, err)
+	}
+}
+
 func TestAFanOutThatStoppedResumesAfterItsCursor(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -161,9 +188,7 @@ func TestAFanOutThatStoppedResumesAfterItsCursor(t *testing.T) {
 	}
 }
 
-// TestTheFanOutReadsNoRepositoryOneIssueAtATime: the fan-out resolves the repository of a batch's
-// issues in the statement that lists them, so a batch of issues costs one resolution, not one for
-// each issue.
+// If this test fails because it is brittle, delete it.
 func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -181,5 +206,42 @@ func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 	}
 	if resolutions := log.count("repo_chain"); resolutions != 2 {
 		t.Fatalf("the fan-out resolved repositories in %d statements for %d issues, want 2: one for each batch", resolutions, issues)
+	}
+}
+
+func TestARecordedDeployIsAnnouncedOnItsNotification(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	issue := seedLiveCheck(t, ctx, pool, 1000, "")
+	wake := hubtest.Wakes(t, database, DeployFanOutChannel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+	scans := &statementLog{}
+	traced := storetest.Traced(t, pool, scans, nil)
+	running, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		RunDeployFanOut(running, traced, events.NewBroker(), wake)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the fan-out's loop to return", stopped)
+	})
+	testwait.Until(t, "the loop's first scan, which finds no deploy", func() (int, bool) {
+		n := scans.count("where fanned_out_at is null")
+		return n, n > 0
+	})
+
+	recorded := time.Now()
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the loop to announce the deploy to "+issue, func() (int, bool) {
+		n := deployEventsOf(t, ctx, pool)[issue]
+		return n, n == 1
+	})
+	if took := time.Since(recorded); took >= DeployFanOutScan {
+		t.Fatalf("the deploy was announced after %s, when the loop's own scan is due every %s", took, DeployFanOutScan)
 	}
 }

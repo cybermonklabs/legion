@@ -23,20 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// leakCheckRedirectToken is the token the stand-in GitHub's redirect carries in its query, of no
-// real token's shape.
 const leakCheckRedirectToken = "plantedRedirectToken4k"
 
-// GitHub answers the daemon's read of the shared public leak check with a redirect to its download
-// host, whose URL carries a token in its query. Here that host is a port the test holds bound and
-// never listening (testport.Refused), so the read's dial is refused, no other program can take the
-// port and answer it, and Go's client names the URL, query and all, in its error. The daemon's own
-// reader (leakCheckSource) refuses with a cause sentence, the start is refused with it as the
-// Sandbox runtime refuses one (runtime.LeakCheckRefusal, launchers.serveLeakCheck), and the
-// claim's launch budget runs out on it. The token is in none of: the stored claim (its
-// leak_check_cause, last_start_failure and failure among its columns), the claim's view as the
-// state serves it (api.ClaimViewOf), and the lines the daemon's logger wrote through a JSON handler
-// built as `legion start` builds it (redact.HandlerOptions).
 func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -89,7 +77,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	t.Cleanup(sup.stop)
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -99,8 +87,8 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err == nil {
 		t.Fatalf("the starts the leak check refused answered no error")
 	}
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("%s is %s, want it failed: its launch budget ran out on the refusals", token, got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("%s is %s, want it exhausted: its launch budget ran out on the refusals", token, got)
 	}
 
 	var leakCheckCause, lastStartFailure, failure, row string
@@ -142,7 +130,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	}
 
 	logged := logs.String()
-	for _, line := range []string{`"msg":"supervise: launch failed"`, `"msg":"supervise: claim failed"`, "the daemon could not read " + leakCheckSetting.Repository.String()} {
+	for _, line := range []string{`"msg":"supervise: launch failed"`, `"msg":"supervise: claim exhausted"`, "the daemon could not read " + leakCheckSetting.Repository.String()} {
 		if !strings.Contains(logged, line) {
 			t.Errorf("the log holds no %s; want the failure's lines with the read's cause:\n%s", line, logged)
 		}

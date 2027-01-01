@@ -25,18 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The last sentence of each task a reviewer is sent is the daemon's, whatever queued the task. A
-// task this release queued says so by a typed fact its outbox row carries
-// (record.SuperviseRequest.RoundNamed), and is sent as it stands. A task an earlier release queued
-// carries no such fact, though its text can end with sentences of the daemon's shape: here a held
-// reviewing phase's retry whose reason, as an architect wrote it before the upgrade, ends "Last
-// reviewed commit: <a commit no review recorded>. Review entry: 2", the two sentences that release
-// wrote. Text alone cannot tell the two apart, so the one place each prompt of a pending delivery
-// is composed (supervise's Delivery.message) gives the task with no fact the daemon's sentence
-// naming no commit at its end, and its reviewer reads the whole change.
-//
-// Each case runs the row through the outbox's start and the claim's send, as the daemon does, and
-// reads the prompt the reviewer's agent is sent.
 func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 	t.Parallel()
 	const (
@@ -45,42 +33,62 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 		before     = "Continue Workflow. Issue: LEGION-208. Phase: reviewing. Pull request: acme/widgets#118."
 	)
 	for _, tc := range []struct {
-		name string
-		// payload is the outbox row's JSON, as the release that queued it wrote it.
-		payload string
-		// task is the task the row carries; want is the prompt the reviewer's agent is sent.
-		task, want string
+		name        string
+		payload     string
+		body        string
+		roundCommit string
 	}{
 		{
 			name:    "a task an earlier release queued, its reason ending in that release's two sentences",
-			task:    before + " Reason: Retry as requested. " + reviewround.CommitLabel + ": " + unreviewed + ". Review entry: 2.",
+			body:    before + " Reason: Retry as requested. " + reviewround.CommitLabel + ": " + unreviewed + ". Review entry: 2.",
 			payload: `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true}`,
 		},
 		{
-			name:    "a task of this release naming its round",
-			task:    before + reviewround.RoundSentence(reviewed),
-			payload: `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true,"roundNamed":true}`,
+			name:        "a task of this release naming its round",
+			body:        before,
+			roundCommit: reviewed,
+			payload:     `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true,"roundNamed":true}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			named := strings.Contains(tc.payload, `"roundNamed":true`)
-			want := tc.task
+			named := tc.roundCommit != ""
+			lastReviewed := tc.roundCommit
 			if !named {
-				want = tc.task + reviewround.RoundSentence("")
+				lastReviewed = "none"
 			}
-			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, tc.task), 1))
-			if prompt != want {
-				t.Fatalf("the reviewer's agent is sent %q, want %q: its last sentence is the daemon's", prompt, want)
+			sentence := " " + reviewround.CommitLabel + ": " + lastReviewed + "."
+			task := tc.body
+			if named {
+				task += sentence
 			}
-			if stored.Task != tc.task || stored.RoundNamed != named {
+			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, task), 1))
+			rest, hasBody := strings.CutPrefix(prompt, tc.body)
+			ending := reviewround.Contract("", false) + sentence
+			guidance, hasEnding := strings.CutSuffix(rest, ending)
+			if !hasBody || !hasEnding {
+				t.Fatalf("the reviewer is sent %q, want the unchanged body %q followed by guidance and ending in %q", prompt, tc.body, ending)
+			}
+			headings := []string{"Task decisions.", "Working copy.", "Handoff.", "Wait.", "First commit.", "CI retry.", "Verify neutral cleanup."}
+			text, separated := strings.CutPrefix(guidance, "\n\n")
+			sections := strings.Split(text, "\n\n")
+			if !separated || len(sections) != len(headings) || strings.Contains(guidance, reviewround.CommitLabel+": ") ||
+				!strings.HasSuffix(guidance, "decides which results still apply.") {
+				t.Fatalf("between the task and the review contract, got %q, want only the review phase guidance", guidance)
+			}
+			for i, heading := range headings {
+				body, found := strings.CutPrefix(sections[i], "**"+heading+"** ")
+				if !found || strings.TrimSpace(body) == "" {
+					t.Fatalf("guidance section %d is %q, want instructions under %q", i+1, sections[i], heading)
+				}
+			}
+			if stored.Task != task || stored.RoundNamed != named {
 				t.Fatalf("the claim holds the reviewer's delivery %q with the fact %v, want %q as queued with the fact %v",
-					stored.Task, stored.RoundNamed, tc.task, named)
+					stored.Task, stored.RoundNamed, task, named)
 			}
 		})
 	}
 }
 
-// jsonString is s as a JSON string literal.
 func jsonString(t *testing.T, s string) string {
 	t.Helper()
 	encoded, err := json.Marshal(s)
@@ -90,10 +98,6 @@ func jsonString(t *testing.T, s string) string {
 	return string(encoded)
 }
 
-// sentToTheReviewer queues payload, a supervise start of LEGION-208's reviewer in reviewing, as
-// one outbox row, runs the outbox's start, brings the reviewer's agent up, and answers the one
-// prompt the agent is sent and the delivery the reviewer's claim holds. The claim store's own
-// round trip of the delivery is the store's test (TestADeliveryCarriesTheFactThatItNamesItsReviewRound).
 func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)

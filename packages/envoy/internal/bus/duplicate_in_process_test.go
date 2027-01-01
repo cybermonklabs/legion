@@ -1,34 +1,22 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 )
 
-// A clustered stream answers a publish whose message id an earlier publish still has in process
-// with nats-server's code 10158 and no sequence (JSStreamDuplicateMessageConflict): the earlier
-// copy is not stored yet, so nothing names the copy this publish duplicates. storedRefusal, the
-// mapping sendStored makes of a failed publish on the stored path, names that answer
-// ErrDuplicateInProcess, which cmd/listener's publishPastInProcess retries for the publishes that
-// take it (its doc names them, and the ones that do not, the webhook routes' among them), and the
-// server's own error still matches beside it. It is no ErrRefused, since the same publish sent
-// again is answered once the earlier one is stored. A full stream's refusal is named ErrStreamFull
-// alone, and every other answer passes through as it was. The test calls storedRefusal itself, so
-// a change to the mapping sendStored makes fails it. The answer is the server's own APIError
-// value; a cluster whose routes are frozen gives the code itself, which cmd/listener's in-process
-// route test drives.
 func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *testing.T) {
 	t.Parallel()
 	inProcess := &nats.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"}
 	full := &nats.APIError{Code: 503, ErrorCode: jsStreamStoreFailed, Description: maxBytesExceeded}
 	for _, row := range []struct {
-		name string
-		err  error
-		// inProcess is whether the answer is named ErrDuplicateInProcess, and full whether it is
-		// named ErrStreamFull.
+		name            string
+		err             error
 		inProcess, full bool
 	}{
 		{name: "the server's refusal of an id still in process", err: inProcess, inProcess: true},
@@ -61,6 +49,40 @@ func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *t
 			}
 			if !row.inProcess && !row.full && named != row.err {
 				t.Fatalf("%v came back as %v, want it as it was", row.err, named)
+			}
+		})
+	}
+}
+
+func TestPublishUnansweredHoldsNoRefusal(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.agent.ses_unanswered"
+	denied := deniedPublishError(topic, nats.ErrPermissionViolation)
+	for _, row := range []struct {
+		name       string
+		err        error
+		unanswered bool
+	}{
+		{name: "no acknowledgement of a publish that was sent", err: unacknowledged(nats.ErrTimeout, true), unanswered: true},
+		{name: "a denied resend of a publish that may be stored", err: unacknowledged(denied, true), unanswered: true},
+		{name: "an earlier publish under the id still in process", err: storedRefusal(&nats.APIError{Code: 409, ErrorCode: StreamDuplicateInProcess}), unanswered: true},
+		{name: "no leader of the stream", err: nats.ErrNoStreamResponse, unanswered: true},
+		{name: "a send refused while the client reconnects", err: Reconnecting(nats.ErrConnectionReconnecting), unanswered: true},
+		{name: "a connection lost before the send", err: &connectionLost{unsent: true}, unanswered: true},
+		{name: "a connection lost after the send", err: &connectionLost{}, unanswered: true},
+		{name: "a dial or a write that failed", err: &net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed}, unanswered: true},
+		{name: "a client that is stopped", err: errStopped, unanswered: true},
+		{name: "a caller that ended before the send", err: context.Canceled, unanswered: true},
+		{name: "a message past the server's limit", err: pastMaxPayload(2<<20, 1<<20)},
+		{name: "a subject NATS does not accept", err: checkSubject("notifications.agent.a b")},
+		{name: "a subject the deployed stream lacks", err: subjectNotDeployed(topic)},
+		{name: "a full stream", err: storedRefusal(&nats.APIError{Code: 503, ErrorCode: jsStreamStoreFailed, Description: maxBytesExceeded})},
+		{name: "a denied publish", err: denied},
+		{name: "another refusal of the server", err: &nats.APIError{Code: 400, ErrorCode: 10157, Description: "pedantic mode: refused"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := PublishUnanswered(fmt.Errorf("queue the message: %w", row.err)); got != row.unanswered {
+				t.Fatalf("PublishUnanswered(%v) = %t, want %t", row.err, got, row.unanswered)
 			}
 		})
 	}

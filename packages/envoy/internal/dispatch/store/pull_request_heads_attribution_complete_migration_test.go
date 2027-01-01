@@ -5,16 +5,8 @@ import (
 	"testing"
 )
 
-// pullRequestHeadsAttributionCompleteVersion is the migration that adds
-// pull_request_heads.attribution_complete: whether the issue a row credits was read from every
-// attribution source the pull request has.
 const pullRequestHeadsAttributionCompleteVersion = 20261209140658
 
-// TestEveryExistingPullRequestHeadReadsItsAttributionComplete: every row stored before the
-// migration, credited to an issue or to nobody, read or unread, open or merged, reads
-// attribution_complete true after it, with its issue and its read time as they were, since no
-// stored fact says which of them an incomplete write left. The column is a boolean, not null,
-// whose default is true.
 func TestEveryExistingPullRequestHeadReadsItsAttributionComplete(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,7 +63,6 @@ func TestEveryExistingPullRequestHeadReadsItsAttributionComplete(t *testing.T) {
 		}
 	}
 
-	// column_default is null for a column with no default, read here as the empty string.
 	var dataType, isNullable, columnDefault string
 	if err := store.Pool.QueryRow(ctx, `
 		select data_type, is_nullable, coalesce(column_default, '')

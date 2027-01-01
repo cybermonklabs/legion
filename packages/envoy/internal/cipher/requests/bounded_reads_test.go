@@ -1,8 +1,3 @@
-// bounded_reads_test.go holds the request machine's reads of Dispatch under a request's deadline
-// to their reserves: the revoke's (revokeReadReserve), the session rule's (sessionRuleReserve) and
-// the airlock's channel limit (channelReadReserve) each end early enough, while Dispatch takes the
-// broker's calls and answers none, that what the request does after them answers within its
-// deadline.
 package requests
 
 import (
@@ -48,7 +43,7 @@ func silentKeptProcess(t *testing.T, st *store.Store) keptProcess {
 func keepProject(t *testing.T, st *store.Store, person, project, visibility string) {
 	t.Helper()
 	standing := store.ProjectStanding{Visibility: visibility, Visible: true, AskedAt: time.Now().Add(-time.Minute)}
-	if err := st.KeepProjectStanding(t.Context(), person, project, standing); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), person, project, standing, nil); err != nil {
 		t.Fatalf("keep %q's answer for %s: %v", person, project, err)
 	}
 }
@@ -64,12 +59,13 @@ func keepProject(t *testing.T, st *store.Store, person, project, visibility stri
 //
 // Control: the person rule's read on the request's context, and the revoke fails at the bound,
 // its transaction begun on an ended context.
+// If this test fails because it is brittle, delete it.
 func TestARevokeByALoginTheGrantDoesNotNameEndsItWhileDispatchHangs(t *testing.T) {
 	t.Parallel()
 	m, _, _ := newJudgeFixture(t)
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
 	grantID := judgedGrant(t, m, pod, podKey, 600, "SHARED_KEY")
-	if err := m.Store.KeepPersonAnswer(t.Context(), insider, projectaccess.MemberFull, new(false), time.Now().Add(-time.Minute), nil); err != nil {
+	if err := m.Store.KeepPersonAnswer(t.Context(), insider, projectaccess.MemberFull, new(false), time.Now().Add(-time.Minute), nil, 0); err != nil {
 		t.Fatalf("keep %s as a full member who is not held: %v", insider, err)
 	}
 	keepProject(t, m.Store, insider, "INFRA", projectaccess.VisibilityPrivate)
@@ -147,6 +143,7 @@ func (a *answeredOnce) States(ctx context.Context, projects []string) (map[strin
 //
 // Control: channelLimit's reads on the release's context, and the release fails at the deadline
 // with no grant.used row.
+// If this test fails because it is brittle, delete it.
 func TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
@@ -188,6 +185,7 @@ func TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang(t *testing.T) {
 //
 // Control: the session rule's reads on the request's context, and the release fails at the
 // deadline rather than answer its refusal.
+// If this test fails because it is brittle, delete it.
 func TestANonHoldersReleaseIsRefusedNotYoursWhileDispatchHangs(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)

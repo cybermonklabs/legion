@@ -1,37 +1,10 @@
-/** One row of `DISPATCH_CODE_RANGES`: what the row shows, a markdown body, and the characters of
- *  each code range the two deciders read in it, in order. */
 export interface DispatchCodeRangeRow {
   name: string;
   body: string;
   code: readonly string[];
 }
 
-/**
- * Bodies whose inline raw HTML or autolinks decide where a code span opens, and bodies that start
- * with a byte order mark, with the code each one holds: what pmdoc's display read
- * (`pmdoc.ReadForDisplay`) and the browser editor's parse draw as code there. The two deciders of
- * where code begins and ends, `codeRanges` in `packages/envoy/internal/dispatch/text/code.go` and
- * in `packages/dispatch/web/src/features/refs/code-ranges.ts`, are held to every row, the Go one
- * through its JSON copy, `packages/envoy/internal/dispatch/text/testdata/dispatch-code-ranges.json`,
- * as they are to `CODE_CONTEXT` (`dispatch-text-references-code.ts`), whose rows hold references.
- *
- * Inline raw HTML and an autolink hide what they hold, as CommonMark reads them: a `<` outside a
- * code span that opens one is read to its end, and no backtick inside it opens a span, while a
- * span that opens before the `<` holds it; no row of the first group holds a closing tag, whose
- * grammar admits no backtick. A `<` opens a construct only where one ends, and a construct ends
- * where its own closer does: a closing tag, which holds no backtick, ends at its `>`; `<!-->` and
- * `<!--->` are whole comments; and a `<` whose construct breaks off - at a backtick a tag or an
- * email address cannot hold, behind a backslash, or at the end of the paragraph - is text, and the
- * backticks after it open spans as they would with no `<` there.
- *
- * A body that starts with U+FEFF, a byte order mark, is read past it, as the browser's reader
- * drops the one mark a text starts with: a fence, an indented line or a quote's marker on the line
- * behind it opens the block it opens at a body's start, and each range is the body's own
- * characters, the mark not among them. A second mark is text, so the line behind two marks is a
- * paragraph's, and a fence line under it opens a block that nothing closes.
- */
 export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
-  // Inline raw HTML and autolinks that hide a backtick.
   {
     name: "an open tag holding a backtick in an attribute value",
     body: "x <a title='`'> `y` z",
@@ -66,7 +39,6 @@ export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
     body: "> x <!A\n> `b` > `y` z",
     code: ["`y`"],
   },
-  // A `<` that opens a construct only where one ends.
   { name: "a closing tag crossing a line", body: "x </a\n    > `y` z", code: ["`y`"] },
   { name: "no closing tag: a backtick after its space", body: "x </a `y` z>", code: ["`y`"] },
   { name: "the comment `<!-->`", body: "x <!--> `y` -->", code: ["`y`"] },
@@ -87,7 +59,6 @@ export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
     body: "x <!-- `y`\n\n-->",
     code: ["`y`"],
   },
-  // A byte order mark the body starts with.
   {
     name: "a fenced block on the line behind one byte order mark",
     body: "\uFEFF```\nhttps://x\n```",
@@ -107,5 +78,160 @@ export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
     name: "a fence on the line behind two byte order marks",
     body: "\uFEFF\uFEFF```\nhttps://x\n```",
     code: ["```"],
+  },
+  {
+    name: "an indented block after a list marker and a tab",
+    body: "-\t  `y`\n\n`z`",
+    code: ["-\t  `y`\n", "`z`"],
+  },
+  {
+    name: "an indented block whose tab crosses a list item's content column",
+    body: "- x\n\n\t  `y`\n\n`z`",
+    code: ["\t  `y`\n", "`z`"],
+  },
+  {
+    name: "an indented block after an empty list item and a blank line",
+    body: "-\n\n    `y`\n\n`z`",
+    code: ["    `y`\n", "`z`"],
+  },
+  {
+    name: "a line that continues a paragraph past an empty list marker in a quote",
+    body: "x\n> -\n    a `y` b",
+    code: ["`y`"],
+  },
+  {
+    name: "a fence after a list marker numbered 2 that interrupts no paragraph",
+    body: "x\n- 2. ~~~\n     `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "a line that continues a paragraph under an open front matter",
+    body: "---\n> x\n    a `y` b",
+    code: ["`y`"],
+  },
+  {
+    name: "a fence line inside a front matter",
+    body: "---\n~~~\n---\na `y` b",
+    code: ["`y`"],
+  },
+  {
+    name: "a fenced block after a footnote marker and two tabs",
+    body: "[^a]:\t\t~~~\n    x\n    ~~~\n`z`",
+    code: ["[^a]:\t\t~~~\n    x\n    ~~~\n", "`z`"],
+  },
+  {
+    name: "a fenced block in a list item in a footnote",
+    body: "[^a]: - ~~~\n      x\n      ~~~\n`z`",
+    code: ["[^a]: - ~~~\n      x\n      ~~~\n", "`z`"],
+  },
+  {
+    name: "an indented block after a typed block's opener",
+    body: ":::note{#n}\n    `y`\n:::\n`z`",
+    code: ["    `y`\n", "`z`"],
+  },
+  {
+    name: "a fenced block that the closing colons of its typed block end",
+    body: ":::note{#n}\n~~~\nx\n:::\n`z`",
+    code: ["~~~\nx\n", "`z`"],
+  },
+  {
+    name: "an indented line after a `:::` line whose attributes open no block",
+    body: ":::note{a=b}\n    x `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "a fence that closing colons do not end after a `:::` line that opens no block",
+    body: ":::note{a=b}\n~~~\nx\n:::\n`z`",
+    code: ["~~~\nx\n:::\n`z`"],
+  },
+  {
+    name: "a quote with a fence under an open front matter",
+    body: "---\n> ~~~\n`y`",
+    code: ["`y`"],
+  },
+  {
+    name: "a tab after a list marker past a label that is not ASCII",
+    body: "[^éxy]:-\t `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "an indented block past a label that is not ASCII",
+    body: "[^é]: -\t  `y`",
+    code: ["[^é]: -\t  `y`"],
+  },
+  {
+    name: "a footnote label that holds only white space",
+    body: "[^ \r]: - \n\n      `y`",
+    code: ["      `y`"],
+  },
+  {
+    name: "a code span in each of two cells of a table",
+    body: "| h | i |\n|---|---|\n| `y` | x `z` |\n",
+    code: ["`y`", "`z`"],
+  },
+  {
+    name: "a code span after a backtick run that nothing closes",
+    body: "`` x `y` z",
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with a named blockId, which opens no block",
+    body: ':::note{blockId="q"}\n    `y`',
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with a name written twice with no space between, which opens no block",
+    body: ':::note{a="1"a="2"}\n    `y`',
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with a name written twice, which opens no block",
+    body: ':::note{a="1" a="1"}\n    `y`',
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with an empty id mark, which opens no block",
+    body: ":::note{#}\n    `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with two id marks, which opens no block",
+    body: ":::note{#q#q}\n    `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with an empty named id, which opens no block",
+    body: ':::note{id=""}\n    `y`',
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with a value that nothing closes, which opens no block",
+    body: ':::note{id="a}\n    `y`',
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with an empty class mark, which opens no block",
+    body: ":::note{.}\n    `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with two classes in one word, which opens no block",
+    body: ":::note{.x.x}\n    `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "an indented line after an opener with one class",
+    body: ":::note{.x}\n    `y`",
+    code: ["    `y`"],
+  },
+  {
+    name: "an indented line after an opener with a name written alone",
+    body: ":::note{a}\n    `y`",
+    code: ["    `y`"],
+  },
+  {
+    name: "an indented line after an opener with a named id",
+    body: ':::note{id="a"}\n    `y`',
+    code: ["    `y`"],
   },
 ];

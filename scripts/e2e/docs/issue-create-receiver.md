@@ -1,5 +1,8 @@
 # issue-create-receiver.sh
 
+`bazel test //packages/envoy/cmd/dispatch:issue_create_receiver_test` runs the receiver against the pinned pre-migration producer, the current Dispatch server and broker, and PostgreSQL on loopback.
+The shell command below also builds and runs the source mutations.
+
 This proof runs the real Dispatch server, the real broker and the repository's `dispatch` command.
 The external identity providers are local fixtures, and so are the Kubernetes issuer and the daemon's registration of each pod's session ([the controller pod and the issue pod](#the-controller-pod-and-the-issue-pod)).
 No trusted identity header, stub introspection answer, shared agent credential or hand-written token row supplies a probe's authority.
@@ -47,6 +50,10 @@ BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROK
 
 `--baseline-only` runs the matrix without source controls and explicitly does not report the whole approved check.
 
+`--scope` runs the receiver part of the [issue-create scope proof](issue-create-scope.md).
+It builds one Go driver, runs the source controls, then uses that driver to repeat their assertions on the unmodified receiver and to run the person, agent-token and unnamed-pod cases.
+It uses the loopback PostgreSQL service and does not start kind or build a pre-migration producer.
+
 ## Credentials and operations
 
 `TestIssueCreateReceiverLive` uses `storetest.Empty` and `startDispatchProcessWith`, the same socket-holding process helper the two-build suite uses.
@@ -58,7 +65,7 @@ All person create probes use this consented credential, never the browser's comp
 Safe `whoami` reads record the browser, consented CLI, p0-only personal token, issue-pod and controller identities and scope sets.
 They must identify the same person, and the consented CLI credential must hold exactly `person` and `p0`.
 
-The same person's real OIDC browser session mints the personal tokens through `POST /api/v1/me/agent-tokens` on the older server.
+The same person's real OIDC browser session mints the personal tokens through `POST /api/v2/me/agent-tokens` on the older server.
 This is intentional: that API requires `person` and `approve`, whereas a consented CLI sign-in cannot hold `approve`.
 The API creates all five old writing-token scope sets: empty, `person`, `person` plus `approve`, `p0` alone, and all three old scopes.
 The p0-only token is the personal-token create probe.
@@ -111,7 +118,8 @@ Each patch under `scripts/e2e/testdata/issue-create-receiver-*.patch` changes on
 The script restores that copy before applying the next patch.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
-A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
+Only `backfill`, `pod-name` and `unknown-off` have a build-graph test: a pull request that changes one of their patches, this driver or the code a patch applies to applies and builds that patch, with no run ([control patches](control-patches.md)).
+Only the drivers apply the other patches, when they run.
 
 | Patch | Required failed assertion |
 | --- | --- |
@@ -127,10 +135,9 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 `pod-name` is a broker control: the broker grants `issue-create` to every pod of an account `BROKER_EXCHANGE_ISSUE_CREATE_PODS` lists, whatever the pod's name, so the issue pod holds the scope and creates.
 The second part of those two rows is the control's cause: it keeps a create that fails for another reason from counting.
 
-The v1-only patch is literal: it moves the refusal into the v1 handler, with no invented external bypass.
-The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.
-The evidence retains the actual CLI refusals rather than manufacturing a second bypass.
-The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v1/issues`.
+The v1-only patch moves the ordinary create refusal into the v1 handler and leaves the outage check in the common handler.
+The actual CLI posts external creates to v2, so under this mutation its creates succeed as the direct v2 creates do, and their assertions fail too.
+The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v2/issues`.
 `--external` adds the body's `external` member; it selects no different HTTP route.
 
 ## Evidence and cleanup

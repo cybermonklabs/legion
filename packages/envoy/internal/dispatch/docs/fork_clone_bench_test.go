@@ -7,14 +7,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// BenchmarkWriteFork measures a live write's fork of a resident room both ways on the documents
-// BenchmarkLiveDocumentRead reads: state, the room's state encoded inside a live-document read and
-// decoded into the write's own document (buildFork), and clone, the fork cloned inside that same
-// live-document read (Service.forkPoint, ApplyView.Clone). lock/state and lock/clone are what each
-// holds the live document's read lock for: the encode against the clone.
-//
-// A document is a spec's markdown with 2,000 keystrokes typed and deleted across it
-// (benchmarkLiveDocument), at the two sizes BenchmarkSettlementTreeRead uses.
 func BenchmarkWriteFork(b *testing.B) {
 	for _, size := range []int{51 << 10, 200 << 10} {
 		live := benchmarkLiveDocument(b, size)

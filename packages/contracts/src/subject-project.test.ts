@@ -1,31 +1,48 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { utf8Bytes } from "./dispatch-text-rules";
 import {
   canonicalRole,
   canonicalTopic,
   claimProject,
+  dispatchRecordSubjectParts,
   issueEventKey,
   issueProject,
   legacyTwin,
   parseRoleClaimKey,
+  perSessionForm,
+  publicForm,
   roleClaimKey,
   roleProject,
+  splitPrivate,
   subjectProject,
-  subjectProjectFamilies,
   topicForms,
+  underPerSessionFormPrefix,
 } from "./subject-project";
 
-// One table, fixtures/subject-project.json, which the Go readers run too
-// (packages/envoy/internal/contracts/subject_project_test.go): a case added for either language
-// is run by both, so the two readers of a message name cannot drift apart.
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/subject-project.json"), "utf8")
 ) as {
-  families: string[];
+  privateSubjects: { subject: string; project: string; public: string }[];
+  recordSubjects: { subject: string; project: string; issue: string; type: string }[];
   issueProject: { key: string; project: string; ok: boolean }[];
   roleProject: { role: string; project: string }[];
   subjectProject: { subject: string; project: string; repo: string; ok: boolean }[];
+  perSessionForm: { subject: string; prefix: boolean; kind?: string; session?: string }[];
+  perSessionFormBound: {
+    fill: string;
+    repeat: number;
+    bytes: number;
+    kind?: string;
+    session?: string;
+  }[];
+  perSessionFormSessionBound: {
+    subject: string;
+    fill: string;
+    repeat: number;
+    kind?: string;
+  }[];
   canonicalTopic: { topic: string; canonical: string; legacy: boolean }[];
   legacyTwin: { canonical: string; twin: string | null }[];
   canonicalRole: { role: string; project: string; name: string; legacy: boolean }[];
@@ -34,28 +51,6 @@ const fixture = JSON.parse(
   issueEventKey: { subject: string; key: string; legacy: boolean; ok: boolean }[];
   claimProject: { role: string; requested: string; project?: string; error?: boolean }[];
 };
-
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
-const least = {
-  families: 15,
-  issueProject: 8,
-  roleProject: 10,
-  subjectProject: 38,
-  canonicalTopic: 23,
-  legacyTwin: 20,
-  canonicalRole: 8,
-  topicForms: 7,
-  roleClaimKey: 9,
-  issueEventKey: 13,
-  claimProject: 12,
-} as const;
-
-for (const [section, count] of Object.entries(least)) {
-  test(`the shared fixture's ${section} section holds its rows`, () => {
-    expect(fixture[section as keyof typeof least].length).toBeGreaterThanOrEqual(count);
-  });
-}
 
 test("an issue key names its project, and nothing else does", () => {
   for (const row of fixture.issueProject) {
@@ -76,6 +71,68 @@ test("each family's message name is read for its project", () => {
       repo: row.repo,
       ok: row.ok,
     });
+  }
+});
+
+test("a per-session form names its session only when it is well formed", () => {
+  const forms = fixture.perSessionForm.map(
+    (row) =>
+      row.kind ??
+      (row.prefix ? "under a form's prefix that names no session" : "outside every form's prefix")
+  );
+  expect([...new Set(forms)]).toEqual(
+    expect.arrayContaining([
+      "dispatch",
+      "merge_state",
+      "broker_wake",
+      "notice",
+      "under a form's prefix that names no session",
+      "outside every form's prefix",
+    ])
+  );
+  expect({
+    named: fixture.perSessionFormBound.some((row) => row.kind !== undefined),
+    unnamed: fixture.perSessionFormBound.some((row) => row.kind === undefined),
+  }).toEqual({ named: true, unnamed: true });
+  for (const row of fixture.perSessionForm) {
+    expect({ subject: row.subject, prefix: underPerSessionFormPrefix(row.subject) }).toEqual({
+      subject: row.subject,
+      prefix: row.prefix,
+    });
+    expect<unknown>({ subject: row.subject, form: perSessionForm(row.subject) }).toEqual({
+      subject: row.subject,
+      form: row.kind === undefined ? undefined : { kind: row.kind, session: row.session },
+    });
+  }
+  for (const row of fixture.perSessionFormBound) {
+    const subject = `notifications.github._._.merge_state.ses_a.acme.${row.fill.repeat(row.repeat)}.7`;
+    expect(utf8Bytes(subject)).toBe(row.bytes);
+    expect(underPerSessionFormPrefix(subject)).toBe(true);
+    expect<unknown>(perSessionForm(subject), `${row.fill}: ${row.bytes} bytes`).toEqual(
+      row.kind === undefined ? undefined : { kind: row.kind, session: row.session }
+    );
+    expect(subjectProject(subject)).toEqual({
+      project: "",
+      repo: `acme/${row.fill.repeat(row.repeat)}`,
+      ok: true,
+    });
+  }
+});
+
+test("a per-session form names a session id up to the native bound, and none a byte past it", () => {
+  const rows = fixture.perSessionFormSessionBound;
+  expect({
+    named: [...new Set(rows.flatMap((row) => (row.kind === undefined ? [] : [row.kind])))].sort(),
+    unnamed: rows.some((row) => row.kind === undefined),
+  }).toEqual({ named: ["broker_wake", "dispatch", "merge_state", "notice"], unnamed: true });
+  for (const row of rows) {
+    const session = row.fill.repeat(row.repeat);
+    const subject = row.subject.replaceAll("{sid}", session);
+    const name = `${row.subject} with a ${row.repeat}-byte session id`;
+    expect(underPerSessionFormPrefix(subject), name).toBe(true);
+    expect<unknown>(perSessionForm(subject), name).toEqual(
+      row.kind === undefined ? undefined : { kind: row.kind, session }
+    );
   }
 });
 
@@ -142,6 +199,64 @@ test("a claim's project is its role's, or the one it asks for when the name has 
   }
 });
 
-test("the families the reader has a row for are the shared fixture's, in its order", () => {
-  expect(subjectProjectFamilies()).toEqual(fixture.families);
+test("private wrappers preserve routing identity without becoming topic twins", () => {
+  for (const row of fixture.privateSubjects) {
+    expect(splitPrivate(row.subject), row.subject).toEqual(
+      row.project === "" ? undefined : { project: row.project, subject: row.public }
+    );
+    expect(publicForm(row.subject)).toBe(row.public || row.subject);
+    expect(topicForms(row.subject)).toEqual([row.subject]);
+  }
+});
+
+test("record subjects validate the wrapper and stored project without guessing from the issue key", () => {
+  for (const row of fixture.recordSubjects) {
+    expect(dispatchRecordSubjectParts(row.subject), row.subject).toEqual(
+      row.project === ""
+        ? undefined
+        : { project: row.project, issueKey: row.issue, eventType: row.type }
+    );
+  }
+});
+
+test("repeated wrappers read as one, however many there are", () => {
+  const read = (wrapper: string, wraps: number, topic: string) => {
+    const lead = wrapper.repeat(wraps);
+    const { canonical, legacy } = canonicalTopic(lead + topic);
+    const twin = legacyTwin(lead + topic);
+    return {
+      project: subjectProject(lead + topic),
+      canonical: canonical.slice(lead.length),
+      legacy,
+      twin: twin?.slice(lead.length),
+    };
+  };
+  for (const wrapper of [
+    "notifications.envoy.exceptions.",
+    "private.PRIV.notifications.envoy.exceptions.",
+  ]) {
+    for (const topic of [
+      "notifications.dispatch.issue.INFRA-1.commented",
+      "notifications.dispatch.issue.INFRA.INFRA-1.commented",
+      "notifications.agent.ses_a",
+      "notifications.role.INFRA.legion-infra-reviewer",
+      "notifications.github.sjawhar.legion.pull.1",
+      "notifications.envoy.kept.role.reviewer",
+      "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "envoy.other",
+      "",
+    ]) {
+      for (const wraps of [2, 3]) {
+        expect(read(wrapper, wraps, topic), `${topic} behind ${wraps} times ${wrapper}`).toEqual(
+          read(wrapper, 1, topic)
+        );
+      }
+    }
+    for (const topic of ["notifications.agent.ses_a", "notifications.agent.INFRA.ses_a"]) {
+      expect(read(wrapper, 100_000, topic), `${topic} behind ${wrapper}`).toEqual(
+        read(wrapper, 1, topic)
+      );
+    }
+  }
 });

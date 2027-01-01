@@ -1,73 +1,56 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
-	"strings"
+	"os"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bootProbeDialDelay is the delay the proxy adds to each chosen dial. Three seconds exceeds the
-// warm probe's two-second bound (store.HealthProbeTimeout), so the health pool's cold dial needs
-// the boot probe's own bound.
 const bootProbeDialDelay = 3 * time.Second
 
-// bootProbeDeadline is the failure CI showed when the boot's probe ran out of the warm probe's
-// bound - "register this server process: probe the database: context deadline exceeded"
-// (dispatch://INFRA-985, 1 run in 13 at a Postgres with max_connections 400 and 4 in 16 at 100)
-// - written as the binary writes it, which is slog's message and the error it wraps as two
-// fields rather than one joined string.
-const bootProbeDeadline = `msg="dispatch: register this server process" ` +
-	`error="probe the database: context deadline exceeded"`
+var bootProbeDeadline = logLine("dispatch: register this server process", "error", "probe the database: context deadline exceeded")
 
-// registryRefusalLine is what a process logs when a live server process refuses its signing keys
-// and it waits for that process's heartbeat to lapse (processes.Register).
-const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
+var registryRefusalLine = logLineStarting("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse")
 
-// The boot's one probe of the database outlasts the bound /healthz's probe reads within, and it
-// leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
-// always cold, and why the warm bound is no bound for it, is on store.Pool.HealthyWithin; the
-// boot's own bound is bootProbeTimeout, thirty seconds. The proxy delays only the health pool's
-// dial. The process must still register, serve, and answer that first /healthz 200.
-//
-// The listening line comes after joinRegistry. Narrow the boot probe's bound to two seconds and
-// the process exits 1 before it serves anything. The wait fails with the whole output and the
-// hint below names the boot probe's deadline failure.
-//
-// The test reads /healthz once. Delete the boot probe and this read pays the three-second dial
-// inside the two-second warm bound, so it answers 503 with db false. A poll could see a later
-// 200 and hide that failure, so the test also checks for failed health probes in the log.
-// At the listening line, a delayed dispatch-health dial proves boot paid the delay, not this
-// request.
-// The registration line names the step the process reached for a reader of a later failure.
+var registrationRetryLine = logLine("dispatch: database connection failed during registration; retrying")
+
+const heldBootProbe = 2 * time.Second
+
+const heldBootProbeLimit = heldBootProbe + 2*time.Second
+
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
 	checkBootWithSlowPostgres(t, false)
 }
 
-// TestBootRegistersAndServesWithEveryPostgresDialDelayed makes every pool's cold dial take
-// three seconds. A boot step that cannot outlast a slow dial stops the process before it serves
-// or leaves the first /healthz unable to answer 200.
-// At the listening line, the proxy must have delayed at least one dial and forwarded none without
-// delay.
 func TestBootRegistersAndServesWithEveryPostgresDialDelayed(t *testing.T) {
 	t.Parallel()
 	checkBootWithSlowPostgres(t, true)
 }
 
-// checkBootWithSlowPostgres checks the proxy's dial counts at the listening line for the chosen
-// delay mode. It also checks that Dispatch registers and answers the first /healthz from its warm
-// pool.
 func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	t.Helper()
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
 	host, dials := slowPostgres(t, dsn.Host, bootProbeDialDelay, delayEveryDial)
@@ -82,15 +65,12 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	}()
 
 	process := startDispatchProcessWith(t, dsn.String(), dispatchOptions{})
-	// A probe that ran out of its bound exits the process with 1 before it serves anything, so
-	// the wait below fails with an output holding bootProbeDeadline: this names that failure,
-	// rather than leaving the reader to find the line.
 	defer func() {
-		if t.Failed() && strings.Contains(process.Output.String(), bootProbeDeadline) {
+		if t.Failed() && process.loggedLine(bootProbeDeadline) {
 			t.Logf("the boot probe ran out of its bound at a dial of %s", bootProbeDialDelay)
 		}
 	}()
-	process.awaitLog(t, process.listeningLine())
+	process.awaitLoggedLine(t, process.listeningWant())
 	delayedAtBoot := dials.delayed.Load()
 	undelayedAtBoot := dials.undelayed.Load()
 
@@ -101,9 +81,10 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
-	if failed := process.logLines("dispatch: health probe failed"); len(failed) > 0 {
+	process.awaitLinesQueuedSoFar(t)
+	if failed := process.linesMatching(logLine("dispatch: health probe failed")); len(failed) > 0 {
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
-			"warm pool:\n%s", strings.Join(failed, "\n"))
+			"warm pool:\n%s", rawLines(failed))
 	}
 	if delayEveryDial {
 		if delayedAtBoot == 0 || undelayedAtBoot != 0 {
@@ -114,25 +95,102 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	} else if delayedAtBoot == 0 {
 		t.Fatal("the slow Postgres proxy delayed no dials before Dispatch started listening; want at least one dial named dispatch-health")
 	}
-	process.WaitForOutput(t, "dispatch: registered this server process")
+	process.awaitLoggedLine(t, logLine("dispatch: registered this server process"))
 }
 
-// A process refused by a live peer waits, before it serves anything, for the peer's heartbeat to
-// lapse (processes.Register), up to a live window and a heartbeat. A deploy that stops it in that
-// wait stops it cleanly: SIGTERM ends the wait, the process logs the stop at INFO and exits 0,
-// and no supervisor reads the signal it sent as a failed start. The peer here is a running
-// process with a key set of its own, so its row keeps heartbeating and the wait does not end on
-// its own before the signal.
+func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	dsn, err := url.Parse(env["DATABASE_URL"])
+	if err != nil {
+		t.Fatal("the test database URL does not parse")
+	}
+	address, holding, resume := holdPostgresHealthStartups(t, dsn.Host)
+	defer resume()
+	dsn.Host = address
+	query := dsn.Query()
+	query.Set("sslmode", "disable")
+	query.Del("connect_timeout")
+	dsn.RawQuery = query.Encode()
+	env["DATABASE_URL"] = dsn.String()
+	env["DISPATCH_TEST_BOOT_PROBE_TIMEOUT"] = heldBootProbe.String()
+	p := stepProcess(t, db, env)
+	heldAt := testwait.Receive(t, "the proxy to hold the boot probe's dispatch-health startup", holding)
+	waitReadyz(t, p, "registry")
+	p.awaitLoggedLine(t, registrationRetryLine.with("error", "probe the database: context deadline exceeded"))
+	if waited := time.Since(heldAt); waited >= heldBootProbeLimit {
+		t.Fatalf("the boot probe timed out %s after the proxy held its startup, want under %s: the probe waited past "+
+			"DISPATCH_TEST_BOOT_PROBE_TIMEOUT=%s, toward a deployment's %s:\n%s",
+			waited.Round(time.Millisecond), heldBootProbeLimit, heldBootProbe, bootProbeTimeout, p.Output.String())
+	}
+	select {
+	case <-p.Exited:
+		t.Fatalf("Dispatch exited after its boot probe timed out:\n%s", p.Output.String())
+	default:
+	}
+	if p.loggedLine(registeredLine) {
+		t.Fatalf("Dispatch registered before the held probe answered:\n%s", p.Output.String())
+	}
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
+		t.Fatalf("%d processes registered before the held probe answered, want 0", n)
+	}
+	requireStartingRoutes(t, p)
+
+	resume()
+	waitReadyz(t, p)
+	p.waitHealthy(t)
+	requireServedAsset(t, p)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
+		t.Fatalf("%d processes registered after the database answered, want 1", n)
+	}
+	p.Terminate(t)
+	p.WaitExit(t, "SIGTERM")
+	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, p.Output.String())
+	}
+	if lines := p.linesMatching(registeredLine); len(lines) != 1 {
+		t.Fatalf("Dispatch logged %d successful registrations, want 1:\n%s", len(lines), p.Output.String())
+	}
+}
+
+func holdPostgresHealthStartups(t *testing.T, upstream string) (string, <-chan time.Time, func()) {
+	t.Helper()
+	holding, release := make(chan time.Time, 1), make(chan struct{})
+	var first sync.Once
+	var once sync.Once
+	resume := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(resume)
+	address := listenPostgresProxy(t, func(client net.Conn) {
+		defer func() { _ = client.Close() }()
+		message := readPostgresFirstMessage(client)
+		switch slowPostgresFirstMessage(message) {
+		case postgresDelay:
+			first.Do(func() { holding <- time.Now() })
+			select {
+			case <-release:
+			case <-t.Context().Done():
+				return
+			}
+		case postgresForward:
+		default:
+			return
+		}
+		forwardPostgresStartup(client, upstream, message)
+	})
+	return address, holding, resume
+}
+
 func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	t.Parallel()
-	// Two Dispatch processes at once: the live peer, and the one waiting for admission beside it.
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	peer := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "the-live-peers-key"})
 	peer.waitHealthy(t)
 
 	waiting := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "a-key-the-peer-does-not-share"})
-	waiting.WaitForOutput(t, registryRefusalLine)
+	waiting.awaitLoggedLine(t, registryRefusalLine)
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
 
@@ -140,7 +198,114 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	if code := waiting.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, output)
 	}
-	if !strings.Contains(output, `level=INFO msg="dispatch: stopped while waiting for admission to the registry of live server processes"`) {
+	if !waiting.loggedLine(logLine("dispatch: stopped while waiting for admission to the registry of live server processes").at("INFO")) {
 		t.Fatalf("a process stopped while waiting for admission did not log the stop at INFO:\n%s", output)
 	}
+}
+
+func TestIsConnectionError(t *testing.T) {
+	t.Parallel()
+	config, err := pgconn.ParseConfig("host=127.0.0.1 port=5432 user=dispatch dbname=dispatch sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialErr := errors.New("test dial failed")
+	config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+		return nil, dialErr
+	}
+	_, connectErr := pgconn.ConnectConfig(t.Context(), config)
+	if connectErr == nil {
+		t.Fatal("pgconn connected despite the failed dial")
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"connect error", connectErr, true},
+		{"pgconn closed connection", pgconn.ErrConnClosed, true},
+		{"unexpected EOF", io.ErrUnexpectedEOF, true},
+		{"EOF", io.EOF, true},
+		{"connection refused", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, true},
+		{"connection reset", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, true},
+		{"network timeout", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, true},
+		{"connection exception", &pgconn.PgError{Code: pgerrcode.ConnectionFailure}, true},
+		{"admin shutdown", &pgconn.PgError{Code: pgerrcode.AdminShutdown}, true},
+		{"crash shutdown", &pgconn.PgError{Code: pgerrcode.CrashShutdown}, true},
+		{"cannot connect now", &pgconn.PgError{Code: pgerrcode.CannotConnectNow}, true},
+		{"too many connections", &pgconn.PgError{Code: pgerrcode.TooManyConnections}, true},
+		{"invalid password", &pgconn.PgError{Code: pgerrcode.InvalidPassword}, false},
+		{"missing database", &pgconn.PgError{Code: pgerrcode.InvalidCatalogName}, false},
+		{"missing connect privilege", &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, false},
+		{"invalid authorization", &pgconn.PgError{Code: pgerrcode.InvalidAuthorizationSpecification}, false},
+		{"out of memory", &pgconn.PgError{Code: pgerrcode.OutOfMemory}, false},
+		{"connection-wrapped invalid password", registrationRefusal(t, pgerrcode.InvalidPassword), false},
+		{"connection-wrapped missing database", registrationRefusal(t, pgerrcode.InvalidCatalogName), false},
+		{"connection-wrapped missing connect privilege", registrationRefusal(t, pgerrcode.InsufficientPrivilege), false},
+		{"connection-wrapped invalid authorization", registrationRefusal(t, pgerrcode.InvalidAuthorizationSpecification), false},
+		{"connection-wrapped out of memory", registrationRefusal(t, pgerrcode.OutOfMemory), false},
+		{"connection-wrapped connection exception", registrationRefusal(t, pgerrcode.ConnectionFailure), true},
+		{"connection-wrapped admin shutdown", registrationRefusal(t, pgerrcode.AdminShutdown), true},
+		{"connection-wrapped crash shutdown", registrationRefusal(t, pgerrcode.CrashShutdown), true},
+		{"connection-wrapped cannot connect now", registrationRefusal(t, pgerrcode.CannotConnectNow), true},
+		{"connection-wrapped too many connections", registrationRefusal(t, pgerrcode.TooManyConnections), true},
+		{"nil", nil, false},
+		{"context canceled", context.Canceled, false},
+		{"context deadline", context.DeadlineExceeded, false},
+		{"key set mismatch", processes.ErrKeySetMismatch, false},
+		{"missing signing key", errors.New("register this server process: it names no signing key"), false},
+		{"missing assets", processes.ErrNotYet, false},
+		{"undefined table", &pgconn.PgError{Code: pgerrcode.UndefinedTable}, false},
+		{"serialization failure", &pgconn.PgError{Code: pgerrcode.SerializationFailure}, false},
+		{"query canceled", &pgconn.PgError{Code: pgerrcode.QueryCanceled}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isConnectionError(tc.err); got != tc.want {
+				t.Errorf("isConnectionError(%v) = %t, want %t", tc.err, got, tc.want)
+			}
+			if tc.err != nil {
+				wrapped := fmt.Errorf("register this server process: %w", tc.err)
+				if got := isConnectionError(wrapped); got != tc.want {
+					t.Errorf("isConnectionError(%v) = %t, want %t", wrapped, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func registrationRefusal(t *testing.T, code string) error {
+	t.Helper()
+	address := listenPostgresProxy(t, func(client net.Conn) {
+		defer func() { _ = client.Close() }()
+		backend := pgproto3.NewBackend(client, client)
+		for {
+			startup, err := backend.ReceiveStartupMessage()
+			if err != nil {
+				return
+			}
+			switch startup.(type) {
+			case *pgproto3.SSLRequest, *pgproto3.GSSEncRequest:
+				if _, err := client.Write([]byte("N")); err != nil {
+					return
+				}
+			case *pgproto3.StartupMessage:
+				backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: code, Message: "startup refused"})
+				_ = backend.Flush()
+				return
+			default:
+				return
+			}
+		}
+	})
+	conn, err := pgconn.Connect(testwait.Context(t), "postgres://dispatch@"+address+"/dispatch?sslmode=disable")
+	if conn != nil {
+		_ = conn.Close(t.Context())
+	}
+	_, isConnectError := errors.AsType[*pgconn.ConnectError](err)
+	if !isConnectError || !store.ReadSQLState(err).Is(code) {
+		t.Fatalf("startup refusal = %T (%v), want a *pgconn.ConnectError carrying a *pgconn.PgError with SQLSTATE %s",
+			err, err, code)
+	}
+	return err
 }

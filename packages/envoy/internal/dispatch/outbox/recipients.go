@@ -3,62 +3,44 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// threadRecipient is one session a person's reply reaches by the reply's thread
-// (threadreach.RecipientsQuery): fromThread is whether the thread itself names it, a writer there or
-// an explicit follower, rather than a credit of its document alone (threadreach.HowDocument).
+var (
+	commentRecipientsQuery      = recipients.Recipients("$1::uuid[]")
+	primaryDocumentAuthorsQuery = recipients.PrimaryDocumentAuthors("$1::text[]")
+)
+
 type threadRecipient struct {
 	sessionID  string
 	fromThread bool
 }
 
-// loadCommentRecipients reads, in one query for a whole batch (or for half of a refused one's ids,
-// when loadRecipients runs it again in halves), the sessions a person's reply under each comment
-// of commentIDs reaches on their own topics, keyed by that comment's id
-// (threadreach.RecipientsQuery). commentIDs are canonical uuids (validIDs): a reply_to that is no
-// uuid names no comment and is never read. They are every session that wrote a comment in the
-// comment's thread (its root first, then each reply in the order it was written), then every
-// session the thread's document credits (threadreach.DocumentCreditsSQL; none when the thread is
-// on no document), then every session that follows the thread and is neither, each once and marked
-// fromThread unless the thread's document alone credits it.
-// A session that left the thread is read all the same and left out by the caller (threadLeave). A
-// session the
-// thread's document credits alone is left out by the caller where the comment is a person's on an
-// issue a session claims (addAuthorRoutes), by the rule takesClaimantRoute states. People are left
-// out, since a person has no Envoy topic. A comment that has no row has no entry. The actor and the
-// sessions the reply's mentions reach are skipped by the caller too.
 func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []string) (map[string][]threadRecipient, error) {
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
 	}
-	return loadThreadRecipients(ctx, db, "load comment recipients", threadreach.RecipientsQuery, commentIDs, threadreach.MaxDepth)
+	return loadThreadRecipients(ctx, db, "load comment recipients", commentRecipientsQuery, commentIDs)
 }
 
-// loadPrimaryDocumentAuthors reads, in one query for a whole batch, the sessions the primary
-// document of each issue of issueKeys credits (threadreach.PrimaryDocumentAuthorsQuery, which the
-// API's list of a thread's followers reads too), keyed by the issue's key: its creator first,
-// then each version's authors, each once. People, and session credits with no id, are left out
-// (threadreach.SessionCreditSQL). An issue with no primary document, or with no row, has no entry.
 func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys []string) (map[string][]string, error) {
 	if len(issueKeys) == 0 {
 		return map[string][]string{}, nil
 	}
-	return loadKeyedSessions(ctx, db, "load primary document authors", threadreach.PrimaryDocumentAuthorsQuery, issueKeys)
+	return loadKeyedSessions(ctx, db, "load primary document authors", primaryDocumentAuthorsQuery, issueKeys)
 }
 
-// loadKeyedSessions runs query, one statement for a whole batch whose every row is a key and a
-// session id, and returns each key's sessions in the order of its rows. what names the load in its
-// error.
-func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]string, error) {
-	rows, err := db.Query(ctx, query, args...)
+func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, keys []string) (map[string][]string, error) {
+	rows, err := db.Query(ctx, query, keys)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
@@ -73,73 +55,185 @@ func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string
 	return sessions, nil
 }
 
-// loadThreadRecipients runs query, loadCommentRecipients' one statement for a whole batch, whose
-// every row is a key, a session id and how that session follows the thread
-// (threadreach.RecipientsQuery), and returns each key's recipients in the order of its rows. The
-// other two recipient reads carry no such mark and run through loadKeyedSessions. what names the
-// load in its error.
-func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]threadRecipient, error) {
-	rows, err := db.Query(ctx, query, args...)
+func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, keys []string) (map[string][]threadRecipient, error) {
+	rows, err := db.Query(ctx, query, keys)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	recipients := map[string][]threadRecipient{}
+	threads := map[string][]threadRecipient{}
 	var key, sessionID string
-	// how is read as the driver's bytes, which no row copies into a string of its own: the
-	// comparison below is all this read needs of it.
 	var how pgtype.DriverBytes
 	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how}, func() error {
-		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != threadreach.HowDocument})
+		threads[key] = append(threads[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != recipients.HowDocument})
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	return recipients, nil
+	return threads, nil
 }
 
-// takesPrimaryAuthors reports whether a person's comment event reaches the sessions of its issue's
-// primary document (addPrimaryDocumentAuthors): it is a comment.created, a comment.edited or a
-// comment.deleted, it notifies (only a person's comment does, events.Broker.Notify), it names an
-// issue, and that issue has no route and no session claimant (routing), either of which hears it
-// in their place (threadreach.ReachesSpecCredits, which the API's list of a thread's followers
-// asks too). The comment's thread does not matter.
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
-	kind := event.Type
-	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted") {
-		return false
-	}
-	return event.IssueKey != nil && threadreach.ReachesSpecCredits(routing.route, routing.claimant)
+	tells, unrouted := recipients.TellsSpecCredits(ruledEvent(event))
+	return tells && (!unrouted || recipients.ReachesSpecCredits(routing.route, routing.claimant))
 }
 
-// takesClaimantRoute reports whether an event reaches the session that holds its issue's claim on
-// that session's own topic (addClaimantRoute): it names an issue, its actor is a person, the
-// batch read a session claimant, and its type is one of the answers, comments and messages a
-// claimant is told about. addAuthorRoutes reads the same predicate for its claimed test, so the
-// credits of a document are left out exactly where the claimant was added: the credits of a
-// document are
-// not a second reason to deliver what that claimant already hears on its own topic. This is
-// where that rule is decided, and its one statement among this package's reads; the places that
-// apply it point here.
 func takesClaimantRoute(event model.Event, claimant string) bool {
-	// A project document's event names no issue, so there is no claim to read.
-	if event.IssueKey == nil || event.Actor.Kind != "user" || claimant == "" {
-		return false
+	return claimant != "" && recipients.TellsClaimant(ruledEvent(event))
+}
+
+func ruledEvent(event model.Event) recipients.Event {
+	var payload recipients.Payload
+	if opened, err := model.AskOpened.Payload(event); err == nil {
+		payload.Under, payload.AskedOf = opened.Under, textOf(opened.AskedOf)
 	}
-	switch event.Type {
-	case "ask.answered", "ask.handed_back", "ask.resolved",
-		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
-		"message.created", "message.answered", "message.edited", "message.deleted":
+	return recipients.Event{
+		Type: event.Type, Notify: event.Notify, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,
+		IssueKey: event.IssueKey, ArtifactID: event.ArtifactID, Payload: payload,
+	}
+}
+
+// lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
+// adds, one for each destination of its list with a reason that the event reached: one an earlier
+// batch reached (pendingEvent.destinations, its published_destinations) or this batch did
+// (outcome.reached, which settleEvent set). A row
+// records a copy that reached its addressee, so a session's full read lists the event from the
+// row's write. Evidence from a fast batch alone needs the batch's live take; a persisted or
+// single-acknowledged subject of the same addressee does not.
+// A send that failed, was held back or waits on a mention writes no row of its addressee until
+// a later batch reaches it, and a destination NATS refused for good never does.
+//
+// A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
+// every session row stays inside event_recipients_session's entry limit and none fails the batch's
+// one record statement (recipients.Statement says why). The batch that reached it names it in the
+// log.
+func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
+	if event.marked {
+		return nil
+	}
+	alone := event.outcome.reached
+	if len(event.outcome.batched) != 0 {
+		alone = slices.DeleteFunc(slices.Clone(alone), func(subject string) bool {
+			return slices.Contains(event.outcome.batched, subject)
+		})
+	}
+	var rows []eventRecipient
+	for index, dest := range event.destinationsOf {
+		if dest.intent != nil || dest.reason == "" {
+			continue
+		}
+		recorded := reachedAddressee(event.destinations, dest)
+		if !recorded && !reachedAddressee(event.outcome.reached, dest) {
+			continue
+		}
+		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
+			Place: index + 1, Batched: !recorded && !reachedAddressee(alone, dest)}
+		if dest.role == "" {
+			session, ok := subjectnames.AgentSession(dest.subject)
+			if !ok {
+				continue
+			}
+			row.Kind, row.Addressee = model.RecipientKindSession, session
+		}
+		if row.Kind == model.RecipientKindSession && len(row.Addressee) > native.NativeSessionIDMaxBytes {
+			if !recorded {
+				d.log().Warn("dispatch outbox: a session id is past Envoy's bound, so the event has no row for the session it reached",
+					"event_id", event.event.ID, "reason", row.Reason, "bytes", len(row.Addressee))
+			}
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// reachedAddressee reports whether subjects hold a form of dest's own subject (subjectnames.OldForm)
+// or, where dest is a session, another subject of that session (subjectnames.SessionOfSubject): the
+// build that recorded a copy can have sent it on another form than this one selects.
+func reachedAddressee(subjects []string, dest destination) bool {
+	if slices.Contains(subjects, dest.subject) {
 		return true
 	}
-	return false
+	own := subjectnames.OldForm(dest.subject)
+	if slices.ContainsFunc(subjects, func(subject string) bool { return subjectnames.OldForm(subject) == own }) {
+		return true
+	}
+	session, ok := subjectnames.AgentSession(dest.subject)
+	return ok && slices.ContainsFunc(subjects, func(subject string) bool {
+		named, ok := subjectnames.SessionOfSubject(subject)
+		return ok && named == session
+	})
 }
 
-// recipientFilter keeps, of the sessions one route of a notifying event reaches on their own
-// topics, each one once, and none that is the event's actor. Whether a session is left to its
-// own mention of a new comment is the destination build's own rule, asked of the comment's
-// attempt rows where every copy bound for a session's own topic asks it
-// (destinations.addSession, destinations.leftToMention). addAuthorRoutes and
-// addPrimaryDocumentAuthors both filter through this.
+func insertRecipientRows(rowsOfEvents string) string {
+	return `insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+		select e.id, r.kind, r.addressee, r.reason, r.place, ` + model.PersonWordsSQL("e") + `, false, e.created_at, r.follows_thread
+		from ` + rowsOfEvents + `
+		order by e.id, r.kind, r.addressee
+		on conflict (event_id, addressee_kind, md5(addressee)) do nothing`
+}
+
+type unrecordedCopy struct {
+	kind, subject, reason, copied string
+}
+
+func unrecordedCopies(event *batchEvent) []unrecordedCopy {
+	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
+		return nil
+	}
+	var copies []unrecordedCopy
+	for _, dest := range event.destinationsOf {
+		if len(dest.subject) <= model.MaxRecordedSubjectBytes || !slices.Contains(event.outcome.reached, dest.subject) {
+			continue
+		}
+		left := unrecordedCopy{kind: model.RecipientKindSession, subject: dest.subject, reason: dest.reason, copied: "sent"}
+		if dest.role != "" {
+			left.kind = model.RecipientKindRole
+		}
+		if dest.forward != nil && dest.forward.skip != "" {
+			left.copied = "not sent: " + dest.forward.skip
+		} else if dest.forward != nil && dest.forward.keptFor != "" {
+			left.copied = "kept for the role's next holder"
+		}
+		copies = append(copies, left)
+	}
+	return copies
+}
+
+// Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
+func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
+	comment, _ := commentOf(event)
+	for _, row := range rows {
+		label, id := recipientLabels[row.Reason], row.Addressee
+		if (row.Kind == model.RecipientKindRole && row.Reason != model.RecipientReasonController) || row.Reason == model.RecipientReasonRoute {
+			id = row.Kind + ":" + row.Addressee
+		}
+		added := len(d.list)
+		if row.Kind == model.RecipientKindRole {
+			d.addRole(row.Addressee, label, id, row.Reason)
+		} else {
+			d.addDirectSession(row.Addressee, label, id, row.Reason)
+		}
+		if len(d.list) > added {
+			d.list[added].followsThread = row.Follows
+			if row.Undecided && comment.ID != "" {
+				d.list[added].undecided, d.list[added].postIntentComment = true, comment.ID
+			}
+		}
+	}
+}
+
+// Rows record no arm, so credits cannot distinguish primary-document and author-route labels.
+var recipientLabels = map[string]string{
+	model.RecipientReasonRoute:            "publish route",
+	model.RecipientReasonClaimant:         "publish claimant route to",
+	model.RecipientReasonCredit:           "publish author route to",
+	model.RecipientReasonAuthor:           "publish author route to",
+	model.RecipientReasonFollower:         "publish follower route to",
+	model.RecipientReasonAnswerParty:      "publish answer party route to",
+	model.RecipientReasonPreviousClaimant: "publish claim change to",
+	model.RecipientReasonController:       "controller feed",
+}
+
 type recipientFilter struct {
 	actor model.Actor
 	seen  map[string]bool

@@ -3,6 +3,7 @@ package policy_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
@@ -90,6 +91,26 @@ func TestEvaluateFollowsOwnerAndTierAlone(t *testing.T) {
 	}
 }
 
+// TestEvaluateNamesTheNameNoSecretCarries is the refusal of a name the set does not serve: it is
+// ErrUnknownSecret and its words name that name, so a session that asked for several names, or
+// typed a word of a command where a name goes (`agent-secrets run NAME`), is told which name no
+// secret carries rather than left to guess.
+func TestEvaluateNamesTheNameNoSecretCarries(t *testing.T) {
+	set, err := policytest.Loader(memory.New(policytest.Secret("PERSON_HUMAN", owner, policy.TierHuman, "v")), legion).Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for _, name := range []string{"run", "NOT_A_SECRET"} {
+		_, err := set.Evaluate(name, policy.Requester{Operator: owner})
+		if !errors.Is(err, policy.ErrUnknownSecret) || !strings.HasPrefix(err.Error(), name+": ") {
+			t.Errorf("Evaluate(%s) = %v; want ErrUnknownSecret whose words begin %q", name, err, name+": ")
+		}
+	}
+	if _, err := set.Evaluate("PERSON_HUMAN", policy.Requester{Operator: owner}); err != nil {
+		t.Errorf("control: Evaluate(PERSON_HUMAN) = %v; want the secret served", err)
+	}
+}
+
 // TestEvaluateTreatsAWithheldNameAsHumanTier is the rule for a session whose operator withheld a
 // secret from it by revoking a grant of it the session got without asking: the secret is human tier
 // to that session, so it asks the owner, or anyone for a shared secret, and a service's own secret,
@@ -126,7 +147,6 @@ func TestEvaluateTreatsAWithheldNameAsHumanTier(t *testing.T) {
 		{"SHARED_HUMAN", withheld(policy.Requester{Operator: other}, "SHARED_HUMAN"), approval(record.AnyoneApprover)},
 		{"SERVICE_AGENT", withheld(policy.Requester{Service: legion}, "SERVICE_AGENT"), policy.Decision{Outcome: policy.Deny}},
 		{"SERVICE_AGENT", withheld(policy.Requester{Operator: owner}, "SERVICE_AGENT"), policy.Decision{Outcome: policy.Deny}},
-		// Another name withheld leaves this one as the tags decide it.
 		{"PERSON_AGENT", withheld(policy.Requester{Operator: owner}, "SHARED_AGENT"), policy.Decision{Outcome: policy.Automatic}},
 		{"SHARED_AGENT", withheld(policy.Requester{}, "PERSON_AGENT"), policy.Decision{Outcome: policy.Automatic}},
 		{"SERVICE_AGENT", withheld(policy.Requester{Service: legion}, "PERSON_AGENT"), policy.Decision{Outcome: policy.Automatic}},
@@ -304,7 +324,6 @@ func TestTrimLineEnding(t *testing.T) {
 		{"a carriage return", token + "\r", token, true},
 		{"two line feeds", token + "\n\n", token, true},
 		{"no line ending", token, token, false},
-		// A PEM document holds line endings inside it, so its last one is left alone.
 		{"a PEM document", pem, pem, false},
 		{"a line ending inside the value", "a\nb\r", "a\nb\r", false},
 		{"two lines", "a\nb\n", "a\nb\n", false},

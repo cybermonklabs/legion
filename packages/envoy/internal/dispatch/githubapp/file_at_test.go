@@ -6,23 +6,21 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// fileAtCommit is the commit the refs below name.
 const fileAtCommit = "89abcdef0123456789abcdef0123456789abcdef"
 
-// fileAtRequest is a GraphQL request as FileAtRefs sends it.
 type fileAtRequest struct {
 	Query     string            `json:"query"`
 	Variables map[string]string `json:"variables"`
+	raw       string
 }
 
-// fileAtServer is a client whose GitHub answers every GraphQL request with status and body,
-// keeping each request it was sent in sent, with its method, path and Authorization header.
 func fileAtServer(t *testing.T, status int, body string, sent *[]string, requests *[]fileAtRequest) *Client {
 	t.Helper()
 	return branchServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -35,20 +33,19 @@ func fileAtServer(t *testing.T, status int, body string, sent *[]string, request
 		if err := json.Unmarshal(raw, &request); err != nil {
 			t.Errorf("decode the request %q: %v", raw, err)
 		}
+		request.raw = string(raw)
 		*requests = append(*requests, request)
 		w.WriteHeader(status)
 		w.Write([]byte(body))
 	})
 }
 
-// blobOf is a candidate's answer: the commit it names, with the file at its path, of text.
 func blobOf(commit, text string) map[string]any {
 	return map[string]any{"oid": commit, "file": map[string]any{"object": map[string]any{
 		"byteSize": len(text), "isBinary": false, "isTruncated": false, "text": text,
 	}}}
 }
 
-// answerOf is GitHub's GraphQL answer of repository and errors (none where nil).
 func answerOf(t *testing.T, repository any, errs []any) string {
 	t.Helper()
 	answer := map[string]any{"data": map[string]any{"repository": repository}}
@@ -62,7 +59,6 @@ func answerOf(t *testing.T, repository any, errs []any) string {
 	return string(body)
 }
 
-// notFoundFile is GitHub's error entry for a path the commit of alias holds no file at.
 func notFoundFile(alias string) map[string]any {
 	return map[string]any{
 		"type": "NOT_FOUND", "path": []string{"repository", alias, "file"},
@@ -70,10 +66,6 @@ func notFoundFile(alias string) map[string]any {
 	}
 }
 
-// FileAtRefs reads every candidate in one GraphQL request under the installation token, each ref
-// and path a variable of its own beside the repository's owner and name, and answers the first
-// candidate whose ref names a commit holding its path as a file: here the second, since the first
-// ref names no commit and the second's commit holds no file at the third's path.
 func TestFileAtRefsReadsEveryCandidateInOneRequest(t *testing.T) {
 	const content = "package main\n"
 	var sent []string
@@ -121,15 +113,6 @@ func TestFileAtRefsReadsEveryCandidateInOneRequest(t *testing.T) {
 	}
 }
 
-// Each answer that holds no lines is an error a caller tells apart: no ref that names a commit is
-// ErrNoBranch; a commit that holds no file at the path, or a directory there, is a *NoFileError
-// naming that commit and path, a fact a caller may keep, and a repository GitHub answers none of,
-// with no error entry but its NOT_FOUND of the repository itself, is ErrRepositoryUnreadable
-// alone, which may change; a file GitHub names larger than notes.MaxFileSize is
-// notes.ErrFileTooLarge, and a binary or cut-short one, or one whose text is not as long as the
-// byteSize GitHub names, ErrNotText, each with the commit it is at; and any other error entry,
-// beside a repository or beside none (a GraphQL failure that left it null), or a status but 200,
-// is an error of neither kind.
 func TestFileAtRefsTellsEachAnswerWithNoLinesApart(t *testing.T) {
 	directory := map[string]any{"oid": fileAtCommit, "file": map[string]any{"object": map[string]any{}}}
 	binary := blobOf(fileAtCommit, "")
@@ -192,12 +175,6 @@ func TestFileAtRefsTellsEachAnswerWithNoLinesApart(t *testing.T) {
 	}
 }
 
-// A file within notes.MaxFileSize reads whole however GitHub escapes its text, and so do two
-// candidates that both name one: here a tag v1 whose commit holds fix/main.go and a branch v1/fix
-// whose commit holds main.go, each a file of notes.MaxFileSize control characters, which GitHub's
-// JSON spells in six bytes each (\u0001). The answer, two texts of 6 MiB, is over the 2 MiB a
-// file's REST read takes and over what one candidate's bound would hold, and FileAtRefs answers the
-// first.
 func TestFileAtRefsReadsAFileAtTheBoundWhoseTextEscapesSixfold(t *testing.T) {
 	content := strings.Repeat("\x01", notes.MaxFileSize)
 	candidates := []RefFile{{Ref: "v1", Path: "fix/main.go"}, {Ref: "v1/fix", Path: "main.go"}}
@@ -218,8 +195,6 @@ func TestFileAtRefsReadsAFileAtTheBoundWhoseTextEscapesSixfold(t *testing.T) {
 	}
 }
 
-// The bound is finite: an answer one byte past fileAtRefsResponseLimit is a
-// *ResponseTooLargeError, which FileAtRefs reads no further than that byte.
 func TestFileAtRefsRefusesAnAnswerPastItsBound(t *testing.T) {
 	candidates := []RefFile{{Ref: "main", Path: "main.go"}}
 	limit := fileAtRefsResponseLimit(candidates)
@@ -231,5 +206,58 @@ func TestFileAtRefsRefusesAnAnswerPastItsBound(t *testing.T) {
 	var tooLarge *ResponseTooLargeError
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("FileAtRefs read an answer of %d bytes: %v, want a *ResponseTooLargeError", limit+1, err)
+	}
+}
+
+func TestFileAtRefsSendsEveryCandidateInItsExactBody(t *testing.T) {
+	t.Parallel()
+	read := func(candidates []RefFile) string {
+		t.Helper()
+		last := len(candidates) - 1
+		var sent []string
+		var requests []fileAtRequest
+		client := fileAtServer(t, http.StatusOK, answerOf(t, map[string]any{"c" + strconv.Itoa(last): blobOf(fileAtCommit, "x\n")}, nil), &sent, &requests)
+		found, err := client.FileAtRefs(t.Context(), InstallationCredential("ghs_installation"), "acme", "web", candidates)
+		if err != nil || found.Candidate != last || len(requests) != 1 {
+			t.Fatalf("FileAtRefs = %+v, %v over %d requests; want candidate %d in one", found, err, len(requests), last)
+		}
+		return requests[0].raw
+	}
+	const one = `{"query":"query GitHubSnippet($owner: String!, $name: String!, $e0: String!, $p0: String!) { repository(owner: $owner, name: $name) { databaseId visibility c0: object(expression: $e0) { ... on Commit { oid file(path: $p0) { object { ... on Blob { byteSize isBinary isTruncated text } } } } } } }","variables":{"e0":"feature","name":"web","owner":"acme","p0":"a\u003cb\u003e\u0026c.go"}}`
+	if got := read([]RefFile{{Ref: "feature", Path: "a<b>&c.go"}}); got != one {
+		t.Errorf("FileAtRefs of one candidate sent %s, want exactly %s", got, one)
+	}
+	const twelve = `{"e0":"r0","e1":"r1","e10":"r10","e11":"r11","e2":"r2","e3":"r3","e4":"r4","e5":"r5","e6":"r6","e7":"r7","e8":"r8","e9":"r9","name":"web","owner":"acme","p0":"f0","p1":"f1","p10":"f10","p11":"","p2":"f2","p3":"f3","p4":"f4","p5":"f5","p6":"f6","p7":"f7","p8":"f8","p9":"f9"}}`
+	body := read([]RefFile{
+		{Ref: "r0", Path: "f0"},
+		{Ref: "r1", Path: "f1"},
+		{Ref: "r2", Path: "f2"},
+		{Ref: "r3", Path: "f3"},
+		{Ref: "r4", Path: "f4"},
+		{Ref: "r5", Path: "f5"},
+		{Ref: "r6", Path: "f6"},
+		{Ref: "r7", Path: "f7"},
+		{Ref: "r8", Path: "f8"},
+		{Ref: "r9", Path: "f9"},
+		{Ref: "r10", Path: "f10"},
+		{Ref: "r11", Path: ""},
+	})
+	if _, got, _ := strings.Cut(body, `,"variables":`); got != twelve {
+		t.Errorf("FileAtRefs of twelve candidates sent the variables %s, want exactly %s", got, twelve)
+	}
+}
+
+func TestRepositoryAuthoritySendsItsExactBody(t *testing.T) {
+	t.Parallel()
+	var sent []string
+	var requests []fileAtRequest
+	client := fileAtServer(t, http.StatusOK, `{"data":{"repository":{"databaseId":3130,"visibility":"PUBLIC"}}}`, &sent, &requests)
+	got, err := client.RepositoryAuthority(t.Context(), InstallationCredential("ghs_installation"), "acme", "widgets")
+	if err != nil || got != (Repository{ID: 3130, Visibility: "PUBLIC"}) || len(requests) != 1 {
+		t.Fatalf("RepositoryAuthority = %+v, %v over %d requests; want public repository 3130 in one", got, err, len(requests))
+	}
+	const want = `{"query":"query GitHubSnippetAuthority($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId visibility } }","variables":{"name":"widgets","owner":"acme"}}`
+	if requests[0].raw != want {
+		t.Errorf("RepositoryAuthority sent %s, want exactly %s", requests[0].raw, want)
 	}
 }

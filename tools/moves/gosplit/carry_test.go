@@ -2,7 +2,6 @@ package gosplit_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"go/format"
 	"maps"
@@ -30,8 +29,6 @@ const (
 	otherFile = "package model\n\n// Other is the package's other file's.\nfunc Other() string { return \"other\" }\n"
 )
 
-// modelMap splits pkg/model/model.go into part files beside the package's other files, which
-// pkg/model/model_*.go selects, with split.go and join.go, each built with common.go.
 func modelMap() manifest.Manifest {
 	program := func(name string) []string {
 		return []string{"go", "run", name, "common.go", "-local", "example.com/m", "table", modelFile}
@@ -45,12 +42,9 @@ func modelMap() manifest.Manifest {
 	}
 }
 
-// commitMove commits, on the branch checked out in dir, modelMap with split.go, join.go,
-// common.go and the table tab in its registry directory, as a map author copies them there, then
-// the move that applies it, and checks the move out.
 func commitMove(t *testing.T, dir, tab string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(t.Context())
 	m := modelMap()
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -83,19 +77,16 @@ func commitMove(t *testing.T, dir, tab string) {
 	testrepo.Git(t, dir, "reset", "-q", "--hard", move)
 }
 
-// carryClean carries the branch checked out in dir across main, and fails t unless the carry is
-// clean. It returns what the carry printed.
 func carryClean(t *testing.T, dir string) string {
 	t.Helper()
 	var stdout, printed bytes.Buffer
-	result, err := carry.Run(context.Background(), carry.Options{Dir: dir, Target: "main"}, &stdout)
+	result, err := carry.Run(testrepo.Context(t.Context()), carry.Options{Dir: dir, Target: "main"}, &stdout)
 	if code := refuse.Print(&printed, err); err != nil || result.Exit != 0 {
 		t.Fatalf("the carry did not carry clean: exit %d (%d)\nstdout:\n%s\nerror:\n%s", result.Exit, code, stdout.String(), printed.String())
 	}
 	return stdout.String()
 }
 
-// carried checks that HEAD of dir holds under pkg/ the files of want alone, each with its content.
 func carried(t *testing.T, dir string, want map[string]string) {
 	t.Helper()
 	var paths []string
@@ -114,12 +105,8 @@ func carried(t *testing.T, dir string, want map[string]string) {
 	}
 }
 
-// A carry across a move made with split.go and join.go, which a map author copied into the map's
-// registry directory beside its table, takes the branch's edit inside one run of the shared
-// file to that run's part file, with the import the branch added for it, and keeps main's edit
-// of another part made after the move. The carried package compiles.
 func TestCarryAcrossAGoSplit(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, map[string]string{
 		"go.mod":             "module example.com/m\n\ngo 1.27\n",
 		modelFile:            baseModel,
@@ -156,12 +143,8 @@ func TestCarryAcrossAGoSplit(t *testing.T) {
 	testrepo.GoBuildVet(t, dir)
 }
 
-// The whole-file merge anchors at the start of each run of a part, not only at its first. A
-// branch renames the start declaration of a part's later run, which the split then gives to the
-// run above it, while main edits that declaration's lines in the part: the carry merges the shared
-// file whole, with no conflict, and the renamed declaration goes with the declaration above it.
 func TestCarryMergesWholeAtALaterRunOfAPart(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	const (
 		src = "package model\n\n" +
 			"// Ask is one ask.\ntype Ask struct {\n\tTitle string\n}\n\n" +
@@ -197,13 +180,8 @@ func TestCarryMergesWholeAtALaterRunOfAPart(t *testing.T) {
 	})
 }
 
-// A carry across a move whose table cuts a var block between parts takes a code the branch adds
-// inside the block, for which gofmt realigns the block's other codes, to the part of the code above
-// it, and keeps main's edit of that part made after the move: each part is aligned on its own, so
-// the realignment touches no other part and the carry merges the parts one by one. The carried
-// package compiles.
 func TestCarryAcrossACutBlock(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	const (
 		src = "package model\n\nimport (\n\t\"errors\"\n)\n\n" +
 			"// The refusals of the package.\nvar (\n" +
@@ -243,4 +221,84 @@ func TestCarryAcrossACutBlock(t *testing.T) {
 			"// Late names a late task.\nfunc Late(name string) error {\n\treturn errors.Join(errors.New(name), ErrTaskLate)\n}\n",
 	})
 	testrepo.GoBuildVet(t, dir)
+}
+
+func TestCarryAcrossDoclessWholeBlocks(t *testing.T) {
+	t.Parallel()
+	const (
+		src = "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n\n" +
+			"var (\n\tC = 3\n\tD = 4\n)\n\nvar (\n\tE = 5\n\tF = 6\n)\n"
+		tab = "model_asks.go A\nmodel_tasks.go B\nmodel_asks.go C\nmodel_asks.go D\nmodel_tasks.go E\nmodel_tasks.go F\n"
+	)
+	dir := testrepo.Init(t, map[string]string{modelFile: src})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	documented := strings.NewReplacer("var (\n\tC", "// The ask codes.\nvar (\n\tC", "var (\n\tE", "// The task codes.\nvar (\n\tE").Replace(src)
+	testrepo.Commit(t, dir, map[string]string{modelFile: documented}, nil, "main documents the whole blocks")
+	commitMove(t, dir, tab)
+
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{modelFile: strings.Replace(src, "C = 3", "C = 30", 1)}, nil, "the branch edits an undocumented block")
+	carryClean(t, dir)
+	carried(t, dir, map[string]string{
+		modelFile: "package model\n\nvar (\n//carry:part model_asks.go\n//carry:part model_tasks.go\n)\n\n" +
+			"//carry:part model_asks.go\n\n//carry:part model_tasks.go\n",
+		"pkg/model/model_asks.go":  "package model\n\nvar (\n\tA = 1\n)\n\n// The ask codes.\nvar (\n\tC = 30\n\tD = 4\n)\n",
+		"pkg/model/model_tasks.go": "package model\n\nvar (\n\tB = 2\n)\n\n// The task codes.\nvar (\n\tE = 5\n\tF = 6\n)\n",
+	})
+}
+
+const (
+	askDecl  = "// Ask is one ask.\ntype Ask struct {\n\tTitle string\n}\n"
+	taskDecl = "// Task is one task.\ntype Task struct {\n\tName string\n}\n"
+	roomDecl = "// Room is one room.\ntype Room struct {\n\tName string\n}\n"
+)
+
+// The branch changes the build constraint, and the part of the declaration that main adds keeps the old one.
+func constraintBranch(t *testing.T, afterMove map[string]string) string {
+	t.Helper()
+	const src = "//go:build !plan9\n\npackage model\n\n" + askDecl + "\n" + taskDecl
+	dir := testrepo.Init(t, map[string]string{modelFile: src})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	testrepo.Commit(t, dir, map[string]string{modelFile: src + "\n" + roomDecl}, nil, "main adds a declaration")
+	commitMove(t, dir, "model_asks.go Ask\nmodel_tasks.go Task\nmodel_rooms.go Room\n")
+	if len(afterMove) > 0 {
+		testrepo.Commit(t, dir, afterMove, nil, "main changes a part")
+	}
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{
+		modelFile: strings.Replace(src, "//go:build !plan9\n", "//go:build !plan9 && !js\n", 1),
+	}, nil, "the branch changes the build constraint")
+	return dir
+}
+
+func TestCarryGivesEachPartTheBuildConstraintOfTheBranch(t *testing.T) {
+	t.Parallel()
+	dir := constraintBranch(t, nil)
+	testrepo.Contains(t, "the carry's report", carryClean(t, dir), "legion-carry: MERGED WHOLE [clean]: map "+moveID+": "+modelFile+": base lines 1-13\n")
+	const header = "//go:build !plan9 && !js\n\npackage model\n\n"
+	carried(t, dir, map[string]string{
+		modelFile:                  header + "//carry:part model_asks.go\n\n//carry:part model_tasks.go\n\n//carry:part model_rooms.go\n",
+		"pkg/model/model_asks.go":  header + askDecl,
+		"pkg/model/model_tasks.go": header + taskDecl,
+		"pkg/model/model_rooms.go": header + roomDecl,
+	})
+}
+
+func TestCarryRefusesPartsThatDoNotJoinWhereTheWholeFileCannotBeMerged(t *testing.T) {
+	t.Parallel()
+	dir := constraintBranch(t, map[string]string{
+		"pkg/model/model_tasks.go": "//go:build !plan9\n\npackage model\n\nimport (\n\t_ \"time/tzdata\"\n)\n\n" + taskDecl,
+	})
+	head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	var stdout, printed bytes.Buffer
+	_, err := carry.Run(testrepo.Context(t.Context()), carry.Options{Dir: dir, Target: "main"}, &stdout)
+	if code := refuse.Print(&printed, err); code != 1 {
+		t.Fatalf("the carry ended with %d, want the refusal's 1\nstdout:\n%s\nerror:\n%s", code, stdout.String(), printed.String())
+	}
+	for _, reason := range []string{"REFUSED [parts-apart]", "part pkg/model/model_rooms.go: line 1 is not", "does not give the target back"} {
+		testrepo.Contains(t, "the refusal", printed.String(), reason)
+	}
+	if now := testrepo.Git(t, dir, "rev-parse", "HEAD"); now != head {
+		t.Fatalf("the refused carry moved the branch from %s to %s", head, now)
+	}
 }

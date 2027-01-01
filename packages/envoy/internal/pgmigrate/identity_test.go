@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -15,17 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// sha256Hex is the checksum a runner records of text, computed apart from Checksum so the test
-// does not read the code under test back to itself.
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// Load gives each file its name and the sha256 of its whole text, and reads every replaces line,
-// however many there are, as Postgres reads a comment. A literal that holds the same words in the
-// middle of a line is the literal's text and declares nothing. The control is a file with no
-// replaces line, which declares none.
 func TestLoadReadsEachFilesIdentityAndItsReplacesLines(t *testing.T) {
 	t.Parallel()
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -56,9 +52,6 @@ func TestLoadReadsEachFilesIdentityAndItsReplacesLines(t *testing.T) {
 	}
 }
 
-// A file with CRLF line endings declares its replaces lines as one with LF endings does: the
-// carriage return ends the line and is not part of the checksum's hex. The control is a line with
-// a stray character after the checksum, which is still refused.
 func TestLoadReadsAReplacesLineOfAFileWithCRLFLineEndings(t *testing.T) {
 	t.Parallel()
 	a := strings.Repeat("a", 64)
@@ -76,12 +69,6 @@ func TestLoadReadsAReplacesLineOfAFileWithCRLFLineEndings(t *testing.T) {
 	}
 }
 
-// A line that reads as a replaces line but that Postgres reads as part of a literal is refused at
-// load, naming the file and the line: inside a string, inside a dollar-quoted body, and between
-// the parts of a continued string, whose comment Postgres reads inside the string's token. Read
-// as declaring nothing, it would neither save the database its author meant it to nor be refused
-// when malformed. The control is the same line on a line of its own outside the literal, which
-// loads and declares the identity.
 func TestLoadRefusesAReplacesLinePostgresReadsAsPartOfALiteral(t *testing.T) {
 	t.Parallel()
 	line := "-- replaces: 0002_second.up.sql sha256:" + strings.Repeat("0", 64)
@@ -112,12 +99,6 @@ func TestLoadRefusesAReplacesLinePostgresReadsAsPartOfALiteral(t *testing.T) {
 	})
 }
 
-// A comment that begins with replaces:, in any case, is a replaces line, and one not written in
-// the form a runner can match refuses the whole set at load, naming the file, its line and the
-// form: a runner that skipped it would refuse a database the author meant the line to save, or
-// read a wrong checksum as a promise. A line naming a file of another version is refused too,
-// since a runner judges the row of a version against the file of that version alone. The control
-// is the same file with the well-formed line, which loads.
 func TestLoadRefusesAMalformedReplacesLine(t *testing.T) {
 	t.Parallel()
 	good := "-- replaces: 0002_second.up.sql sha256:" + strings.Repeat("0", 64)
@@ -153,8 +134,6 @@ func TestLoadRefusesAMalformedReplacesLine(t *testing.T) {
 	})
 }
 
-// Reconcile's rule, row by row, without a database; the stores' tests hold each runner to it
-// against one (pgmigratetest.RunIdentityChecks).
 func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 	t.Parallel()
 	own := Identity{Name: "0002_second.up.sql", Checksum: strings.Repeat("1", 64)}
@@ -171,17 +150,17 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 	}{
 		"its own identity": {row: Recorded{Version: 2, Identity: own}},
 		"a null name, filled with the first identity the file declares": {row: Recorded{Version: 2, Unnamed: true}, fixes: []Fix{{Version: 2, To: earlier}}},
-		"an empty name that is not null":                                {row: Recorded{Version: 2, Identity: Identity{Checksum: own.Checksum}}, refused: []string{`version 2 is recorded as "" sha256 "` + own.Checksum + `"`, "no replaces line can name what this row records, so a reset is the one remedy"}},
-		"a name and a null checksum":                                    {row: Recorded{Version: 2, Identity: Identity{Name: own.Name}}, refused: []string{`version 2 is recorded as "0002_second.up.sql" sha256 ""`, "no replaces line can name what this row records, so a reset is the one remedy"}},
+		"an empty name that is not null":                                {row: Recorded{Version: 2, Identity: Identity{Checksum: own.Checksum}}, refused: []string{`version 2 is recorded as "" sha256 "` + own.Checksum + `"`, "need not keep its data, reset it (drop it, create it empty and let the server migrate it)", "no replaces line can name what this row records"}},
+		"a name and a null checksum":                                    {row: Recorded{Version: 2, Identity: Identity{Name: own.Name}}, refused: []string{`version 2 is recorded as "0002_second.up.sql" sha256 ""`, "need not keep its data, reset it (drop it, create it empty and let the server migrate it)", "no replaces line can name what this row records"}},
 		"a replaced identity":                                           {row: Recorded{Version: 2, Identity: earlier}},
 		"a version with no file":                                        {row: Recorded{Version: 7, Identity: other}},
 		"another name": {row: Recorded{Version: 2, Identity: other}, refused: []string{"version 2 is recorded as " + other.String(), "file of version 2 is " + own.String(), "after the replaces lines it has", "-- replaces: " + other.String(),
-			"or an edited schema migration, reset it", "safe only when the edit changes no schema", "a database that ran an edited schema migration is reset instead"}},
+			"or an edited schema migration, and need not keep its data, reset it", "safe only when the edit changes no schema", "otherwise put the landed file back"}},
 		"the replaced name, other text":                                 {row: Recorded{Version: 2, Identity: Identity{Name: own.Name, Checksum: strings.Repeat("3", 64)}}, refused: []string{"whose replaces lines name only " + earlier.String()}},
 		"the first identity, applied from the file's own text":          {row: Recorded{Version: 2, Identity: earlier, Applied: own.Checksum}},
 		"the first identity, applied from a text a replaces line names": {row: Recorded{Version: 2, Identity: earlier, Applied: earlier.Checksum}},
 		"the first identity, applied from a text the file does not name": {row: Recorded{Version: 2, Identity: earlier, Applied: another},
-			refused: []string{"the text applied under it has sha256 " + another + ", which neither that file nor its replaces lines name", "a later release created this database from empty", "add this line to 0002_second.up.sql, after its replaces lines: -- replaces: 0002_second.up.sql sha256:" + another,
+			refused: []string{"the text applied under it has sha256 " + another + ", which neither that file nor its replaces lines name", "otherwise start again the release that last ran on it, unless a migration was applied since", "add this line to 0002_second.up.sql, after its replaces lines: -- replaces: 0002_second.up.sql sha256:" + another,
 				"safe only when the edit changes no schema"}},
 		"an original file, applied from a later edit's text": {set: original, row: Recorded{Version: 2, Identity: earlier, Applied: own.Checksum},
 			refused: []string{"the text applied under it has sha256 " + own.Checksum, "add these two lines to 0002_second.up.sql, in this order: -- replaces: " + earlier.String() + " and -- replaces: 0002_second.up.sql sha256:" + own.Checksum}},
@@ -211,7 +190,6 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 			if !IsRefusal(err) {
 				t.Errorf("IsRefusal(%v) = false; a refusal must be told from a failed read or write", err)
 			}
-			// Every line a refusal offers is one Load accepts in the file it names.
 			if offered := offeredLines.FindAllString(err.Error(), -1); len(offered) > 0 {
 				set := fstest.MapFS{"migrations/" + own.Name: file("select 1;\n" + strings.Join(offered, "\n") + "\n")}
 				if _, err := Load(set, "migrations"); err != nil {
@@ -220,21 +198,14 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 			}
 		})
 	}
-	// One refused row refuses every fix the other rows needed: nothing is written.
 	fixes, err := Reconcile(set, []Recorded{{Version: 2, Unnamed: true}, {Version: 2, Identity: other}})
 	if err == nil || fixes != nil {
 		t.Errorf("Reconcile of a row to fill beside a refused one = %+v, %v; want the refusal and no fix", fixes, err)
 	}
 }
 
-// offeredLines finds each replaces line a refusal offers.
 var offeredLines = regexp.MustCompile(`-- replaces: \S+\.up\.sql sha256:[0-9a-f]{64}`)
 
-// Two branches edit the same shipped migration, each declaring its first identity as CheckEdits
-// requires, so a runner records the same identity of either. A database branch X's runner
-// migrated records X's text as applied, so branch Y's file, which names no text of X's, refuses
-// it, and so does the original file. The controls: X's own file, and a later edit of X that
-// declares X's text, accept the same row.
 func TestReconcileRefusesAnotherEditsTextUnderTheSameFirstIdentity(t *testing.T) {
 	t.Parallel()
 	const original = "create table a (id int)"
@@ -279,11 +250,6 @@ func TestReconcileRefusesAnotherEditsTextUnderTheSameFirstIdentity(t *testing.T)
 	}
 }
 
-// CheckVersions says "not OK" for each fault alone, and for a check that compared nothing, and
-// refuses a connection whose search_path names no schema. Each row builds one database: the
-// control, a version table recording both files under their own identities, reads OK; then one
-// fault each, which must turn the verdict by itself. An absent table and an empty one each read as
-// nothing checked, not as a clean audit, so a check pointed at the wrong database cannot pass.
 func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -294,7 +260,6 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 	}
 	const table = "versions_check"
 	create := "create table " + table + " (version bigint primary key, applied_at timestamptz not null default now(), " + IdentityColumns + ")"
-	// As a runner records the set: the third file's first replaces line, and each text applied.
 	both := "insert into " + table + " (version, name, checksum, applied_checksum) values (1, '0001_a.up.sql', '" + sha256Hex("a") + "', '" + sha256Hex("a") + "'), (2, '0002_b.up.sql', '" + sha256Hex("b") + "', '" + sha256Hex("b") + "'), (3, '0003_c.up.sql', '" + sha256Hex("c") + "', '" + sha256Hex("c2") + "')"
 	for name, tc := range map[string]struct {
 		setup      []string
@@ -358,4 +323,291 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 			t.Fatalf("CheckVersions = %+v, %v; want a refusal naming the null current_schema()", check, err)
 		}
 	})
+}
+
+const judgedTable = "versions_judged"
+
+func judgedSet() []Migration {
+	set := make([]Migration, 5)
+	for i := range set {
+		version := i + 1
+		set[i] = Migration{Version: version, Name: fmt.Sprintf("%04d_judged.up.sql", version), Checksum: sha256Hex(fmt.Sprintf("create table judged_%d (id int)", version))}
+	}
+	return set
+}
+
+func openJudgedTable(t *testing.T, ctx context.Context) (run, other *pgx.Conn, set []Migration) {
+	t.Helper()
+	url := testpg.URL(t)
+	run, other, set = connect(t, ctx, url), connect(t, ctx, url), judgedSet()
+	if _, err := run.Exec(ctx, "create table "+judgedTable+" (version bigint primary key, applied_at timestamptz not null default now(), "+IdentityColumns+")"); err != nil {
+		t.Fatalf("create %s: %v", judgedTable, err)
+	}
+	for _, migration := range set[:2] {
+		if err := Record(ctx, run, judgedTable, migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return run, other, set
+}
+
+func applyJudged(t *testing.T, ctx context.Context, q versionTable, set []Migration, migration Migration, judged *Judged) []Fix {
+	t.Helper()
+	applied, fixes, err := RecheckRecordedSince(ctx, q, judgedTable, set, migration, judged)
+	if err != nil || applied {
+		t.Fatalf("recheck %s before it is applied = %v, %v; want it unrecorded and no refusal", migration.Name, applied, err)
+	}
+	if err := Record(ctx, q, judgedTable, migration); err != nil {
+		t.Fatal(err)
+	}
+	judged.Recorded(migration)
+	return fixes
+}
+
+type wholeReads struct {
+	*pgx.Conn
+	reads int
+}
+
+func (w *wholeReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.HasPrefix(sql, "select version, name, checksum, applied_checksum from "+pgx.Identifier{judgedTable}.Sanitize()) {
+		w.reads++
+	}
+	return w.Conn.Query(ctx, sql, args...)
+}
+
+// TestRecheckRecordedSinceJudgesEveryRowAgainWhenAnotherSessionChangedTheTable is the guarantee a
+// run that frees its key between migrations keeps (RecheckRecorded): a version another
+// session records, or a recorded row it rewrites, between two of the run's migrations is judged
+// before the next one applies, also where the table holds as many rows, up to the same version, as
+// the run last judged.
+func TestRecheckRecordedSinceJudgesEveryRowAgainWhenAnotherSessionChangedTheTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	other := Identity{Name: "0005_other.up.sql", Checksum: strings.Repeat("0", 64)}
+	for name, tc := range map[string]struct {
+		change  string
+		refusal string
+		fixed   bool
+	}{
+		"control: nothing changed": {},
+		"another session records a version under another file": {
+			change:  "insert into " + judgedTable + " (version, name, checksum) values (5, '" + other.Name + "', '" + other.Checksum + "')",
+			refusal: "version 5 is recorded as " + other.String(),
+		},
+		"another session renames a recorded version in place": {
+			change:  "update " + judgedTable + " set name = '0001_other.up.sql' where version = 1",
+			refusal: "version 1 is recorded as 0001_other.up.sql",
+		},
+		"another session records another text under a recorded version in place": {
+			change:  "update " + judgedTable + " set applied_checksum = repeat('f', 64) where version = 2",
+			refusal: "the text applied under it has sha256 " + strings.Repeat("f", 64),
+		},
+		"another session records a version with no identity": {
+			change: "insert into " + judgedTable + " (version) values (5)",
+			fixed:  true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run, otherSession, set := openJudgedTable(t, ctx)
+			judged := &Judged{}
+			applyJudged(t, ctx, run, set, set[2], judged)
+			if tc.change != "" {
+				if _, err := otherSession.Exec(ctx, tc.change); err != nil {
+					t.Fatalf("%s: %v", tc.change, err)
+				}
+			}
+			applied, fixes, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[3], judged)
+			switch {
+			case tc.refusal != "":
+				if !IsRefusal(err) || !strings.Contains(err.Error(), tc.refusal) {
+					t.Errorf("the recheck of %s = %v, %v, %v; want a refusal that says %q", set[3].Name, applied, fixes, err, tc.refusal)
+				}
+			case tc.fixed:
+				if want := []Fix{{Version: 5, To: set[4].RecordedIdentity()}}; err != nil || applied || !reflect.DeepEqual(fixes, want) {
+					t.Errorf("the recheck of %s = %v, %v, %v; want version 5's identity recorded: %v", set[3].Name, applied, fixes, err, want)
+				}
+				var recorded string
+				if err := otherSession.QueryRow(ctx, "select coalesce(name, '') from "+judgedTable+" where version = 5").Scan(&recorded); err != nil || recorded != set[4].Name {
+					t.Errorf("version 5 is recorded as %q (%v); want %s", recorded, err, set[4].Name)
+				}
+			default:
+				if err != nil || applied || len(fixes) != 0 {
+					t.Errorf("the recheck of %s = %v, %v, %v; want it unrecorded, with nothing to fix and no refusal", set[3].Name, applied, fixes, err)
+				}
+			}
+		})
+	}
+}
+
+// TestRecheckRecordedSinceComparesWithPgCatalogsFunctionsWhateverTheSearchPath checks that the
+// digest compare calls pg_catalog's functions by their schema: on a session whose search_path puts
+// a schema ahead of pg_catalog, and whose encode there answers the digest the run kept, a version
+// another session renamed in place is still refused.
+func TestRecheckRecordedSinceComparesWithPgCatalogsFunctionsWhateverTheSearchPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, otherSession, set := openJudgedTable(t, ctx)
+	judged := &Judged{}
+	applyJudged(t, ctx, run, set, set[2], judged)
+	if _, err := otherSession.Exec(ctx, "create schema shadow; create function shadow.encode(bytea, text) returns text language sql immutable as $$select '"+judged.digest()+"'::text$$"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Exec(ctx, "set search_path = shadow, pg_catalog, public"); err != nil {
+		t.Fatal(err)
+	}
+	var shadowed string
+	if err := run.QueryRow(ctx, `select encode('\x00'::bytea, 'hex')`).Scan(&shadowed); err != nil || shadowed != judged.digest() {
+		t.Fatalf("an unqualified encode on the run's session answered %q (%v); want the shadow's %s, or this test cannot fail", shadowed, err, judged.digest())
+	}
+	if _, err := otherSession.Exec(ctx, "update "+judgedTable+" set name = '0001_other.up.sql' where version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	applied, fixes, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[3], judged)
+	if want := "version 1 is recorded as 0001_other.up.sql"; !IsRefusal(err) || !strings.Contains(err.Error(), want) {
+		t.Errorf("the recheck of %s = %v, %v, %v; want a refusal that says %q", set[3].Name, applied, fixes, err, want)
+	}
+}
+
+// TestRecheckRecordedSinceReadsNoRowWhileTheTableHoldsWhatItJudged is what Judged saves: after
+// one recheck reads and judges every row, the rows the run records and the identities that
+// recheck wrote leave nothing to read whole again, also where the run records a version below one
+// it recorded before.
+func TestRecheckRecordedSinceReadsNoRowWhileTheTableHoldsWhatItJudged(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		judged *Judged
+		order  []int
+		reads  int
+	}{
+		"a run that keeps what it judged":                                 {judged: &Judged{}, order: []int{2, 3, 4}, reads: 1},
+		"a run that keeps what it judged and records 4, then 3, then 5":   {judged: &Judged{}, order: []int{3, 2, 4}, reads: 1},
+		"control: a run that keeps nothing (RecheckRecorded)":             {order: []int{2, 3, 4}, reads: 3},
+		"control: a run that keeps nothing and records 4, then 3, then 5": {order: []int{3, 2, 4}, reads: 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run, _, set := openJudgedTable(t, ctx)
+			if _, err := run.Exec(ctx, "update "+judgedTable+" set name = null, checksum = null where version = 2"); err != nil {
+				t.Fatal(err)
+			}
+			counted := &wholeReads{Conn: run}
+			var fixed [][]Fix
+			for _, at := range tc.order {
+				fixed = append(fixed, applyJudged(t, ctx, counted, set, set[at], tc.judged))
+			}
+			if want := [][]Fix{{{Version: 2, To: set[1].RecordedIdentity()}}, nil, nil}; !reflect.DeepEqual(fixed, want) {
+				t.Errorf("the three rechecks fixed %v; want %v", fixed, want)
+			}
+			if counted.reads != tc.reads {
+				t.Errorf("the three rechecks read %s whole %d times; want %d", judgedTable, counted.reads, tc.reads)
+			}
+		})
+	}
+}
+
+// TestJudgedDigestEqualsARebuildOfEveryPrefixItRecords checks that the digest Judged keeps as it
+// records rows equals, after the judgment and after each row it records, the digest written again
+// from every row it holds and the digest the server takes of the table: through two rows recorded
+// above every other and one recorded between two.
+func TestJudgedDigestEqualsARebuildOfEveryPrefixItRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, _, set := openJudgedTable(t, ctx)
+	judged := &Judged{}
+	if applied, _, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[2], judged); err != nil || applied || !judged.holds(set) {
+		t.Fatalf("the first recheck = %v, %v, holding %v; want a judgment of every row", applied, err, judged.holds(set))
+	}
+	check := func(after string) {
+		t.Helper()
+		held := make([]int, len(judged.rows))
+		for i, row := range judged.rows {
+			held[i] = row.version
+		}
+		if kept, rebuilt := judged.digest(), rebuiltJudgedDigest(judged.rows); kept != rebuilt {
+			t.Errorf("after %s, holding versions %v, the kept digest is %s; a rebuild of those rows gives %s", after, held, kept, rebuilt)
+		}
+		var same bool
+		if err := run.QueryRow(ctx, judgedDigest(judgedTable), pgx.QueryExecModeExec, judged.digest()).Scan(&same); err != nil || !same {
+			t.Errorf("after %s, holding versions %v, the server's digest of %s equals the kept one: %v (%v); want true", after, held, judgedTable, same, err)
+		}
+	}
+	check("the judgment")
+	for _, migration := range []Migration{set[2], set[4], set[3]} {
+		if err := Record(ctx, run, judgedTable, migration); err != nil {
+			t.Fatal(err)
+		}
+		judged.Recorded(migration)
+		if !judged.holds(set) {
+			t.Fatalf("Judged forgot what it judged after recording %s", migration.Name)
+		}
+		check("recording " + migration.Name)
+	}
+}
+
+func rebuiltJudgedDigest(rows []judgedRow) string {
+	var text strings.Builder
+	for _, row := range rows {
+		text.WriteString(fmt.Sprint(row.version))
+		for _, value := range []*string{row.name, row.checksum, row.applied} {
+			text.WriteByte(',')
+			if value == nil {
+				text.WriteByte('-')
+				continue
+			}
+			text.WriteString(fmt.Sprint(len(*value)))
+			text.WriteByte(':')
+			text.WriteString(*value)
+		}
+		text.WriteByte(';')
+	}
+	sum := sha256.Sum256([]byte(text.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// TestRecheckRecordedSinceJudgesAgainTheRowsARolledBackFixLeft is a fix written in a transaction
+// that rolls back: the next recheck finds the row as it was and fixes it again.
+func TestRecheckRecordedSinceJudgesAgainTheRowsARolledBackFixLeft(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, other, set := openJudgedTable(t, ctx)
+	if _, err := run.Exec(ctx, "update "+judgedTable+" set name = null, checksum = null where version = 2"); err != nil {
+		t.Fatal(err)
+	}
+	want := []Fix{{Version: 2, To: set[1].RecordedIdentity()}}
+	judged := &Judged{}
+	tx, err := run.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, fixes, err := RecheckRecordedSince(ctx, tx, judgedTable, set, set[2], judged); err != nil || !reflect.DeepEqual(fixes, want) {
+		t.Fatalf("the recheck in the transaction fixed %v (%v); want %v", fixes, err, want)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, fixes, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[2], judged); err != nil || !reflect.DeepEqual(fixes, want) {
+		t.Errorf("the recheck after the rollback fixed %v (%v); want %v again", fixes, err, want)
+	}
+	var name string
+	if err := other.QueryRow(ctx, "select coalesce(name, '') from "+judgedTable+" where version = 2").Scan(&name); err != nil || name != set[1].Name {
+		t.Errorf("version 2 is recorded as %q (%v); want %s", name, err, set[1].Name)
+	}
+}
+
+// TestRecheckRecordedSinceJudgesEveryRowAgainstAnotherSet is a Judged given another set than the
+// one it judged against: the rows that set refuses are refused, though the table did not change.
+func TestRecheckRecordedSinceJudgesEveryRowAgainstAnotherSet(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, _, set := openJudgedTable(t, ctx)
+	judged := &Judged{}
+	applyJudged(t, ctx, run, set, set[2], judged)
+	edited := slices.Clone(set)
+	edited[0].Checksum = sha256Hex("create table judged_1 (id bigint)")
+	if _, _, err := RecheckRecordedSince(ctx, run, judgedTable, edited, edited[3], judged); !IsRefusal(err) || !strings.Contains(err.Error(), "version 1 is recorded as "+set[0].Identity().String()) {
+		t.Errorf("the recheck against a set that edited version 1 = %v; want a refusal of version 1", err)
+	}
 }

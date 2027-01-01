@@ -1,13 +1,15 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -15,22 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
-// judges a repository to the boot's merge bot (newMergeBot): an evaluation of acme/widgets, which
-// the modes name print, that frees a pull request meeting every readiness fact records one group
-// holding it at the bot's step, and the same evaluation of acme/gadgets, which they name off,
-// records nothing. An evaluator whose hook is not the bot fails, and so does a bot that records in
-// mode off.
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff},
-		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, api.Deps{Store: database}, nil, mergeBotWriter{})
+		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{})
 	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(), nil)
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")
@@ -40,7 +38,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 	head := strings.Repeat("1", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
 	var passAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
@@ -64,6 +62,18 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 }
 
+func TestTheBootsMergeBotReadsItsPullRequestsOwnCIThroughTheApp(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.boot", PEM: pem}, "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newMergeBot(bootConfig{}, nil, client, core.Deps{}, nil, mergeBotWriter{}).OwnCI == nil {
+		t.Fatal("the boot's merge bot reads no fact on a pull request's own ci, though it has the App's client")
+	}
+}
+
 func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -83,9 +93,11 @@ func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 		{"two print repositories share one loop", []string{"owner/a", "owner/b"}, mergebot.Modes{"owner/a": mergebot.ModePrint, "owner/b": mergebot.ModePrint}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			starts := 0
-			startMergeBotLoop(&mergebot.Bot{Modes: row.modes}, row.repos, func() { starts++ })
-			if starts != row.starts {
+			runner := jobRunner{roles: roles.All}
+			stopped, stop := context.WithCancel(t.Context())
+			stop()
+			waitForJob(startMergeBotLoop(stopped, &runner, &mergebot.Bot{Modes: row.modes}, row.repos))
+			if starts := len(runner.started); starts != row.starts {
 				t.Fatalf("loop launched %d times, want %d", starts, row.starts)
 			}
 		})

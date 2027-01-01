@@ -1,123 +1,124 @@
 package mcpbridge
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp/syntax"
 	"strings"
 	"testing"
 )
 
-func TestLoadConfig_Valid(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{
-		"servers": [{
-			"name": "whatsapp",
-			"transport": "stdio",
-			"command": ["echo", "hello"],
-			"resources": ["whatsapp://messages/new"],
-			"source": "whatsapp",
-			"topic_template": "notifications.whatsapp.{phone}.{jid}.message",
-			"uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"
-		}]
-	}`), 0644)
-
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		t.Fatalf("expected valid config: %v", err)
-	}
-	if len(cfg.Servers) != 1 {
-		t.Fatalf("expected 1 server, got %d", len(cfg.Servers))
-	}
-	if cfg.Servers[0].Name != "whatsapp" {
-		t.Fatalf("unexpected name: %s", cfg.Servers[0].Name)
+func writeConfig(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestLoadConfig_MissingFile(t *testing.T) {
-	_, err := LoadConfig("/nonexistent/config.json")
-	if err == nil {
-		t.Fatal("expected error for missing file")
-	}
-}
-
-func TestLoadConfig_InvalidJSON(t *testing.T) {
+func TestLoadConfig(t *testing.T) {
+	const urlHTTP = "http://localhost:3456"
+	const urlHTTPS = "https://mcp.example.com"
+	const pattern = `whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)`
+	const topic = "notifications.whatsapp.{phone}.{jid}.message"
+	const fields = `"resources":["whatsapp://messages/new"],"source":"whatsapp",` +
+		`"topic_template":"notifications.whatsapp.{phone}.{jid}.message",` +
+		`"uri_pattern":"whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"`
 	dir := t.TempDir()
-	path := filepath.Join(dir, "bad.json")
-	os.WriteFile(path, []byte("not json {{{"), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for invalid JSON")
+	command := filepath.Join(dir, "mock-server")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestLoadConfig_NoServers(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "empty.json")
-	os.WriteFile(path, []byte(`{"servers": []}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for no servers")
+	missing := filepath.Join(dir, "missing-server")
+	cmd := fmt.Sprintf(`"command":[%q,"hello"],`, command)
+	server := func(config string) string { return `{"servers":[{` + config + `}]}` }
+	stdio := ServerConfig{
+		Name: "whatsapp", Transport: "stdio", Command: []string{command, "hello"},
+		Resources: []string{"whatsapp://messages/new"}, Source: "whatsapp",
+		TopicTemplate: topic, URIPattern: pattern,
 	}
-}
-
-func TestLoadConfig_MissingName(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"transport": "stdio", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.message", "uri_pattern": "whatsapp://(?P<phone>.+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for missing name")
-	}
-}
-
-func TestLoadConfig_UnsupportedTransport(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "test", "transport": "grpc", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.message", "uri_pattern": "whatsapp://(?P<phone>.+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for unsupported transport")
-	}
-	if !strings.Contains(err.Error(), `"grpc"`) {
-		t.Fatalf("error should mention transport, got: %v", err)
-	}
-}
-
-func TestLoadConfig_BadRegex(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "test", "transport": "stdio", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.message", "uri_pattern": "(?P<phone>[invalid"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for bad regex")
-	}
-}
-
-func TestLoadConfig_MissingCaptureGroup(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "test", "transport": "stdio", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://(?P<phone>[^/]+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for missing capture group 'jid'")
-	}
-}
-
-func TestLoadConfig_NonexistentCommand(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "test", "transport": "stdio", "command": ["definitely_not_a_real_command_xyz_999"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.message", "uri_pattern": "whatsapp://(?P<phone>.+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for nonexistent command")
+	withEnv := stdio
+	withEnv.Env = map[string]string{"WHATSAPP_DATA_DIR": "/data/whatsapp"}
+	httpConfig := stdio
+	httpConfig.Command = nil
+	httpConfig.Transport, httpConfig.URL = "http", urlHTTP
+	httpsConfig := httpConfig
+	httpsConfig.URL = urlHTTPS
+	for _, row := range []struct {
+		name, body string
+		want       ServerConfig
+		wantField  string
+		wantError  func(error) bool
+	}{
+		{name: "stdio with env", body: server(`"name":"whatsapp","transport":"stdio",` + cmd +
+			`"env":{"WHATSAPP_DATA_DIR":"/data/whatsapp"},` + fields), want: withEnv},
+		{name: "default stdio", body: server(`"name":"whatsapp",` + cmd + fields), want: stdio},
+		{name: "http", body: server(`"name":"whatsapp","transport":"http","url":"` + urlHTTP + `",` + fields), want: httpConfig},
+		{name: "https", body: server(`"name":"whatsapp","transport":"http","url":"` + urlHTTPS + `",` + fields), want: httpsConfig},
+		{name: "missing file", wantError: func(err error) bool { return errors.Is(err, os.ErrNotExist) }},
+		{name: "malformed JSON", body: `{"servers":`, wantError: func(err error) bool {
+			var malformed *json.SyntaxError
+			return errors.As(err, &malformed)
+		}},
+		{name: "no servers", body: `{"servers":[]}`, wantField: "servers"},
+		{name: "missing name", body: server(cmd + fields), wantField: "name"},
+		{name: "unsupported transport", body: server(`"name":"test","transport":"grpc",` + cmd + fields), wantField: `"grpc"`},
+		{name: "bad regex", body: server(`"name":"test",` + cmd + `"source":"test","topic_template":"test.{phone}","uri_pattern":"["`),
+			wantError: func(err error) bool {
+				var invalid *syntax.Error
+				return errors.As(err, &invalid)
+			}},
+		{name: "missing capture group", body: server(`"name":"test",` + cmd +
+			`"source":"test","topic_template":"test.{phone}.{jid}","uri_pattern":"test://(?P<phone>.+)"`), wantField: "{jid}"},
+		{name: "no placeholders", body: server(`"name":"test",` + cmd +
+			`"source":"test","topic_template":"test.fixed","uri_pattern":"test://(?P<phone>.+)"`), wantField: "topic_template"},
+		{name: "missing executable", body: server(`"name":"test",` + fmt.Sprintf(`"command":[%q],`, missing) + fields),
+			wantError: func(err error) bool { return errors.Is(err, os.ErrNotExist) }},
+		{name: "http without url", body: server(`"name":"test","transport":"http",` + fields), wantField: "url"},
+		{name: "unsupported URL scheme", body: server(`"name":"test","transport":"http","url":"ftp://fixture.example.com",` + fields), wantField: "url"},
+		{name: "http with command", body: server(`"name":"test","transport":"http","url":"` + urlHTTP + `",` + cmd + fields), wantField: "command"},
+		{name: "stdio with url", body: server(`"name":"test","transport":"stdio","url":"` + urlHTTP + `",` + cmd + fields), wantField: "url"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if row.body != "" {
+				writeConfig(t, path, row.body)
+			}
+			got, err := LoadConfig(path)
+			if row.wantField != "" || row.wantError != nil {
+				if got != nil || err == nil {
+					t.Fatalf("LoadConfig = (%+v, %v), want a refusal", got, err)
+				}
+				if row.wantError != nil && !row.wantError(err) {
+					t.Fatalf("unexpected error type: %T (%v)", err, err)
+				}
+				if row.wantField != "" && !strings.Contains(err.Error(), row.wantField) {
+					t.Fatalf("error = %v, want a refusal about %s", err, row.wantField)
+				}
+				return
+			}
+			if err != nil || got == nil || len(got.Servers) != 1 {
+				t.Fatalf("LoadConfig = (%+v, %v), want one server", got, err)
+			}
+			actual := got.Servers[0]
+			if re := actual.CompiledPattern(); re == nil || re.String() != pattern {
+				t.Fatalf("compiled pattern = %v, want %s", re, pattern)
+			}
+			actual.compiled = nil
+			if !reflect.DeepEqual(actual, row.want) {
+				t.Fatalf("server = %+v, want %+v", actual, row.want)
+			}
+		})
 	}
 }
 
 func TestRenderTopic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "whatsapp", "transport": "stdio", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`), 0644)
+	writeConfig(t, path, `{"servers": [{"name": "whatsapp", "transport": "stdio", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`)
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatalf("load config: %v", err)
@@ -143,127 +144,5 @@ func TestRenderTopic(t *testing.T) {
 		} else if err == nil {
 			t.Fatalf("RenderTopic(%s): expected error, got %s", tc.uri, got)
 		}
-	}
-}
-
-func TestExtractPlaceholders(t *testing.T) {
-	cases := []struct {
-		tmpl string
-		want []string
-	}{
-		{tmpl: "notifications.whatsapp.{phone}.{jid}.message", want: []string{"phone", "jid"}},
-		{tmpl: "no.placeholders.here", want: nil},
-		{tmpl: "{single}", want: []string{"single"}},
-	}
-	for _, tc := range cases {
-		got := extractPlaceholders(tc.tmpl)
-		if len(got) != len(tc.want) {
-			t.Fatalf("extractPlaceholders(%q) = %v, want %v", tc.tmpl, got, tc.want)
-		}
-		for i := range got {
-			if got[i] != tc.want[i] {
-				t.Fatalf("extractPlaceholders(%q)[%d] = %s, want %s", tc.tmpl, i, got[i], tc.want[i])
-			}
-		}
-	}
-}
-
-func TestLoadConfig_WithEnv(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "whatsapp", "transport": "stdio", "command": ["echo", "hello"], "env": {"WHATSAPP_DATA_DIR": "/data/whatsapp"}, "resources": ["whatsapp://messages/new"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`), 0644)
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		t.Fatalf("expected valid config with env: %v", err)
-	}
-	if cfg.Servers[0].Env["WHATSAPP_DATA_DIR"] != "/data/whatsapp" {
-		t.Fatalf("env not parsed: %v", cfg.Servers[0].Env)
-	}
-}
-
-// HTTP transport config tests.
-
-func TestLoadConfig_HTTPValid(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "whatsapp", "transport": "http", "url": "http://localhost:3456", "resources": ["whatsapp://messages/new"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`), 0644)
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		t.Fatalf("expected valid http config: %v", err)
-	}
-	if cfg.Servers[0].Transport != "http" {
-		t.Fatalf("unexpected transport: %s", cfg.Servers[0].Transport)
-	}
-	if cfg.Servers[0].URL != "http://localhost:3456" {
-		t.Fatalf("unexpected url: %s", cfg.Servers[0].URL)
-	}
-}
-
-func TestLoadConfig_HTTPValidHTTPS(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "whatsapp", "transport": "http", "url": "https://mcp.example.com", "resources": ["whatsapp://messages/new"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`), 0644)
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		t.Fatalf("expected valid https config: %v", err)
-	}
-	if cfg.Servers[0].URL != "https://mcp.example.com" {
-		t.Fatalf("unexpected url: %s", cfg.Servers[0].URL)
-	}
-}
-
-func TestLoadConfig_HTTPMissingURL(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "test", "transport": "http", "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.message", "uri_pattern": "whatsapp://(?P<phone>.+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for http transport without url")
-	}
-	if !strings.Contains(err.Error(), "url is required") {
-		t.Fatalf("error should mention url: %v", err)
-	}
-}
-
-func TestLoadConfig_HTTPInvalidURL(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "test", "transport": "http", "url": "ftp://not-http.example.com", "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.message", "uri_pattern": "whatsapp://(?P<phone>.+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for non-http URL")
-	}
-}
-
-func TestLoadConfig_HTTPWithCommand(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "test", "transport": "http", "url": "http://localhost:3456", "command": ["echo"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.message", "uri_pattern": "whatsapp://(?P<phone>.+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for http transport with command")
-	}
-}
-
-func TestLoadConfig_StdioWithURL(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "test", "transport": "stdio", "command": ["echo"], "url": "http://localhost:3456", "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.message", "uri_pattern": "whatsapp://(?P<phone>.+)"}]}`), 0644)
-	_, err := LoadConfig(path)
-	if err == nil {
-		t.Fatal("expected error for stdio transport with url")
-	}
-}
-
-func TestLoadConfig_DefaultTransportIsStdio(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"servers": [{"name": "whatsapp", "command": ["echo", "hello"], "resources": ["whatsapp://messages/new"], "source": "whatsapp", "topic_template": "notifications.whatsapp.{phone}.{jid}.message", "uri_pattern": "whatsapp://messages/(?P<phone>[^/]+)/(?P<jid>.+)"}]}`), 0644)
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		t.Fatalf("expected valid config with default transport: %v", err)
-	}
-	if cfg.Servers[0].Transport != "stdio" {
-		t.Fatalf("expected default transport 'stdio', got %q", cfg.Servers[0].Transport)
 	}
 }

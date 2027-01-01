@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,23 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestABrokerThatDiesBeforeServingRecordsNoServingBeat runs the REAL broker binary configured so
-// that its boot fails after the bind but before srv.Serve: the test holds oauth_provider_secret
-// locked in a transaction of its own, so the broker's read of its OAuth secret, one of the boot
-// calls that run after the bind, waits out its bound (oauthSecretReadTimeout: ten of the test
-// build's 50 ms units here, BROKER_TEST_SECOND=50ms, where production waits 10 s) and fails, and
-// the broker exits non-zero having served nothing. A beat is a record that a broker is serving, so
-// this broker must leave broker_serving as it found it: a fleet crash-looping at such a step must
-// read as no broker serving, or the leases that run out meanwhile are swept. The wait is the point
-// of the lock: it gives a serving clock started before the failing step time to beat ten times
-// (BROKER_SWEEP_SECONDS=1, one unit), so a clock started too early fails this test on every run
-// rather than on a race between its first beat and the exit. (The issuers' discovery, which once
-// made this failure, runs before the bind since the identity registry opens with the other boot
-// reads.)
 func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -46,14 +36,12 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 		return rows
 	}
 	before := serving()
-	// Held until the test ends: nothing a correct broker writes marks the wait, so no gate the
-	// test releases can take its place.
 	holder, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the OAuth secret: %v", err)
 	}
 	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
 		defer cancel()
 		_ = holder.Rollback(cleanup)
 	})
@@ -84,11 +72,6 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 	}
 }
 
-// TestAnUndiscoverableExchangeIssuerRefusesTheBootBeforeTheBind runs the REAL broker binary with
-// a GitHub exchange issuer whose discovery answers 404: the identity registry reads every issuer
-// it trusts before the bind, so the broker exits non-zero naming the issuer, and never logs
-// "broker listening". It is as fatal as it was when that read ran after the bind; only where it
-// fails moved.
 func TestAnUndiscoverableExchangeIssuerRefusesTheBootBeforeTheBind(t *testing.T) {
 	t.Parallel()
 	issuer := httptest.NewServer(http.NotFoundHandler())
@@ -116,4 +99,87 @@ func TestAnUndiscoverableExchangeIssuerRefusesTheBootBeforeTheBind(t *testing.T)
 	if strings.Contains(log, "broker listening") {
 		t.Fatalf("the broker bound its socket before reading its exchange issuer:\n%s", log)
 	}
+}
+
+func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
+	t.Parallel()
+	const (
+		setting        = "BROKER_ORDINARY_GRADE_CONFIG_FILE"
+		audience       = "example-broker-pod"
+		service        = "example-grade-writer"
+		loginAccount   = "system:serviceaccount:example:grade-launcher"
+		writerAccount  = "system:serviceaccount:example:grade-writer"
+		otherAccount   = "system:serviceaccount:example:other-writer"
+		unknown        = "/v1/linux/ordinary/installs/unknown-admission/retire"
+		invalid        = "/v1/linux/ordinary/installs/invalid.admission/retire"
+		removed        = "/v1/linux/ordinary/installs/unknown-admission/observations/unknown-observation/activation"
+		installRefusal = "install_unverified"
+	)
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "signing-key")
+	configPath := filepath.Join(t.TempDir(), "ordinary-grade.json")
+	config := fmt.Sprintf(`{
+		"writer": {"service": %q, "issuer": %q, "subject": %q},
+		"github_installation_id": 123,
+		"github_owner": "example",
+		"github_app_secret": "ORDINARY_GRADE_APP",
+		"protected_workflow": "example/grader/.github/workflows/grade.yml",
+		"protected_workflow_ref": "refs/tags/reviewed",
+		"publication_bucket": "example-ordinary-grade-copies",
+		"shared_layout_repository": "example/shared-grades",
+		"installers": [{"operator": "operator@example.com"}]
+	}`, service, issuer.URL(), writerAccount)
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	start := func(t *testing.T, ordinaryConfig string) podclient.Pods {
+		t.Helper()
+		broker := startBroker(t, brokerOptions{Env: append(signInOffEnv(),
+			"BROKER_DATABASE_URL="+storetest.URL(t),
+			"BROKER_LISTEN_ADDR=127.0.0.1:0",
+			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE="+emptyMemoryFile(t),
+			"BROKER_K8S_OIDC_ISSUER="+issuer.URL(),
+			"BROKER_K8S_OIDC_AUDIENCE="+audience,
+			"BROKER_SERVICE_LOGINS="+service+"="+loginAccount,
+			"BROKER_SERVICES="+service+"="+writerAccount+" "+service+"="+otherAccount,
+			setting+"="+ordinaryConfig,
+		)})
+		requireHealthy(t, broker.Addr)
+		return testPods(t, "http://"+broker.Addr, podclient.IssuerTokens(t, issuer, key, audience))
+	}
+	check := func(t *testing.T, pods podclient.Pods, p podclient.Pod, path string, wantStatus int, wantCode string) {
+		t.Helper()
+		status, body := pods.Signed(p, http.MethodPost, path, nil)
+		code, _ := brokerRefusal(body)
+		if status != wantStatus || code != wantCode {
+			t.Errorf("POST %s as %s = %d %s, want %d %s", path, p.RuntimeID, status, body, wantStatus, wantCode)
+		}
+	}
+
+	t.Run("without ordinary grades", func(t *testing.T) {
+		pods := start(t, "")
+		writer := pods.Enroll(pods.LogIn(service, loginAccount), "writer-pod", writerAccount)
+		check(t, pods, writer, unknown, http.StatusServiceUnavailable, installRefusal)
+	})
+	t.Run("with ordinary grades", func(t *testing.T) {
+		pods := start(t, configPath)
+		status, body := accountCall(t, pods.Base, http.MethodPost, unknown, nil, nil)
+		if code, _ := brokerRefusal(body); status != http.StatusUnauthorized || code != "PROOF_INVALID" {
+			t.Errorf("POST %s without proof = %d %s, want 401 PROOF_INVALID", unknown, status, body)
+		}
+
+		launcher := pods.LogIn(service, loginAccount)
+		writer := pods.Enroll(launcher, "writer-pod", writerAccount)
+		other := pods.Enroll(launcher, "other-pod", otherAccount)
+		check(t, pods, other, invalid, http.StatusForbidden, installRefusal)
+		check(t, pods, writer, invalid, http.StatusBadRequest, "invalid_install_request")
+		check(t, pods, writer, unknown, http.StatusForbidden, installRefusal)
+		// The activation route is removed: the router answers it as an unknown path.
+		if status, body := pods.Signed(writer, http.MethodGet, removed, nil); status != http.StatusNotFound || string(body) != "404 page not found\n" {
+			t.Errorf("GET %s = %d %q, want the router's 404", removed, status, body)
+		}
+	})
 }

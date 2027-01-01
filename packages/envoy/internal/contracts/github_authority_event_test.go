@@ -8,14 +8,11 @@ import (
 	"testing"
 )
 
-// authorityEnvelopes is the envelopes the listener publishes for body, a delivery of event.
 func authorityEnvelopes(t *testing.T, event string, body map[string]any) []Envelope {
 	t.Helper()
 	return GithubEnvelopes(GithubEnvelopeInput{Body: body, Delivery: "00000000-3130-4000-8000-00000000aaaa", Event: event, EventID: "e", TraceID: "t"}, "@legion")
 }
 
-// authorityAction is the delivery body of testdata/github-events/name with its action set to
-// action.
 func authorityAction(t *testing.T, name, action string) map[string]any {
 	t.Helper()
 	body := readGitHubEvent(t, name)
@@ -23,18 +20,12 @@ func authorityAction(t *testing.T, name, action string) map[string]any {
 	return body
 }
 
-// authorityCase is one delivery the listener publishes, and the event its envelope decodes to,
-// with neither its action nor its delivery.
 type authorityCase struct {
 	event, action string
 	body          map[string]any
 	want          GitHubAuthorityEvent
 }
 
-// The listener publishes every repository action that can end a repository's authority, and
-// each installation and authorization action that ends coverage or a grant: one envelope, on the
-// kind's topic, whose payload decodes to the action it carries. The actions with no fixture of
-// their own (created, archived, unarchived) are the privatized example with that action.
 func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *testing.T) {
 	t.Parallel()
 	cases := []authorityCase{
@@ -77,10 +68,6 @@ func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *t
 	}
 }
 
-// An action that ends no authority is published nowhere: a repository's edit, an installation
-// made, unsuspended or given new permissions, repositories added to an installation, and an
-// authorization action GitHub does not send. So is an authority delivery that names no id of what
-// it would end, since the intake could end nothing by it.
 func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	t.Parallel()
 	noRepositoryID := readGitHubEvent(t, "repository.privatized.provider-example.json")
@@ -95,10 +82,10 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	}{
 		{"repository edited", "repository", authorityAction(t, "repository.privatized.provider-example.json", "edited")},
 		{"repository with no action", "repository", authorityAction(t, "repository.privatized.provider-example.json", "")},
-		{"installation created", "installation", authorityAction(t, "installation.deleted.provider-example.json", "created")},
-		{"installation unsuspend", "installation", authorityAction(t, "installation.suspend.provider-example.json", "unsuspend")},
-		{"installation new_permissions_accepted", "installation", authorityAction(t, "installation.deleted.provider-example.json", "new_permissions_accepted")},
-		{"installation_repositories added", "installation_repositories", authorityAction(t, "installation_repositories.removed.provider-example.json", "added")},
+		{"installation created", "installation", readGitHubEvent(t, "installation.created.provider-example.json")},
+		{"installation unsuspend", "installation", readGitHubEvent(t, "installation.unsuspend.provider-example.json")},
+		{"installation new_permissions_accepted", "installation", readGitHubEvent(t, "installation.new_permissions_accepted.provider-example.json")},
+		{"installation_repositories added", "installation_repositories", readGitHubEvent(t, "installation_repositories.added.provider-example.json")},
 		{"github_app_authorization granted", "github_app_authorization", authorityAction(t, "github_app_authorization.revoked.provider-example.json", "granted")},
 		{"repository with no id", "repository", noRepositoryID},
 		{"installation_repositories with no installation", "installation_repositories", noInstallation},
@@ -113,10 +100,6 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	}
 }
 
-// An installation delivery whose repository ids do not fit one field's text bound
-// (maxEnvelopeTextRunes) is published with repositories_truncated in place of the list, as a flat
-// object of strings, and decodes to an event that names every repository, so the intake ends
-// more and never less than the delivery named.
 func TestGitHubAuthorityEventInstallationListPastTheFieldBoundNamesEveryRepository(t *testing.T) {
 	t.Parallel()
 	body := readGitHubEvent(t, "installation.deleted.provider-example.json")
@@ -143,10 +126,125 @@ func TestGitHubAuthorityEventInstallationListPastTheFieldBoundNamesEveryReposito
 	}
 }
 
-// The decoder passes by every envelope that is not an authority event, with no error: one of
-// another source, one whose payload is no JSON object, one with no kind or a kind that is not a
-// string, and one of another kind. It refuses, with an error, a payload of an authority kind that
-// does not hold what the kind needs, and an unknown field a newer listener adds changes nothing.
+func grantEnvelope(t *testing.T, event string, body map[string]any) Envelope {
+	t.Helper()
+	fields := githubAuthorityFields(event, stringValue(body["action"]), "", body)
+	if fields == nil {
+		t.Fatalf("a %s %s delivery has no payload", event, body["action"])
+	}
+	return Envelope{Source: "github", SourceEventID: "00000000-3130-4000-8000-00000000bbbb", Payload: payloadJSON(fields)}
+}
+
+func TestGitHubAuthorityEventGrantsDecodeWithTheRepositoriesTheyList(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []authorityCase{
+		{event: "installation", action: "created", body: readGitHubEvent(t, "installation.created.provider-example.json"),
+			want: GitHubAuthorityEvent{Kind: "installation", InstallationID: 957387, RepositoryIDs: []int64{186853002}}},
+		{event: "installation", action: "new_permissions_accepted", body: readGitHubEvent(t, "installation.new_permissions_accepted.provider-example.json"),
+			want: GitHubAuthorityEvent{Kind: "installation", InstallationID: 957387, RepositoryIDs: []int64{186853002}}},
+		{event: "installation", action: "unsuspend", body: readGitHubEvent(t, "installation.unsuspend.provider-example.json"),
+			want: GitHubAuthorityEvent{Kind: "installation", InstallationID: 16598467}},
+		{event: "installation_repositories", action: "added", body: readGitHubEvent(t, "installation_repositories.added.provider-example.json"),
+			want: GitHubAuthorityEvent{Kind: "installation_repositories", InstallationID: 957387, RepositoryIDs: []int64{186853007}}},
+	} {
+		t.Run(tc.event+"."+tc.action, func(t *testing.T) {
+			t.Parallel()
+			item := grantEnvelope(t, tc.event, tc.body)
+			got, ok, err := DecodeGitHubAuthorityEvent(item)
+			want := tc.want
+			want.Action, want.Delivery = tc.action, item.SourceEventID
+			if err != nil || !ok || !reflect.DeepEqual(got, want) {
+				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
+			}
+		})
+	}
+}
+
+func TestGitHubAuthorityEventRepositoriesEventListsTheRepositoriesItsActionMoved(t *testing.T) {
+	t.Parallel()
+	body := readGitHubEvent(t, "installation_repositories.added.provider-example.json")
+	body["repositories_added"] = []any{map[string]any{"id": float64(11)}, map[string]any{"id": float64(12)}}
+	body["repositories_removed"] = []any{map[string]any{"id": float64(21)}}
+	body["repositories"] = []any{map[string]any{"id": float64(31)}}
+	for action, want := range map[string][]int64{"added": {11, 12}, "removed": {21}} {
+		body["action"] = action
+		got, ok, err := DecodeGitHubAuthorityEvent(grantEnvelope(t, "installation_repositories", body))
+		if err != nil || !ok || !reflect.DeepEqual(got.RepositoryIDs, want) || got.EveryRepository {
+			t.Errorf("%s: DecodeGitHubAuthorityEvent = %+v, %v, %v; want the repositories %v", action, got, ok, err, want)
+		}
+	}
+}
+
+func TestGitHubAuthorityEventAddedListPastTheFieldBoundNamesEveryRepository(t *testing.T) {
+	t.Parallel()
+	body := readGitHubEvent(t, "installation_repositories.added.provider-example.json")
+	var repositories []any
+	for index := range 400 {
+		repositories = append(repositories, map[string]any{"id": float64(1_000_000_000 + index), "full_name": "octocat/r" + strconv.Itoa(index)})
+	}
+	body["repositories_added"] = repositories
+	item := grantEnvelope(t, "installation_repositories", body)
+	flat := map[string]string{}
+	if err := json.Unmarshal([]byte(item.Payload), &flat); err != nil {
+		t.Fatalf("the payload %s is no flat object of strings: %v", item.Payload, err)
+	}
+	if flat["repositories_truncated"] != "true" || flat["repository_ids"] != "" {
+		t.Fatalf("payload %v, want repositories_truncated and no repository_ids", flat)
+	}
+	got, ok, err := DecodeGitHubAuthorityEvent(item)
+	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "added", Delivery: item.SourceEventID, InstallationID: 957387, EveryRepository: true}
+	if err != nil || !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
+	}
+}
+
+func TestGitHubAuthorityEventListOfTheFieldBoundIsWholeAndOneCharacterPastIsTruncated(t *testing.T) {
+	t.Parallel()
+	body := readGitHubEvent(t, "installation_repositories.added.provider-example.json")
+	for _, tc := range []struct {
+		last      int64
+		length    int
+		truncated bool
+	}{{last: 42, length: 2048}, {last: 420, length: 2049, truncated: true}} {
+		var repositories []any
+		var ids []int64
+		var texts []string
+		for index := range 186 {
+			ids = append(ids, int64(1_000_000_000+index))
+		}
+		ids = append(ids, tc.last)
+		for _, id := range ids {
+			repositories = append(repositories, map[string]any{"id": float64(id)})
+			texts = append(texts, strconv.FormatInt(id, 10))
+		}
+		joined := strings.Join(texts, ",")
+		if len(joined) != tc.length {
+			t.Fatalf("the list joins to %d characters, want %d", len(joined), tc.length)
+		}
+		body["repositories_added"] = repositories
+		item := grantEnvelope(t, "installation_repositories", body)
+		flat := map[string]string{}
+		if err := json.Unmarshal([]byte(item.Payload), &flat); err != nil {
+			t.Fatalf("the payload %s is no flat object of strings: %v", item.Payload, err)
+		}
+		got, ok, err := DecodeGitHubAuthorityEvent(item)
+		if err != nil || !ok {
+			t.Fatalf("a list of %d characters: DecodeGitHubAuthorityEvent = %+v, %v, %v", tc.length, got, ok, err)
+		}
+		if tc.truncated {
+			if flat["repositories_truncated"] != "true" || flat["repository_ids"] != "" || !got.EveryRepository || got.RepositoryIDs != nil {
+				t.Errorf("a list of %d characters: payload truncated=%q ids of %d characters, decoded every=%t ids=%d; want it truncated, naming every repository",
+					tc.length, flat["repositories_truncated"], len(flat["repository_ids"]), got.EveryRepository, len(got.RepositoryIDs))
+			}
+			continue
+		}
+		if flat["repositories_truncated"] != "" || flat["repository_ids"] != joined || got.EveryRepository || !reflect.DeepEqual(got.RepositoryIDs, ids) {
+			t.Errorf("a list of %d characters: payload truncated=%q ids of %d characters, decoded every=%t ids=%d; want the whole list of %d repositories",
+				tc.length, flat["repositories_truncated"], len(flat["repository_ids"]), got.EveryRepository, len(got.RepositoryIDs), len(ids))
+		}
+	}
+}
+
 func TestGitHubAuthorityEventDecoderReadsOnlyItsKindsAndRefusesTheirMalformedPayloads(t *testing.T) {
 	t.Parallel()
 	envelope := func(source string, payload map[string]any) Envelope {

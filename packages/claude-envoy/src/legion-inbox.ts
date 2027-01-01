@@ -8,41 +8,27 @@ import type {
   ChannelNotifier,
 } from "./envoy-channel-server"
 
-/**
- * The variable `legion claude-bridge` exports to Claude Code, and so to this server, naming its
- * inbox socket (`packages/daemon/internal/claudebridge/inbox.go`): in a Legion pane each Envoy
- * delivery goes there and the bridge sends it to Claude Code as a user turn, which is what makes
- * a person's own message a turn of the pane's own conversation.
- */
 export const INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
 
-/** A bridge reads stop and turns lines only when this variable names its own inbox socket. */
 export const INBOX_STOP_VARIABLE = "LEGION_CLAUDE_INBOX_STOP"
 
-/**
- * The delivery modes a session whose deliveries go to the bridge's inbox advertises. The bridge
- * (`deliver` in `packages/daemon/internal/claudebridge/bridge.go`) starts a turn with a delivery
- * when Claude Code is idle and otherwise sends it as the next user message of the turn running,
- * once Claude Code ends its current reply: a Send. An Aside gets the same handling, which keeps
- * its promise: the message joins the main conversation without interrupting the work in hand.
- * The inbox line carries no mode, since the bridge treats both alike. `btw` stays off: the bridge
- * runs no side turn.
- */
 export const INBOX_CAPABILITIES = [
   "aside",
   "steer",
 ] as const satisfies readonly DeliveryCapability[]
 
-/** The bridge bounds its interrupt to 3 s; allow another 0.5 s for the socket answer. */
 const STOP_ANSWER_MS = 3_500
 const WATCH_FIRST_ANSWER_MS = 3_500
 const WATCH_RECONNECT_MS = 250
-// The longest answer is a stop with 100 Dispatch message ids. Limit an unterminated or
-// otherwise invalid line too, so a broken peer cannot hold memory while withholding its LF.
 const MAX_ANSWER_CHARS = 64 * 1024
+const BRIDGE_PENDING_LINES = 64
 
 export type BridgeStopOutcome =
-  | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+  | {
+      readonly outcome: "stopped"
+      readonly withdrawn: readonly string[]
+      readonly withdrawnInputs?: readonly string[]
+    }
   | { readonly outcome: "nothing" | "not_taken" }
 
 export type BridgeTurn =
@@ -53,15 +39,26 @@ function isId(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== ""
 }
 
-function answerFor(line: string, id: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(line)
-  if (parsed === null || typeof parsed !== "object" || !("id" in parsed) || parsed.id !== id) {
-    throw new Error(`the Legion inbox did not answer with id ${id}`)
-  }
-  return parsed as Record<string, unknown>
+function areIds(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(isId)
 }
 
-/** Each socket owns its line buffer. Closing it ends those reads before a reconnect starts. */
+function answerFor(
+  line: string,
+  ...ids: readonly string[]
+): Record<string, unknown> & { readonly id: string } {
+  const parsed: unknown = JSON.parse(line)
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    !("id" in parsed) ||
+    !ids.some((id) => id === parsed.id)
+  ) {
+    throw new Error(`the Legion inbox did not answer with id ${ids.join(" or ")}`)
+  }
+  return parsed as Record<string, unknown> & { readonly id: string }
+}
+
 function connectInbox(
   socketPath: string,
   line: (text: string) => void,
@@ -100,127 +97,340 @@ function connectInbox(
   return socket
 }
 
-/**
- * Delivery answers come in input order on a persistent socket, which is reopened on next use
- * after a failure. An answer of `withdrawn` is final like `taken`, and carries the bridge's
- * reason; neither the relay ledger nor the inbox list should record that Claude Code saw the
- * message. Missing and refused answers still reject so the relay can send them again.
- */
-export function createInboxNotifier(socketPath: string): {
-  notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
-} {
-  interface Connection {
-    readonly socket: Socket
-    readonly waiting: {
-      readonly id: string
-      readonly settle: PromiseWithResolvers<ChannelNotificationOutcome>
-    }[]
-  }
-  let current: Connection | undefined
-  const connected = (): Connection => {
-    if (current !== undefined && !current.socket.destroyed) return current
-    const waiting: Connection["waiting"] = []
-    const socket = connectInbox(
-      socketPath,
-      (line) => {
-        const pending = waiting[0]
-        if (pending === undefined) throw new Error("the Legion inbox sent an unsolicited answer")
-        const answer = answerFor(line, pending.id)
-        waiting.shift()
-        if (answer["ok"] === true) pending.settle.resolve("taken")
-        else if (answer["ok"] === false && answer["code"] === "withdrawn") {
-          const reason = answer["error"]
-          pending.settle.resolve({
-            outcome: "withdrawn",
-            reason:
-              typeof reason === "string" && reason.trim() !== ""
-                ? reason
-                : "the bridge gave no reason",
-          })
-        } else {
-          const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
-          pending.settle.reject(
-            new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
-          )
-        }
-      },
-      (error) => {
-        if (current?.socket === socket) current = undefined
-        for (const pending of waiting.splice(0)) pending.settle.reject(error)
-      },
-    )
-    current = { socket, waiting }
-    return current
-  }
+export interface InboxCapabilities {
+  readonly inputUuid: boolean
+  readonly correlatedAnswers: boolean
+}
 
-  return {
-    notification(notification) {
-      const id = notification.eventId ?? randomUUID()
-      const settle = Promise.withResolvers<ChannelNotificationOutcome>()
-      const connection = connected()
-      connection.waiting.push({ id, settle })
-      // The text stays on every line. Older bridges ignore the optional blocks and message id.
-      connection.socket.write(
-        `${JSON.stringify({
-          id,
-          content: notification.content,
-          blocks: notification.blocks,
-          message: notification.messageId,
-        })}\n`,
-      )
-      return settle.promise
-    },
+interface InboxNotification extends ChannelNotification {
+  readonly inputUuid?: string
+}
+
+interface InboxNotKnown {
+  readonly outcome: "not-known"
+  readonly reason: string
+}
+
+interface InboxRepeatPending {
+  readonly outcome: "repeat-pending"
+  readonly reason: string
+  readonly inputUuid: string
+}
+
+type InboxNotificationOutcome = ChannelNotificationOutcome | InboxNotKnown | InboxRepeatPending
+
+export class InboxCapabilityMissingError extends Error {
+  override readonly name = "InboxCapabilityMissingError"
+
+  constructor(readonly capability: keyof InboxCapabilities) {
+    super(`the Legion inbox does not offer ${capability}`)
   }
 }
 
-/** Never share a stop's socket with an earlier delivery that is still waiting to be taken. */
-export function stopTurn(
-  socketPath: string,
+export interface InboxNotifier {
+  capabilities(): Promise<InboxCapabilities>
+  notification(notification: InboxNotification): Promise<InboxNotificationOutcome>
+  stopTurn(turn: string, signal?: AbortSignal): Promise<BridgeStopOutcome>
+}
+
+function offeredCapabilities(answer: Record<string, unknown>): InboxCapabilities {
+  const offered = answer["ok"] === true ? answer["capabilities"] : undefined
+  const named =
+    offered !== null && typeof offered === "object" ? (offered as Record<string, unknown>) : {}
+  return {
+    inputUuid: named["inputUuid"] === true,
+    correlatedAnswers: named["correlatedAnswers"] === true,
+  }
+}
+
+function deliveryOutcome(
+  answer: Record<string, unknown>,
+  inputUuid: string | undefined,
+): InboxNotificationOutcome | undefined {
+  if (answer["ok"] === true) return "taken"
+  if (answer["ok"] !== false) return undefined
+  const reason = isId(answer["error"]) ? answer["error"] : "the bridge gave no reason"
+  switch (answer["code"]) {
+    case "withdrawn":
+      return { outcome: "withdrawn", reason }
+    case "not_known":
+      return { outcome: "not-known", reason }
+    case "repeat_pending":
+      return inputUuid === undefined ? undefined : { outcome: "repeat-pending", reason, inputUuid }
+    default:
+      return undefined
+  }
+}
+
+function stopOutcome(answer: Record<string, unknown>, line: string): BridgeStopOutcome {
+  if (answer["ok"] !== true) {
+    const reason = typeof answer["error"] === "string" ? answer["error"] : line
+    throw new Error(`the Legion inbox refused the stop: ${reason}`)
+  }
+  const outcome = answer["outcome"]
+  const withdrawn: unknown = answer["withdrawn"]
+  const withdrawnInputs: unknown = answer["withdrawnInputs"] ?? []
+  if (outcome === "stopped" && areIds(withdrawn) && areIds(withdrawnInputs)) {
+    return {
+      outcome,
+      withdrawn,
+      ...(withdrawnInputs.length === 0 ? {} : { withdrawnInputs }),
+    }
+  }
+  if ((outcome === "nothing" || outcome === "not_taken") && withdrawn === undefined) {
+    return { outcome }
+  }
+  throw new Error("the Legion inbox answered the stop with an invalid outcome")
+}
+
+function askStop(
   turn: string,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  ask: (id: string, result: PromiseWithResolvers<BridgeStopOutcome>) => () => void,
 ): Promise<BridgeStopOutcome> {
   if (!isId(turn)) return Promise.reject(new Error("a Legion inbox stop needs a turn id"))
   if (signal?.aborted === true) {
     return Promise.reject(new Error("the channel server is shutting down"))
   }
-  const id = randomUUID()
   const result = Promise.withResolvers<BridgeStopOutcome>()
-  const socket = connectInbox(
-    socketPath,
-    (line) => {
-      const answer = answerFor(line, id)
-      if (answer["ok"] !== true) {
-        const reason = typeof answer["error"] === "string" ? answer["error"] : line
-        throw new Error(`the Legion inbox refused the stop: ${reason}`)
-      }
-      const outcome = answer["outcome"]
-      const withdrawn: unknown = answer["withdrawn"]
-      if (outcome === "stopped" && Array.isArray(withdrawn) && withdrawn.every(isId)) {
-        result.resolve({ outcome, withdrawn })
-      } else if ((outcome === "nothing" || outcome === "not_taken") && withdrawn === undefined) {
-        result.resolve({ outcome })
-      } else {
-        throw new Error("the Legion inbox answered the stop with an invalid outcome")
-      }
-    },
-    result.reject,
-  )
+  const close = ask(randomUUID(), result)
   const timer = setTimeout(() => result.resolve({ outcome: "not_taken" }), STOP_ANSWER_MS)
   const abort = (): void => result.reject(new Error("the channel server is shutting down"))
   signal?.addEventListener("abort", abort)
-  socket.write(`${JSON.stringify({ id, kind: "stop", turn })}\n`)
   return result.promise.finally(() => {
     clearTimeout(timer)
     signal?.removeEventListener("abort", abort)
-    socket.destroy()
+    close()
   })
 }
 
-/**
- * Watch on its own socket. Only the initial snapshot is timed: no later update is due while
- * a turn's state is unchanged. A lost socket clears its last state and retries at a fixed pace.
- * The returned disposer closes the socket and cancels both the retry and initial-answer timers.
- */
+export function createInboxNotifier(socketPath: string): InboxNotifier {
+  interface Waiting {
+    readonly answered: (answer: Record<string, unknown>, line: string) => void
+    readonly failed: (error: Error) => void
+  }
+  interface Delivery {
+    readonly notification: InboxNotification
+    readonly settle: PromiseWithResolvers<InboxNotificationOutcome>
+  }
+  interface Connection {
+    readonly socket: Socket
+    readonly waiting: Map<string, Waiting>
+    readonly held: Delivery[]
+    stops: number
+    handshake?: Promise<InboxCapabilities>
+    capabilities?: InboxCapabilities
+  }
+  let current: Connection | undefined
+  let negotiates = false
+
+  const write = (connection: Connection, id: string, body: object, waiting: Waiting): void => {
+    connection.waiting.set(id, waiting)
+    connection.socket.write(`${JSON.stringify({ id, ...body })}\n`)
+  }
+
+  const send = (connection: Connection, delivery: Delivery): void => {
+    const { notification, settle } = delivery
+    const { inputUuid, messageId } = notification
+    const awaitsCapabilities =
+      connection.capabilities === undefined &&
+      (inputUuid !== undefined || (negotiates && messageId !== undefined))
+    if (
+      awaitsCapabilities ||
+      connection.held.length > 0 ||
+      connection.waiting.size >= BRIDGE_PENDING_LINES - 1
+    ) {
+      connection.held.push(delivery)
+      if (awaitsCapabilities) void negotiate(connection)
+      return
+    }
+    if (inputUuid !== undefined && connection.capabilities?.inputUuid !== true) {
+      settle.reject(new InboxCapabilityMissingError("inputUuid"))
+      return
+    }
+    const named = notification.eventId ?? randomUUID()
+    const id = connection.waiting.has(named) ? randomUUID() : named
+    write(
+      connection,
+      id,
+      {
+        content: notification.content,
+        blocks: notification.blocks,
+        message: notification.messageId,
+        carried: notification.carried,
+        inputUuid,
+        repeats: notification.repeats,
+      },
+      {
+        answered: (answer, line) => {
+          const outcome = deliveryOutcome(answer, inputUuid)
+          if (outcome !== undefined) {
+            settle.resolve(outcome)
+            return
+          }
+          const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
+          settle.reject(new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
+        },
+        failed: settle.reject,
+      },
+    )
+  }
+
+  const release = (connection: Connection): void => {
+    if (connection.stops > 0) return
+    for (const delivery of connection.held.splice(0)) send(connection, delivery)
+  }
+
+  const negotiate = (connection: Connection): Promise<InboxCapabilities> => {
+    negotiates = true
+    if (connection.handshake !== undefined) return connection.handshake
+    const settle = Promise.withResolvers<InboxCapabilities>()
+    settle.promise.catch(() => undefined)
+    connection.handshake = settle.promise
+    write(
+      connection,
+      randomUUID(),
+      { kind: "capabilities" },
+      {
+        answered: (answer) => {
+          const capabilities = offeredCapabilities(answer)
+          connection.capabilities = capabilities
+          settle.resolve(capabilities)
+        },
+        failed: settle.reject,
+      },
+    )
+    return connection.handshake
+  }
+
+  const connected = (): Connection => {
+    if (current !== undefined && !current.socket.destroyed) return current
+    const waiting: Connection["waiting"] = new Map()
+    const held: Connection["held"] = []
+    const socket = connectInbox(
+      socketPath,
+      (line) => {
+        const [next] = waiting.keys()
+        if (next === undefined) throw new Error("the Legion inbox sent an unsolicited answer")
+        const ids = connection.capabilities?.correlatedAnswers === true ? waiting.keys() : [next]
+        const answer = answerFor(line, ...ids)
+        const pending = waiting.get(answer.id)
+        waiting.delete(answer.id)
+        pending?.answered(answer, line)
+        release(connection)
+      },
+      (error) => {
+        if (current === connection) current = undefined
+        const unanswered = [...waiting.values()]
+        waiting.clear()
+        for (const pending of unanswered) pending.failed(error)
+        for (const delivery of held.splice(0)) delivery.settle.reject(error)
+      },
+    )
+    const connection: Connection = { socket, waiting, held, stops: 0 }
+    current = connection
+    if (negotiates) void negotiate(connection)
+    return connection
+  }
+
+  const stopBehindDeliveries = (
+    connection: Connection,
+    turn: string,
+    signal: AbortSignal | undefined,
+  ): Promise<BridgeStopOutcome> =>
+    askStop(turn, signal, (id, result) => {
+      write(
+        connection,
+        id,
+        { kind: "stop", turn },
+        {
+          answered: (answer, line) => {
+            try {
+              result.resolve(stopOutcome(answer, line))
+            } catch (error) {
+              result.reject(error)
+            }
+          },
+          failed: result.reject,
+        },
+      )
+      return () => undefined
+    })
+
+  const takeBack = (
+    connection: Connection,
+    waited: ReadonlySet<Delivery>,
+    withdrawn: Set<string>,
+    withdrawnInputs: readonly string[],
+  ): void => {
+    for (const delivery of connection.held.splice(0)) {
+      const { messageId, repeats } = delivery.notification
+      if (messageId === undefined || !waited.has(delivery)) {
+        connection.held.push(delivery)
+        continue
+      }
+      if (repeats !== undefined && !withdrawnInputs.includes(repeats)) {
+        delivery.settle.resolve({
+          outcome: "not-known",
+          reason: "a Stop found an earlier copy of the message with the Legion bridge",
+        })
+        continue
+      }
+      withdrawn.add(messageId)
+      delivery.settle.resolve({
+        outcome: "withdrawn",
+        reason: "a Stop withdrew the message before the Legion bridge got it",
+      })
+    }
+  }
+
+  return {
+    capabilities: async () => await negotiate(connected()),
+    notification(notification) {
+      const settle = Promise.withResolvers<InboxNotificationOutcome>()
+      send(connected(), { notification, settle })
+      return settle.promise
+    },
+    async stopTurn(turn, signal) {
+      const connection = current
+      if (connection === undefined || connection.socket.destroyed) {
+        return await stopTurn(socketPath, turn, signal)
+      }
+      const waited = new Set(connection.held)
+      connection.stops += 1
+      try {
+        const result =
+          connection.capabilities?.correlatedAnswers === true
+            ? await stopBehindDeliveries(connection, turn, signal)
+            : await stopTurn(socketPath, turn, signal)
+        if (result.outcome !== "stopped") return result
+        const withdrawn = new Set(result.withdrawn)
+        takeBack(connection, waited, withdrawn, result.withdrawnInputs ?? [])
+        return { ...result, withdrawn: [...withdrawn] }
+      } finally {
+        connection.stops -= 1
+        release(connection)
+      }
+    },
+  }
+}
+
+export function stopTurn(
+  socketPath: string,
+  turn: string,
+  signal?: AbortSignal,
+): Promise<BridgeStopOutcome> {
+  return askStop(turn, signal, (id, result) => {
+    const socket = connectInbox(
+      socketPath,
+      (line) => result.resolve(stopOutcome(answerFor(line, id), line)),
+      result.reject,
+    )
+    socket.write(`${JSON.stringify({ id, kind: "stop", turn })}\n`)
+    return () => socket.destroy()
+  })
+}
+
 export function watchTurns(
   socketPath: string,
   report: (turn: BridgeTurn | undefined) => void,
@@ -282,9 +492,6 @@ export function watchTurns(
   return close
 }
 
-/** A row the pane's inbox claimed as a card it wrote (`trackPaneCards`): the card's text, read
- *  back from the row itself, and the Dispatch message the card delivers, where its delivery is a
- *  person's own Send or Aside (`ChannelNotification`'s `dispatchMessageId`). */
 export interface PaneCard {
   readonly text: string
   readonly dispatchMessageId?: string
@@ -292,23 +499,14 @@ export interface PaneCard {
 
 export interface PaneCardInbox extends ChannelNotifier {
   readonly card: NonNullable<ChannelNotifier["card"]>
-  /** Consume the expectation once, returning the rendered card from the observed row itself. */
   readonly take: (event: ModEvent) => PaneCard | undefined
   readonly move: (sessionId: string | undefined) => void
 }
 
 const PANE_CARD_PREFIX = "envoy:\n"
-// The delivery queue sends one card at a time. Only acknowledged cards whose mod event has
-// not arrived can accumulate here. Never keep their text, or keep waiting after a handover.
 const PANE_CARD_LIMIT = 64
 const PANE_CARD_ECHO_MS = 30_000
 
-/** The text of a row of the shape the card writer gives a pane card (`trackPaneCards`, `card`):
- *  two text blocks, the first opening as a card does and the second one line, joined back at the
- *  newline the writer split the card at. Undefined for a row of any other shape. A person can
- *  send a row of this shape too, so the shape is no claim: `take` claims a row by the digest of
- *  a card it wrote, and a read of the transcript by the claim kept with the row's identity
- *  (`./claude-transcript`). Read with `startsWith` and one `includes`, forward only. */
 export function paneCardText(content: readonly ModContentBlock[]): string | undefined {
   if (content.length !== 2) return undefined
   const [head, tail] = content
@@ -326,15 +524,7 @@ export function paneCardText(content: readonly ModContentBlock[]): string | unde
   return `${first}\n${last}`
 }
 
-/** The bridge sends cards and people's input as SDK prompts. On 2.1.310 both can reach the mod as
- *  unclassified. Only the card writer splits the rendered text at its last newline; the bridge
- *  already rejoins blocks with newlines when matching its ACK. A person's one text block does
- *  not match even when it carries the exact same words. A card resolves with the inbox's
- *  outcome, so a withdrawal reaches the delivery queue as it does for any other line; a
- *  notifier that cannot withdraw a line resolves with nothing. */
 export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneCardInbox {
-  /** A card written and not yet seen back: its digest, and the Dispatch message its delivery
-   *  names, which is kept here beside the digest rather than read off the row's words. */
   type Expected = {
     readonly digest: string
     readonly dispatchMessageId?: string
@@ -385,8 +575,6 @@ export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneC
         remove(entry)
         throw error
       }
-      // Claude already echoed the input. Its mod event may have come first, or may still be
-      // queued behind an earlier event. The bridge itself can queue a delivery for much longer.
       if (waiting.has(entry)) {
         entry.expiry = setTimeout(() => remove(entry), PANE_CARD_ECHO_MS).unref()
       }

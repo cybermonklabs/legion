@@ -17,18 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// githubRateExample is INFRA-3663's example of a github_rate message, checked in as it is published
-// in dispatch://INFRA-3663/artifact/ci-lane-examples-json, file version 10 (kinds.github_rate): its
-// subject and the subjects of the other scopes, its Nats-Msg-Id, every envelope field and every
-// payload key. The one-record case publishes it as its message 14.
 var githubRateExample = filepath.Join("testdata", "ci_lane_examples", "github_rate.json")
 
-// githubRateNullable are the payload keys whose value may be JSON null where the example's is not:
-// previous_read_at on seq 1 (I3), and the App's and the installation's ids of a scope that names
-// none (the examples' rule: every key present, null where a value is null).
 var githubRateNullable = []string{"payload.previous_read_at", "payload.app_id", "payload.installation_id"}
 
-// jsonType is the JSON type of a value json.Unmarshal decoded into an any.
 func jsonType(value any) string {
 	switch value.(type) {
 	case nil:
@@ -47,11 +39,61 @@ func jsonType(value any) string {
 	return fmt.Sprintf("%T", value)
 }
 
-// shapeProblems compares got with the example's shape at path: an object holds exactly the
-// example's keys, each value of the example's JSON type (null where path is nullable), recursively;
-// each element of an array takes the shape of the example's first element that holds no empty
-// array (exampleElement).
-func shapeProblems(path string, example, got any, nullable []string) []string {
+type githubRateCallShape struct {
+	fields   map[string]any
+	optional map[string]bool
+}
+
+func exampleCallShape(t *testing.T, payload map[string]any) githubRateCallShape {
+	t.Helper()
+	shape := githubRateCallShape{fields: map[string]any{}, optional: map[string]bool{}}
+	present := map[string]int{}
+	total := 0
+	callers, _ := payload["callers"].([]any)
+	for _, row := range callers {
+		caller, _ := row.(map[string]any)
+		calls, ok := caller["calls"].([]any)
+		if !ok {
+			t.Fatalf("example caller has no call array: %v", row)
+		}
+		for _, row := range calls {
+			call, ok := row.(map[string]any)
+			if !ok {
+				t.Fatalf("example call is not an object: %v", row)
+			}
+			total++
+			for key, value := range call {
+				if previous, ok := shape.fields[key]; ok && jsonType(previous) != jsonType(value) {
+					t.Fatalf("example call key %q has both %s and %s values", key, jsonType(previous), jsonType(value))
+				}
+				shape.fields[key] = value
+				present[key]++
+			}
+		}
+	}
+	if total == 0 {
+		t.Fatal("UNKNOWN: the github_rate example has no calls to compare")
+	}
+	for key, count := range present {
+		if count < total {
+			shape.optional[key] = true
+		}
+	}
+	return shape
+}
+
+func (shape githubRateCallShape) exampleForCall(got any) map[string]any {
+	fields := maps.Clone(shape.fields)
+	call, _ := got.(map[string]any)
+	for key := range shape.optional {
+		if _, ok := call[key]; !ok {
+			delete(fields, key)
+		}
+	}
+	return fields
+}
+
+func (shape githubRateCallShape) problems(path string, example, got any, nullable []string) []string {
 	if got == nil && slices.Contains(nullable, path) {
 		return nil
 	}
@@ -68,7 +110,7 @@ func shapeProblems(path string, example, got any, nullable []string) []string {
 				problems = append(problems, fmt.Sprintf("%s.%s is missing", path, key))
 				continue
 			}
-			problems = append(problems, shapeProblems(path+"."+key, example[key], value, nullable)...)
+			problems = append(problems, shape.problems(path+"."+key, example[key], value, nullable)...)
 		}
 		for _, key := range slices.Sorted(maps.Keys(got)) {
 			if _, ok := example[key]; !ok {
@@ -76,17 +118,19 @@ func shapeProblems(path string, example, got any, nullable []string) []string {
 			}
 		}
 	case []any:
+		isCallArray := strings.HasPrefix(path, "payload.callers[") && strings.HasSuffix(path, "].calls")
 		element := exampleElement(example)
 		for i, each := range got.([]any) {
-			problems = append(problems, shapeProblems(fmt.Sprintf("%s[%d]", path, i), element, each, nullable)...)
+			expected := element
+			if isCallArray {
+				expected = shape.exampleForCall(each)
+			}
+			problems = append(problems, shape.problems(fmt.Sprintf("%s[%d]", path, i), expected, each, nullable)...)
 		}
 	}
 	return problems
 }
 
-// exampleElement is the element of an example's array whose shape each element of a value's array
-// takes: the first that holds no empty array, as the example's callers[0] holds calls and its
-// callers[2] holds calls: []; or the first, where each holds one.
 func exampleElement(elements []any) any {
 	for _, each := range elements {
 		if !holdsEmptyArray(each) {
@@ -99,7 +143,6 @@ func exampleElement(elements []any) any {
 	return nil
 }
 
-// holdsEmptyArray says whether value is, or holds at any depth, an empty array.
 func holdsEmptyArray(value any) bool {
 	switch value := value.(type) {
 	case []any:
@@ -110,8 +153,6 @@ func holdsEmptyArray(value any) bool {
 	return false
 }
 
-// githubRateShape decodes a github_rate message into its envelope and its payload, the payload
-// read from the envelope's payload string, for shapeProblems.
 func githubRateShape(t *testing.T, data []byte) (envelope, payload map[string]any) {
 	t.Helper()
 	if err := json.Unmarshal(data, &envelope); err != nil {
@@ -127,8 +168,6 @@ func githubRateShape(t *testing.T, data []byte) (envelope, payload map[string]an
 	return envelope, payload
 }
 
-// githubRateFixtureMessages are the github_rate messages of the store's fixtures, each as its route
-// builds it: the one-record case's, and c-github-use's (testdata/github-use).
 func githubRateFixtureMessages(t *testing.T) []telemetrytest.Message {
 	t.Helper()
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
@@ -150,8 +189,6 @@ func githubRateFixtureMessages(t *testing.T) []telemetrytest.Message {
 	return messages
 }
 
-// holdIDRule is the example's rule for a hold's id (embedded_times): the number its pattern takes
-// from the id is the hold's started_at in unix milliseconds.
 func holdIDRule(t *testing.T, rules []struct{ Where, Pattern, Unit, Equals string }) *regexp.Regexp {
 	t.Helper()
 	for _, rule := range rules {
@@ -163,7 +200,6 @@ func holdIDRule(t *testing.T, rules []struct{ Where, Pattern, Unit, Equals strin
 	return nil
 }
 
-// holdIDProblems are the holds of payload whose hold_id breaks rule (holdIDRule).
 func holdIDProblems(rule *regexp.Regexp, payload map[string]any) []string {
 	var problems []string
 	holds, _ := payload["holds_set"].([]any)
@@ -179,13 +215,6 @@ func holdIDProblems(rule *regexp.Regexp, payload map[string]any) []string {
 	return problems
 }
 
-// Each github_rate message of the store's fixtures has exactly the keys of INFRA-3663's example of
-// the kind and their JSON types, its envelope and its payload, recursively; a payload key the
-// examples' rule lets be null may be null. Its dedupe_key and source_event_id are one id, as the
-// example's are, and each hold's id carries its started_at in ms, by the example's rule. Controls:
-// the case's first message with one payload key renamed fails, naming the key it lacks and the key
-// the example lacks, and so does one with an envelope key renamed; and a hold whose id carries its
-// until fails the hold id rule.
 func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(githubRateExample)
@@ -203,6 +232,7 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	if len(example.Envelope) == 0 || len(example.Payload) == 0 {
 		t.Fatalf("%s holds an envelope of %d keys and a payload of %d, want both", githubRateExample, len(example.Envelope), len(example.Payload))
 	}
+	shape := exampleCallShape(t, example.Payload)
 	rule := holdIDRule(t, example.EmbeddedTimes)
 	messages := githubRateFixtureMessages(t)
 	if len(messages) == 0 {
@@ -211,7 +241,7 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	holds := 0
 	for _, message := range messages {
 		envelope, payload := githubRateShape(t, message.Data)
-		problems := append(shapeProblems("envelope", example.Envelope, envelope, nil), shapeProblems("payload", example.Payload, payload, githubRateNullable)...)
+		problems := append(shape.problems("envelope", example.Envelope, envelope, nil), shape.problems("payload", example.Payload, payload, githubRateNullable)...)
 		problems = append(problems, holdIDProblems(rule, payload)...)
 		if list, _ := payload["holds_set"].([]any); len(list) > 0 {
 			holds += len(list)
@@ -243,21 +273,31 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	envelope, payload := githubRateShape(t, messages[0].Data)
 	payload["leave"] = payload["leaving"]
 	delete(payload, "leaving")
-	problems := shapeProblems("payload", example.Payload, payload, githubRateNullable)
+	problems := shape.problems("payload", example.Payload, payload, githubRateNullable)
 	if !slices.Contains(problems, "payload.leaving is missing") || !slices.Contains(problems, "payload.leave is no key of the example") {
 		t.Errorf("control: a payload with leaving renamed leave answers %q, want both keys named", problems)
 	}
 	envelope["dedupe"] = envelope["dedupe_key"]
 	delete(envelope, "dedupe_key")
-	if problems := shapeProblems("envelope", example.Envelope, envelope, nil); !slices.Contains(problems, "envelope.dedupe_key is missing") {
+	if problems := shape.problems("envelope", example.Envelope, envelope, nil); !slices.Contains(problems, "envelope.dedupe_key is missing") {
 		t.Errorf("control: an envelope with dedupe_key renamed answers %q, want it named", problems)
+	}
+
+	call := map[string]any{"resource": "core", "status_class": "2xx", "count": float64(1)}
+	control := maps.Clone(example.Payload)
+	control["callers"] = []any{map[string]any{"caller": "outbox", "calls": []any{call}}}
+	if problems := shape.problems("payload", example.Payload, control, githubRateNullable); len(problems) != 0 {
+		t.Errorf("control: a historical call without a method answers %q, want no problems", problems)
+	}
+	call["method"] = float64(1)
+	const wrongMethodType = "payload.callers[0].calls[0].method is number, the example's is string"
+	if problems := shape.problems("payload", example.Payload, control, githubRateNullable); !slices.Equal(problems, []string{wrongMethodType}) {
+		t.Errorf("control: a call with a numeric method answers %q, want %q", problems, wrongMethodType)
+	} else {
+		t.Logf("control rejected a numeric method: %s", wrongMethodType)
 	}
 }
 
-// The one-record case publishes the example of the kind as it is: one of its stored publishes
-// carries the example's subject and its envelope, field for field, so the case cannot drift from a
-// new version of the example while the shape test still passes. Control: the example with its
-// event_id taken out matches no publish of the case.
 func TestTheGithubRateCasePublishesTheExample(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(githubRateExample)
@@ -301,9 +341,6 @@ func TestTheGithubRateCasePublishesTheExample(t *testing.T) {
 	}
 }
 
-// The github-rate route puts a message on the subject the example gives its scope, for each of
-// the three: the example's own installation message on its subject, and the same payload as an
-// App's and as a program's none scope on the subjects other_subjects names for them.
 func TestTheGithubRateRouteGivesTheExamplesSubjects(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(githubRateExample)

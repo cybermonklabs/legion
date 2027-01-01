@@ -3,34 +3,44 @@
  *  back from the fake Envoy, and the decision-block rows answer inside the live document. */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
-import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/features/refs/relative-time";
+import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/components/list/relative-time";
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
-import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  requestApproval,
+  resolveAsk,
+} from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import { sendAskBack } from "./ask-card";
 import { recordClipboard } from "./clipboard";
-import { documentEditor, indexedBlockAsk } from "./editor";
-import { drawer } from "./inbox-drawer";
+import { setDefaultFont } from "./default-font";
+import {
+  barAction,
+  composer,
+  documentEditor,
+  indexedBlockAsk,
+  openSpec,
+  selectEditorText,
+} from "./editor";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
+import { inboxAt } from "./inbox-pane-scroll";
 import { asSession } from "./inbox-threads";
+import { viewPanel } from "./issue-views";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
-import { openRefPicker, pickReference } from "./ref-picker";
+import { hiddenParts, openFresh, openRefPicker, pickReference } from "./ref-picker";
 import { resetDatabase } from "./reset";
 import { spendPageClock } from "./round-trips";
 import { pasteFile } from "./sends";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 
-/**
- * The ask card's answer box and the reply box under an answered ask share the
- * Conversation tab's field and reference picker. Ask back and Reply send a picked session's
- * reference in the comment body, and the server delivers the comment to that session. An answer
- * keeps the reference as a link in its text. A refused button says why in place
- * (`RefusableButton`), and one ask's header reads the same wherever the ask is drawn.
- */
-
-/** The one live session the `@` picker offers. */
 const planner = {
   capabilities: ["steer"],
   dir: "/workspaces/planner",
@@ -43,7 +53,6 @@ const planner = {
 
 const PLANNER_TARGET = `session:${sessionIds.planner}`;
 
-/** The asker of every ask these rows seed. */
 const asker = asSession(planner);
 
 const EMPTY_ANSWER_REFUSAL = "Pick an option or write an answer.";
@@ -54,7 +63,6 @@ test.beforeEach(async () => {
   await setLiveSessions([planner]);
 });
 
-/** An issue with one open ask on it, asked by the live session. */
 async function seedOpenAsk(question = "Which release path?") {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Answer area" });
@@ -62,31 +70,15 @@ async function seedOpenAsk(question = "Which release path?") {
   return { ask, issue };
 }
 
-/** Picks Planner's session at the end of `prefix` and checks the draft's reference. */
 async function pickPlanner(field: Locator, prefix: string): Promise<void> {
   await pickReference(field, `${prefix}@`, /^Planner\b/);
   await expect(field).toHaveValue(`${prefix}${plannerMention}`);
 }
 
-/** The comments the page posts on `issueKey` from here on, as the bodies it sent. */
 function postedComments(page: Page, issueKey: string): KeyedWrite<unknown>[] {
   return watchWrites(page, "POST", `/api/v1/issues/${issueKey}/comments`);
 }
 
-/** Opens `path` once the page is done with the answer to `askId` it sent from the Inbox: every
- *  write the page shows has landed, and the Inbox has moved off the row the answer took out of
- *  it. While a write is still out the page asks the browser to confirm leaving
- *  (`features/writes/write-storage.ts`), which Playwright answers by staying, so the navigation
- *  ends `net::ERR_ABORTED`; an answer's response reaches the network a few milliseconds before
- *  the page takes it (CI run 46036933044, this file's Inbox row on the iPhone: the answer's 200
- *  at 410134 ms, the goto at 410136 ms, `beforeunload` at 410143 ms). The page lets go of a
- *  write's kept copy as it takes the answer, so none kept is the page ready to leave. The Inbox
- *  re-reads its rows after that, and the answered row leaves them: below the column's width the
- *  reading view steps back to the list, and at it the column moves the selection off the row.
- *  Either is a navigation of the page's own, and one made while a goto is under way cancels the
- *  goto, which also ends `net::ERR_ABORTED` (CI run 47925657550, this file's Inbox Ask back row
- *  on the iPhone: no write kept by 654150 ms, the goto at 654182 ms, the page at `/` by
- *  654244 ms). An address that no longer names the answered row is the Inbox done moving. */
 async function gotoOnceAnswerSettles(page: Page, askId: string, path: string): Promise<void> {
   await expect.poll(() => keptWrites(page), { message: "a write the page shows is out" }).toBe(0);
   await expect(page, "the Inbox is still on the answered row").not.toHaveURL(
@@ -95,8 +87,6 @@ async function gotoOnceAnswerSettles(page: Page, askId: string, path: string): P
   await page.goto(path);
 }
 
-/** One ask's whole turn in the Conversation: an answered ask's card is the record alone, and the
- *  thread under it - its replies and its Write a reply control - is the turn's, beside it. */
 function conversationTurn(page: Page, askId: string): Locator {
   return page
     .getByRole("list", { name: "Conversation turns" })
@@ -104,42 +94,15 @@ function conversationTurn(page: Page, askId: string): Locator {
     .filter({ has: page.getByTestId(`ask-${askId}`) });
 }
 
-/** How long before the page's held clock the rows that read a header's time seed their asks:
- *  long enough that the time's two forms differ ("45 minutes ago", "45m ago"), so a place that
- *  draws the short form and one that draws the long form say the same instant in their own
- *  words, and a row that read the words alone would tell them apart. */
 const ASKED_BEFORE_MS = 45 * 60_000;
 
-/** Every `data-ask-*` field the headers inside `place` hold, with the place's own anchor quote,
- *  the state label as the reader sees it - the rendered text (`innerText`) of each label the
- *  browser draws, so a label the place leaves out, or hides, is missing here whatever its
- *  attributes say - and the instant its time names, its `<time>`'s `dateTime`. A decision block
- *  draws two headers - the block's own urgency and state, and the hosted card's, which adds the
- *  provenance, the reference and the label - so the fields are collected across them. A field
- *  two headers of one place disagree about is reported as both values, which fails the row with
- *  the disagreement in it. The labels are not deduplicated: a place draws one, so two read
- *  `Open + Open` and fail a row that expects `Open`.
- *
- *  The time's words are the form the place draws at its own width (`Timestamp`'s `shortUnder`:
- *  the card's short form under 32rem of body), so the places compare the instant, and each
- *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
- *  of that instant in the form the place draws, at the page's own clock.
- *
- *  A session asker's name comes from the agent registry (`GET /api/v1/agents/states`), which a fresh
- *  page reads once a session name is drawn (`SessionName.tsx`). Until the page has taken that
- *  read's answer, the name is the session's short id and its mark inside the header carries
- *  `data-agent-state="unknown"`, so each place is read once no session its headers draw is
- *  unknown. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
   const drawnHeaders = place.locator("[data-ask-header]");
-  // A header first, so the count below reads a drawn header and not a place still empty.
   await expect(drawnHeaders.first()).toBeAttached();
   await expect(
     drawnHeaders.locator('[data-agent-state="unknown"]'),
     "a session the header names is unknown until the page takes the agent registry's answer"
   ).toHaveCount(0);
-  // One read is enough: each row holds the page's clock, so a drawn time's words do not move
-  // once the header is drawn, and the read returns that clock beside them.
   const { held, now, times } = await place.evaluate((node) => {
     const names = ["urgency", "asker", "at", "copy", "state"];
     const held: Record<string, string | undefined> = {};
@@ -162,13 +125,9 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
       .filter(shown)
       .map((label) => label.innerText.trim());
     held.label = labels.length === 0 ? undefined : labels.join(" + ");
-    // The time a header says the ask was asked at is its first: every place draws who asked and
-    // when before anything it draws after them, such as a record's "Answered by" and its time.
-    // A header with no `data-ask-at` draws no provenance, and its time is not the ask's.
     const times = headers.flatMap((header) => {
       const time = header.querySelector("time");
       if (header.dataset.askAt === undefined || time === null) return [];
-      // A time whose two forms are the same words draws them once, with no form of its own.
       const drawn = [...time.querySelectorAll<HTMLElement>("[data-time-form]")].find(shown);
       return [
         { at: time.dateTime, short: drawn?.dataset.timeForm === "short", text: time.innerText },
@@ -177,7 +136,60 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
     held.time = joined(times.map((time) => time.at));
     const quote = node.querySelector("blockquote");
     held.anchor = quote?.textContent ?? undefined;
-    // Run in the page by `evaluate`: the page's own clock, which each time's words were read at.
+    return { held, now: Date.now(), times };
+  });
+  for (const { at, short, text } of times) {
+    const form: RelativeTimeForm = short ? "short" : "long";
+    expect
+      .soft(text.trim(), `the time of ${at} says its ${form} form`)
+      .toBe(relativeTimeLabel(new Date(at), now, form));
+  }
+  return held;
+}
+
+async function cardFacts(card: Locator): Promise<Record<string, string | undefined>> {
+  await expect(card.locator("[data-ask-card-head]").first()).toBeAttached();
+  await expect(card.locator("[data-ask-byline]").first()).toBeAttached();
+  await expect(
+    card.locator('[data-ask-byline] [data-agent-state="unknown"]'),
+    "a session the byline names is unknown until the page takes the agent registry's answer"
+  ).toHaveCount(0);
+  const { held, now, times } = await card.evaluate((node) => {
+    const own = (selector: string) =>
+      [...node.querySelectorAll<HTMLElement>(selector)].filter(
+        (found) => found.closest("[data-ask-card]") === node
+      );
+    const shown = (element: Element) =>
+      element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const joined = (values: readonly (string | undefined)[]) => {
+      const distinct = [...new Set(values.filter((value) => value !== undefined))];
+      return distinct.length === 0 ? undefined : distinct.join(" ≠ ");
+    };
+    const heads = own("[data-ask-card-head]");
+    const bylines = own("[data-ask-byline]");
+    const within = (parts: readonly HTMLElement[], selector: string) =>
+      parts.flatMap((part) => [...part.querySelectorAll<HTMLElement>(selector)]).filter(shown);
+    const states = within(heads, "[data-ask-state]");
+    const held: Record<string, string | undefined> = {
+      asker: joined(within(bylines, "[data-byline-name]").map((name) => name.innerText.trim())),
+      copy: joined(heads.map((head) => head.dataset.askCopy)),
+      label: joined(states.map((state) => state.innerText.trim())),
+      state: joined(states.map((state) => state.dataset.askState)),
+      urgency: joined(
+        within(heads, "[data-ask-head-urgency]").map((word) => word.dataset.askUrgency)
+      ),
+    };
+    const times = bylines.flatMap((byline) => {
+      const time = byline.querySelector<HTMLTimeElement>("[data-byline-time] time");
+      if (time === null) return [];
+      const drawn = [...time.querySelectorAll<HTMLElement>("[data-time-form]")].find(shown);
+      return [
+        { at: time.dateTime, short: drawn?.dataset.timeForm === "short", text: time.innerText },
+      ];
+    });
+    held.at = joined(times.map((time) => time.at));
+    held.time = held.at;
+    held.anchor = node.querySelector("blockquote")?.textContent ?? undefined;
     return { held, now: Date.now(), times };
   });
   for (const { at, short, text } of times) {
@@ -224,24 +236,23 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Every header's time says 45 minutes, each in the form its place draws (`headerFacts`).
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
-    // The Inbox, which draws the open ask's card: in the reading column at desktop width, in the
-    // row itself on a phone.
     await page.goto("/");
-    const inboxFacts = await headerFacts(await askCard(page, open.id));
-    expect(inboxFacts, "the Inbox card's header").toMatchObject({
+    const inboxFacts = await cardFacts(await askCard(page, open.id));
+    const shared = {
       anchor: quote,
       asker: "Planner",
       at: open.created_at,
       copy: `dispatch://${issue.key}/ask/${open.id}`,
-      label: "Open",
-      state: "open",
       time: open.created_at,
       urgency: "med",
+    };
+    expect(inboxFacts, "the Inbox card's head and byline").toEqual({
+      ...shared,
+      label: undefined,
+      state: undefined,
     });
 
-    // The Inbox drawer, over whatever page the reader is on, draws the same card.
     await page.goto(`/issues/${issue.key}`);
     await page
       .getByRole("button", { name: /^(Open inbox|Peek at the inbox)/ })
@@ -250,19 +261,17 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     const inbox = drawer(page);
     await expect(inbox.getByTestId(`ask-${open.id}`)).toBeVisible();
     expect(
-      await headerFacts(inbox.getByTestId(`ask-${open.id}`)),
-      "the Inbox drawer card's header"
-    ).toMatchObject(inboxFacts);
+      await cardFacts(inbox.getByTestId(`ask-${open.id}`)),
+      "the Inbox drawer card's head and byline"
+    ).toEqual(inboxFacts);
     await page.keyboard.press("Escape");
 
-    // The Conversation tab, where all three are drawn: the open card, the answered record and the
-    // resolved record.
     await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.locator("#issue-conversation-panel");
+    const conversation = viewPanel(page, "All");
     expect(
       await headerFacts(conversation.getByTestId(`ask-${open.id}`)),
       "the Conversation tab's open card's header"
-    ).toMatchObject(inboxFacts);
+    ).toMatchObject({ ...shared, label: "Open", state: "open" });
     const answeredFacts = await headerFacts(conversation.getByTestId(`ask-${answeredAsk.id}`));
     expect(answeredFacts, "the Conversation tab's answered record's header").toMatchObject({
       anchor: quote,
@@ -307,27 +316,29 @@ test("a decision block draws the same header fields as the ask's other places, w
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
     await page.goto("/");
-    const inboxFacts = await headerFacts(await askCard(page, blockAsk.id));
-    expect(inboxFacts, "the Inbox card's header").toMatchObject({
+    const inboxFacts = await cardFacts(await askCard(page, blockAsk.id));
+    const shared = {
       asker: "alice",
       at: blockAsk.created_at,
       copy: `dispatch://${issue.key}/ask/${blockAsk.id}`,
-      label: "Open",
-      state: "open",
       time: blockAsk.created_at,
       urgency: "high",
+    };
+    expect(inboxFacts, "the Inbox card's head and byline").toEqual({
+      ...shared,
+      anchor: undefined,
+      label: undefined,
+      state: undefined,
     });
 
-    // The block is its own anchor, so the block draws no quote; every other field is the same,
-    // and the block's two headers hold each field once between them - its label too, for an
-    // open ask and a resolved one alike. Each block is its own reported check (`expect.soft`),
-    // so a run where both draw a second label says so of both.
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     await expectHosted(block);
     expect.soft(await headerFacts(block), "the open decision block's headers").toEqual({
-      ...inboxFacts,
+      ...shared,
       anchor: undefined,
+      label: "Open",
+      state: "open",
     });
     const settledBlock = documentEditor(page).locator('[data-dispatch-ask-block="settle"]');
     await expectHosted(settledBlock);
@@ -360,7 +371,6 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
     const field = card.getByLabel("Your answer");
     await pickPlanner(field, "Ask ");
 
-    // Ask back posts it as a comment that names the session, and the session gets it.
     await sendAskBack(card);
     await expect
       .poll(() => comments.map((write) => write.input))
@@ -370,16 +380,14 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
       .toMatchObject([{ target_session: planner.session_id }]);
     await expect(field).toHaveValue("");
 
-    // Answer sends a draft that names the session, with the reference in the answer's text.
     await pickPlanner(field, "Over to ");
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
       .poll(() => answers.map((write) => write.input))
       .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
 
-    // The recorded answer reads the session as a link to it.
     await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
-    const answered = page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
+    const answered = viewPanel(page, "All").getByTestId(`ask-${ask.id}`);
     const link = answered.locator(`a[data-dispatch-ref="dispatch://agent/${planner.session_id}"]`);
     await expect(link).toHaveText("@Planner");
     await expect(link).toHaveAttribute("href", `/agents/${planner.session_id}/live`);
@@ -405,8 +413,6 @@ test("a decision block's answer area picks a session the same way and asks back 
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     const card = await expectHosted(block);
-    // The answer box stands in place under the options, named for the question back it holds
-    // while none is picked.
     const field = card.getByLabel("Ask a question back");
     await pickPlanner(field, "Ask ");
 
@@ -417,6 +423,166 @@ test("a decision block's answer area picks a session the same way and asks back 
     await expect
       .poll(() => getSentMessages())
       .toMatchObject([{ target_session: planner.session_id }]);
+  } finally {
+    await alice.close();
+  }
+});
+
+function referenceFields(page: Page, issueKey: string, askId: string) {
+  return [
+    {
+      field: viewPanel(page, "All").getByTestId(`ask-${askId}`).getByLabel("Your answer"),
+      path: `/issues/${issueKey}/conversation`,
+      where: "the answer box",
+    },
+    {
+      field: page.getByTestId("agent-composer").locator("textarea"),
+      path: `/agents/${planner.session_id}/live`,
+      where: "an agent's composer",
+    },
+  ];
+}
+
+async function openPlannerRow(field: Locator) {
+  const list = await openFresh(field, "Ask @");
+  const row = list.getByRole("option", { name: /^Planner\b/ });
+  const documents = row.getByRole("button", { exact: true, name: "Documents" });
+  await expect(documents).toBeVisible();
+  await row.scrollIntoViewIfNeeded();
+  return { documents, list, row };
+}
+
+function drawnName(button: Locator): Promise<"a cut word" | "the sign" | "the word"> {
+  return button.evaluate((node) => {
+    const word = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+    const sign = node.querySelector("svg");
+    const letters = document.createRange();
+    letters.selectNodeContents(word ?? node);
+    const endsShown = (box: DOMRect | undefined, owner: Element | null | undefined) =>
+      box === undefined || owner == null
+        ? 0
+        : [box.left + 1, box.right - 1].filter((x) =>
+            owner.contains(document.elementFromPoint(x, box.top + box.height / 2))
+          ).length;
+    const wordEnds = endsShown(letters.getBoundingClientRect(), word?.parentElement);
+    const signEnds = endsShown(sign?.getBoundingClientRect(), sign?.parentElement);
+    if (wordEnds === 2 && signEnds === 0) return "the word";
+    return wordEnds === 0 && signEnds === 2 ? "the sign" : "a cut word";
+  });
+}
+
+// SLOW(>=2s): three pages are drawn at each of two font sizes, and the list of a writing box on each opened.
+test("the list of references is whole, nothing covers it and the line being typed stays in the window at 320 px, with a font of 16 px and of 32 px, in an answer box, an agent's composer and a comment on a document", async ({
+  browser,
+}) => {
+  await setLiveSessions([
+    planner,
+    ...["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay"].map((title) => ({
+      ...planner,
+      session_id: `crew-${title.toLowerCase()}`,
+      title,
+    })),
+  ]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The words of a comment.",
+    title: "Large letters",
+  });
+  const ask = await createAsk(issue.key, { question: "Which release path?" }, asker);
+  const alice = await asUser(browser, "alice", { viewport: { height: 700, width: 320 } });
+  try {
+    const page = await alice.newPage();
+    const expectWhole = async (field: Locator, where: string) => {
+      const list = await openFresh(field, "@");
+      await expect(list.getByRole("option", { name: /^Fay\b/ }), where).toBeAttached();
+      await expect(list, where).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => hiddenParts(list), { message: where }).toEqual([]);
+      await expect
+        .poll(() => field.evaluate((node) => node.getBoundingClientRect().top), { message: where })
+        .toBeGreaterThan(-1);
+      await field.fill("");
+    };
+    for (const font of [16, 32]) {
+      await setDefaultFont(page, font);
+      for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+        await page.goto(path);
+        await expectWhole(field, `${where}, ${font} px`);
+      }
+      await openSpec(page, issue.key, "The words of a comment.");
+      await selectEditorText(page, "The words of a comment.");
+      await barAction(page, "Comment");
+      await expectWhole(
+        composer(page).getByRole("textbox", { exact: true, name: "Comment" }),
+        `a comment on a document, ${font} px`
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two pages are drawn, and the list of each opened and pressed at three widths.
+test("the middle of a session's row picks the session on a narrow screen, and Documents stands beside it as a whole word or a sign @phone", async ({
+  browser,
+  hasTouch,
+}) => {
+  const { ask, issue } = await seedOpenAsk();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+      await page.goto(path);
+      for (const width of [320, 375, 390]) {
+        await page.setViewportSize({ height: 844, width });
+        const { documents, row } = await openPlannerRow(field);
+        const past = await row.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const button = node.querySelector("button")?.getBoundingClientRect();
+          return button === undefined ? Number.NaN : button.left - (box.left + box.width / 2);
+        });
+        const at = `${where}, ${width} px`;
+        expect(
+          Math.round(past),
+          `${at}: a finger on the middle of the row reaches Documents`
+        ).toBeGreaterThanOrEqual(20);
+        expect(await drawnName(documents), at).not.toBe("a cut word");
+        await (hasTouch ? row.tap() : row.click());
+        await expect
+          .poll(async () => (await field.inputValue()).trim(), { message: at })
+          .toBe(`Ask ${plannerMention}`);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two pages are drawn, and the list of each opened and pressed twice.
+test("on a wide touch screen a finger just above or below Documents opens the documents of the session", async ({
+  browser,
+}) => {
+  const { ask, issue } = await seedOpenAsk();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+      await page.goto(path);
+      for (const off of [-21, 21]) {
+        const at = `${where}, ${off} px from the middle of Documents`;
+        const { documents, list } = await openPlannerRow(field);
+        expect(await drawnName(documents), at).toBe("the word");
+        const box = await documents.boundingBox();
+        if (box === null) throw new Error(`${at}: Documents has no box`);
+        expect(box.height / 2, `${at}: the press lands on the button's own box`).toBeLessThan(20);
+        await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + off);
+        await expect(list.getByTestId("ref-picker-no-parts"), at).toBeVisible();
+        await expect(field, at).toHaveValue("Ask @");
+      }
+    }
   } finally {
     await alice.close();
   }
@@ -433,10 +599,8 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
     await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.locator("#issue-conversation-panel");
+    const conversation = viewPanel(page, "All");
 
-    // The open ask's own card in the timeline: the compact variant, whose answer area stands in
-    // place under its options.
     const openCard = conversation.getByTestId(`ask-${ask.id}`);
     await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");
     await sendAskBack(openCard);
@@ -444,8 +608,6 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
 
-    // The reply box under the answered ask, behind its own Write a reply control. An answered
-    // ask's card is its record, and the thread with that control is the turn's, beside it.
     const answeredTurn = conversationTurn(page, decided.id);
     await answeredTurn.getByRole("button", { name: "Write a reply" }).click();
     await pickPlanner(answeredTurn.getByLabel("Reply"), "Over to ");
@@ -482,8 +644,6 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
     await open.click();
     await pickPlanner(turn.getByLabel("Reply"), "Over to ");
 
-    // The box closes with its disclosure. The draft keeps the reference, so the reply still
-    // reaches the session chosen before the box closed.
     await open.click();
     await expect(turn.getByLabel("Reply")).toHaveCount(0);
     await open.click();
@@ -512,24 +672,15 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
     const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
-    // Each refused press's half second is spent on the page's clock at once (`spendPageClock`):
-    // installed before the page's first load, so every timer the page sets is the clock's.
     await page.clock.install();
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const expectRefused = async (button: Locator, reason: string) => {
-      // A refused button keeps its place in the tab order, so the reader can reach and hold it;
-      // pressing it anyway does nothing. The press is read after it as well as the reach before
-      // it: a forced press lands on whatever the page leaves at that point, and the Reply half
-      // of this row found its own press reaching another control's refused Send, so each press
-      // here says where it landed - a refused button that keeps the focus is the button pressed.
       await button.focus();
       await expect(button).toBeFocused();
       await expect(button).toBeDisabled();
       await expect(button).toHaveAttribute("title", reason);
       await expect(button).toHaveAccessibleDescription(reason);
-      // Before the press the reason is the button's description alone, drawn by nothing on the
-      // screen; the press is what the line under the box answers.
       await expect(card.getByText(reason, { exact: true })).toHaveClass(/\bsr-only\b/);
       await button.scrollIntoViewIfNeeded();
       await button.click({ force: true });
@@ -542,13 +693,10 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       card.getByRole("button", { exact: true, name: "Answer" }),
       EMPTY_ANSWER_REFUSAL
     );
-    // The menu's Ask back refuses the same empty box, and its press sends nothing.
     await card.locator("[data-ask-menu-button]").click();
     const askBackItem = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
     await expect(askBackItem).toHaveAttribute("aria-disabled", "true");
     await expect(askBackItem).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
-    // A refused item keeps the focus and its menu on both Enter and a pointer press. Playwright
-    // treats aria-disabled as disabled, so force the pointer press to exercise its handler.
     await askBackItem.focus();
     await expect(askBackItem).toBeFocused();
     await askBackItem.press("Enter");
@@ -557,9 +705,6 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     await expect(askBackItem).toBeFocused();
     await expect(page.locator("[data-ask-menu]")).toBeVisible();
     await page.keyboard.press("Escape");
-    // Nothing being sent cannot be awaited: half a second of the page's clock is the window either
-    // press would have reached the server in, and every write this row makes lands well inside
-    // it. The round trip after it has every request the page sent by then read.
     await spendPageClock(
       page,
       500,
@@ -571,11 +716,6 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     expect(comments).toEqual([]);
 
     await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
-    // And the same card, given words, answers: `answers` is the list this page's answers land
-    // in, so its empty read above is Answer's refusal and not a watch on an address the page
-    // never posts to. The answer is waited for as well as its request, so the page below loads
-    // with no write of this one's still out; it posts no comment, so `comments` reads on as it
-    // did.
     const field = card.getByLabel("Your answer");
     await field.fill("Ship it.");
     const landed = page.waitForResponse(
@@ -599,20 +739,10 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     await expect(reply).toHaveAttribute("title", EMPTY_DRAFT_REFUSAL);
     await expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     await expect(turn.getByText(EMPTY_DRAFT_REFUSAL, { exact: true })).toHaveClass(/\bsr-only\b/);
-    // The press is made where the button is the thing under it. On a phone the conversation's
-    // own composer is pinned to the bottom of the screen, and the turn's Reply button lies
-    // under it where the page leaves it: a forced press at that point reaches the composer's
-    // own refused `Send` - which is where the focus then went, and why nothing below could be
-    // read of Reply at all. A refused button takes no unforced press to wait for either
-    // (`aria-disabled` is Playwright's "not enabled"), so the scroll is what makes the press
-    // the reader's.
     await reply.evaluate((button) => {
       button.scrollIntoView({ block: "center" });
     });
     await reply.click({ force: true });
-    // And the press left the focus where it was: what c-a1 asks of a refused Reply is that the
-    // reader keeps it with its reason, and a focus read only before the press says nothing
-    // about what the press did with it.
     await expect(reply).toBeFocused();
     await expect(turn.getByText(EMPTY_DRAFT_REFUSAL, { exact: true })).toBeVisible();
     await expect(turn.getByText(EMPTY_DRAFT_REFUSAL, { exact: true })).not.toHaveClass(
@@ -620,9 +750,6 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     );
     await expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     await turn.getByLabel("Reply").press("ControlOrMeta+Enter");
-    // Nothing being sent cannot be awaited: half a second of the page's clock is the window a
-    // press that was going to post this reply would have posted it in. The round trip after it
-    // has every request the page sent by then read.
     await spendPageClock(
       page,
       500,
@@ -632,9 +759,6 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     );
     expect(comments).toEqual([]);
 
-    // And the box, given words, posts its reply: `comments` is the list this page's comments
-    // land in, so both of its empty reads above are refusals - Ask back's and Reply's - and not
-    // a watch on an address the page never posts to.
     await turn.getByLabel("Reply").fill("The right one.");
     await turn.getByLabel("Reply").press("ControlOrMeta+Enter");
     await expect
@@ -661,7 +785,6 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
     const field = card.getByLabel("Your answer");
     await field.fill("See");
     await pasteFile(field, "notes.md", "the notes");
-    // A file that is no picture joins the draft as its plain reference (`uploadedFileText`).
     const line = `dispatch://${issue.key}/artifact/notes-md`;
     await expect(field).toHaveValue(`See ${line}`);
     await field.press("ControlOrMeta+Enter");
@@ -709,8 +832,6 @@ test("the open picker owns the arrows and Enter inside an Inbox ask card @phone"
     const option = list.getByRole("option", { name: /^Planner\b/ });
     const next = list.getByRole("option", { name: /^Planning assistant\b/ });
     await expect(next).toBeVisible();
-    // The shared picker highlights its first row on open. Both arrows move its highlight
-    // without moving the Inbox's selection or the field's focus.
     await expect(option).toHaveAttribute("aria-selected", "true");
     await field.press("ArrowDown");
     await expect(next).toHaveAttribute("aria-selected", "true");
@@ -722,10 +843,6 @@ test("the open picker owns the arrows and Enter inside an Inbox ask card @phone"
     await expect(field).toHaveValue(plannerMention);
     await expect(list).toHaveCount(0);
     await expect(field).toBeFocused();
-    // Nor did the arrows or the Enter move the Inbox: beside the reading column the question's
-    // row is still on the screen and the one selected, and below the column's width, where the
-    // Inbox reads the open row in place of the list, the reading view still reads
-    // this question.
     if (hasReadingPane(page)) {
       await expect(inboxRow(page, ask.id)).toBeVisible();
       await expect(inboxRow(page, ask.id)).toHaveAttribute("data-inbox-selected", "true");
@@ -757,6 +874,240 @@ test("an ask reply in the Inbox copies its own dispatch:// reference @phone", as
     await expect(reply).toContainText("Which environment?");
     await reply.getByRole("button", { name: /^Copy reference/ }).click();
     expect(await copied()).toEqual([`dispatch://${issue.key}/comment/${posted.id}`]);
+  } finally {
+    await alice.close();
+  }
+});
+
+const NESTED_DECISIONS =
+  'Intro, with [a link](https://example.test/intro).\n\n:::ask{#outer urgency="high" multiple="false" state="open"}\nWhich way?\n\n- Left\n- Right\n:::\n\n:::ask{#inner urgency="high" multiple="false" state="open"}\nWhich mirror?\n\n- North\n- South\n:::\n';
+
+async function heldCard(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.closest("[data-ask-card]")?.getAttribute("data-ask-card") ?? null
+  );
+}
+
+async function ownText(card: Locator): Promise<string> {
+  return card.evaluate((element) => {
+    const copy = element.cloneNode(true) as HTMLElement;
+    for (const documents of copy.querySelectorAll("[data-ask-documents]")) documents.remove();
+    return copy.textContent ?? "";
+  });
+}
+
+async function openWithOuterPicked(
+  open: () => Promise<Locator>,
+  ids: { inner: string; outer: string },
+  where: string
+): Promise<{ inner: Locator; outer: Locator; outerOption: Locator }> {
+  const outer = await open();
+  const inner = outer.locator(`[data-ask-documents] [data-ask-card="${ids.inner}"]`);
+  await expect(
+    inner,
+    `${where}: the other decision's card in the opened one's document`
+  ).toBeVisible({ timeout: 30_000 });
+  const outerOption = outer
+    .locator("[data-ask-option]:not([data-ask-documents] [data-ask-option])")
+    .first();
+  if (!(await outerOption.isChecked())) await outerOption.check();
+  await expect(
+    outerOption,
+    `${where}: the opened decision holds a pick it could send`
+  ).toBeChecked();
+  return { inner, outer, outerOption };
+}
+
+async function pressInDocument(
+  page: Page,
+  documents: Locator,
+  where: string,
+  covers: readonly string[]
+): Promise<void> {
+  const controls = await documents.evaluate((box) =>
+    [...box.querySelectorAll<HTMLElement>("a[href], button, select, [tabindex]")]
+      .filter(
+        (element) => element.closest("[data-ask-card]")?.closest("[data-ask-documents]") !== box
+      )
+      .filter((element) => !element.isContentEditable && element.checkVisibility())
+      .map((element, index) => {
+        element.setAttribute("data-e2e-control", String(index));
+        return element.getAttribute("aria-label") ?? element.textContent?.trim().slice(0, 40) ?? "";
+      })
+  );
+  console.log(
+    `${where}: shown controls in the document outside any question: ${controls.join(" | ")}`
+  );
+  expect(controls.length, `${where}: the document shows a control to press in`).toBeGreaterThan(0);
+  expect(controls, `${where}: the document's shown controls`).toEqual(
+    expect.arrayContaining([...covers])
+  );
+  for (const [index, name] of controls.entries()) {
+    const control = documents.locator(`[data-e2e-control="${index}"]`);
+    await control.focus();
+    await expect(control, `${where}: ${name} holds the focus as Ctrl+Enter goes`).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+Enter");
+  }
+}
+
+async function seedNestedDecisions(): Promise<{ inner: string; outer: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: NESTED_DECISIONS,
+    title: "Nested decisions",
+  });
+  const outer = await indexedBlockAsk(issue.key, "outer");
+  const inner = await indexedBlockAsk(issue.key, "inner");
+  return { inner: inner.id, outer: outer.id };
+}
+
+async function stateOf(id: string): Promise<string> {
+  return (await getAsk(id)).ask.state;
+}
+
+function openedFresh(page: Page, id: string): () => Promise<Locator> {
+  return async () => {
+    await page.goto(inboxAt(id));
+    return askCard(page, id);
+  };
+}
+
+async function sendFromOwnBox(
+  page: Page,
+  outer: Locator,
+  id: string,
+  where: string
+): Promise<void> {
+  await outer
+    .locator("[data-ask-answer]:not([data-ask-documents] [data-ask-answer])")
+    .first()
+    .fill("Left, for the mirror.");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect
+    .poll(() => stateOf(id), {
+      message: `${where}: the check sees Ctrl+Enter send the opened decision`,
+    })
+    .toBe("answered");
+}
+
+// SLOW(>=2s): two decision blocks indexed out of a live document, opened in the Inbox and in the drawer.
+test("Enter, Ctrl+Enter and a digit in a decision drawn in another decision's document act on that decision alone @phone", async ({
+  browser,
+}) => {
+  const ids = await seedNestedDecisions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const { inner, outer, outerOption } = await openWithOuterPicked(
+      openedFresh(page, ids.outer),
+      ids,
+      where
+    );
+    const innerOption = inner.locator("[data-ask-option]").first();
+    const before = await ownText(outer);
+    await innerOption.focus();
+    await page.keyboard.press("Enter");
+    expect(await heldCard(page), `${where}: Enter on the other decision's option`).toBe(ids.inner);
+    await innerOption.focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await innerOption.focus();
+    await page.keyboard.press("2");
+    await expect(
+      inner.locator("[data-ask-option]").nth(1),
+      `${where}: 2 picks in the focused question`
+    ).toBeChecked();
+    await expect(outerOption, `${where}: the opened decision keeps its own pick`).toBeChecked();
+    await pressInDocument(page, outer.locator("[data-ask-documents]"), where, ["a link"]);
+    await page.waitForTimeout(1000);
+    expect(await stateOf(ids.outer), `${where}: the opened decision is not sent`).toBe("open");
+    expect(await ownText(outer), `${where}: the opened decision's own card is unchanged`).toBe(
+      before
+    );
+    const drawnPage = await alice.newPage();
+    await drawnPage.goto("/agents");
+    await peekTrigger(drawnPage).click();
+    const drawnCard = drawer(drawnPage).getByTestId(`ask-${ids.outer}`);
+    await expect(drawnCard).toBeVisible();
+    await expect(
+      drawnCard.locator("[data-ask-documents] [data-ask-card]"),
+      "the drawer's decision card draws no document, so no question in one"
+    ).toHaveCount(0);
+    await page.bringToFront();
+    await sendFromOwnBox(page, outer, ids.outer, where);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two decision blocks indexed out of a live document, the Inbox opened afresh for each letter.
+test("r, a, b and n in a decision drawn in another decision's document act on that decision alone @phone", async ({
+  browser,
+}) => {
+  const ids = await seedNestedDecisions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const open = openedFresh(page, ids.outer);
+    for (const letter of ["r", "a", "b", "n"]) {
+      const drawn = await openWithOuterPicked(open, ids, `${where}, ${letter}`);
+      const shown = await ownText(drawn.outer);
+      await drawn.inner.locator("[data-ask-option]").first().focus();
+      await page.keyboard.press(letter);
+      expect(await heldCard(page), `${where}: ${letter} on the other decision's option`).not.toBe(
+        ids.outer
+      );
+      await page.waitForTimeout(1000);
+      expect(
+        await stateOf(ids.outer),
+        `${where}: ${letter} sends no answer to the opened decision`
+      ).toBe("open");
+      expect(
+        await ownText(drawn.outer),
+        `${where}: ${letter} leaves the opened decision's card`
+      ).toBe(shown);
+    }
+    const control = await openWithOuterPicked(open, ids, `${where}, control`);
+    await sendFromOwnBox(page, control.outer, ids.outer, where);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an approval request opened on a stored document version, whose document draws its own controls.
+test("Ctrl+Enter on a control of an approval request's document leaves the request open @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The plan, with [a link](https://example.test/plan).",
+    title: "Approval keys",
+  });
+  const askId = (await requestApproval(issue.primary_artifact_id, {}, asker)).ask?.id;
+  if (askId === undefined) throw new Error("the approval request opened no ask");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const card = await openedFresh(page, askId)();
+    const documents = card.locator("[data-ask-documents]");
+    await expect(documents.getByRole("link", { name: "a link" })).toBeVisible({ timeout: 30_000 });
+    await card.getByRole("button", { exact: true, name: "Request changes" }).first().click();
+    const reason = card.getByRole("textbox", { name: "Reason (required)" });
+    await reason.fill("Name the rollback step.");
+    await pressInDocument(page, documents, where, ["Version 1", "a link"]);
+    await page.waitForTimeout(1000);
+    expect(await stateOf(askId), `${where}: the request is not answered`).toBe("open");
+    await expect(reason, `${where}: the reason stays unsent`).toHaveValue(
+      "Name the rollback step."
+    );
+    await card.getByRole("button", { name: "Send request for changes" }).click();
+    await expect
+      .poll(() => stateOf(askId), { message: `${where}: the check sees the request answered` })
+      .toBe("answered");
   } finally {
     await alice.close();
   }

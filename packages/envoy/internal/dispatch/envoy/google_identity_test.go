@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,12 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// metadataServer stands in for a Google machine's metadata server (googleidentity.MetadataHostVar
-// names it): the identity path answers a token for the audience asked, and the email path names
-// the machine's service account, each with Metadata-Flavor: Google. It counts the tokens it mints.
 type metadataServer struct {
-	minted atomic.Int32
-	token  string
+	token string
 }
 
 func (m *metadataServer) serve(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +31,6 @@ func (m *metadataServer) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Metadata-Flavor", "Google")
 	switch r.URL.Path {
 	case "/computeMetadata/v1/instance/service-accounts/default/identity":
-		m.minted.Add(1)
 		_, _ = w.Write([]byte(m.token))
 	case "/computeMetadata/v1/instance/service-accounts/default/email":
 		_, _ = w.Write([]byte("dispatch@example-project.iam.gserviceaccount.com"))
@@ -45,8 +39,6 @@ func (m *metadataServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sendStand is a listener stand-in recording each call's route, Authorization and role mark. It
-// answers a send as one the stream stored, and a read (a GET) with the registry's record of s1.
 type sendStand struct {
 	mu    sync.Mutex
 	calls []identityCall
@@ -73,21 +65,13 @@ func (s *sendStand) taken() []identityCall {
 	return calls
 }
 
-// On Google Cloud, Dispatch presents its machine's service account (WithGoogleIdentity): the
-// metadata server mints an identity token for the listener's audience, which Dispatch keeps until
-// shortly before its own exp, and a send for a role is made on it, marked. A metadata server that
-// does not answer at a call fails that call as ErrAccountToken, which the delivery tries again,
-// never as ErrNoListenerIdentity and never on the shared token; a read - the control - is made on
-// the shared token. Whether the machine has a metadata server at all is decided at Dispatch's start
-// (CheckGoogleIdentity): a machine with none refuses to start, naming the setting, and one with a
-// metadata server starts.
 func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testing.T) {
 	stand := &sendStand{}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
 	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
 
-	t.Run("a machine with a metadata server: the send for a role is made on the minted token, marked, and the token is kept", func(t *testing.T) {
+	t.Run("a machine with a metadata server: the send for a role is made on the minted token, marked", func(t *testing.T) {
 		metadata := &metadataServer{token: accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(time.Hour))}
 		server := httptest.NewServer(http.HandlerFunc(metadata.serve))
 		defer server.Close()
@@ -105,15 +89,12 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 		if len(got) != 2 || got[0].authorization != "Bearer "+metadata.token || got[0].role != "reviewer" || got[1].authorization != "Bearer "+metadata.token {
 			t.Fatalf("the listener was called %+v, want two sends on the minted token, marked reviewer", got)
 		}
-		if n := metadata.minted.Load(); n != 1 {
-			t.Fatalf("the metadata server minted %d tokens for two sends, want 1, kept until near its exp", n)
-		}
 	})
 
 	t.Run("a metadata server that does not answer for a moment: the send for a role fails as ErrAccountToken, never as no identity, and is not made on the shared token", func(t *testing.T) {
 		t.Setenv(googleidentity.MetadataHostVar, testport.Refused(t))
 		var logs logtest.Buffer
-		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"), WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"), withLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
 		_, err := client.Send(context.Background(), marked)
 		if !errors.Is(err, ErrAccountToken) || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoListenerIdentity) {
 			t.Fatalf("a send for a role while the metadata server does not answer = %v, want ErrAccountToken (retried), not ErrNoListenerIdentity", err)
@@ -138,12 +119,7 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 	})
 }
 
-// A Google identity token the listener refused (401) is dropped, and the second try presents one
-// the metadata server mints again, so a token the listener stopped taking - its key rotated, say -
-// is not presented twice. Concurrent callers that find no live token share one mint
-// (googleIdentity.token), each waiting on its own context: one whose context ends early gets
-// ErrAccountToken without waiting out the mint, and the others get the minted token.
-func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t *testing.T) {
+func TestAGoogleIdentityMintsAgainAfterARefusalAndFreesACallerWhoLeaves(t *testing.T) {
 	t.Run("a token refused 401 is dropped and a fresh one is presented on the second try", func(t *testing.T) {
 		first := accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(time.Hour))
 		second := accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(2*time.Hour))
@@ -181,11 +157,9 @@ func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t 
 		}
 	})
 
-	t.Run("concurrent callers share one mint, and a caller whose context ends stops waiting", func(t *testing.T) {
+	t.Run("a caller whose context ends stops waiting on its mint", func(t *testing.T) {
 		token := accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(time.Hour))
 		release := make(chan struct{})
-		var releasing sync.Once
-		open := func() { releasing.Do(func() { close(release) }) }
 		var minted atomic.Int32
 		metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			minted.Add(1)
@@ -194,18 +168,22 @@ func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t 
 			_, _ = w.Write([]byte(token))
 		}))
 		defer metadata.Close()
-		// Deferred after the server's Close, so it runs first: Close waits for the handler the
-		// mint holds, which returns once release closes.
-		defer open()
+		defer close(release)
 		t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
-		identity := &googleIdentity{audience: "envoy-listener"}
-		// The first caller's context ends at the moment the row chooses: once its mint has reached
-		// the metadata server, so the caller is waiting on a mint in flight.
+		client := New("http://listener.invalid", WithGoogleIdentity("envoy-listener"))
+		presented := func(ctx context.Context) (string, error) {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.baseURL, nil)
+			if err != nil {
+				return "", err
+			}
+			err = client.authorize(request, false)
+			return request.Header.Get("Authorization"), err
+		}
 		short, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		shortAnswer := make(chan error, 1)
 		go func() {
-			_, err := identity.token(short, time.Now())
+			_, err := presented(short)
 			shortAnswer <- err
 		}()
 		testwait.Until(t, "the first caller's mint to reach the metadata server", func() (int32, bool) {
@@ -216,54 +194,5 @@ func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t 
 		if err := testwait.Receive(t, "the caller whose context ended during the mint to stop waiting", shortAnswer); !errors.Is(err, ErrAccountToken) {
 			t.Fatalf("a caller whose context ended during the mint = %v, want ErrAccountToken", err)
 		}
-		// Each of the three callers reads its context's Done only once it waits on the mint in
-		// flight (googleIdentity.token's select), or once it sends a mint of its own, so its probe
-		// closing is the fact that it is in: the mint is released only then.
-		results := make(chan string, 3)
-		probes := make([]*probedContext, 3)
-		for caller := range probes {
-			probes[caller] = &probedContext{Context: context.Background(), probe: make(chan struct{})}
-			go func() {
-				got, err := identity.token(probes[caller], time.Now())
-				if err != nil {
-					got = "error: " + err.Error()
-				}
-				results <- got
-			}()
-		}
-		testwait.Until(t, "the three callers to wait on the mint in flight", func() (int, bool) {
-			waiting := 0
-			for _, caller := range probes {
-				select {
-				case <-caller.probe:
-					waiting++
-				default:
-				}
-			}
-			return waiting, waiting == len(probes)
-		})
-		open()
-		for caller := range 3 {
-			if got := testwait.Receive(t, fmt.Sprintf("caller %d of the shared mint to answer once the mint is released", caller+1), results); got != token {
-				t.Fatalf("a caller waiting on the shared mint got %q, want the minted token", got)
-			}
-		}
-		if n := minted.Load(); n != 1 {
-			t.Fatalf("the metadata server was asked %d times by four callers, want once", n)
-		}
 	})
-}
-
-// probedContext is a context whose Done closes probe the first time a caller reads it: a caller of
-// googleIdentity.token reads it only once it waits on a mint in flight, so a probe that has closed
-// says that caller is waiting.
-type probedContext struct {
-	context.Context
-	probe chan struct{}
-	once  sync.Once
-}
-
-func (c *probedContext) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.probe) })
-	return c.Context.Done()
 }

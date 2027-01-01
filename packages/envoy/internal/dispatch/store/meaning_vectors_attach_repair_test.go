@@ -4,12 +4,19 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// Without the attach's repair, a sync planned against the old partition list
-// can miss the row moved out of the default partition while it waits.
+func attachLabel(ctx context.Context, db *Store) error {
+	return pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		_, err := attachMeaningVectorPartitionAtOnce(ctx, tx, "LABL", meaningVectorMoveBatch)
+		return err
+	})
+}
+
 func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"delete", "clear"} {
@@ -59,7 +66,7 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 					when tag in ('ALTER TABLE') execute function public.test_pause_vector_attach()`)
 				attached := make(chan error, 1)
 				go func() {
-					attached <- db.attachMeaningVectorPartition(ctx, "LABL", "meaning_vectors_p_labl")
+					attached <- attachLabel(ctx, db)
 				}()
 				testwait.Eventually(t, "real attach to reach the DDL gate after moving the row", func() bool {
 					var waiting bool
@@ -127,8 +134,6 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 	}
 }
 
-// Distinct repair keys come from the rows actually moved, not from owner_id,
-// which lacks the comment/message/ask prefix used by the repair function.
 func TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -151,7 +156,7 @@ func TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := attachMeaningVectorPartitionInTx(ctx, tx, "LABL", "meaning_vectors_p_labl"); err != nil {
+		if _, err := attachMeaningVectorPartitionAtOnce(ctx, tx, "LABL", meaningVectorMoveBatch); err != nil {
 			tx.Rollback(context.Background())
 			t.Fatal(err)
 		}
@@ -183,7 +188,7 @@ func TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack(t *testing.T) 
 			}
 		}
 	}
-	if err := db.attachMeaningVectorPartition(ctx, "LABL", "meaning_vectors_p_labl"); err != nil {
+	if err := attachLabel(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	if got := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); got != 6 {

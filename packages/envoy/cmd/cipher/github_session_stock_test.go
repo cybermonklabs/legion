@@ -4,34 +4,23 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
 const (
@@ -45,9 +34,23 @@ const (
 )
 
 func TestGitHubSessionStockCLI(t *testing.T) {
-	binaries := filepath.SplitList(os.Getenv("GH_PILOT_TEST_BIN"))
-	if len(binaries) == 0 {
-		t.Skip("set GH_PILOT_TEST_BIN to the absolute paths of the stock GitHub CLI binaries")
+	var binaries []string
+	if root := os.Getenv("TEST_SRCDIR"); root != "" || githubSessionBazelFixture() {
+		paths := filepath.SplitList(os.Getenv("GH_PILOT_TEST_RUNFILES"))
+		if root == "" || len(paths) != 2 {
+			t.Fatal("Bazel must supply TEST_SRCDIR and both stock gh runfiles in GH_PILOT_TEST_RUNFILES")
+		}
+		for _, path := range paths {
+			if path = filepath.FromSlash(path); !filepath.IsLocal(path) {
+				t.Fatalf("stock gh runfile %q is not relative to TEST_SRCDIR", path)
+			}
+			binaries = append(binaries, filepath.Join(root, path))
+		}
+	} else {
+		binaries = filepath.SplitList(os.Getenv("GH_PILOT_TEST_BIN"))
+		if len(binaries) == 0 {
+			t.Skip("set GH_PILOT_TEST_BIN to the absolute paths of the stock GitHub CLI binaries")
+		}
 	}
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		t.Fatal("the stock CLI proof requires a real PostgreSQL via BROKER_TEST_DATABASE_URL")
@@ -68,12 +71,13 @@ func TestGitHubSessionStockCLI(t *testing.T) {
 		})
 	}
 	if len(wantVersions) != 0 {
-		t.Fatalf("stock versions missing from GH_PILOT_TEST_BIN: %v", wantVersions)
+		t.Fatalf("stock gh versions missing: %v", wantVersions)
 	}
 }
 
 func testGitHubSessionStockCLI(t *testing.T, gh string) {
-	rig, upstream, caFile := githubSessionBroker(t, nil)
+	stand := newGitHubSessionStand(t, nil)
+	rig, upstream, caFile := stand.rig, stand.upstream, stand.ca
 	var trapRequests, trapConnects atomic.Int32
 	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		trapRequests.Add(1)
@@ -88,7 +92,7 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 		cmd := exec.CommandContext(t.Context(), gh, args...)
 		cmd.Dir = dir
 		cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "GH_CONFIG_DIR=" + dir, "GH_TOKEN=" + token,
-			"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "HTTPS_PROXY=" + trap.URL, "NO_PROXY="}
+			"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_TELEMETRY=false", "HTTPS_PROXY=" + trap.URL, "NO_PROXY="}
 		body, err := cmd.CombinedOutput()
 		return string(body), err
 	}
@@ -280,328 +284,4 @@ func pilotFixtureTransport(t *testing.T, grant githubSessionGrant) *http.Transpo
 		t.Fatal("load the fixture grant roots")
 	}
 	return githubSessionTransport(proxyURL, roots)
-}
-
-func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest.Rig, *proxyrulestest.Service, string) {
-	t.Helper()
-	standOptions := proxyrulestest.GitHubOptions{
-		Installations:  map[string]int64{"example-org": 7},
-		Repositories:   map[string][]string{"example-org": {"example-repo"}},
-		Permissions:    map[string]map[string]string{"example-org": {"actions": "read", "metadata": "read", "statuses": "write"}},
-		DistinctTokens: true,
-	}
-	stand := proxyrulestest.NewGitHubStand(standOptions)
-	mint, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(mint.Close)
-	mint.AnswerWith(stand.Answer)
-	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{"api.github.com", pilotSignedHost}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(upstream.Close)
-	var firstAuth atomic.Pointer[string]
-	upstream.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
-		auth := seen.Header.Get("Authorization")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == pilotWritePath:
-			if auth == "Bearer "+pilotDirectToken {
-				w.WriteHeader(http.StatusCreated)
-			} else {
-				return stand.Answer(w, r, seen)
-			}
-		case r.Method == http.MethodGet && r.URL.Path == pilotPath && strings.HasPrefix(auth, "Bearer ghs_standin_"):
-			firstAuth.CompareAndSwap(nil, &auth)
-			if auth == *firstAuth.Load() && r.Header.Get("If-None-Match") == `"pilot-etag"` {
-				w.WriteHeader(http.StatusNotModified)
-				return true
-			}
-			w.Header().Set("ETag", `"pilot-etag"`)
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"marker":"pilot read"}`)
-		case r.Method == http.MethodGet && r.URL.Path == pilotPath+"/actions/jobs/1/logs" && strings.HasPrefix(auth, "Bearer ghs_standin_"):
-			w.Header().Set("Location", "https://"+pilotSignedHost+"/fixture/log?signature=fixture")
-			w.WriteHeader(http.StatusFound)
-		case r.Method == http.MethodGet && r.Host == pilotSignedHost && r.URL.RequestURI() == "/fixture/log?signature=fixture" && auth == "":
-			io.WriteString(w, "signed log body")
-		default:
-			http.Error(w, "the stand refused the request", http.StatusForbidden)
-		}
-		return true
-	})
-	caFile, _, err := upstream.Authority().WriteFiles(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	const source = "PILOT_APP"
-	const controlSource = "PILOT_CONTROL_APP"
-	profiles := policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com"],"ways":["mint"]}]`,
-		`{"name":"PILOT_READ","source":"`+source+`","github":{"value":"token","accounts":["example-org"],"repositories":["`+pilotRepo+`"],"permissions":{"actions":"read","metadata":"read"}},"allow":[{"method":"GET","pathPrefix":"`+pilotPath+`"},{"method":"HEAD","pathPrefix":"`+pilotPath+`"}]}`,
-		`{"name":"PILOT_WRITE_CONTROL","source":"`+controlSource+`","github":{"value":"token","accounts":["example-org"],"repositories":["`+pilotRepo+`"],"permissions":{"statuses":"write","metadata":"read"}},"allow":[{"method":"POST","pathPrefix":"`+pilotWritePath+`"}]}`)
-	var observers []ciphertest.Option
-	if observe != nil {
-		observers = append(observers, ciphertest.WithObserver(observe))
-	}
-	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
-		policy.TypeGitHubApp: secrets.GitHubApp{Base: mint.URL()}.Mint,
-	}), ciphertest.WithAirlock(func(machine *requests.Machine) {
-		authority, err := proxyrulestest.NewAuthority("test broker CA")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cert, key, err := authority.WriteFiles(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		ca, err := proxy.NewAuthority(cert, key, proxy.AuthorityOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		machine.AirlockProxyURL, machine.ProxyRoots = "http://"+listener.Addr().String(), ca.ReleaseRoots
-		server := proxy.New(proxy.Options{Grants: machine, CA: ca, UpstreamRoots: upstream.Authority().Pool(),
-			Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
-				if host != "api.github.com" && host != pilotSignedHost {
-					return nil, &net.DNSError{Err: "not in the test stand", Name: host}
-				}
-				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-			},
-			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, upstream.Addr())
-			},
-		})
-		go func() { _ = server.Serve(listener) }()
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = server.Shutdown(ctx)
-		})
-	}))...)
-	for _, name := range []string{source, controlSource} {
-		app := policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(name, rig.Operator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
-		app.Tags[policy.TagGitHubOwners] = "example-org"
-		rig.Secrets.Put(app)
-		if status, body := rig.Reread(t, name); status != http.StatusOK {
-			t.Fatalf("read test profile source: %d %s", status, body)
-		}
-	}
-	return rig, upstream, caFile
-}
-
-func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
-	// relayGrant is the grant the relay released, as the stand shortened it: its ID, the expiry the
-	// stand gave it, and whether the broker had given it an expiry of its own.
-	type relayGrant struct {
-		id      string
-		expires time.Time
-		finite  bool
-	}
-	for _, mode := range []string{"renew", "revoke", "deadline"} {
-		t.Run(mode, func(t *testing.T) {
-			replaced := make(chan string, 4)
-			// The stand gives the grant of the relay's own first release six seconds to live
-			// before the broker answers that release, so the relay times its renewal from the
-			// expiry it is told. A grant the test released and shortened before the relay started
-			// would not do: a request reuses a live automatic grant only while more than the
-			// release deadline (25 seconds) of it is left (requests' reuseLookupQuery), so the
-			// relay would get a fresh grant of the default lifetime, which neither expires within
-			// the test nor is revoked with the test's. stand is the rig, for the observer, which
-			// the rig's server runs.
-			var stand atomic.Pointer[ciphertest.Rig]
-			var shortened atomic.Bool
-			released := make(chan relayGrant, 1)
-			shorten := func(r *http.Request, grantID string) {
-				var held *time.Time
-				var expires time.Time
-				if err := stand.Load().Store.Pool.QueryRow(r.Context(),
-					`with held as (select expires_at from grants where id = $1)
-					update grants set expires_at = now() + interval '6 seconds' where id = $1
-					returning (select expires_at from held), expires_at`, grantID).Scan(&held, &expires); err != nil {
-					t.Errorf("shorten the relay's grant: %v", err)
-					return
-				}
-				released <- relayGrant{id: grantID, expires: expires, finite: held != nil}
-			}
-			rig, upstream, ca := githubSessionBroker(t, func(r *http.Request) {
-				if r.Method != http.MethodPost {
-					return
-				}
-				if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/grants/"); ok {
-					if grantID, ok := strings.CutSuffix(rest, "/values"); ok && shortened.CompareAndSwap(false, true) {
-						shorten(r, grantID)
-					}
-					return
-				}
-				if r.URL.Path != "/v1/requests" {
-					return
-				}
-				before, err := io.ReadAll(r.Body)
-				if err != nil {
-					t.Error(err)
-				}
-				r.Body.Close()
-				r.Body = io.NopCloser(strings.NewReader(string(before)))
-				var body struct {
-					Replaces string `json:"replaces"`
-				}
-				if err := json.Unmarshal(before, &body); err != nil {
-					t.Error(err)
-				}
-				if body.Replaces != "" {
-					replaced <- body.Replaces
-					if mode == "deadline" {
-						<-r.Context().Done()
-					}
-				}
-			})
-			stand.Store(rig)
-			buildAgentSecrets(t)
-			id, key := rig.NewSession(t, rig.Operator)
-			keyDir := writeKeyDir(t, key, id)
-			signer := &fileSigner{key: key, enrollmentID: id}
-			c := newClient(cipheraddr.New(rig.URL))
-			dir := githubSessionTestDir(t)
-			cmd, ready, stop, diagnostics := startGitHubSession(t, rig.URL, keyDir, dir, pilotReadProfile, "SSL_CERT_FILE="+ca)
-			if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
-				_ = cmd.Wait()
-				t.Fatalf("not ready: %q, %v: %s", line, err, diagnostics)
-			}
-			// The relay answers ready only after its release, which the stand shortened first.
-			var first relayGrant
-			select {
-			case first = <-released:
-			default:
-				t.Fatal("the relay signalled readiness with no release the stand shortened")
-			}
-			if !first.finite {
-				t.Fatal("initial finite grant: the broker gave the relay's grant no expiry")
-			}
-			expires := first.expires
-			hosts, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, sentinel, ok := strings.Cut(string(hosts), "oauth_token: ")
-			if !ok {
-				t.Fatal("the CLI config has no sentinel")
-			}
-			client := socketGitHubSessionClient(dir)
-			read := func(ctx context.Context) (int, error) {
-				r, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://api.github.com"+pilotPath, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				r.Header.Set("Authorization", "token "+strings.TrimSpace(sentinel))
-				got, err := client.Do(r)
-				if err != nil {
-					return 0, err
-				}
-				_, _ = io.Copy(io.Discard, got.Body)
-				got.Body.Close()
-				return got.StatusCode, nil
-			}
-			if status, err := read(t.Context()); status != http.StatusOK || err != nil {
-				t.Fatalf("first grant did not carry a read: %d, %v", status, err)
-			}
-			if mode == "revoke" {
-				if err := c.RevokeGrant(t.Context(), signer, first.id); err != nil {
-					t.Fatal(err)
-				}
-				if status, err := read(t.Context()); status != http.StatusBadGateway || err != nil || len(upstream.Requests()) != 1 {
-					t.Fatalf("revoked read: status=%d, error=%v, stand requests=%d; want 502 and no added stand request", status, err, len(upstream.Requests()))
-				}
-			}
-			type exitObservation struct {
-				at   time.Time
-				code int
-			}
-			var exits <-chan exitObservation
-			if mode == "deadline" {
-				result := make(chan exitObservation, 1)
-				waited := make(chan struct{})
-				go func() {
-					_ = cmd.Wait()
-					result <- exitObservation{time.Now(), cmd.ProcessState.ExitCode()}
-					close(waited)
-				}()
-				t.Cleanup(func() {
-					_ = cmd.Process.Kill()
-					<-waited
-				})
-				exits = result
-			}
-			select {
-			case id := <-replaced:
-				if id != first.id {
-					t.Fatal("the successor did not name the current grant")
-				}
-			case outcome := <-exits:
-				t.Fatalf("unrenewable session exited before its successor request: exit=%d", outcome.code)
-			case <-time.After(time.Until(expires) + time.Second):
-				t.Fatal("the relay did not request a successor before expiration")
-			}
-			if mode == "revoke" {
-				if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
-					t.Fatalf("revoked session exit=%d, want 1: %v", cmd.ProcessState.ExitCode(), err)
-				}
-				if !time.Now().Before(expires) {
-					t.Fatal("revoked session remained open until its deadline instead of stopping on the refusal")
-				}
-				return
-			}
-			if mode == "deadline" {
-				live, cancel := context.WithDeadline(t.Context(), expires)
-				status, err := read(live)
-				cancel()
-				seen := upstream.Requests()
-				if status != http.StatusOK || err != nil || !time.Now().Before(expires) || len(seen) != 2 ||
-					seen[0].Header.Get("Authorization") == "" || seen[0].Header.Get("Authorization") != seen[1].Header.Get("Authorization") {
-					t.Fatalf("current grant did not carry a second read before the deadline while the successor was outstanding: status=%d, error=%v, stand requests=%d", status, err, len(seen))
-				}
-				t.Log("the original grant carried a read while the successor request was outstanding")
-				latest := expires.Add(3 * time.Second)
-				select {
-				case outcome := <-exits:
-					if outcome.at.Before(expires) {
-						t.Fatalf("unrenewable session exited before the grant deadline: exit=%d, early by %s", outcome.code, expires.Sub(outcome.at))
-					}
-					if outcome.at.After(latest) {
-						t.Fatalf("unrenewable session exited %s after its deadline, outside the shutdown bound", outcome.at.Sub(expires))
-					}
-					if outcome.code != 1 {
-						t.Fatalf("unrenewable session exit=%d, want 1", outcome.code)
-					}
-					t.Logf("the relay exited with failure %s after its grant deadline", outcome.at.Sub(expires))
-				case <-time.After(time.Until(latest)):
-					t.Fatal("unrenewable session did not exit within the shutdown bound at the deadline")
-				}
-				if status, err := read(t.Context()); status != 0 || err == nil {
-					t.Fatalf("a stale socket still answered %d, %v", status, err)
-				}
-				return
-			}
-			// On successful renewal, exercise the socket past the old grant's deadline.
-			if delay := time.Until(expires) + 100*time.Millisecond; delay > 0 {
-				<-time.After(delay)
-			}
-			if status, err := read(t.Context()); status != http.StatusOK || err != nil {
-				t.Fatalf("no read after the original grant expired: %d, %v", status, err)
-			}
-			current, _, err := c.Self(t.Context(), signer)
-			if err != nil || len(current.Grants) != 1 || slices.ContainsFunc(current.Grants, func(g Grant) bool { return g.GrantID == first.id }) {
-				t.Fatalf("the live grant after renewal is not the successor: count %d, %v", len(current.Grants), err)
-			}
-			if err := stop.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Wait(); err != nil {
-				t.Fatalf("close after renewal: %v, %s", err, diagnostics)
-			}
-		})
-	}
 }

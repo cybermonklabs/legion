@@ -37,8 +37,8 @@ func TestNonpassingJobConclusionsCannotBecomeKnownCause(t *testing.T) {
 				wantFiles = 2
 			}
 			files := targetFiles(failures.Jobs)
-			if len(files) != wantFiles || len(files[0]) == 0 || (row.unknown && files[1] != nil) {
-				t.Errorf("failed work was dropped or explained without evidence: files=%q, want %d entries", files, wantFiles)
+			if len(files) != wantFiles || files[0] == nil || len(files[0].Targets) == 0 || (row.unknown && files[1] != nil) {
+				t.Errorf("failed work was dropped or explained without evidence: files=%+v, want %d entries", files, wantFiles)
 			}
 			for _, reaches := range []bool{false, true} {
 				changed := "b/b.go"

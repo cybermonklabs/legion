@@ -3,7 +3,6 @@ package workflow
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -12,11 +11,10 @@ import (
 func TestALingerKeepsOnlyTheOpenChecksWaitingWorkerReachable(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
-	wake := rig.clock.now.Add(time.Hour)
-	rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy is still missing", WakeAt: &wake})
+	waitingLegacyCheck(t, rig)
 	before := productionCheck(t, rig.pool, "LEGION-209")
 	rig.apply("root-close", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-	stops := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend")
+	stops := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session")
 	if len(stops) == 0 {
 		t.Fatal("the linger spared every role, want only the checking worker spared")
 	}

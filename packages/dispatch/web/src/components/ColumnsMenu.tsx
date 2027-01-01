@@ -1,25 +1,15 @@
+import { Checkbox } from "@legion/design/ui";
 import type { Column } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
-import { checkboxAccent, surfaceMutedHoverBg } from "../theme/classes";
 import { CONTROL, type ControlSize } from "./control-names";
-import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { type BarAppearance, PanelTrigger } from "./PanelTrigger";
 
 export interface ColumnsMenuProps<TData> {
-  /** How the trigger is drawn (`PanelTriggerAppearance`): in the control bar's look where the bar
-   *  draws the menu, quiet. A menu outside any bar is given none and keeps `PanelTrigger`'s own
-   *  look. */
-  readonly appearance?: PanelTriggerAppearance;
-  /** The table's leaf columns, in the order the menu lists them; the ones the reader may not
-   *  hide are left out. */
+  readonly appearance?: BarAppearance;
   readonly columns: readonly Column<TData, unknown>[];
   readonly size?: ControlSize;
 }
 
-/**
- * The one columns menu: a trigger and the panel of tick boxes that says which of a table's
- * columns are shown. It is drawn in the page's control row (`ControlRow`), beside the View menu
- * and, on the project List, the Filter trigger, and keeps its own open state.
- */
 export function ColumnsMenu<TData>({
   appearance,
   columns,
@@ -36,24 +26,20 @@ export function ColumnsMenu<TData>({
       open={open}
       size={size}
     >
-      {() =>
-        columns
-          .filter((column) => column.getCanHide())
-          .map((column) => (
-            <label
-              className={`flex items-center gap-2 rounded px-2 py-1 ${surfaceMutedHoverBg}`}
-              key={column.id}
-            >
-              <input
+      {() => (
+        <div className="flex flex-col px-2">
+          {columns
+            .filter((column) => column.getCanHide())
+            .map((column) => (
+              <Checkbox
                 checked={column.getIsVisible()}
-                className={checkboxAccent}
-                onChange={column.getToggleVisibilityHandler()}
-                type="checkbox"
+                key={column.id}
+                label={String(column.columnDef.header)}
+                onCheckedChange={(visible) => column.toggleVisibility(visible)}
               />
-              {String(column.columnDef.header)}
-            </label>
-          ))
-      }
+            ))}
+        </div>
+      )}
     </PanelTrigger>
   );
 }

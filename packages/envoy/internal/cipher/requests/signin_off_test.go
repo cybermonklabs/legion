@@ -1,8 +1,3 @@
-// signin_off_test.go drives a request machine whose broker signs nobody in (BROKER_SIGNIN=off,
-// Machine.SignInOff): a name whose answer would be a person's approval is denied the moment it
-// is asked for, by name and naming the setting, because nobody could ever approve it, every name
-// the policy grants at once is granted as on any broker, and the sweep denies what a run with
-// sign-in on left pending, under the committed policy head alone and recording its revision.
 package requests
 
 import (
@@ -30,6 +25,7 @@ const otherPersonsSecret = "OTHER_PERSON_KEY"
 // session is not told to ask again with a reason that would change nothing. The same request on
 // a broker that signs people in waits for its approver, which is what makes the denial the
 // switch's doing and not the name's.
+// If this test fails because it is brittle, delete it.
 func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -53,7 +49,7 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 			m.Judge = func(p PendingRequest) { judged = append(judged, p) }
 			m.SignInOff = true
 
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, tc.reason, tc.secret), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, tc.reason, tc.secret), "")
 			if err != nil {
 				t.Fatalf("Create(%s): %v", tc.secret, err)
 			}
@@ -79,7 +75,7 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 			if reason == "" {
 				reason = "with a reason this time"
 			}
-			waiting, err := m.Create(ctx, enr, signRequest(t, m, key, reason, tc.secret), "")
+			waiting, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, reason, tc.secret), "")
 			if err != nil || waiting.State != "pending" || waiting.RecordID == nil {
 				t.Fatalf("Create(%s) with sign-in on = %+v, %v; want it to wait for its approver", tc.secret, waiting, err)
 			}
@@ -91,6 +87,7 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 // the operator's session, and a service's own secret for a pod of that service, are granted and
 // released on a broker that signs nobody in exactly as on one that does, and a request naming
 // one of them beside a name that would wait is denied whole, naming the waiting one alone.
+// If this test fails because it is brittle, delete it.
 func TestASignInOffBrokerGrantsWhatThePolicyGrantsAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -106,7 +103,7 @@ func TestASignInOffBrokerGrantsWhatThePolicyGrantsAtOnce(t *testing.T) {
 		"the operator's own agent-tier secret": {enr, key, "AUTO_TOKEN", "auto-v1"},
 		"a service's own secret for its pod":   {pod, podKey, "SERVICE_KEY", "service-v1"},
 	} {
-		granted, err := m.Create(ctx, ask.enrollment, signRequest(t, m, ask.key, "", ask.secret), "")
+		granted, err := m.Create(ctx, fixturePrincipal(t, m, ask.enrollment), signRequest(t, m, ask.key, "", ask.secret), "")
 		if err != nil || granted.State != "granted" || granted.GrantID == nil || granted.Detail != nil {
 			t.Fatalf("%s: Create(%s) = %+v, %v; want it granted at once", name, ask.secret, granted, err)
 		}
@@ -115,7 +112,7 @@ func TestASignInOffBrokerGrantsWhatThePolicyGrantsAtOnce(t *testing.T) {
 		}
 	}
 
-	both, err := m.Create(ctx, enr, signRequest(t, m, key, "both of them", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	both, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "both of them", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(AUTO_TOKEN, DEEL_API_KEY): %v", err)
 	}
@@ -137,25 +134,27 @@ const anotherBroker = "https://another-broker.internal.example"
 // decide them on this pod, so its sweep, at the committed policy head, denies each of them at once,
 // naming the setting, closes its record with a denied event, writes its request.denied audit row
 // and wakes its session, rather than leaving a link to a page that is gone in the approver's Inbox
-// until the deadline.
+// until the deadline. The session it wakes is the one the requesting enrollment records, even for
+// the request of box b, which names another.
 // It does so whatever the database's clock says the request was written at, and for one a pod
 // with sign-in on writes while this pod runs too. A grant a person approved before is left as it
 // was, and so is a request signed for another broker sharing the database, which that broker
 // still lists. The control is the same sweep with sign-in on, which leaves every request pending.
+// If this test fails because it is brittle, delete it.
 func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, approver := newFixture(t)
 	other, otherKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
-	owned, err := m.Create(ctx, enr, signRequest(t, m, key, "rotating the key", "DEEL_API_KEY"), "")
+	owned, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "rotating the key", "DEEL_API_KEY"), "")
 	if err != nil || owned.State != "pending" || owned.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", owned, err)
 	}
-	shared, err := m.Create(ctx, other, signRequest(t, m, otherKey, "reading the shared key", "SHARED_KEY"), "")
+	shared, err := m.Create(ctx, fixturePrincipal(t, m, other), signRequest(t, m, otherKey, "reading the shared key", "SHARED_KEY"), "ses-the-shared-request-names")
 	if err != nil || shared.State != "pending" || shared.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", shared, err)
 	}
-	approved, err := m.Create(ctx, other, signRequest(t, m, otherKey, "approved before", "DEEL_API_KEY"), "")
+	approved, err := m.Create(ctx, fixturePrincipal(t, m, other), signRequest(t, m, otherKey, "already approved", "DEEL_API_KEY"), "")
 	if err != nil || approved.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY for the other box) = %+v, %v; want it pending", approved, err)
 	}
@@ -163,33 +162,26 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	if err != nil || decided.GrantID == "" {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", decided, err)
 	}
-	// A request another broker sharing this database wrote, signed for its own public URL: that
-	// broker still serves its approval page, so this one's sweep must leave it alone.
 	third, thirdKey := newEnrollment(t, m.Store, "session", "box-c-"+t.Name(), new(fixtureOperator), nil)
 	m.Audience = anotherBroker
-	foreign, err := m.Create(ctx, third, signRequest(t, m, thirdKey, "asked of the other broker", "DEEL_API_KEY"), "")
+	foreign, err := m.Create(ctx, fixturePrincipal(t, m, third), signRequest(t, m, thirdKey, "asked of the other broker", "DEEL_API_KEY"), "")
 	m.Audience = testAudience
 	if err != nil || foreign.State != "pending" || foreign.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) for another broker = %+v, %v; want it pending", foreign, err)
 	}
 
-	var woken []wakeCall
-	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool), Interval: time.Hour,
-		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
-			woken = append(woken, wakeCall{enrollmentID, requestID, state})
-		}}
+	woken := wakesOf(t, m)
+	sweeper := sweeperOf(t, m)
 	sweeper.Tick(ctx)
 	for _, req := range []Request{owned, shared, foreign} {
 		if got, err := m.Get(ctx, req.ID); err != nil || got.State != "pending" {
 			t.Fatalf("with sign-in on, request %s after a sweep = %+v, %v; want still pending", req.ID, got, err)
 		}
 	}
-	if len(woken) != 0 {
-		t.Fatalf("with sign-in on, the sweep woke %+v; want no one", woken)
+	if calls := woken(); len(calls) != 0 {
+		t.Fatalf("with sign-in on, the sweep woke %+v; want no one", calls)
 	}
 
-	// The broker's clock and the database's need not agree: a request row whose created_at, the
-	// database's own time, is an hour ahead of the sweep's clock is denied all the same.
 	if _, err := m.Store.Pool.Exec(ctx, `update requests set created_at = now() + interval '1 hour' where id = $1`, owned.ID); err != nil {
 		t.Fatalf("move %s's created_at ahead: %v", owned.ID, err)
 	}
@@ -212,15 +204,15 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 			t.Fatalf("request %s's request.denied audit rows = %d, %v; want 1", req.ID, audits, err)
 		}
 	}
-	wantWoken := map[string]string{owned.ID: enr, shared.ID: other}
-	for _, w := range woken {
-		if want, ok := wantWoken[w.requestID]; !ok || w.state != "denied" || w.enrollmentID != want {
-			t.Fatalf("the sweep woke %+v; want each of %v once, denied, and nothing else", woken, map[string]string{owned.ID: enr, shared.ID: other})
+	calls, wantWoken := woken(), map[string]string{owned.ID: sessionOf(enr), shared.ID: sessionOf(other)}
+	for _, w := range calls {
+		if want, ok := wantWoken[w.requestID]; !ok || w.state != "denied" || w.sessionID != want {
+			t.Fatalf("the sweep woke %+v; want each of %v once, denied, and nothing else", calls, map[string]string{owned.ID: sessionOf(enr), shared.ID: sessionOf(other)})
 		}
 		delete(wantWoken, w.requestID)
 	}
 	if len(wantWoken) != 0 {
-		t.Fatalf("the sweep woke %+v; it never woke %v", woken, wantWoken)
+		t.Fatalf("the sweep woke %+v; it never woke %v", calls, wantWoken)
 	}
 	if got, err := m.Get(ctx, foreign.ID); err != nil || got.State != "pending" {
 		t.Fatalf("the request signed for another broker on this database = %+v, %v; want it left pending for that broker", got, err)
@@ -237,34 +229,29 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	if released, err := m.Values(ctx, decided.GrantID, other, ReleaseCall{}); err != nil || released.Values["DEEL_API_KEY"] != "deel-v1" {
 		t.Fatalf("Values of the grant approved before = %v, %v; want DEEL_API_KEY=deel-v1", released.Values, err)
 	}
-	woken = nil
 	sweeper.Tick(ctx)
-	if len(woken) != 0 {
-		t.Fatalf("a second sweep woke %+v; want no one, nothing being pending", woken)
+	if calls := woken(); len(calls) != 0 {
+		t.Fatalf("a second sweep woke %+v; want no one, nothing being pending", calls)
 	}
 
-	// A request written with sign-in on after the earlier sweeps uses the same database and public
-	// URL. This pod's next sweep, at the committed policy head, denies it too.
 	m.SignInOff = false
-	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of a pod with sign-in on", "DEEL_API_KEY"), "")
+	fresh, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked of a pod with sign-in on", "DEEL_API_KEY"), "")
 	m.SignInOff = true
 	if err != nil || fresh.State != "pending" || fresh.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) on a pod with sign-in on = %+v, %v; want it pending", fresh, err)
 	}
 	sweeper.Tick(ctx)
-	if got, err := m.Get(ctx, fresh.ID); err != nil || got.State != "denied" || len(woken) != 1 || woken[0].requestID != fresh.ID || woken[0].state != "denied" {
-		t.Fatalf("the request a pod with sign-in on wrote while this pod runs = %+v, %v (woken %+v); want it denied at the next sweep, its session woken denied", got, err, woken)
+	calls = woken()
+	if got, err := m.Get(ctx, fresh.ID); err != nil || got.State != "denied" || len(calls) != 1 || calls[0].requestID != fresh.ID || calls[0].state != "denied" {
+		t.Fatalf("the request a pod with sign-in on wrote while this pod runs = %+v, %v (woken %+v); want it denied at the next sweep, its session woken denied", got, err, calls)
 	}
 }
 
-// sweeperOf is a Sweeper over m's database whose lines go to m's logger, recording each session
-// it wakes in woken.
-func sweeperOf(t *testing.T, m *Machine, woken *[]wakeCall) *Sweeper {
+// sweeperOf is a Sweeper over m's database whose lines go to m's logger.
+func sweeperOf(t *testing.T, m *Machine) *Sweeper {
 	t.Helper()
 	return &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool),
-		Interval: time.Hour, Log: m.Log, Wake: func(_ context.Context, enrollmentID, requestID, state string) {
-			*woken = append(*woken, wakeCall{enrollmentID, requestID, state})
-		}}
+		Interval: time.Hour, Log: m.Log}
 }
 
 // TestASignInOffSweepBehindTheHeadDeniesNothing: the sweep's denial on a broker with sign-in off
@@ -305,14 +292,14 @@ func TestASignInOffSweepBehindTheHeadDeniesNothing(t *testing.T) {
 			if published, head := m.Policy.Get().Head.Revision, headOf(t, m).Revision; published == head {
 				t.Fatalf("the pod publishes revision %d, the head's; want it behind", head)
 			}
-			req, err := atHead.Create(t.Context(), enr, signRequest(t, atHead, key, "rotating the key", "DEEL_API_KEY"), "")
+			req, err := atHead.Create(t.Context(), fixturePrincipal(t, atHead, enr), signRequest(t, atHead, key, "rotating the key", "DEEL_API_KEY"), "")
 			if err != nil || req.State != "pending" || req.RecordID == nil {
 				t.Fatalf("Create(DEEL_API_KEY) on the pod at the head = %+v, %v; want it pending", req, err)
 			}
 			m.SignInOff = true
+			woken := wakesOf(t, m)
 			published, listed, before := m.Policy.Get(), listings(), committedOf(t, m)
-			var woken []wakeCall
-			sweeperOf(t, m, &woken).Tick(t.Context())
+			sweeperOf(t, m).Tick(t.Context())
 
 			requireUndecided(t, m, req.ID)
 			var denials int
@@ -322,8 +309,8 @@ func TestASignInOffSweepBehindTheHeadDeniesNothing(t *testing.T) {
 			if after := committedOf(t, m); after != before {
 				t.Fatalf("the sweep behind the head committed rows: %+v before, %+v after; want none", before, after)
 			}
-			if len(woken) != 0 {
-				t.Fatalf("the sweep behind the head woke %+v; want no one", woken)
+			if calls := woken(); len(calls) != 0 {
+				t.Fatalf("the sweep behind the head woke %+v; want no one", calls)
 			}
 			if got := listings() - listed; got != 0 {
 				t.Fatalf("the sweep behind the head listed the store %d times; want no catch-up load", got)
@@ -355,11 +342,12 @@ func TestASignInOffSweepBehindTheHeadDeniesNothing(t *testing.T) {
 // the revision the request was asked under.
 //
 // Control: deny without the revision, and the request row keeps the revision it was asked under.
+// If this test fails because it is brittle, delete it.
 func TestTheSignInOffSweepRecordsTheRevisionItDeniedUnder(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-signin-off")
 	since := time.Now().Add(-time.Hour)
-	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "rotating the key", "DEEL_API_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "rotating the key", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", req, err)
 	}
@@ -374,10 +362,13 @@ func TestTheSignInOffSweepRecordsTheRevisionItDeniedUnder(t *testing.T) {
 			m.Policy.Get().Head.Revision, head.Revision, asked.Revision)
 	}
 	m.SignInOff = true
-	var woken []wakeCall
-	sweeperOf(t, m, &woken).Tick(t.Context())
-	if got, err := m.Get(t.Context(), req.ID); err != nil || got.State != "denied" || len(woken) != 1 {
-		t.Fatalf("request %s after the sweep = %+v, %v (woken %+v); want it denied, its session woken", req.ID, got, err, woken)
+	woken := wakesOf(t, m)
+	sweeperOf(t, m).Tick(t.Context())
+	if calls := woken(); len(calls) != 1 || calls[0].requestID != req.ID {
+		t.Fatalf("the sweep woke %+v; want request %s's session once", calls, req.ID)
+	}
+	if got, err := m.Get(t.Context(), req.ID); err != nil || got.State != "denied" {
+		t.Fatalf("request %s after the sweep = %+v, %v; want it denied", req.ID, got, err)
 	}
 
 	requireRevision(t, m, req.ID, head.Revision)

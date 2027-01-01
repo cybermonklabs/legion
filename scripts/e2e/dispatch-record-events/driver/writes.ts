@@ -1,18 +1,16 @@
-// The writes the phases make: a project and an issue as alice, and the step and plan writes of the
-// daemon, with recordWrite checking the record each one must append.
 import { frames, framesOf } from "./bus";
 import { sleep } from "./clock";
 import { asDaemon, daemon, type Json, must, req } from "./http";
 import { options } from "./options";
 import { lastSeq, logAfter, logHead, stepRecord, withoutAudience, withoutChanged } from "./reads";
-import { recordSubject, recordTypes } from "./records";
+import { recordSubjects, recordTypes } from "./records";
 import { check } from "./report";
 import { sessions } from "./state";
 
 export async function makeProject(name: string): Promise<void> {
   const answer = await req(
     "POST",
-    "/api/v1/projects",
+    "/api/v2/projects",
     { cookie: sessions.alice },
     { key: options.project, name }
   );
@@ -25,7 +23,7 @@ export async function newIssue(title: string, who = sessions.alice): Promise<str
     (
       await must(
         "POST",
-        "/api/v1/issues",
+        "/api/v2/issues",
         { cookie: who },
         { project: options.project, spec: "A run.\n", title }
       )
@@ -58,11 +56,6 @@ export interface Expect {
   node: string;
 }
 
-// recordWrite makes one step or plan write as the daemon and checks the record it must append: one
-// row of the events log that no issue owns, its payload the route's answer and (for a step) the steps
-// read's record plus changed, but for plan_document, which the steps read fills from the plan in
-// force and the event carries as null, published once on the record family and on no issue subject,
-// and the issue's sequence unmoved. A write that sets nothing appends no row and publishes nothing.
 export async function recordWrite(
   label: string,
   key: string,
@@ -123,8 +116,6 @@ export async function recordWrite(
   );
   if (expect.type === "step.recorded") {
     const read = await stepRecord(key, expect.node);
-    // The steps read states the run's plan in force (plan_document); the write reads no plan, so the
-    // event carries null there, and the record is compared without that field.
     const { plan_document: published, ...payload } = withoutChanged(row.payload);
     const { plan_document: _planInForce, ...record } = read ?? {};
     check(
@@ -155,16 +146,17 @@ export async function recordWrite(
     row.notify === false && row.actor?.id === daemon().id,
     { actor: row.actor, notify: row.notify }
   );
-  const copies = await framesOf(row.id, 1);
+  const wanted = recordSubjects(key, expect.type);
+  await framesOf(row.id, wanted.length);
   await sleep(300);
   const all = frames().filter((frame) => frame.event.id === row.id);
   const subjects = all.map((frame) => frame.subject);
   check(
-    `${label}: published once, on ${recordSubject(key, expect.type)}, and on no other subject`,
-    Bun.deepEquals(subjects, [recordSubject(key, expect.type)]),
+    `${label}: published once on ${wanted.join(" and once on ")}, and on no other subject`,
+    Bun.deepEquals(subjects.toSorted(), wanted.toSorted()),
     subjects
   );
-  const event = copies[0]?.event ?? {};
+  const event = all.find((frame) => frame.subject === wanted[0])?.event ?? {};
   check(
     `${label}: the published event carries issue_key, project, seq 0, quiet and the stored payload`,
     event.issue_key === key &&

@@ -17,17 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestFirstMessageRejectsUnassignedAndUnknownLive waits for each real wake to be acknowledged.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-scope.sh", "First-message scope proof", nil)
-	// The scratch issue's project must match the daemon for an unassigned role to exercise its guard.
 	issue := firstMessageIssue(t, r, "First-message scope proof", false)
 	implementer, tester, merger := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleMerger)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": "FOREIGN", "name": "Other project"}, nil)
 	var foreignCreated struct {
 		Key string `json:"key"`
@@ -107,8 +104,6 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 		assertNoFirstMessageClaim(t, r, tester)
 	}
 
-	// A valid future tester, published through the same listener and read by the same checks,
-	// must start. This is the positive control for the no-start cases above.
 	text := "FIRST-SCOPE-VALID-" + issue
 	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "scope-valid-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)

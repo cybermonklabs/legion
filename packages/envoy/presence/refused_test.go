@@ -2,22 +2,17 @@ package presence_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
 
-// Each operation refuses, before it sends anything, what names no one key or no record the codec
-// takes: the operations are handed no JetStream client and no connection, so a read's request
-// would panic and a write's would fail as an *Outage (nats.ErrInvalidConnection), never as the
-// *Refused each row requires. StopIf refuses conditions whose instance id and instance_missing
-// disagree, and conditions with no revision, whose delete would be a delete at any revision, or
-// with no moment the process ended; ReadSession and StopIf refuse a session id that is no one
-// subject token; and Write refuses a record of another session and one the codec refuses.
 func TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest(t *testing.T) {
 	ctx := context.Background()
 	ended := time.Now()
@@ -43,11 +38,29 @@ func TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest(t *testing.T) {
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 	})
+	t.Run("ReadSessions of more ids than one query may name", func(t *testing.T) {
+		sids := make([]string, listenerwire.MaxSessionQueryIDs+1)
+		for i := range sids {
+			sids[i] = fmt.Sprintf("ses_%d", i)
+		}
+		sessions, err := presence.ReadSessions(ctx, nil, sids)
+		var refused *presence.Refused
+		require.ErrorAs(t, err, &refused)
+		require.Nil(t, sessions)
+	})
 	record := native.Presence{SessionID: "ses_a", ClientInstanceID: "a1", Plugin: "@sjawhar/pi-envoy", PluginVersion: "0.42.0", Host: "devbox", Dir: "/work"}
 	t.Run("Write of another session's record", func(t *testing.T) {
 		_, err := presence.Write(ctx, nil, "ses_b", record)
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
+	})
+	t.Run("End of a session id with a dot", func(t *testing.T) {
+		var refused *presence.Refused
+		require.ErrorAs(t, presence.End(ctx, nil, "ses.a", "a1"), &refused)
+	})
+	t.Run("End of a process with no instance id", func(t *testing.T) {
+		var refused *presence.Refused
+		require.ErrorAs(t, presence.End(ctx, nil, "ses_a", ""), &refused)
 	})
 	t.Run("Write of a record the codec refuses", func(t *testing.T) {
 		bad := record

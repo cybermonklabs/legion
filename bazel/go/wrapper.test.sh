@@ -1,167 +1,223 @@
 #!/usr/bin/env bash
-# Under deadline.sh, the Go wrapper keeps a checked inner's output after TERM and gives the inner
-# the seconds left in the budget (5 s before TERM), less one. An expired budget gives 1 s, never 0.
-# At the deadline a checked inner can ignore TERM and write a goroutine dump before it exits;
-# the dump must still reach the test output and inner.log, while the inner's child stops.
-#   shard           with --shard 1 3 the inner runs as shard 1 of 3 (TEST_TOTAL_SHARDS,
-#                   TEST_SHARD_INDEX and a TEST_SHARD_STATUS_FILE it can write), after the
-#                   inner's own -test.list named this shard's tests and every test it declares
-#                   into shard-tests.txt and declared-tests.txt, whose paths the check reads;
-#   shard refusals  an index past the count, a count of 1, a target Bazel shards too and a
-#                   listing that fails are refused, and the inner never runs;
-#
-# Run from anywhere: bash bazel/go/wrapper.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 wrapper=$script_dir/wrapper.sh
-deadline=$(cd "$script_dir/../sh" && pwd)/deadline.sh
-
-# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
-PASS=0
-FAIL=0
-check() {
-  if [ "$2" = true ]; then
-    echo "  PASS: $1"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: $1"
-    FAIL=$((FAIL + 1))
-  fi
-}
-is() { [ "$1" = "$2" ] && echo true || echo false; }
-contains() { grep -q -- "$2" <<< "$1" && echo true || echo false; }
-summary() {
-  echo
-  echo "Results: $PASS passed, $FAIL failed"
-  [ "$FAIL" -eq 0 ] || exit 1
-  echo "PASS: $1"
-}
-
-work=$(mktemp -d)
+work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/wrapper.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# The inner reports the timeout it reads.
+mkdir "$work/clock" "$work/outputs"
+mkfifo "$work/ready"
+exec 3<>"$work/ready"
+export WRAPPER_TEST_WORK=$work
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
-echo "timeout: ${TEST_TIMEOUT:-unset}"
+printf '%s\n' "$TEST_TIMEOUT"
+printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
-# A checked inner may ignore TERM and write its failure before it exits.
-cat > "$work/late-inner" <<SH
+cat > "$work/cap-check" <<'SH'
 #!/usr/bin/env bash
-sleep 30 > /dev/null 2>&1 &
-echo \$! > '$work/late.child'
-trap '' TERM
-echo "inner started"
-sleep 4
-echo "goroutine 1 [running]: the inner's own alarm"
-exit 2
+[ -s "${@: -1}" ]
 SH
-cat > "$work/check" <<SH
+chmod +x "$work/cap-check"
+export TEST_SRCDIR="$work" LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//fixture:go_test LEGION_CASE_CAP_CHECK=cap-check TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs"
+mkdir -p "$work/outputs/casecap"
+cat > "$work/clock/date" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "\$@" > '$work/check.args'
-printf '%s\n' "\${GO_TEST_SHARD_TESTS:-unset}" "\${GO_TEST_DECLARED_TESTS:-unset}" > '$work/check.env'
+[ "$#" = 1 ] && [ "$1" = +%s ] || exit 2
+printf '%s\n' 1003
 SH
-# The stand-in of a rules_go test binary's sharding: its five tests, of which -test.list names
-# those whose position modulo TEST_TOTAL_SHARDS is TEST_SHARD_INDEX (all where the count is 1 or
-# less), as testsInShard deals them, and with LIST_FAILS fails; a run prints the shard it read and
-# whether the status file can be written, then its arguments.
-cat > "$work/sharded-inner" <<'SH'
+cat > "$work/check" <<'SH'
 #!/usr/bin/env bash
-tests=(TestA TestB TestC TestD TestE)
-total=${TEST_TOTAL_SHARDS:-0}
+touch "$WRAPPER_TEST_WORK/check-ran"
+exit "${WRAPPER_CHECK_STATUS:-0}"
+SH
+cat > "$work/late-inner" <<'SH'
+#!/usr/bin/env bash
+bash -c '
+sleep infinity &
+trap '\''printf "child-term\\n" > "$WRAPPER_TEST_WORK/child"; exit 0'\'' TERM
+printf "ready\n" >&3
+wait "$!"
+' &
+child=$!
+trap 'printf "%s\n" after-term; wait "$child"; exit 3' TERM
+printf '%s\n' before-term
+printf 'ready\n' >&3
+wait "$child"
+SH
+chmod +x "$work/inner" "$work/clock/date" "$work/check" "$work/late-inner"
+
+assert_timeout() {
+  local want=$1 got outputs="$work/timeout-$1"
+  shift
+  mkdir -p "$outputs/casecap"
+  got=$(env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" PATH="$work/clock:$PATH" TEST_TIMEOUT=300 "$@" "$wrapper" "$work/inner")
+  if [ "$got" != "$want" ]; then
+    printf 'inner received timeout %s, want %s\n' "$got" "$want" >&2
+    exit 1
+  fi
+}
+assert_timeout 21 LEGION_DEADLINE_END=1025
+assert_timeout 1 LEGION_DEADLINE_END=995
+assert_timeout 300 LEGION_DEADLINE_END=
+diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
+
+cat > "$work/race-env" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${GORACE:-}"
+printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
+SH
+chmod +x "$work/race-env"
+mkdir -p "$work/race-unset/casecap" "$work/race-kept/casecap" "$work/race-added/casecap"
+if [[ $(env -u GORACE TEST_UNDECLARED_OUTPUTS_DIR="$work/race-unset" "$wrapper" "$work/race-env") != atexit_sleep_ms=0 ]]; then
+  echo 'inner inherited the race runtime exit delay instead of the wrapper default' >&2
+  exit 1
+fi
+[[ $(GORACE='halt_on_error=1 atexit_sleep_ms=40' TEST_UNDECLARED_OUTPUTS_DIR="$work/race-kept" "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=40' ]]
+[[ $(GORACE=halt_on_error=1 TEST_UNDECLARED_OUTPUTS_DIR="$work/race-added" "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=0' ]]
+
+TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
+outer=$!
+if ! read -r -t 5 -u 3 || ! read -r -t 5 -u 3; then
+  kill -KILL -- "-$outer" "$outer" 2>/dev/null || true
+  wait "$outer" || true
+  echo 'inner and its child did not both become ready' >&2
+  exit 1
+fi
+kill -TERM -- "-$outer"
+status=0
+wait "$outer" || status=$?
+[ "$status" = 3 ]
+printf '%s\n' before-term after-term > "$work/expected"
+cmp "$work/expected" "$work/out"
+cmp "$work/expected" "$work/outputs/inner.log"
+[ "$(cat "$work/child")" = child-term ]
+[ ! -e "$work/check-ran" ]
+
+for want in 0 7; do
+  rm -f "$work/check-ran"
+  outputs=$work/check-$want
+  mkdir -p "$outputs/casecap"
+  status=0
+  TEST_TIMEOUT=30 WRAPPER_CHECK_STATUS=$want TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
+    "$wrapper" --check "$work/check" "$work/inner" || status=$?
+  [ -f "$work/check-ran" ]
+  [ "$status" = "$want" ]
+done
+
+cat > "$work/native" <<'SH'
+#!/bin/sh
+exec "$@"
+SH
+chmod +x "$work/native"
+mkdir -p "$work/native-outputs/casecap"
+for _ in 1 2; do
+  TEST_TIMEOUT=30 TEST_UNDECLARED_OUTPUTS_DIR="$work/native-outputs" \
+    "$wrapper" --native native "$work/inner" >/dev/null
+done
+records=("$work/native-outputs"/casecap/go-*.jsonl)
+[[ ${#records[@]} == 2 && -s ${records[0]} && -s ${records[1]} ]]
+
+cat >"$work/filter-inner" <<'SH'
+#!/bin/sh
 if [ "${1:-}" = -test.list ]; then
-  [ -z "${LIST_FAILS:-}" ] || exit 1
-  for i in "${!tests[@]}"; do
-    if [ "$total" -le 1 ] || [ $((i % total)) -eq "$TEST_SHARD_INDEX" ]; then echo "${tests[$i]}"; fi
-  done
+  printf '%s\n' TestFirst
   exit 0
 fi
-touch "$TEST_SHARD_STATUS_FILE" && writable=yes || writable=no
-echo "shard: ${TEST_SHARD_INDEX:-unset} of ${TEST_TOTAL_SHARDS:-unset}, status file writable: $writable"
-printf 'arg: %s\n' "$@"
-SH
-chmod +x "$work/inner" "$work/late-inner" "$work/check" "$work/sharded-inner"
-
-# run <name> <command>...: runs the command with the undeclared outputs at $work/<name>.outputs,
-# its stdout in $work/<name>.out, its stderr in $work/<name>.err and its status in
-# $work/<name>.status.
-run() {
-  local name=$1 status=0
+printf 'shards=%s\n' "${TEST_TOTAL_SHARDS:-0}"
+filter=${TESTBRIDGE_TEST_ONLY:-} skip=''
+case $filter in
+  -*) skip=${filter#-} filter='' ;;
+esac
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -test.run) shift; filter=$1 ;;
+    -test.run=*) filter=${1#*=} ;;
+    -test.skip) shift; skip=$1 ;;
+    -test.skip=*) skip=${1#*=} ;;
+  esac
   shift
-  rm -f "$work/check.args" "$work/check.env"
-  mkdir -p "$work/$name.outputs"
-  TEST_TMPDIR=$work/$name.tmp TEST_UNDECLARED_OUTPUTS_DIR=$work/$name.outputs "$@" > "$work/$name.out" 2> "$work/$name.err" || status=$?
-  echo "$status" > "$work/$name.status"
+done
+case $filter in
+  '^TestFirst$') selected=1 ;;
+  '') selected=${FILTER_INNER_ALL:-0} ;;
+  *) selected=0 ;;
+esac
+[ "$skip" != '^TestFirst$' ] || selected=0
+if [ "$selected" = 1 ]; then
+  printf '{"case":"TestFirst","status":"pass","seconds":0}\n'
+fi >"$LEGION_GO_CASE_RECORD"
+printf '{"complete":true}\n' >>"$LEGION_GO_CASE_RECORD"
+SH
+chmod +x "$work/filter-inner"
+filter_wrapper() {
+  local outputs
+  outputs=$(mktemp -d "$work/filter.XXXXXX")
+  mkdir "$outputs/casecap"
+  env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" TEST_TOTAL_SHARDS=0 TEST_TMPDIR="$work" \
+    LEGION_GO_TARGET_ARG_COUNT=1 TESTBRIDGE_TEST_ONLY="$1" \
+    "$wrapper" --shard 1 3 "$work/filter-inner" -test.run='^TestFirst$' "${@:2}"
 }
-lines() { paste -sd ' ' - < "$1"; }
-# timeout_of <name>: the TEST_TIMEOUT the stand-in inner of run <name> read.
-timeout_of() { sed -n 's/^timeout: //p' "$work/$1.out"; }
-# gone <pid>: true once the process has exited (a zombie not yet reaped counts), within 5 s.
-gone() {
-  local pid=$1 state
-  for _ in $(seq 50); do
-    kill -0 "$pid" 2> /dev/null || { echo true; return; }
-    state=$(awk '{ print $3 }' "/proc/$pid/stat" 2> /dev/null || true)
-    [ "$state" != Z ] || { echo true; return; }
-    sleep 0.1
-  done
-  echo false
+[[ $(filter_wrapper '') == shards=3 ]] || { echo 'declared Go args must not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '-^TestOmitted$,-^TestAlsoOmitted$') == shards=3 ]] || { echo 'Bazel exclusions must not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '^TestFirst$') == shards=0 ]] || { echo 'Bazel filter did not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '-^TestOmitted$,^TestFirst$') == shards=0 ]] || { echo 'Bazel inclusion after an exclusion did not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '' -test.count=2 -test.run '^TestFirst$') == shards=0 ]] || { echo 'caller Go filter did not bypass sharding' >&2; exit 1; }
+if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work/filter.err"; then
+  echo 'an empty filtered selection passed' >&2
+  exit 1
+fi
+grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
+
+unsharded_wrapper() {
+  local outputs run_env=()
+  outputs=$(mktemp -d "$work/unsharded.XXXXXX")
+  mkdir "$outputs/casecap"
+  [[ -z ${bazel_shards:-} ]] || run_env+=(TEST_TOTAL_SHARDS="$bazel_shards" TEST_SHARD_INDEX=1)
+  [[ -z ${test_filter:-} ]] || run_env+=(TESTBRIDGE_TEST_ONLY="$test_filter")
+  [[ -z ${inner_all:-} ]] || run_env+=(FILTER_INNER_ALL=1)
+  env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
+    TEST_TMPDIR="$work" "${run_env[@]}" "$wrapper" "$work/filter-inner" "$@"
 }
-
-echo "TERM at the deadline"
-start=$SECONDS
-run late "$deadline" 2 "$wrapper" --check "$work/check" "$work/late-inner"
-check "it fails with timeout's status" "$(is "$(cat "$work/late.status")" 124)"
-check "it names the deadline" "$(contains "$(cat "$work/late.err")" "ran past its deadline of 2 s")"
-check "inner.log holds what the inner wrote before the TERM" "$(contains "$(cat "$work/late.outputs/inner.log")" '^inner started$')"
-check "inner.log holds what the inner wrote after the TERM" "$(contains "$(cat "$work/late.outputs/inner.log")" '^goroutine 1 \[running\]')"
-check "so does the test's output" "$(contains "$(cat "$work/late.out")" '^goroutine 1 \[running\]')"
-check "the process the inner started stopped at the TERM" "$(gone "$(cat "$work/late.child")")"
-check "the check never ran" "$( [ ! -e "$work/check.args" ] && echo true || echo false)"
-check "it ended once the inner ended, not at the KILL" "$( [ $((SECONDS - start)) -lt 10 ] && echo true || echo false)"
-
-echo "time spent before the inner"
-# A runner that spends 3 s of a deadline of 30 s spends 3 s of its 25 s budget before
-# wrapper.sh subtracts one second.
-run spent "$deadline" 30 bash -c 'sleep 3; exec "$@"' runner "$wrapper" "$work/inner"
-left=$(timeout_of spent)
-check "it passes" "$(is "$(cat "$work/spent.status")" 0)"
-check "the inner reads the seconds left of the budget as TEST_TIMEOUT, 19 to 21 (read $left)" \
-  "$( [ "$left" -ge 19 ] && [ "$left" -le 21 ] && echo true || echo false)"
-run no_deadline env -u LEGION_DEADLINE_END TEST_TIMEOUT=300 "$wrapper" "$work/inner"
-check "with no deadline, the inner reads the TEST_TIMEOUT it was given" "$(is "$(timeout_of no_deadline)" 300)"
-run past env LEGION_DEADLINE_END=$(($(date +%s) - 5)) TEST_TIMEOUT=30 "$wrapper" "$work/inner"
-check "with the deadline already past, the inner reads 1 s, never 0" "$(is "$(timeout_of past)" 1)"
-
-echo "shard"
-mkdir -p "$work/shard.tmp"
-run shard env TEST_TOTAL_SHARDS=0 TEST_SHARD_INDEX=0 "$wrapper" --shard 1 3 --check "$work/check" "$work/sharded-inner" -test.v
-check "it passes" "$(is "$(cat "$work/shard.status")" 0)"
-check "the inner runs as shard 1 of 3, and can write the status file rules_go touches" \
-  "$(contains "$(cat "$work/shard.out")" '^shard: 1 of 3, status file writable: yes$')"
-check "the inner runs with its arguments" "$(is "$(grep '^arg: ' "$work/shard.out" | paste -sd ' ' -)" 'arg: -test.v')"
-check "shard-tests.txt holds the tests the inner's -test.list names for shard 1 of 3" \
-  "$(is "$(lines "$work/shard.outputs/shard-tests.txt")" 'TestB TestE')"
-check "declared-tests.txt holds every test it declares" \
-  "$(is "$(lines "$work/shard.outputs/declared-tests.txt")" 'TestA TestB TestC TestD TestE')"
-check "the check reads both lists' paths" \
-  "$(is "$(lines "$work/check.env")" "$work/shard.outputs/shard-tests.txt $work/shard.outputs/declared-tests.txt")"
-check "it says how many of the tests the shard runs" "$(contains "$(cat "$work/shard.err")" 'shard 1 of 3: 2 of the 5 tests')"
-
-echo "shard refusals"
-run past_count "$wrapper" --shard 3 3 "$work/sharded-inner"
-check "an index past the count is refused" "$(is "$(cat "$work/past_count.status")" 2)"
-check "  and the inner never ran" "$(is "$(cat "$work/past_count.out")" "")"
-run one_shard "$wrapper" --shard 0 1 "$work/sharded-inner"
-check "a count of 1 is refused" "$(is "$(cat "$work/one_shard.status")" 2)"
-run bazel_shards env TEST_TOTAL_SHARDS=2 TEST_SHARD_INDEX=0 "$wrapper" --shard 0 2 "$work/sharded-inner"
-check "a target Bazel shards too is refused" "$(is "$(cat "$work/bazel_shards.status")" 2)"
-check "  naming both" "$(contains "$(cat "$work/bazel_shards.err")" 'give it shards or shard_count, not both')"
-check "  and the inner never ran" "$(is "$(cat "$work/bazel_shards.out")" "")"
-mkdir -p "$work/list_fails.tmp"
-LIST_FAILS=1 run list_fails "$wrapper" --shard 0 2 "$work/sharded-inner"
-check "a listing that fails fails the test" "$(is "$(cat "$work/list_fails.status")" 1)"
-check "  and the inner never ran" "$(is "$(cat "$work/list_fails.out")" "")"
-
-summary "wrapper.sh keeps output after TERM, gives the inner the seconds left of its deadline, and runs one shard of its tests"
+unsharded_fails() {
+  local want=$1
+  shift
+  if unsharded_wrapper "$@" >"$work/unsharded.out" 2>"$work/unsharded.err"; then
+    echo "an unsharded run passed that had to fail with: $want" >&2
+    exit 1
+  fi
+  grep -qxF "wrapper.sh: //fixture:go_test: $want" "$work/unsharded.err" ||
+    { echo "want '$want' in:" >&2; cat "$work/unsharded.err" >&2; exit 1; }
+}
+out=$(unsharded_wrapper -test.run '^TestFirst$') || { echo 'an unsharded run whose selector matched a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+out=$(unsharded_wrapper) || { echo 'an unsharded run that names no tests must keep passing with no case' >&2; exit 1; }
+[[ $out == shards=0 ]]
+if unsharded_wrapper -test.run '^TestFirst$' '-test.run=^TestDoesNotExist$' >"$work/unsharded.out" 2>"$work/unsharded.err"; then
+  echo 'an unsharded run whose selector matched no test passed' >&2
+  exit 1
+fi
+grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/unsharded.err"
+out=$(bazel_shards=3 unsharded_wrapper '-test.run=^TestDoesNotExist$') || { echo 'a shard of shard_count that holds none of the named tests failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
+out=$(test_filter='^TestFirst$' unsharded_wrapper) || { echo 'an unsharded run whose --test_filter matched a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+test_filter='^TestDoesNotExist$' unsharded_fails 'no tests matched filter ^TestDoesNotExist$'
+out=$(inner_all=1 unsharded_wrapper -test.skip '^TestOther$') || { echo 'an unsharded run whose -test.skip left a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+inner_all=1 unsharded_fails '-test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
+unsharded_fails 'no tests matched filter ^TestFirst$ and -test.skip ^TestFirst$' -test.run '^TestFirst$' '-test.skip=^TestFirst$'
+out=$(bazel_shards=3 test_filter='^TestDoesNotExist$' unsharded_wrapper) || { echo 'a shard of shard_count that holds none of the filtered tests failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
+out=$(bazel_shards=3 inner_all=1 unsharded_wrapper -test.skip '^TestFirst$') || { echo 'a shard of shard_count whose tests -test.skip skips failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
+out=$(inner_all=1 test_filter='-^TestOther$' unsharded_wrapper) || { echo 'an unsharded run whose skip-only --test_filter left a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ skipped every test'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '-test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ skipped every test' '-test.run='
+test_filter='-^TestFirst$' unsharded_fails 'no tests matched filter ^TestFirst$ and --test_filter -^TestFirst$' -test.run '^TestFirst$'
+out=$(bazel_shards=3 inner_all=1 test_filter='-^TestFirst$' unsharded_wrapper) || { echo 'a shard of shard_count whose tests a skip-only --test_filter skips failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
+test_filter=',' unsharded_fails 'no tests matched filter ,'

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# The source overlays and live recovery oracles are described in scripts/e2e/docs/cache-remake-kind.md.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -42,19 +41,30 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$? failed
+  local status=$? ended failed
+  trap '' INT TERM
+  ended=$(run_status "$status")
   if [ -n "$kind_cluster" ]; then
-    docker rm -f "$kind_cluster-driver" >/dev/null 2>&1 || true
-    kind_sandbox_teardown "$(run_status "$status")" "$arm_evidence"
+    if ! kind_sandbox_remove_container "$kind_cluster-driver" && run_passed "$status"; then
+      check="the removal of container $kind_cluster-driver"
+      status=1
+    fi
+    if ! kind_sandbox_teardown "$ended" "$arm_evidence" && run_passed "$status"; then
+      check="the teardown of kind cluster $kind_cluster"
+      status=1
+    fi
   fi
-  rm -rf -- "$work" || echo "could not remove $work" >&2
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   failed="$label: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
   run_verdict "$status" "$label: PASS in $((SECONDS - started))s (evidence: $evidence)" "$failed"
 }
 trap cleanup EXIT
 
 run_arm() {
-  local arm=$1 binary=$2 expectation=$3 arm_work=$work/$1 cluster=legion-cache-remake-$$-$1 status=0 clusters config row
+  local arm=$1 binary=$2 expectation=$3 arm_work=$work/$1 cluster=legion-cache-remake-$$-$1 status=0 config row
   arm_evidence=$evidence/$arm
   mkdir -p "$arm_work" "$arm_evidence"
 
@@ -88,11 +98,7 @@ run_arm() {
   pass
 
   begin "$arm-teardown"
-  kind_sandbox_teardown 0 "$arm_evidence"
-  clusters=$("$kind_bin" get clusters) || fail "could not verify deletion of cluster $cluster"
-  if grep -Fxq "$cluster" <<<"$clusters"; then
-    fail "kind still lists cluster $cluster"
-  fi
+  kind_sandbox_teardown 0 "$arm_evidence" || fail "the teardown of kind cluster $cluster failed"
   kind_cluster=
   pass
 }
@@ -186,7 +192,6 @@ pass
 
 begin overlays
 changes=$work/runtime-changes
-# Without rename detection, both paths of a move are restored.
 git -C "$root" diff --name-only --no-renames -z "$base" "$head" -- packages/daemon/internal/runtime/sandbox/ ':!*_test.go' >"$changes"
 [ -s "$changes" ] || fail "no non-test files in packages/daemon/internal/runtime/sandbox differ between $base and $head; there is no distinct base runtime overlay"
 overlay_entries=$work/base-overlay-entries.jsonl
@@ -305,18 +310,19 @@ else
 fi
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
-  image=$(kind_sandbox_worker_image "$head") ||
+  kind_sandbox_worker_image "$head" >/dev/null ||
     fail "no worker image tagged sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head by digest"
+  image=$kind_sandbox_image
 fi
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>)"
 note "all live arms use worker image $image and the same checkout driver and two-pod inputs"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/head.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
 if [ "$base_mode" = positive ]; then
-  CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$work/cache-refresh-disabled-overlay.json" \
+  CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -overlay "$work/cache-refresh-disabled-overlay.json" \
     -o "$work/cache-refresh-disabled.test" ./internal/daemon
 fi
 pass

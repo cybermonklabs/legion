@@ -8,7 +8,6 @@ When that overlay already recovers, a separate current-source fault must leave b
 ```sh
 bash scripts/e2e/cache-remake-kind.sh --preflight
 bash scripts/e2e/cache-remake-kind.sh     # → "cache remake kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml --ref <branch> -f script=cache-remake-kind
 ```
 
 Run it on amd64 Linux with `go`, `git`, `curl`, `jq`, `python3` and `sha256sum`.
@@ -16,7 +15,7 @@ The full proof also needs `docker`, `kubectl`, `zstd`, `sha512sum` and a tar tha
 The checkout's `HEAD` must be on `cybermonklabs/legion`.
 The script installs kind and uses the pinned node image as `shared-clone-kind.sh` does.
 All live arms use the same checkout driver, configuration, two-pod inputs, and head worker image by digest, unless `LEGION_E2E_IMAGE` names another image by digest.
-The hosted proof is `dispatch_only` because the image is built for the branch's head: before the proof starts, e2e.yaml's `head-worker-image` job waits on a `worker-image.yaml` run dispatched on the branch at that head (dispatching one when none is queued, running or succeeded), which publishes the head's image.
+If the checkout's worker image is absent, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 
 ## Sources and arm expectations
 
@@ -96,6 +95,7 @@ Issue pods retain CPU limit/request `2`/`500m`, memory `4Gi`/`2Gi`, and ephemera
 The cache retains CPU `1`, memory `2Gi`, and ephemeral-storage limit/request `4Gi`/`1Gi`.
 The driver container retains `--cpus 2 --memory 2g`.
 Clusters run one at a time, with the same Agent Sandbox and gVisor installation in every arm.
+Each arm's `<arm>-teardown` deletes its cluster before the next arm starts, and fails when `kind delete cluster` fails or passes its deadline, or when the listing that follows it, under its own deadline, fails or still names the cluster.
 
 `CACHE_REMAKE_EVIDENCE_DIR` defaults to a fresh directory under `${TMPDIR:-/tmp}`.
 It keeps the transcript, source manifests, overlay maps and patches, named-case JSON logs and classifications, and each live arm's `legion.yaml` and driver log.

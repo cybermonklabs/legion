@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
   type ComponentProps,
@@ -18,73 +18,99 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
+import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
-import { usePageAddress } from "../../lib/page-address";
+import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
-import type { DocumentToolbar } from "../doc/ProofDocument";
+import { opensIssueDocumentQuote } from "../conversation/composer-model";
+import { holdsSpecDocument } from "../conversation-tree/tree-here";
+import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
+import type { EditorHandle } from "../doc/editor";
+import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
+import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
+import { ServingSteps } from "../plan/ServingSteps";
+import { blockFragment } from "../refs/block-reference";
 import {
+  buildIssuePath,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
-  unknownToShell,
+  treeRowOf,
+  treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { KeptPanel, KeptView } from "../shell/KeptPanel";
+import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { StepsTab } from "../steps/StepsTab";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
+import { ConversationViews } from "./ConversationViews";
+import {
+  keptConversationSwitch,
+  useConversationPage,
+  useThreadsRuledOut,
+} from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
-import { PRIORITY_TRIGGER_SELECTOR } from "./PriorityControl";
+import { isConversationView } from "./issue-tab-list";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
-/** Dashboard, today's first tab, in a chunk of its own that the browser fetches only when the
- *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
- *  today's page that reaches it (R14). */
+const ActivityTab = React.lazy(() =>
+  import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
+);
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
+const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
+const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
+
+function hasNothingToShow(read: Pick<UseQueryResult, "data" | "error" | "isError">): boolean {
+  return read.isError && (read.data === undefined || isReadRefusal(read.error));
+}
 
 export function IssuePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
+  const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  // Today's page draws its not-found page for each address of the new issue page alone, as it
-  // does on main (dispatch://INFRA-5704 R18); `unknownToShell` lists those addresses.
-  if (unknownToShell(pathname)) return <NotFoundPage />;
-  // key={route.key}: switching to a different issue remounts IssueDetail
-  // fresh (discarding any unsaved local drafts); switching tabs within the
-  // same issue keeps route.key unchanged, so it only re-renders. The following's watch stands
-  // above it, so the move to the issue that owns an item goes on with it (`ContinuedRedirect`).
+  if (route.kind === "threads" && threadsRuledOut) return <NotFoundPage />;
+  if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
+    return (
+      <Navigate
+        replace
+        to={{ hash, pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
+      />
+    );
+  }
   return (
     <FollowingReaderActsProvider>
       <IssueDetail key={route.key} route={route} />
@@ -98,8 +124,6 @@ const itemNoun: Record<ItemRoute["kind"], string> = {
   message: "Message",
 };
 
-/** An item deep link the SPA could not resolve: the id names nothing on this issue, or the
- *  lookup failed. Either way the reader is told which item, inside the issue page. */
 function ItemLandingFailure({
   landing,
   route,
@@ -127,31 +151,24 @@ function ItemLandingFailure({
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
-        <QueryError message={`Couldn't load this ${noun.toLowerCase()}.`} onRetry={landing.retry} />
+        <QueryError
+          message={`Couldn't load this ${noun.toLowerCase()}.`}
+          onRetry={landing.retry}
+          retrying={landing.retrying}
+        />
       </div>
     </section>
   );
 }
 
-/**
- * What the `issue` scope acts on. Every target is a control the header or the tablist already
- * renders, so a key does exactly what a click on it does. Scoping the lookup to
- * `[data-issue-header]` keeps a child issue's row in the Children tab - it carries the same
- * accessible names - out of reach.
- */
 const HEADER = "[data-issue-header]";
 const LABELS_TRIGGER = 'button[aria-label="Edit labels"]';
 const PIN_TOGGLE = 'button[aria-label="Pin issue"], button[aria-label="Unpin issue"]';
 const TITLE_BUTTON = 'button[aria-label="Edit title"]';
 
-/** The header control `selector` names, or `null` when it is absent or refuses input: disabled,
- *  or held with `aria-disabled` (the status's and the priority's triggers on a closed issue or
- *  while a save is in flight, the labels' trigger while their save is out, `IssueLabels`). It is
- *  the one fact both the key's `run` and the `when` that offers it read, so a shortcut is listed
- *  exactly while its control would take a click. */
 function usableControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
-  if (node == null) {
+  if (node == null || node.matches('[aria-disabled="true"]')) {
     return null;
   }
   const refused =
@@ -160,91 +177,75 @@ function usableControl(selector: string): HTMLElement | null {
   return refused ? null : node;
 }
 
-/**
- * Whether focus is outside every `<input>` and outside every ask card. `0`-`3` and `Shift+P` are
- * the two keys that write the issue without focusing a control, so they are the two that have to
- * say where the reader is not: a digit typed straight after pressing the Conversation's `Open`
- * filter or picking an ask's option belongs to that control's own surface, not to the issue's
- * priority. The registry passes single keys through every control that takes no typed text, so
- * this is the page's own question to answer.
- *
- * A focused `<button>` is deliberately not excluded. Every single-key binding in the registry
- * fires from one: a digit has no native meaning on a button, and after any click - a tab, a
- * disclosure, Copy - focus sits on the button that was clicked, which is where a reader reaching
- * for the next shortcut stands. Withholding these keys there would make them work only from the
- * page's own background. An ask card's buttons are the exception, and that is what
- * `outsideAskCard` covers (`inbox/ask-card.ts`, the one definition both pages read): inside the
- * card, the card's controls own the keys. `l` and `e` open a control rather
- * than write, so a stray press is visible and undoable and they are offered throughout.
- */
 function outsideInputsAndAskCards(): boolean {
-  return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
+  return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
-/** The tabs the chords reach, each through the tablist button `IssueTabs` renders for it. */
-const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
-  { keys: "t s", label: "Spec tab", tab: "spec" },
-  // `t v` is Activity and `t c` the Conversation, so Verification takes its checks' `k`; `t p`
-  // is free (`p` alone focuses the priority, which is a different scope of key).
-  { keys: "t k", label: "Verification tab", tab: "verification" },
-  { keys: "t p", label: "Plan tab", tab: "plan" },
-  // `t s` is the Spec, so Steps takes the next letter of its name.
-  { keys: "t e", label: "Steps tab", tab: "steps" },
+const viewChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
+  { keys: "t s", label: "Spec view", tab: "spec" },
+  { keys: "t k", label: "Verification view", tab: "verification" },
+  { keys: ["t p", "t e"], label: "Plan view", tab: "plan" },
+  { keys: "t d", label: "Decisions view", tab: "decisions" },
+];
+
+const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
   { keys: "t c", label: "Conversation tab", tab: "conversation" },
+  { keys: "t t", label: "Threads tab", tab: "threads" },
   { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
-  // `t a` is Artifacts and `l` is the issue's label editor, so Activity takes `t v`.
   { keys: "t v", label: "Activity tab", tab: "activity" },
-  { keys: "t d", label: "Decisions tab", tab: "decisions" },
-  // `s k p e c h a v d` are taken, so Collaborators, the last tab, takes `t o`.
   { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
 ];
 
-/** The Element Timing marks of a panel's first-screen content, and of a page that draws an error
- *  in place of the issue: their paint is the tab's first screen (`lib/first-load.ts`). */
 const PANEL_CONTENT = "issue-panel-content";
 const PAGE_ERROR = "issue-page-error";
 
-/** One of the two role-document tab panels, Verification and Plan. They differ only in the tab
- *  they name and the component that frames the document; the panel itself, the lazy-mount guard
- *  and the `ArtifactDocument` under it are one thing, written once. */
 function RoleDocumentPanel({
   Tab,
   activated,
   active,
   artifact,
+  children,
   isClosed,
   issueKey,
+  onEditorHandle,
   onVersionChange,
   tab,
+  waits = false,
 }: {
+  // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
   Tab: (props: RoleDocumentTabProps) => ReactNode;
   activated: boolean;
   active: boolean;
   artifact: Artifact | undefined;
+  children?: ReactNode;
   isClosed: boolean;
   issueKey: string;
+  onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
+  waits?: boolean;
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
-    <div
-      aria-hidden={!active}
-      aria-labelledby={`issue-${tab}-tab`}
-      hidden={!active}
-      id={`issue-${tab}-panel`}
-      role="tabpanel"
-    >
+    <KeptView className="space-y-6" id={`issue-${tab}-panel`} shown={active && !waits}>
+      {children}
       {activated ? (
-        <Tab artifact={artifact} documentHasWords={documentHasWords} issueKey={issueKey}>
+        <Tab
+          active={active}
+          artifact={artifact}
+          documentHasWords={waits ? undefined : documentHasWords}
+          issueKey={issueKey}
+        >
           {artifact === undefined ? null : (
             <ArtifactDocument
               artifact={artifact}
               firstTextTiming={PANEL_CONTENT}
+              onEditorHandle={onEditorHandle}
               onFirstText={setDocumentHasWords}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
+              paragraphsActive={active}
               onVersionChange={(version) => onVersionChange(artifact, version)}
               showDiff={false}
               version={undefined}
@@ -252,37 +253,24 @@ function RoleDocumentPanel({
           )}
         </Tab>
       ) : null}
-    </div>
+    </KeptView>
   );
 }
 
-/**
- * The Spec panel's document: the spec, with the coverage read of its requirements
- * (`GET /api/v1/issues/{key}/coverage`), read once for each mount of the panel. While the panel
- * draws the live spec, each requirement's block carries its own marks
- * (`features/doc/requirement-marks.tsx`), and one line under the document says when the read
- * failed or found no requirement. A past version draws neither, and nothing is drawn for the read
- * while it is out.
- */
 function SpecDocument({
+  besideTree,
   issueKey,
   ...documentProps
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+  besideTree: boolean;
   issueKey: string;
 }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey));
-  // The marks follow the state of the read and not its data alone: a refetch that fails keeps the
-  // data of the answer before it, and an `artifact.version` event refetches this read
-  // (`api/event-refresh.ts`).
+  const coverage = useQuery(issueCoverageQuery(issueKey, false));
   const requirements =
     coverage.isError || coverage.data === undefined
       ? undefined
       : (coverage.data.requirements ?? []);
   const live = documentProps.version === undefined;
-  // The tab's first screen is the spec's first words; a spec with none paints its requirements'
-  // empty state in their place (`lib/first-load.ts`). Element Timing reports an element only if it
-  // carries its mark when it paints, so the empty state is drawn anew once the editor says the
-  // spec holds no words (`key`).
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
     <div className="space-y-4">
@@ -295,7 +283,7 @@ function SpecDocument({
       {live && coverage.isError ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
-      {live && requirements?.length === 0 ? (
+      {live && !besideTree && requirements?.length === 0 ? (
         <EmptyState
           elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
           key={documentHasWords === false ? "marked" : "unmarked"}
@@ -307,10 +295,6 @@ function SpecDocument({
   );
 }
 
-/** The issue's documents as the Conversation reads them (`IssueDocumentAddress`), selected out of
- *  the issue read, whose answers are shared structurally. An answer that moves none of them - a
- *  new version of a document, the new sequence every event of the issue brings - hands back the
- *  list as it was, and the Conversation draws none of its cards again. */
 function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
   return (issue.artifacts ?? []).map(
     ({ id, issue_key, kind, primary, project, session_id, slug }) => ({
@@ -327,6 +311,9 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
+    artifactFailure,
+    artifactMissing,
+    artifactPending,
     activeTab,
     artifactRoute,
     askId,
@@ -340,16 +327,24 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
-  // Each tab's first load is recorded here, by today's page and only by it (`lib/first-load.ts`):
-  // the record reads its first screen from the active tab panel, which the new outline page does
-  // not draw. Where the load starts is read as the address changes, so a load an address moved to
-  // with no press starts at that change, and the record counts every read since, the issue's own
-  // among them. The record itself starts once the issue's read has answered, as the tab is only
-  // known then (a document's address names Spec or Artifacts by the issue's documents). A change
-  // of tab or issue stops the record before and starts the next; an address replaced on the same
-  // tab keeps it, and spends the start read for that address, so a later change of tab with no
-  // change of address starts from then.
+  const { hash, search } = useLocation();
+  const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
+  const threadsLanding = useThreadsLanding(
+    route,
+    landing,
+    conversationPage.threads === true,
+    search
+  );
+  const waitsOnThreads =
+    conversationPage.threads === undefined &&
+    (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
+  const navigation = useNavigationState();
+  const conversationTree =
+    route.kind === "conversation" && opensIssueDocumentQuote(navigation)
+      ? false
+      : conversationPage.tree;
+  const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -366,28 +361,35 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   }, [answered, route.key, activeTab]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger, not a read
   useEffect(() => {
-    // After the effect above: an address the issue's answer met that started no record spends
-    // its start.
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
-  // Keep the margin's opening reads with the document while this page still waits to mount it:
-  // on a tab that draws a document (`drawn`, `issue-documents.ts`), until the issue is read. An
-  // error or an item landing has no document to wait for.
   usePageReadsPending(
-    !issue.isError && !state.isError && (issue.isPending || state.isPending) && activeTab in drawn
+    !issue.isError &&
+      !state.isError &&
+      (issue.isPending || state.isPending || artifactPending) &&
+      activeTab in drawn
   );
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
-  /** The box that scrolls this page: the column of a reading pane, or the page itself (`null`)
-   *  where the page scrolls it. A tab's place is recorded down that box and put back down the
-   *  same one (`whereTheReaderIs`, `features/doc/readers-place.ts`); recorded from the window
-   *  in a column it would be a number the reader never moves, and every tab would come back at
-   *  the same place. */
+  const planEditor = useRef<EditorHandle | undefined>(undefined);
+  const [knownPlan, setKnownPlan] = useState<string>();
   const theBoxThatScrollsIt = useCallback(
     () => (page.current === null ? null : whatScrolls(page.current)),
     []
   );
+  const keepScroll = () => {
+    panelScroll.current[activeTab] = whereTheReaderIs(theBoxThatScrollsIt());
+  };
+  const showTab = (tab: IssueTab) =>
+    navigate({
+      pathname: buildIssuePath({ key: issue.data?.key ?? route.key, kind: tab }),
+      search: keptConversationSwitch(search),
+    });
+  const openTab = (tab: IssueTab) => {
+    keepScroll();
+    showTab(tab);
+  };
   const [specShowDiff, setSpecShowDiff] = useState(false);
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
@@ -408,29 +410,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     }
   }, []);
 
-  // The Conversation's first placement runs as a child layout effect, before the restore below
-  // in the same commit, so a position recorded while the tab showed only its loading text is
-  // forgotten here and the reader lands on the newest message. A return to a list the reader was
-  // already placed in never fires it, so that restore stands (INFRA-303).
   const forgetConversationScroll = useCallback(() => {
     delete panelScroll.current.conversation;
   }, []);
 
-  // The scope is the issue page itself, and every binding drives the header control or the tab
-  // its label names - the same handler a click reaches, offered while that control is. The
-  // digits go through `useIssuePriority` on the route's key, the query key this page reads, so
-  // a keyed priority lands in the same cache the picker writes. `IssueHeader` registers the
-  // palette-only issue actions into this same scope; it never pushes one of its own. Each says
-  // what it does to the reader (`effect`): a key that focuses a header control scrolls the page
-  // to it and a tab chord switches the tab, so both move the reader and the page lets go of
-  // their place for them, where the digits and the pin write without moving anybody.
   const priorityWrite = useIssuePriority(
     route.key,
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
-  // Quote reply and Define on words of a comment, a message or an ask on the page
-  // (`threads/quote-reply.ts`).
+  useKeymapScope(activeTab === "threads" ? "threads" : null);
   useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
@@ -466,9 +455,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(LABELS_TRIGGER) !== null,
     },
     {
-      // The header draws its Edit title button only while the issue is open, so the key is
-      // offered exactly while the title can be edited. The key presses that button, which opens
-      // the editor when it is activated and not when it takes the focus.
       effect: "moves the reader",
       id: "title",
       keys: "e",
@@ -485,13 +471,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(PIN_TOGGLE) !== null && outsideInputsAndAskCards(),
     },
     {
-      // `s` and `p` put the focus on an option list's trigger, the status's or the priority's.
-      // There every single-key binding is suspended, and the next keystroke is the control's own:
-      // the list's search, which a character typed on its closed trigger opens. So `t` opens the
-      // list with `t` in its text box rather than start the tab chord. Escape is the way back
-      // out, as it is on the Inbox rows, the board's cards and the architecture rows. Each
-      // trigger keeps the focus while it is held (`aria-disabled`), so Escape leaves it then too.
-      // The blur takes the focus off the control and back to the page, which moves the reader.
       effect: "moves the reader",
       id: "back",
       inEditable: true,
@@ -507,6 +486,14 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         );
       },
     },
+    ...viewChords.map(({ keys, label, tab }) => ({
+      effect: "moves the reader" as const,
+      id: `tab-${tab}`,
+      keys,
+      label,
+      run: () => openTab(tab),
+      when: () => document.getElementById(tabButtonId("issue", "conversation")) !== null,
+    })),
     ...tabChords.map(({ keys, label, tab }) => ({
       effect: "moves the reader" as const,
       id: `tab-${tab}`,
@@ -524,10 +511,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     }
   }, [activeTab, theBoxThatScrollsIt]);
 
-  // Once a panel's tab has ever been active, keep rendering its content even
-  // while hidden — that is what keeps the Spec document connected and the Conversation's read
-  // observer alive across tab switches (see the `hidden` panels below). A panel the user has
-  // never opened stays unmounted, so a fresh page load doesn't pay for panels it never shows.
   const [activatedTabs, setActivatedTabs] = useState<Record<IssueTab, boolean>>(() => ({
     activity: activeTab === "activity",
     artifacts: activeTab === "artifacts",
@@ -538,7 +521,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     decisions: activeTab === "decisions",
     plan: activeTab === "plan",
     spec: activeTab === "spec",
-    steps: activeTab === "steps",
+    threads: activeTab === "threads",
     verification: activeTab === "verification",
   }));
   if (!activatedTabs[activeTab]) {
@@ -553,29 +536,22 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     [documentAddresses]
   );
 
-  // The title bar holds no markup, so an issue's key and title go in as the characters they
-  // are; the reading list's `issue-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  // A failed issue read is reported before an item link's landing: the landing waits on the
-  // issue to tell it which artifact an anchor names, so reading its pending state first turns a
-  // 500 into "Loading issue…" for good.
-  if (issue.isError || state.isError) {
+  if (hasNothingToShow(issue) || hasNothingToShow(state)) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
         error={issue.error}
         issueKey={route.key}
-        onRetry={() => {
-          void issue.refetch();
-          void state.refetch();
-        }}
+        onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
+        retrying={issue.isFetching || state.isFetching}
       />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending") {
+  if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
@@ -585,14 +561,30 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </p>
     );
   }
-  // The rewrite replaces the address with the whole id rather than adding to the reader's
-  // history, so Back still leaves the page they came from. The move to the issue that owns the
-  // item is replaced too, as the same following of the address (`ContinuedRedirect`).
+  if (route.kind === "threads" && !conversationPage.threads) return <NotFoundPage />;
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return <ContinuedRedirect to={landing.to} />;
   }
+  if (threadsLanding !== undefined) {
+    return <Navigate replace to={threadsLanding} />;
+  }
   if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
     return <Navigate replace to={landing.to} />;
+  }
+  if (
+    route.kind === "issue" &&
+    conversationTree === true &&
+    !conversationPage.written &&
+    askId === undefined &&
+    commentId === undefined &&
+    hash === ""
+  ) {
+    return (
+      <Navigate
+        replace
+        to={{ pathname: buildIssuePath({ key: route.key, kind: "conversation" }), search }}
+      />
+    );
   }
   if (isItemRoute(route) && landing?.kind === "ambiguous") {
     return <ItemMatchList candidates={landing.candidates} route={route} />;
@@ -601,8 +593,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return <ItemLandingFailure landing={landing} route={route} />;
   }
 
-  // The page draws each tab's document as `issueDocuments` chooses it (`drawn`), the choice the
-  // dashboard's pages file is generated from.
   const spec = drawn.spec;
   const routeDocument = drawn.artifacts;
   if (spec === undefined) {
@@ -618,11 +608,44 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueKey = issue.data.key;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
+  const besideTree = treeViews === "both";
+  const documentDrawn = (artifact: Artifact | undefined) =>
+    treeViews === "today" || (besideTree && holdsSpecDocument(artifact));
+  const verificationWithoutTree = treeViews === "tree" && !conversationPage.works;
+  const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
+  const planStepHref = (stepId: string) =>
+    `${buildIssuePath({ key: issueKey, kind: "plan" })}${keptConversationSwitch(search)}${blockFragment(stepId)}`;
+  const openPlanStep = (stepId: string) => {
+    navigate(planStepHref(stepId), { replace: hash === blockFragment(stepId) });
+    planEditor.current?.focusBlock(stepId);
+  };
+  const treeView = (view: TreeViewName, plan?: ViewPlan, onDrawn?: () => void) =>
+    activatedTabs[view] && (treeViews === "tree" || besideTree) ? (
+      <React.Suspense fallback={null}>
+        <TreeViewTab
+          hrefOf={treeRowHref}
+          isClosed={isClosed}
+          issueKey={issueKey}
+          onOpen={(rowId) => {
+            panelScroll.current[view] = whereTheReaderIs(theBoxThatScrollsIt());
+            navigate(treeRowHref(rowId));
+          }}
+          onDrawn={onDrawn}
+          plan={plan}
+          view={view}
+          visible={activeTab === view}
+        />
+      </React.Suspense>
+    ) : null;
 
   return (
-    <section ref={page}>
+    <section
+      className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
+      ref={page}
+    >
       <IssueHeader
         documentArtifact={spec}
+        documentPageVersion={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}
@@ -630,13 +653,33 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
       <IssueTabs
         activeTab={activeTab}
-        artifactCount={(issue.data.artifacts ?? []).length}
+        artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
-        onBeforeTabChange={(current) => {
-          panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
-        }}
-        toolbar={
-          activeTab === "spec" && specToolbar !== undefined ? (
+        onBeforeTabChange={keepScroll}
+        onSelect={showTab}
+        threads={conversationPage.threads === true}
+      />
+      <KeptPanel
+        aria-labelledby="issue-dashboard-tab"
+        id="issue-dashboard-panel"
+        shown={activeTab === "dashboard"}
+      >
+        {activatedTabs.dashboard ? (
+          <React.Suspense fallback={null}>
+            <DashboardTab active={activeTab === "dashboard"} issueKey={issueKey} page="today" />
+          </React.Suspense>
+        ) : null}
+      </KeptPanel>
+      <KeptPanel
+        aria-labelledby="issue-conversation-tab"
+        id="issue-conversation-panel"
+        shown={isConversationView(activeTab)}
+      >
+        <ConversationViews
+          onChange={openTab}
+          view={isConversationView(activeTab) ? activeTab : "conversation"}
+        >
+          {activeTab === "spec" && specToolbar !== undefined ? (
             <SpecToolbar
               isClosed={isClosed}
               onShowDiffChange={setSpecShowDiff}
@@ -652,113 +695,154 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               toolbar={specToolbar}
               version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
             />
-          ) : undefined
-        }
-      />
-      <div
-        aria-hidden={activeTab !== "dashboard"}
-        aria-labelledby="issue-dashboard-tab"
-        hidden={activeTab !== "dashboard"}
-        id="issue-dashboard-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.dashboard ? (
+          ) : null}
+        </ConversationViews>
+        <KeptView id="issue-everything-panel" shown={activeTab === "conversation"}>
+          {activatedTabs.conversation ? (
+            conversationTree === undefined ? (
+              <p className={textMutedOnCanvas}>Loading conversation…</p>
+            ) : conversationTree ? (
+              <React.Suspense fallback={null}>
+                <ConversationTreeTab
+                  isClosed={isClosed}
+                  issueKey={issueKey}
+                  target={treeRowOf(search)}
+                  visible={activeTab === "conversation"}
+                />
+              </React.Suspense>
+            ) : (
+              <ConversationTab
+                issueArtifacts={issueArtifacts}
+                focusItemId={conversationFocusItemId}
+                {...(conversationHandoffId === undefined
+                  ? {}
+                  : { focusItemId: conversationHandoffId })}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                onFirstPlacement={forgetConversationScroll}
+                state={state.data}
+                visible={activeTab === "conversation"}
+              />
+            )
+          ) : null}
+        </KeptView>
+        <KeptView className="space-y-6" id="issue-spec-panel" shown={activeTab === "spec"}>
+          {treeView("spec")}
+          {activatedTabs.spec &&
+          documentDrawn(spec) &&
+          !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
+            <SpecDocument
+              artifact={spec}
+              askId={askId}
+              besideTree={besideTree}
+              commentId={commentId}
+              highlightTerm={highlightTerm}
+              isClosed={isClosed}
+              issueKey={issueKey}
+              onToolbarChange={handleSpecToolbarChange}
+              owner={{ key: issueKey, kind: "issue" }}
+              paragraphsActive={activeTab === "spec"}
+              onVersionChange={(version) => {
+                setSpecShowDiff(false);
+                selectDocumentVersion(spec, version);
+              }}
+              showDiff={specShowDiff}
+              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+            />
+          ) : null}
+        </KeptView>
+        <RoleDocumentPanel
+          Tab={VerificationTab}
+          activated={
+            activatedTabs.verification &&
+            (verificationWithoutTree || documentDrawn(drawn.verification))
+          }
+          active={activeTab === "verification"}
+          artifact={drawn.verification}
+          isClosed={isClosed}
+          issueKey={issueKey}
+          onVersionChange={selectDocumentVersion}
+          tab="verification"
+        >
+          {verificationWithoutTree ? null : treeView("verification")}
+        </RoleDocumentPanel>
+        <RoleDocumentPanel
+          Tab={PlanTab}
+          activated={activatedTabs.plan}
+          active={activeTab === "plan"}
+          artifact={drawn.plan}
+          isClosed={isClosed}
+          issueKey={issueKey}
+          onEditorHandle={(editor) => {
+            planEditor.current = editor;
+          }}
+          onVersionChange={selectDocumentVersion}
+          tab="plan"
+          waits={treeViews !== "today" && drawn.plan !== undefined && knownPlan !== drawn.plan.id}
+        >
+          {drawn.plan === undefined || !activatedTabs.plan ? null : (
+            <ServingSteps
+              artifact={drawn.plan}
+              inTree={treeViews !== "today"}
+              issueKey={issueKey}
+              key={drawn.plan.id}
+              onKnown={setKnownPlan}
+            >
+              {(steps, onDrawn) =>
+                treeView("plan", { hrefOf: planStepHref, onOpen: openPlanStep, steps }, onDrawn)
+              }
+            </ServingSteps>
+          )}
+        </RoleDocumentPanel>
+        <KeptView
+          className="space-y-6"
+          id="issue-decisions-panel"
+          shown={activeTab === "decisions"}
+        >
+          {treeView("decisions")}
+          {activatedTabs.decisions && treeViews !== "wait" ? (
+            <DecisionsPanel
+              besideTree={treeViews !== "today"}
+              artifacts={issue.data?.artifacts ?? []}
+              isClosed={isClosed}
+              issueKey={issueKey}
+            />
+          ) : null}
+        </KeptView>
+      </KeptPanel>
+      {activatedTabs.threads ? (
+        <KeptPanel
+          aria-labelledby="issue-threads-tab"
+          className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
+          id="issue-threads-panel"
+          shown={activeTab === "threads"}
+        >
           <React.Suspense fallback={null}>
-            <DashboardTab issueKey={issueKey} page="today" />
+            <ThreadsTab
+              issueKey={issueKey}
+              priorities={{
+                priority: issue.data.priority,
+                priority_from: issue.data.priority_from ?? null,
+                resolved_priority: issue.data.resolved_priority ?? null,
+              }}
+              record={route.kind === "threads" ? route.record : undefined}
+              title={issue.data.title}
+            />
           </React.Suspense>
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "spec"}
-        aria-labelledby="issue-spec-tab"
-        hidden={activeTab !== "spec"}
-        id="issue-spec-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <SpecDocument
-            artifact={spec}
-            askId={askId}
-            commentId={commentId}
-            highlightTerm={highlightTerm}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onToolbarChange={handleSpecToolbarChange}
-            owner={{ key: issueKey, kind: "issue" }}
-            onVersionChange={(version) => {
-              setSpecShowDiff(false);
-              selectDocumentVersion(spec, version);
-            }}
-            showDiff={specShowDiff}
-            version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-          />
-        ) : null}
-      </div>
-      <RoleDocumentPanel
-        Tab={VerificationTab}
-        activated={activatedTabs.verification}
-        active={activeTab === "verification"}
-        artifact={drawn.verification}
-        isClosed={isClosed}
-        issueKey={issueKey}
-        onVersionChange={selectDocumentVersion}
-        tab="verification"
-      />
-      <RoleDocumentPanel
-        Tab={PlanTab}
-        activated={activatedTabs.plan}
-        active={activeTab === "plan"}
-        artifact={drawn.plan}
-        isClosed={isClosed}
-        issueKey={issueKey}
-        onVersionChange={selectDocumentVersion}
-        tab="plan"
-      />
-      <div
-        aria-hidden={activeTab !== "steps"}
-        aria-labelledby="issue-steps-tab"
-        hidden={activeTab !== "steps"}
-        id="issue-steps-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.steps ? (
-          <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "conversation"}
-        aria-labelledby="issue-conversation-tab"
-        hidden={activeTab !== "conversation"}
-        id="issue-conversation-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
-            visible={activeTab === "conversation"}
-          />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "children"}
+        </KeptPanel>
+      ) : null}
+      <KeptPanel
         aria-labelledby="issue-children-tab"
-        hidden={activeTab !== "children"}
         id="issue-children-panel"
-        role="tabpanel"
+        shown={activeTab === "children"}
       >
-        {activatedTabs.children ? (
-          <ChildrenTab issue={issue.data} visible={activeTab === "children"} />
-        ) : null}
-      </div>
+        {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
+      </KeptPanel>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={routeDocument}
+        artifact={artifactMissing ? undefined : routeDocument}
+        artifactFailure={artifactFailure}
+        artifactPending={artifactPending}
         artifactRoute={artifactRoute}
         documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}
@@ -780,6 +864,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
             owner={{ key: issueKey, kind: "issue" }}
+            paragraphsActive={activeTab === "artifacts"}
             onVersionChange={(version) => {
               setArtifactShowDiff(false);
               selectDocumentVersion(routeDocument, version);
@@ -789,39 +874,24 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           />
         ) : null}
       </ArtifactRoutePanel>
-      <div
-        aria-hidden={activeTab !== "activity"}
+      <KeptPanel
         aria-labelledby="issue-activity-tab"
-        hidden={activeTab !== "activity"}
         id="issue-activity-panel"
-        role="tabpanel"
+        shown={activeTab === "activity"}
       >
-        {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "decisions"}
-        aria-labelledby="issue-decisions-tab"
-        hidden={activeTab !== "decisions"}
-        id="issue-decisions-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.decisions ? (
-          <DecisionsPanel
-            artifacts={issue.data?.artifacts ?? []}
-            isClosed={isClosed}
-            issueKey={issueKey}
-          />
+        {activatedTabs.activity ? (
+          <React.Suspense fallback={<p className={textMutedOnCanvas}>Loading activity…</p>}>
+            <ActivityTab issueKey={issueKey} state={state.data} />
+          </React.Suspense>
         ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "collaborators"}
+      </KeptPanel>
+      <KeptPanel
         aria-labelledby="issue-collaborators-tab"
-        hidden={activeTab !== "collaborators"}
         id="issue-collaborators-panel"
-        role="tabpanel"
+        shown={activeTab === "collaborators"}
       >
         {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
-      </div>
+      </KeptPanel>
     </section>
   );
 }

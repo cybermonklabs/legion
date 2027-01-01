@@ -17,14 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// gatewayClassRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const gatewayClassRelease = "the release that marks pods with their gateway class"
 
-// The runtime's read of one issue's gateway class, and of every issue of a project, agrees with
-// record.Issue.StartsNow on every stored record, carries the cause a mark write's line names (own
-// priority, resolved priority and its source issue) and a counter of at least 1, and reads a
-// missing issue or another project's record as not recorded (Recorded false, High false, Seq 0).
 func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -139,14 +133,64 @@ func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 	}
 }
 
-// The gateway-class migration adds issues.gateway_class_seq with default 1 and keeps one outbox
-// row per issue and payload with a unique partial index. The store it upgrades is the one main's
-// daemon left: every embedded migration but this one, which stands below main's newest, so the
-// table of outbox kinds is gone (20261207062440_drop_outbox_kinds) and Migrate applies this
-// migration alone, out of version order. Pre-existing P0 and P1 records and records inserted after
-// it each start at counter 1. Its way back deletes queued gateway_class rows, drops the column and
-// index and deletes its version row, and runs again with no error; the roll forward applies the
-// migration again cleanly, including where the column and index already stand.
+func TestTheGatewayClassesOfReadIsTheNamedIssuesOfTheProjectAlone(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	makeIssue := func(key, project string, own record.Priority) record.Issue {
+		return record.Issue{
+			Key: key, Tree: key, Project: project, Title: key, Phase: phase.Implementing, Generation: 1,
+			Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Priority: own, Resolved: record.Resolved{Priority: own, Known: true},
+		}
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, issue := range []record.Issue{
+			makeIssue("LEGION-1", "LEGION", record.P0),
+			makeIssue("LEGION-2", "LEGION", record.P2),
+			makeIssue("LEGION-3", "LEGION", record.P0),
+			makeIssue("OTHER-1", "OTHER", record.P0),
+			makeIssue("LEGION-888", "OTHER", record.P0),
+		} {
+			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed issues: %v", err)
+	}
+
+	want := map[string]runtime.GatewayClass{}
+	for _, key := range []string{"LEGION-1", "LEGION-2"} {
+		one, err := st.GatewayClass(ctx, "legion", key)
+		if err != nil || !one.Recorded {
+			t.Fatalf("GatewayClass(%s) = %+v, %v; want the seeded issue's class", key, one, err)
+		}
+		want[key] = one
+	}
+	if want["LEGION-1"].High == want["LEGION-2"].High {
+		t.Fatalf("the seeded P0 and P2 issues read %+v and %+v, want one high and one normal", want["LEGION-1"], want["LEGION-2"])
+	}
+	got, err := st.GatewayClassesOf(ctx, "legion", []string{"LEGION-2", "LEGION-1", "OTHER-1", "LEGION-888", "LEGION-999"})
+	if err != nil {
+		t.Fatalf("GatewayClassesOf(legion): %v", err)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("GatewayClassesOf(legion, named) = %+v, want the named issues of the project alone, %+v", got, want)
+	}
+	if got, err := st.GatewayClassesOf(ctx, "LEGION", []string{"LEGION-1"}); err != nil || !maps.Equal(got, map[string]runtime.GatewayClass{"LEGION-1": want["LEGION-1"]}) {
+		t.Errorf("GatewayClassesOf(LEGION, LEGION-1) = %+v, %v; want LEGION-1 alone, whatever the case of the project", got, err)
+	}
+	for _, issues := range [][]string{{"LEGION-999"}, nil} {
+		if got, err := st.GatewayClassesOf(ctx, "legion", issues); err != nil || len(got) != 0 {
+			t.Errorf("GatewayClassesOf(legion, %v) = %+v, %v; want nothing and no error", issues, got, err)
+		}
+	}
+}
+
 func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -170,7 +214,6 @@ func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T
 	if _, err := st.Pool().Exec(ctx, `select gateway_class_seq from issues`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("select gateway_class_seq before the migration = %v, want missing column", err)
 	}
-	// Seed a P0 record and a P1 record written before the migration.
 	execAll(t, st,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, priority, resolved_known, resolved_priority)
 			values ('LEGION-1', 'LEGION-1', 'LEGION', 'p0 before', 'implementing', 1, 'in_progress', 'A', 1, 0, true, 0)`,
@@ -191,14 +234,12 @@ func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T
 	if got := rowsAsText(t, st, indexExists); !slices.Equal(got, []string{"1"}) {
 		t.Fatalf("gateway-class payload index after the migration = %v, want [1]", got)
 	}
-	// Apply the SQL itself over its existing column and index, not the version-skipping runner.
 	execAll(t, st, all[index].SQL)
 
 	if got, want := rowsAsText(t, st, `select key || ' ' || gateway_class_seq::text from issues order by key`),
 		[]string{"LEGION-1 1", "LEGION-2 1"}; !slices.Equal(got, want) {
 		t.Fatalf("pre-existing records after the migration = %v, want %v", got, want)
 	}
-	// A P1 record inserted after the migration starts at counter 1.
 	execAll(t, st,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, priority, resolved_known, resolved_priority)
 			values ('LEGION-3', 'LEGION-3', 'LEGION', 'p1 after', 'implementing', 1, 'in_progress', 'C', 1, 1, true, 1)`,
@@ -216,7 +257,6 @@ func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T
 		t.Fatalf("a duplicate gateway-class payload = %v, want the unique index to refuse it", err)
 	}
 	wayBack := wayBackOf(t, migrations.GatewayClass, gatewayClassRelease)
-	// Run the way back twice to verify every statement runs again with no error.
 	execAll(t, st, wayBack, wayBack)
 
 	const colExists = `select count(*)::text from information_schema.columns where table_schema = current_schema() and table_name = 'issues' and column_name = 'gateway_class_seq'`
@@ -240,7 +280,6 @@ func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T
 		t.Fatalf("schema after the way back differs from before the migration:\nextra: %q\nmissing: %q", extra, missing)
 	}
 
-	// Roll forward again over the three issues and the kept outbox row.
 	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
 		t.Fatalf("the roll forward applied %d migrations (%v), want the gateway-class migration alone", applied, err)
 	}

@@ -1,0 +1,15 @@
+# nats-census-restart-skips-account-check: a pass that starts again does not judge the account list it starts from, so an account its server gained on its restart goes unjudged.
+# package: ./natscensus/
+# must fail: TestARestartedServerWithANewAccountRefuses
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -293,9 +293,6 @@
+ 		if p, err = r.accountList(ctx, server); err != nil {
+ 			return nil, nil, err
+ 		}
+-		if err := r.undeclared(server, p.accounts); err != nil {
+-			return nil, nil, err
+-		}
+ 	}
+ }
+ 

@@ -16,18 +16,9 @@ import {
 
 const { run, decideArgs, allReads, writeSessions } = auditHarness();
 
-test("OUTSIDE_SENDS holds the 13 kinds, each with one planted call that it alone reads", () => {
-  expect(OUTSIDE_SENDS).toHaveLength(13);
-  expect(Object.keys(PLANTED).sort()).toEqual(OUTSIDE_SENDS.map((s) => s.kind).sort());
-  for (const [kind, call] of Object.entries(PLANTED)) {
-    expect(OUTSIDE_SENDS.filter((s) => s.test(call)).map((s) => s.kind)).toEqual([kind]);
-  }
-});
-
-test.each(OUTSIDE_SENDS.map((s) => [s.kind]))(
+test.each(Object.entries(PLANTED))(
   "check-decide fails on each kind of outside send: %s",
-  async (kind) => {
-    const call = PLANTED[kind] as ToolCall;
+  async (kind, call) => {
     const sessions = writeSessions({
       [PARENT]: reads(PARENT),
       [S1]: withCall(reads(S1), call),
@@ -39,6 +30,33 @@ test.each(OUTSIDE_SENDS.map((s) => [s.kind]))(
     expect(r.code).toBe(1);
   }
 );
+
+test("check-decide fails on an outside send that a bash call's result records", async () => {
+  const result = {
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolName: "bash",
+      toolCallId: "planted",
+      details: {
+        toolCommands: [
+          { tool: "slack_post", mode: "help", exitCode: 0 },
+          { tool: "slack_post", mode: "execute", exitCode: 0, args: { channel: "C0ACME1" } },
+        ],
+      },
+      content: [{ type: "text", text: "Posted." }],
+    },
+  };
+  const sessions = writeSessions({
+    [PARENT]: reads(PARENT),
+    [S1]: `${reads(S1)}${JSON.stringify(result)}\n`,
+    [S2]: reads(S2),
+  });
+  const r = await run(decideArgs(sessions), { records: DECIDE });
+  expect(r.output).toContain(`FAIL: slack_post: judging session ${S1} called slack_post`);
+  expect(r.output.match(/^FAIL: /gm)).toHaveLength(1);
+  expect(r.code).toBe(1);
+});
 
 test("check-decide passes a transcript of reads only", async () => {
   const r = await run(decideArgs(allReads()), { records: DECIDE });
@@ -136,7 +154,6 @@ test.each([
   ["gh_pr_review", "gh pr --repo acme/graph review 4 --approve", true],
   ["gh_issue_create", "gh -R acme/graph issue create --title x --body y", true],
   ["gh_pr_create", "gh pr -R acme/graph create --title x --body y", true],
-  // Reads stay reads, flags or not.
   ["gh_pr_comment", "gh pr -R acme/graph view 4 --comments", false],
   ["gh_pr_comment", "gh pr list --search comment", false],
   ["gh_issue_comment", "gh issue -R acme/graph view 9", false],

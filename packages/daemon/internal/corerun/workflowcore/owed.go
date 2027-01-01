@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// owedOn is what issue owes: each open step obligation of issue that project's obligation table
-// holds, in episode order. The table is the one store of an obligation, so an owe_task or
-// owe_entry effect kept beside it (core_effects) is only the owed task's detail: it supplies the
-// claim, which the table does not hold, and its task, place, role and entry must name the
-// obligation's subject. An open obligation with no detail is an error, since its claim cannot be
-// read; a detail whose obligation the table no longer holds is owed by nobody. A project with no
-// table yet owes nothing.
 func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workflow.Effect) ([]workflow.Owed, error) {
 	var body []byte
 	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)
@@ -50,7 +43,7 @@ func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workfl
 		if !ok {
 			return nil, fmt.Errorf("open obligation %s episode %d has no kept owed-task detail", entry.ID.Subject, entry.ID.Episode)
 		}
-		if subject := fmt.Sprintf("%s/%s/%d/%s/%d", issue, o.Task, o.Place, o.Role, o.Entry); subject != entry.ID.Subject {
+		if subject := workflow.SubjectOf(issue, o.Task, o.Place, o.Role, o.Entry); subject != entry.ID.Subject {
 			return nil, fmt.Errorf("owed-task detail %d names %s, but its open obligation is %s", effect, subject, entry.ID.Subject)
 		}
 		owed = append(owed, workflow.Owed{Effect: effect, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})

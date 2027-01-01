@@ -1,12 +1,31 @@
 package logging
 
-import "github.com/sjawhar/envoy/internal/logtest"
+import (
+	"context"
+	"log/slog"
+	"time"
 
-// byteLog is a log a test reads as bytes. Bytes takes a snapshot without exposing the buffer's
-// storage.
+	"github.com/sjawhar/envoy/internal/logtest"
+)
+
 type byteLog struct {
 	logtest.Buffer
 }
 
-// Bytes is a copy of everything logged so far.
 func (l *byteLog) Bytes() []byte { return []byte(l.String()) }
+
+type stamped struct {
+	slog.Handler
+	at time.Time
+}
+
+func (h stamped) Handle(ctx context.Context, record slog.Record) error {
+	record.Time = h.at
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h stamped) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return stamped{h.Handler.WithAttrs(attrs), h.at}
+}
+
+func (h stamped) WithGroup(name string) slog.Handler { return stamped{h.Handler.WithGroup(name), h.at} }

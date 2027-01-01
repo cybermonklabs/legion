@@ -86,11 +86,7 @@ func TestPersonEmailIsTheUserinfoEmailOfTheTokenItSignsInWith(t *testing.T) {
 	}
 }
 
-// TestPersonEmailRefusesATokenUserinfoNamesNoPersonFor: PersonEmail refuses a lent token minted
-// for the cloud-platform scope alone, which userinfo refuses to name, naming
-// CLOUDSDK_AUTH_ACCESS_TOKEN; a lent token userinfo names as a service account, beside that
-// account's own credentials file, the lent token being the one userinfo is asked about, naming the
-// account; and a lent token userinfo names no email for.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's, gcptest.UseIdentity's and gcptest.UseNoGcloud's t.Setenv, and its own).
 func TestPersonEmailRefusesATokenUserinfoNamesNoPersonFor(t *testing.T) {

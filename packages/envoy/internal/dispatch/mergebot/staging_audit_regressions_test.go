@@ -2,73 +2,12 @@ package mergebot_test
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
-
-func TestStagingRecoveryPreservesRetryEvidence(t *testing.T) {
-	t.Parallel()
-	t.Run("control_wrong_key_without_cancel_is_rejected", func(t *testing.T) { retryPass(t, strings.Repeat("b", 64), false, mergebot.StagingLeaves) })
-	for _, tc := range []struct {
-		name, key, reason            string
-		cached, passed, previousPass bool
-	}{
-		{name: "no_execution"},
-		{name: "another_key", key: strings.Repeat("b", 64)},
-		{name: "cached", key: strings.Repeat("a", 64), cached: true},
-		{name: "same_executed_key", key: strings.Repeat("a", 64), passed: true},
-		{name: "cached_after_own_pass_outside_cancel", key: strings.Repeat("a", 64), cached: true, passed: true, previousPass: true},
-		{name: "cached_after_own_pass_runs_again", key: strings.Repeat("a", 64), cached: true, passed: true, previousPass: true, reason: mergebot.PushRunsAgain},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, _ := retryRig(t)
-			requireRetry(t, r)
-			r.g.jobs[200] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
-			r.g.jobs[300] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-			if tc.previousPass {
-				r.g.executed[200] = []mergebot.ExecutedTarget{{Label: "//pkg:x_test", Status: "PASSED", Spawns: []mergebot.ExecutedSpawn{{Key: strings.Repeat("a", 64)}}}}
-			}
-			if tc.reason == mergebot.PushRunsAgain {
-				r.g.jobs[200] = append(redStagingJobs(), mergebot.RunJob{Name: "stopped sibling", Status: "completed", Conclusion: "cancelled"})
-				file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
-				r.g.failures[200] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
-			}
-			if tc.key != "" {
-				r.g.executed[300] = []mergebot.ExecutedTarget{{Label: "//pkg:x_test", Status: "PASSED", Spawns: []mergebot.ExecutedSpawn{{Key: tc.key, CacheHit: tc.cached}}}}
-			}
-			r.step(t)
-			r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Flaky: r.b.Flaky, Log: r.b.Log}
-			r.g.jobs[300] = greenStagingJobs()
-			r.step(t)
-			s := r.first(t)
-			reason := tc.reason
-			if reason == "" {
-				reason = mergebot.PushOutsideCancel
-			}
-			if len(s.Pushes) != 3 || s.Pushes[2].Reason != reason || len(s.Pushes[2].Retry) != 1 {
-				t.Fatalf("recovery lost the retry obligation: %+v", s)
-			}
-			if pair := s.Pushes[2].Retry[0]; pair.Target != "//pkg:x_test" || pair.Key != strings.Repeat("a", 64) || len(pair.Members) != 1 || pair.Members[0] != 2 {
-				t.Fatalf("recovery changed the retry obligation: %+v", pair)
-			}
-			want := mergebot.StagingLeaves
-			if tc.cached && !tc.previousPass {
-				want = mergebot.StagingVerdict("retry_unproven")
-			}
-			if tc.passed {
-				want = mergebot.StagingPassed
-			}
-			if s.Verdict != want {
-				t.Fatalf("recovered retry verdict = %s; want %s", s.Verdict, want)
-			}
-			if left := recoveryLeft(t, r); (want == mergebot.StagingPassed || want == mergebot.StagingVerdict("retry_unproven")) && len(left) != 0 {
-				t.Fatalf("a green recovered retry fabricated blame: %+v", left)
-			}
-		})
-	}
-}
 
 func TestStagingUnknownUnitNeverInventsBlame(t *testing.T) {
 	t.Parallel()
@@ -80,12 +19,23 @@ func TestStagingUnknownUnitNeverInventsBlame(t *testing.T) {
 			t.Fatalf("independent unknown verdict = %s", got)
 		}
 	})
+	const numbered = "Retest PR #42"
+	const noFile, shared, timeout = "the run has no failed-target file", "the failed targets do not identify a unique responsible member", `job "` + numbered + `" exceeded its execution time limit`
 	for _, tc := range []struct {
-		name           string
-		stacked, known bool
-	}{{name: "singleton"}, {name: "stacked", stacked: true}, {name: "known_shared_target", stacked: true, known: true}} {
+		name                     string
+		stacked, known, timedOut bool
+		says                     string
+		named                    map[int][]int
+	}{
+		{name: "singleton", says: noFile, named: map[int][]int{1: {}}},
+		{name: "stacked", stacked: true, says: noFile, named: map[int][]int{1: {2}, 2: {1}}},
+		{name: "known_shared_target", stacked: true, known: true, says: shared, named: map[int][]int{1: {2}, 2: {1}}},
+		{name: "singleton_whose_numbered_job_timed_out", timedOut: true, says: timeout, named: map[int][]int{1: nil}},
+		{name: "stacked_whose_numbered_job_timed_out", stacked: true, timedOut: true, says: timeout, named: map[int][]int{1: nil, 2: nil}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStagingRig(t)
+			r.b.Teller = nil
 			r.group.Members = r.group.Members[:1]
 			if tc.stacked {
 				r.group.Members = append(r.group.Members, mergebot.Member{Number: 2, Head: "head-2", Lower: 1})
@@ -96,9 +46,31 @@ func TestStagingUnknownUnitNeverInventsBlame(t *testing.T) {
 				r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
 				r.b.StagingGitHub = allReachedStagingChanges{r.g}
 			}
+			if tc.timedOut {
+				r.g.jobs[100] = append(r.g.jobs[100], mergebot.RunJob{Name: numbered, HeadSHA: "sha", Status: "completed", Conclusion: "timed_out", Steps: 1})
+			}
 			r.step(t)
 			requireUnknownStaging(t, r, 1)
+			requireUnknownNotices(t, r, tc.says, tc.named)
 		})
+	}
+}
+
+func requireUnknownNotices(t *testing.T, r *stagingRig, says string, want map[int][]int) {
+	t.Helper()
+	notices, err := r.s.UntoldLeft(t.Context(), stagingRepo, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[int][]int{}
+	for _, notice := range notices {
+		if !strings.Contains(notice.Detail, says) {
+			t.Errorf("the notice of #%d says %q, want %q", notice.Number, notice.Detail, says)
+		}
+		named[notice.Number] = notice.Named
+	}
+	if !reflect.DeepEqual(named, want) {
+		t.Errorf("the notices name %#v, want %#v", named, want)
 	}
 }
 

@@ -2,24 +2,23 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
+import { KeptPanel } from "../shell/KeptPanel";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { DeletedDocumentRoute } from "./DeletedDocument";
 
-/**
- * The issue's Artifacts panel: the issue's document list, or the page of the one document the
- * route names. A document the issue read does not hold is a deleted one, whose page says who
- * deleted it and when (`DeletedDocumentRoute`), or one the issue does not hold, whose branch shows
- * the edits this browser kept of the document this tab had open there (`KeptEditsNotFound`).
- */
 export function ArtifactRoutePanel({
   active,
   artifact,
+  artifactFailure,
+  artifactPending,
   artifactRoute,
   children,
   documentHasWords,
@@ -33,10 +32,12 @@ export function ArtifactRoutePanel({
 }: {
   active: boolean;
   artifact: Artifact | undefined;
+  artifactFailure:
+    | { error: unknown; isFetching: boolean; refetch: () => Promise<unknown> }
+    | undefined;
+  artifactPending: boolean;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
   children: ReactNode;
-  /** Whether the route's document holds words, once its editor says (`onFirstText`): a document
-   *  with none paints no text, and its name is the page's first screen in their place. */
   documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
@@ -47,39 +48,39 @@ export function ArtifactRoutePanel({
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
   return (
-    <div
-      aria-hidden={!active}
-      aria-labelledby="issue-artifacts-tab"
-      hidden={!active}
-      id="issue-artifacts-panel"
-      role="tabpanel"
-    >
+    <KeptPanel aria-labelledby="issue-artifacts-tab" id="issue-artifacts-panel" shown={active}>
       {mounted ? (
         route.kind === "artifacts" ? (
           <ArtifactsTab isClosed={isClosed} />
         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
-          artifact === undefined ? (
-            <DeletedDocumentRoute
-              missing={
-                <section className="space-y-3">
-                  <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
-                    No artifact {artifactRoute.slug} on {artifactRoute.key}.
-                  </p>
-                  <Link
-                    className={`font-medium underline ${linkText} ${linkHoverText}`}
-                    to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
-                  >
-                    View artifacts
-                  </Link>
-                  <KeptEditsNotFound
-                    owner={{ issue: artifactRoute.key }}
-                    slug={artifactRoute.slug}
-                  />
-                </section>
-              }
-              owner={{ issue: artifactRoute.key }}
-              slug={artifactRoute.slug}
-            />
+          artifactPending ? (
+            <p className={textMutedOnCanvas} role="status">
+              Loading artifact…
+            </p>
+          ) : artifactFailure !== undefined ? (
+            <div {...{ elementtiming: "issue-panel-empty" }}>
+              <QueryError
+                error={artifactFailure.error}
+                message="Could not load this artifact."
+                onRetry={() => artifactFailure.refetch()}
+                retrying={artifactFailure.isFetching}
+              />
+            </div>
+          ) : artifact === undefined ? (
+            <DeletedDocumentRoute owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug}>
+              <section className="space-y-3">
+                <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
+                  No artifact {artifactRoute.slug} on {artifactRoute.key}.
+                </p>
+                <Link
+                  className={`font-medium underline ${linkText} ${linkHoverText}`}
+                  to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
+                >
+                  View artifacts
+                </Link>
+                <KeptEditsNotFound owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug} />
+              </section>
+            </DeletedDocumentRoute>
           ) : (
             <div className="space-y-4">
               <ArtifactHeader
@@ -112,6 +113,6 @@ export function ArtifactRoutePanel({
           )
         ) : null
       ) : null}
-    </div>
+    </KeptPanel>
   );
 }

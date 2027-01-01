@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/procchildren"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type twoTreeBuild struct {
@@ -47,6 +49,7 @@ type twoTreeBuild struct {
 	Entries        string              `json:"entries"`
 	SourceEvidence string              `json:"sourceEvidence"`
 	SeedSources    *twoTreeSeedSources `json:"seedSources,omitempty"`
+	Plugins        string              `json:"plugins,omitempty"`
 	Digests        map[string]string   `json:"digests"`
 }
 
@@ -156,6 +159,12 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 		if digest != build.Digests["legion"] {
 			t.Fatalf("tree-identities: %s binary digest %s, declared %s", build.Ref, digest, build.Digests["legion"])
 		}
+		legiond := filepath.Join(filepath.Dir(build.Legion), "legiond")
+		if _, err := os.Stat(legiond); err == nil || build.Digests["legiond"] != "" {
+			if digest := twoTreeDigest(t, legiond); digest != build.Digests["legiond"] {
+				t.Fatalf("tree-identities: %s legiond digest %s, declared %s", build.Ref, digest, build.Digests["legiond"])
+			}
+		}
 		if got := twoTreeDigest(t, build.SourceEvidence); got != build.Digests["source-contracts"] {
 			t.Fatalf("tree-identities: %s source evidence digest %s, declared %s", build.Ref, got, build.Digests["source-contracts"])
 		}
@@ -208,7 +217,7 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 
 func twoTreeCommandOutput(t *testing.T, path string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(path, args...)
+	cmd := exec.CommandContext(testwait.Context(t), path, args...)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("tree-identities: %s %v: %v", path, args, err)
@@ -224,9 +233,8 @@ type twoTreePane struct {
 	HostStart, PluginCommit     string
 	PluginPaths                 map[string]string
 	Packages                    map[string]twoTreePackage
-	// PluginDigests hashes launch-selected files, not bytes attested by the loaded JavaScript.
-	PluginDigests map[string]string
-	Claim         api.OperatorClaim
+	PluginDigests               map[string]string
+	Claim                       api.OperatorClaim
 }
 
 type twoTreeObservation struct {
@@ -240,8 +248,9 @@ type twoTreeObservation struct {
 }
 
 type twoTreeSeenPane struct {
-	boot int
-	pane twoTreePane
+	boot             int
+	pane             twoTreePane
+	launchSourceRoot string
 }
 
 type twoTreeHarness struct {
@@ -334,6 +343,20 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err := os.Rename(path+".server-next", path); err != nil {
 		h.t.Fatal(err)
 	}
+	daemonPath, daemonDigest := path, server.Digests["legion"]
+	legiond := filepath.Join(bin, "legiond")
+	sourceDaemon := filepath.Join(filepath.Dir(server.Legion), "legiond")
+	if _, err := os.Stat(sourceDaemon); err == nil {
+		daemonPath, daemonDigest = legiond, twoTreeDigest(h.t, sourceDaemon)
+		h.copyExecutable(sourceDaemon, legiond+".server-next")
+		if err := os.Rename(legiond+".server-next", legiond); err != nil {
+			h.t.Fatal(err)
+		}
+	} else if !os.IsNotExist(err) {
+		h.t.Fatal(err)
+	} else if err := os.Remove(legiond); err != nil && !os.IsNotExist(err) {
+		h.t.Fatal(err)
+	}
 	h.helper = helpers
 	app := func(role string) string {
 		body := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`,
@@ -362,9 +385,6 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if block := h.cfg.Runtime.Tmux; block != nil {
 		value["runtime"] = map[string]any{"tmux": map[string]any{"pane_env": block.PaneEnv, "pi_config_files": block.PiConfigFiles}}
 	}
-	// The daemon writes Dispatch on dispatch_token_broker, as workflowConfig gives it: it trades the
-	// machine identity of the package's broker (sharedScratchBroker), which its scratch Dispatch reads
-	// the token back at, and its panes keep dispatch_token_file.
 	if h.cfg.DispatchTokenBroker {
 		value["dispatch_token_broker"] = true
 	}
@@ -376,7 +396,6 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err := os.WriteFile(cfg, body, 0600); err != nil {
 		h.t.Fatal(err)
 	}
-	// Only the driver writes pairing receipts; tmux would copy this JSON into its command arguments.
 	env := slices.DeleteFunc(fixtureenv.Isolated(h.home), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "LATE_COMPLETION_PROMISE_RESOLUTIONS"
@@ -397,9 +416,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,
 			"LEGION_CLAUDE_PLUGIN_DIR="+filepath.Join(h.work, "claude-active"))
 	}
-	// The selected build's own `legion config check` reads the file start reads, in start's
-	// environment, so the build names a refusal of the file this harness writes before it runs.
-	check := exec.Command(path, "config", "check", "--config", cfg)
+	check := exec.CommandContext(testwait.Context(h.t), path, "config", "check", "--config", cfg)
 	check.Dir, check.Env = h.home, env
 	check.ExtraFiles = []*os.File{h.socket}
 	checked, err := check.CombinedOutput()
@@ -407,7 +424,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
 	}
 	h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(checked)})
-	cmd := exec.Command(path, "start", "--config", cfg)
+	cmd := exec.Command(daemonPath, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}
 	h.logs = &syncBuffer{}
@@ -425,19 +442,18 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
 	h.await("the selected daemon executable", func() bool {
 		got, err := os.Readlink(proc)
-		return err == nil && strings.TrimSuffix(got, " (deleted)") == path
+		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath
 	})
 	actual := twoTreeDigest(h.t, proc)
-	if actual != server.Digests["legion"] {
-		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, server.Digests["legion"])
+	if actual != daemonDigest {
+		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
 	}
-	fmt.Printf("   daemon pid=%d commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, server.Commit, server.Tree, server.Contract, actual)
-	// The running daemon retains its inode; future worker-shim and claude-bridge execs use the client build.
+	fmt.Printf("   daemon pid=%d path=%s commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, daemonPath, server.Commit, server.Tree, server.Contract, actual)
 	h.copyExecutable(helpers.Legion, path+".next")
 	if err := os.Rename(path+".next", path); err != nil {
 		h.t.Fatal(err)
 	}
-	if actual := twoTreeDigest(h.t, proc); actual != server.Digests["legion"] {
+	if actual := twoTreeDigest(h.t, proc); actual != daemonDigest {
 		h.t.Fatalf("tree-identities: swapping helpers changed daemon %s", actual)
 	}
 	h.daemon = &daemon{t: h.t, cfg: h.cfg, base: h.cfg.DaemonURL, client: &http.Client{Timeout: 10 * time.Second}}
@@ -459,8 +475,6 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
 			h.t.Fatalf("tree-identities: decode daemon /healthz: %v", err)
 		}
-		// /healthz names the project by its token (daemon's claim.ProjectToken of `project`), the
-		// spelling every claim and store row carries, not the Dispatch key the file gives.
 		project, err := claim.ProjectToken(h.cfg.Project)
 		if err != nil {
 			h.t.Fatal(err)
@@ -468,8 +482,6 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		if health.Project != project || health.Status != "ok" {
 			h.t.Fatalf("tree-identities: running daemon health %+v, want project %s", health, project)
 		}
-		// The launch helpers are the build each launch from this boot on loads. A pane already
-		// running keeps the build it launched with, which its own pane event reads.
 		h.observe("daemon-boot", map[string]any{"pid": cmd.Process.Pid, "executableSha256": actual,
 			"binaryContract": server.Contract, "sourceContract": server.SourceContract, "healthContract": contract,
 			"health": health, "launchHelpersCommit": helpers.Commit, "launchHelpersContract": helpers.Contract,
@@ -493,19 +505,19 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 
 func (h *twoTreeHarness) await(what string, ready func() bool) {
 	h.t.Helper()
-	until := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(until) {
+	if !testwait.Holds(2*time.Minute, testwait.Poll, func() bool {
 		if ready() {
-			return
+			return true
 		}
 		select {
 		case <-h.exited:
 			h.t.Fatalf("two-tree %s: daemon exited\n%s", what, h.logs.String())
 		default:
 		}
-		time.Sleep(10 * time.Millisecond)
+		return false
+	}) {
+		h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 	}
-	h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 }
 
 func (h *twoTreeHarness) copyExecutable(from, to string) {
@@ -524,7 +536,7 @@ func (h *twoTreeHarness) stop() {
 	if h.process == nil {
 		return
 	}
-	stopLegion(h.process, h.exited)
+	stopLegion(h.t, h.process, h.exited)
 	h.captureServerObservations()
 	h.process = nil
 }
@@ -590,6 +602,9 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 		pane.HostPID, pane.HostStart, pane.PluginCommit, pane.PluginPaths, pane.PluginDigests, found.PluginContract)
 	h.observe("pane", twoTreePaneEvidence(pane))
 	seen := h.seenPanes[token]
+	if seen.pane.ShimPID != pane.ShimPID || seen.pane.HostPID != pane.HostPID || seen.pane.HostStart != pane.HostStart {
+		seen.launchSourceRoot = h.currentServer.Root
+	}
 	if seen.pane.ShimPID != pane.ShimPID || seen.pane.Session != pane.Session {
 		seen.boot = h.bootCount
 	}
@@ -608,39 +623,25 @@ func twoTreePaneEvidence(pane twoTreePane) map[string]any {
 	}
 }
 
-// descendants is pid and every process below it, read as scripts/e2e/lib/process-tree.sh's
-// proc_children reads one process's children (docs/testing/a-test-that-looks-for-a-process-it-started.md):
-// from every thread's /proc/<pid>/task/<tid>/children, since a Go shim or a Node host forks from
-// whichever thread runs the call, keeping only an id that leads its own thread group, since
-// gVisor's children file also names a child's threads. It reads only the processes below pid.
 func (h *twoTreeHarness) descendants(pid int) []int {
 	found := []int{pid}
 	seen := map[int]bool{pid: true}
 	for i := 0; i < len(found); i++ {
-		lists, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", found[i]))
+		children, err := procchildren.Of(found[i])
 		if err != nil {
-			h.t.Fatal(err)
+			continue
 		}
-		for _, list := range lists {
-			body, err := os.ReadFile(list)
-			if err != nil {
+		for _, child := range children {
+			if seen[child] || !threadGroupLeader(child) {
 				continue
 			}
-			for _, word := range strings.Fields(string(body)) {
-				child, err := strconv.Atoi(word)
-				if err != nil || seen[child] || !threadGroupLeader(child) {
-					continue
-				}
-				seen[child] = true
-				found = append(found, child)
-			}
+			seen[child] = true
+			found = append(found, child)
 		}
 	}
 	return found
 }
 
-// threadGroupLeader is whether id is a process rather than another thread of one: the Tgid of
-// /proc/<id>/status is id. An id whose status cannot be read has ended, and is neither.
 func threadGroupLeader(id int) bool {
 	body, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", id))
 	if err != nil {
@@ -667,11 +668,6 @@ func (h *twoTreeHarness) completionLogs(want func(loggedRecord) bool) []loggedRe
 	return found
 }
 
-// daemonMessages is each JSON record of a running `legion start`'s combined output, logs, whose
-// message starts with msg. The daemon writes its slog records and plain notes, such as the
-// codegraph warm-up's "[legion] ..." line (workspace's warmCodegraphIndexOn), to one stderr, so a
-// line that opens no JSON object is a note and no record. The text after the last newline is a
-// line the daemon is still writing, which a later read decodes whole.
 func daemonMessages(t *testing.T, logs, msg string) []map[string]any {
 	t.Helper()
 	lines := strings.Split(logs, "\n")
@@ -693,7 +689,7 @@ func daemonMessages(t *testing.T, logs, msg string) []map[string]any {
 
 func twoTreeClaimEvidence(c api.OperatorClaim) map[string]any {
 	return map[string]any{"token": c.Token, "tree": c.Tree, "issue": c.Issue, "role": c.Role,
-		"generation": c.Generation, "state": c.State, "session": c.Session, "sessionFile": c.SessionFile,
+		"generation": c.Generation, "state": c.State, "inTurn": c.InTurn, "session": c.Session, "sessionFile": c.SessionFile,
 		"pluginContract": c.PluginContract, "locator": c.Locator, "updateRound": c.UpdateRound,
 		"processGone": c.ProcessGone}
 }
@@ -759,7 +755,6 @@ type twoTreeRun struct {
 	events             []twoTreeObservation
 }
 
-// recordTwoTreePairing appends the receipt of a row this run alone proves.
 func (r *lateCompletionLive) recordTwoTreePairing() {
 	if r.twoTreeInputs == nil {
 		return
@@ -809,9 +804,6 @@ func twoTreeControls(input *twoTreeInputs) map[string]string {
 	return controls
 }
 
-// writeTwoTreePairing appends the row's one receipt once every run of it passed. It judges no
-// coverage: one row cannot cover the rollback-promise inventory, so two-tree-required-pairings.py
-// reads every row's receipts together once the matrix has run.
 func writeTwoTreePairing(t *testing.T, input *twoTreeInputs, runs ...twoTreeRun) {
 	t.Helper()
 	if t.Failed() {
@@ -872,14 +864,11 @@ func writeTwoTreePairing(t *testing.T, input *twoTreeInputs, runs ...twoTreeRun)
 func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
 	h := r.twoTree
 	token := r.token(claim.RoleImplementer)
-	// After a daemon swap the implementer can still be in the relaunch the current daemon's own
-	// supervision started for a pane of another contract; its build is read once it has registered
-	// on the current helpers and its turn has ended.
 	r.await("the implementer to register on the current helpers", 2*time.Minute, func() bool {
 		return slices.ContainsFunc(h.daemon.claims(), func(c api.OperatorClaim) bool {
 			return c.Token == token && c.Session != "" && c.Locator != nil && c.Locator.Tmux != nil &&
 				c.PluginContract == h.helper.Contract &&
-				(c.State == string(supervise.StateIdle) || c.State == string(supervise.StateReady))
+				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady))
 		})
 	})
 	before := h.pane(token)

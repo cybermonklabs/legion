@@ -10,13 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
-// Under a pane user every pane's shim dials the worker stream as that user, so the listener
-// gives its unix socket that user's group and 0660 right after the bind (paneuser.Modes.Socket).
-// The socket the kernel makes belongs to the daemon's own group, which no pane is in.
 func TestTheListenerGivesItsSocketToTheGroup(t *testing.T) {
 	path := shortSocketPath(t)
-	// The account stands for the operator's pane user. Its group is this process's own, since a
-	// process may give a file away only to a group it is itself in, and this pod has one user.
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

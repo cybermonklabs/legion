@@ -3,11 +3,11 @@ package workflow
 import (
 	"cmp"
 	"fmt"
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// MergerReceipt is the receipt of a merger's completion taken in verifying while its issue owed it:
-// the Claim that sent it at Commit, the Generation it was of, and the Entry of the merger's run it
-// was recorded on.
 type MergerReceipt struct {
 	Claim      string
 	Commit     string
@@ -15,21 +15,133 @@ type MergerReceipt struct {
 	Entry      int64
 }
 
-// mergerCompleted keeps the receipt of r, the merger's completion taken in verifying on entry, the
-// merger's run. The receipt outlasts what a repeat of r could otherwise be judged on: the claim's
-// task, which the claim drops once its issue left merging, and the merger's row, which the next
-// change clears. The close is judged again, since a next change waits for this completion.
+func sameMergerRun(s State, r Report, entry Run) bool {
+	run, found := reportedRun(s, r)
+	return found && run == entry
+}
+
+func owesMerger(s State, t Task, entry Run, row Row) bool {
+	return isDone(t) && entry.Task == t.ID && entry.Place == t.At && entry.Role == Merger &&
+		entry.Given && !entry.BeforeWait && row.Completed == 0 &&
+		(onMainByOwnPullRequest(t) || t.State == TaskVerifying && s.MergerOwed)
+}
+
+func mergerOwed(s State) bool {
+	for _, t := range s.Tasks {
+		entry, found := entryRun(s.Runs, t.ID, t.At, Merger)
+		if found && owesMerger(s, t, entry, rowAt(s.Rows, t.ID, t.At, Merger)) {
+			return true
+		}
+	}
+	return false
+}
+
+func agentHoldsStep(s State, task Task, step LineStep, identity agentIdentity) bool {
+	if step.Phase != Merging {
+		return agentRunning(s, task.ID, identity)
+	}
+	for _, t := range s.Tasks {
+		if t.ID == task.ID || t.State != TaskRunning || t.Wait != "" || t.AgentHeldByChildren {
+			continue
+		}
+		other, ok := stepAt(t, t.At)
+		if !ok || other.Phase != Merging || !agentsMatch(identity, agentOfStep(other, claimOf(s, t, t.At))) {
+			continue
+		}
+		entry, found := entryRun(s.Runs, t.ID, t.At, Merger)
+		if found && !entry.Ended {
+			return true
+		}
+	}
+	return false
+}
+
+func allTasksSettledExcept(tasks []Task, except int) bool {
+	for i, task := range tasks {
+		if i != except && !inputDone(task) {
+			return false
+		}
+	}
+	return true
+}
+
+func (st *stepping) takeStandingMerge(t Task) {
+	step, ok := stepAt(t, t.At)
+	if !ok || step.Phase != Merging || t.State != TaskRunning && t.State != TaskStopped || !onMainByOwnPullRequest(t) {
+		return
+	}
+	if st.s.OutOfWorkflow || holdsTaskMerge(st.s, t) || t.PullRepo == "" || t.PullNumber <= 0 {
+		return
+	}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.RunEnd)
+	st.takeMerge(t, step, claimOf(st.s, t, t.At), Notice{})
+}
+
+func (st *stepping) finishIssueAfterMerge() {
+	if st.s.OwnState != "" || st.s.OutOfWorkflow || aTaskVerifies(st.s.Tasks) {
+		return
+	}
+	mergers, candidate := 0, -1
+	var waitsOnPassed bool
+	for i, task := range st.s.Tasks {
+		step, at := stepAt(task, task.At)
+		if Merges(task) {
+			mergers++
+			if core.TaskDelivered(true, at && step.Phase == Merging && isDone(task)) {
+				if onMainByOwnPullRequest(task) && task.PullRepo != "" && task.PullNumber > 0 {
+					candidate = i
+				}
+				continue
+			}
+			if !isDone(task) || !onMain(task) {
+				return
+			}
+			continue
+		}
+		if !inputDone(task) {
+			if !st.s.Attests || !stepsPassed(task) {
+				return
+			}
+			waitsOnPassed = true
+		}
+	}
+	if candidate < 0 || mergers > 1 && waitsOnPassed {
+		return
+	}
+	t := st.s.Tasks[candidate]
+	if st.s.CloseHeld {
+		if slices.ContainsFunc(st.effects, func(effect Effect) bool { return effect.Kind == EffectTellCloseHolds }) {
+			return
+		}
+		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
+		return
+	}
+	for i := len(st.effects) - 1; i >= 0; i-- {
+		take := &st.effects[i]
+		if take.Kind != EffectTakeMerge {
+			continue
+		}
+		if at, ok := taskIndex(st.s.Tasks, take.Step.Task); ok {
+			taken := st.s.Tasks[at]
+			taken.State = TaskVerifying
+			st.s.Tasks = putTask(st.s.Tasks, at, taken)
+			take.MergeEarly = false
+			return
+		}
+	}
+	t.State = TaskVerifying
+	st.s.Tasks = putTask(st.s.Tasks, candidate, t)
+	st.emit(Effect{Kind: EffectEnterVerifying, Step: StepRecord{Task: t.ID}})
+}
+
 func (st *stepping) mergerCompleted(r Report, entry Run) {
 	receipt := MergerReceipt{Claim: r.Claim, Commit: r.Commit, Generation: st.s.Generation, Entry: entry.Entry}
 	st.s.Receipts = put(st.s.Receipts, receipt, func(x, y MergerReceipt) int {
 		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Commit, y.Commit), cmp.Compare(x.Generation, y.Generation), cmp.Compare(x.Entry, y.Entry))
 	})
-	st.emit(Effect{Kind: EffectJudgeClose})
+	st.s.MergerOwed = mergerOwed(st.s)
 }
 
-// servesNoRun answers r, of task t, from a claim that serves no run. A merger's completion is sent
-// again once its task has left merging, and its claim drops the task of a phase its issue left, so
-// the repeat serves no run: its newest receipt alone says whether the completion was taken.
 func (st *stepping) servesNoRun(t Task, r Report) (State, []Effect) {
 	if recoversByReceipt(st.s, r) {
 		return st.refuse(409, "HANDOFF_ALREADY_RECORDED", alreadyRecordedWords(st.s.Issue, st.s.Generation))
@@ -40,16 +152,25 @@ func (st *stepping) servesNoRun(t Task, r Report) (State, []Effect) {
 	return st.refuse(409, "HANDOFF_NO_RUN", noRunWords(st.s.Issue, st.s.Generation, standing(t), r.ClaimHolds))
 }
 
-// recoversByReceipt says whether r, a merger's report that serves no run, repeats the completion its
-// newest receipt says was taken in this generation while its task still waits in verifying.
 func recoversByReceipt(s State, r Report) bool {
-	ti, found := taskIndex(s.Tasks, r.Task)
-	g := newestReceipt(s.Receipts, r.Claim, r.Commit).Generation
-	return r.Serving == 0 && r.Role == Merger && found && standing(s.Tasks[ti]) == Verifying && g != 0 && g == s.Generation
+	if r.Serving != 0 || r.Role != Merger {
+		return false
+	}
+	receipt := newestReceipt(s.Receipts, r.Claim, r.Commit)
+	if receipt.Generation == 0 || receipt.Generation != s.Generation {
+		return false
+	}
+	if run, found := runAtEntry(s.Runs, Report{Role: Merger, Claim: r.Claim, Entry: receipt.Entry}); found {
+		r.Task = run.Task
+	}
+	t, found := taskOf(s.Tasks, r.Task)
+	if !found {
+		return false
+	}
+	return t.State == TaskVerifying || t.State == TaskDone && onMainByOwnPullRequest(t) &&
+		slices.ContainsFunc(s.Tasks, func(other Task) bool { return other.ID != t.ID && other.State != TaskDone })
 }
 
-// newestReceipt is the receipt of claim's completion at commit of the highest generation, then the
-// highest entry; the zero receipt where none is kept.
 func newestReceipt(receipts []MergerReceipt, claim, commit string) MergerReceipt {
 	var newest MergerReceipt
 	for _, receipt := range receipts {

@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "window",
+    srcs = [
+        "census.go",
+        "head.go",
+        "judge.go",
+        "placement.go",
+        "secondbuild.go",
+        "window.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/lastseqfault/window",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lastseqfault/asks",
+        "//packages/envoy/internal/lastseqfault/cuts",
+        "//packages/envoy/natsversion",
+        "@org_golang_x_mod//modfile",
+        "@org_golang_x_mod//module",
+        "@org_golang_x_mod//semver",
+    ],
+)
+
+go_test(
+    name = "window_test",
+    size = "small",
+    srcs = [
+        "census_test.go",
+        "plants_test.go",
+        "secondbuild_test.go",
+        "window_test.go",
+    ],
+    data = glob([
+        "*_test.go",
+        "testdata/**",
+    ]) + [
+        "//packages/envoy/internal/lastseqfault:plant_files",
+        "//packages/envoy/internal/lastseqfault/window/cmd/secondbuild:main_test.go",
+        "//packages/envoy/scripts:forced-order.test.sh",
+    ],  # keep
+    embed = [":window"],
+    deps = [
+        "//packages/envoy/internal/lastseqfault/asks",
+        "//packages/envoy/natsversion",
+        "@org_golang_x_mod//module",
+    ],
+)

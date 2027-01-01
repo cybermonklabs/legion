@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { ContextRing, type ContextUsage, contextShare } from "./ContextRing";
 
-/** The ring as its host drives it: the host owns the panel, as the footer row does. */
 function Host({ usage }: { usage: ContextUsage | undefined }) {
   const [open, setOpen] = useState(false);
   return <ContextRing onOpenChange={setOpen} open={open} usage={usage} />;
@@ -38,7 +37,7 @@ describe("the context ring", () => {
     try {
       const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
       expect(ring.getAttribute("aria-expanded")).toBe("false");
-      expect(ring.getAttribute("title")).toBe("68,000 of 200,000 tokens");
+      expect(within(ring).getByTitle("68,000 of 200,000 tokens")).toBeTruthy();
       expect(screen.getByTestId("agent-context-share").textContent).toBe("34% of the window");
       expect(screen.queryByTestId("agent-context-popover")).toBeNull();
 
@@ -47,7 +46,6 @@ describe("the context ring", () => {
       expect(ring.getAttribute("aria-expanded")).toBe("true");
       expect(panel.textContent).toContain("68,000 of 200,000 tokens · 34%");
       expect(panel.textContent).toContain("When it is nearly full the session drops its oldest");
-      // Nothing in the panel drives the session: no compaction control, no other press.
       expect(panel.querySelectorAll("button, input, select, a")).toHaveLength(0);
     } finally {
       view.unmount();
@@ -75,7 +73,6 @@ describe("the context ring", () => {
   test("a newer figure moves the ring and the open panel where they stand, and an open panel with no figure says so", () => {
     const view = render(<ContextRing onOpenChange={() => {}} open={true} usage={undefined} />);
     try {
-      // The reader opened the panel, so it stays open with no figure, and draws none.
       expect(screen.getByTestId("agent-context-share").textContent).toBe("No reading");
       expect(screen.queryByText(/%/)).toBeNull();
       expect(screen.getByRole("dialog").textContent).toContain(
@@ -116,13 +113,27 @@ describe("the context ring", () => {
       view.unmount();
     }
 
-    // The window below the threshold keeps the plain wording: 79 percent is not nearly full.
     const filling = render(<Host usage={{ contextWindow: 200_000, tokens: 158_000 }} />);
     try {
       await user.click(screen.getByRole("button", { name: "Context window, 79 percent used" }));
       expect(screen.getByRole("dialog").textContent).not.toContain("This window is nearly full.");
     } finally {
       filling.unmount();
+    }
+  });
+
+  test("the ring says its tokens as its description, and a held Enter opens the panel once", async () => {
+    const user = userEvent.setup();
+    const view = render(<Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />);
+    try {
+      const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
+      expect(ring).toHaveAccessibleDescription("68,000 of 200,000 tokens");
+      act(() => ring.focus());
+      await user.keyboard("{Enter>4/}");
+      expect(ring).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("agent-context-popover")).toBeInTheDocument();
+    } finally {
+      view.unmount();
     }
   });
 
@@ -138,6 +149,31 @@ describe("the context ring", () => {
       expect(screen.queryByTestId("agent-context-popover")).toBeNull();
       expect(ring.getAttribute("aria-expanded")).toBe("false");
       expect(document.activeElement).toBe(ring);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Tab from the ring of an open panel goes to the control after it and Shift+Tab to the one before it, and the panel stays", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <button type="button">Before</button>
+        <Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />
+        <button type="button">After</button>
+      </>
+    );
+    try {
+      const ring = screen.getByTestId("agent-context-ring");
+      await user.click(ring);
+      await user.tab();
+      expect(screen.getByRole("button", { name: "After" })).toHaveFocus();
+      expect(screen.getByTestId("agent-context-popover")).toBeInTheDocument();
+
+      act(() => ring.focus());
+      await user.tab({ shift: true });
+      expect(screen.getByRole("button", { name: "Before" })).toHaveFocus();
+      expect(screen.getByTestId("agent-context-popover")).toBeInTheDocument();
     } finally {
       view.unmount();
     }

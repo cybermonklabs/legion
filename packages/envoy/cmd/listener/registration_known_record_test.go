@@ -1,17 +1,14 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -22,24 +19,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A registration whose store work before its known-session record spent the whole store budget
-// still writes that record before it answers 200 (answerRegistration): the write is bounded on its
-// own, so a send to the session once it has stopped is stored on the record rather than refused
-// 404. On a box under 32 busy loops that work can take the budget, and a write that shared it
-// would then never be sent, so the registration would be answered 200 with no record
-// (dispatch://INFRA-3149). Here the spent budget is made, not waited for. The routes run on a fake
-// clock (stillClock), and the registration's own repair of the session's consumer, which runs
-// after its entry is written and before the renewal and the record (confirmRegistered,
-// beforeRepairPlan), moves that clock past sendRequestBudget: from there on every bucket call the
-// budget bounds is a context that has ended, which is what a loaded box leaves the record write
-// with. The repair itself runs on a bound of the real clock, so the clock's move does not change
-// it.
-//
-// The answer is read as the client reads it: a 200 must leave the record in the bucket, read
-// there rather than from the listener's copy, and the send after the session's clean stop must be
-// the stored 200 with state stopped and recipient_state gone. A registration refused here instead
-// would be as good an answer, since its client registers again; what may never happen is the 200
-// with no record.
 func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecordBeforeIts200(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t)
@@ -56,11 +35,6 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 	}
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
-	// The hook is this rig's own, and goes off here, before the stop below: that stop answers
-	// before its delete of the session's consumer, whose repair runs on a goroutine of its own and
-	// reads the hook (deleteAfterAnswer, repairRegistered). Set back here it is ordered before that
-	// goroutine starts; set back in a cleanup it was written while the delete could still read it:
-	// a data race.
 	rig.deps.consumers.beforeRepairPlan = nil
 
 	if !advanced.Load() {
@@ -78,13 +52,6 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 	rig.sendOnStillClock(t, sessionID, nil).requireAnswer(t, "a send to the stopped session the registration recorded", sessionStateStopped, session.Gone)
 }
 
-// A registration whose known-session record write does not land is refused with the
-// bus-unavailable 503 and Retry-After: 1, which every client registers again on, and never
-// answered 200: a 200 there is a session registered with no record, one a send cannot be stored
-// for once it stops. The listener's bus runs through a relay that swallows the record's write and
-// everything after it, so the write is sent and never answered; the routes run on a fake clock,
-// which this moves past the store budget once the write has been swallowed, past the write's own
-// bound with it. A write that shared that budget would fail as a WARN beside a 200.
 func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientToRetry(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -111,8 +78,6 @@ func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientTo
 		t.Fatalf("the registration answered %d %s while its record write was still unanswered", recorder.Code, recorder.Body.String())
 	default:
 	}
-	// Past the budget and the write's own bound after it, so no retry of the write is left
-	// (answerRegistration).
 	clock.Advance(rig.deps.registrationBudgetOr() + knownRecordWriteBound())
 	recorder := testwait.Receive(t, "the registration's answer once its record write's bound had passed", answers)
 	if recorder.Code == http.StatusOK {
@@ -121,15 +86,6 @@ func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientTo
 	wantWriteBusUnanswered(t, "POST /v1/interests/subscribe with its record write unanswered", recorder)
 }
 
-// A registration whose known-session record is stored in chunks (kvchunk.Write), and one of whose
-// chunk writes does not land, is refused as a whole record's unanswered write is: with the
-// bus-unavailable 503, never 200. The record counts as written only once its last chunk and its
-// manifest have landed. The registration also leaves no record of the session that reads as
-// written: the manifest is written after every chunk, so a reader of the bucket, and the
-// listener's own copy, find no record rather than part of one. The relay swallows the first chunk
-// write of the known-session bucket and everything after it. The control is
-// TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted, where a known-session record of the
-// same size is written in chunks, answered 200, and read back with every topic.
 func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoRecord(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -142,8 +98,6 @@ func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoReco
 	rig := newKnownSessionRigOn(t, client, url)
 	clock := rig.stillClock()
 	const sessionID = "ses_record_chunk_unwritten"
-	// The wide topics of the size rows, past the server's max payload, less their last topic, a
-	// role lane, which would make the registration a claim of that role too.
 	wide := wideTopics(300, 3900, "legion-controller")
 	topics := wide[:len(wide)-1]
 	direct := testnats.Connect(t, url)
@@ -223,6 +177,7 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			rig := setupKnownRig(t)
 			rig.stillClock()
 			rig.deps.known = row.known
+			records := keepPresence(t, rig.sessionConsumerRig)
 			for i := range 2 {
 				recorder := httptest.NewRecorder()
 				rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration("ses_completion_degraded", "epoch-1")))
@@ -233,6 +188,7 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 					t.Fatalf("registration answered %s; want the bucket-not-open warning", recorder.Body.String())
 				}
 				requireRegistrationCompletions(t, rig.harness.logs.String(), i+1)
+				records.requireOutcomes(t, "after an accepted registration", int64(i+1), 0, 0)
 			}
 		})
 	}
@@ -292,6 +248,7 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			t.Parallel()
 			const sessionID = "ses_completion_store"
 			rig := newGateRig(t)
+			records := keepPresence(t, rig.sessionConsumerRig)
 			token := rig.serviceToken(sessionID, gateService)
 			if row.initial {
 				rig.registerOn(t, token, sessionID)
@@ -313,6 +270,9 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			if recorder.Code != row.status {
 				t.Fatalf("registration answered %d %s; want %d", recorder.Code, recorder.Body.String(), row.status)
 			}
+			if _, present := registrationKeyFields(t, recorder.Body.Bytes())["registration_proof"]; present {
+				t.Fatal("a refused record write returned a registration proof")
+			}
 			if row.status == http.StatusServiceUnavailable && recorder.Header().Get("Retry-After") != "1" {
 				t.Errorf("principal refusal carries Retry-After %q; want 1", recorder.Header().Get("Retry-After"))
 			}
@@ -320,12 +280,14 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 				t.Fatalf("registration did not reach %q:\n%s", row.line, rig.harness.logs.String())
 			}
 			requireRegistrationCompletions(t, rig.harness.logs.String(), row.events)
+			records.requireOutcomes(t, "after "+row.name, int64(row.events), 0, 0)
 		})
 	}
 	t.Run("late principal refusal after admission", func(t *testing.T) {
 		t.Parallel()
 		rig := setupKnownRig(t)
 		rig.stillClock()
+		records := keepPresence(t, rig.sessionConsumerRig)
 		const sessionID = "ses_completion_principal_race"
 		ctx := testwait.Context(t)
 		raced := make(chan error, 1)
@@ -353,6 +315,7 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			t.Fatalf("registration answered %d (Retry-After %q) %s; want the late principal-fence 503", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 		}
 		requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
+		records.requireOutcomes(t, "after a refused registration", 0, 0, 0)
 	})
 	t.Run("late known-session write unanswered", func(t *testing.T) {
 		t.Parallel()
@@ -399,188 +362,5 @@ func requireRegistrationCompletions(t *testing.T, logs string, want int) {
 				t.Errorf("terminal registration event carries unexpected field %q: %v", key, record)
 			}
 		}
-	}
-}
-
-// A registration whose first write of its known-session record stalls past that write's own bound
-// sends it again within what is left of the record's window, and the retry that lands is answered
-// 200 with the record in the bucket (answerRegistration). The first attempt keeps its whole bound:
-// the routes run on a clock that only this row moves (stillClock), and the store's fault holds the
-// first write until that bound has passed on it, as a write a reconnect left unanswered is held.
-// No 200 comes without the record: the bucket is read, not the listener's copy.
-func TestAKnownRecordWriteThatStallsPastItsBoundLandsOnARetryInTheWindow(t *testing.T) {
-	t.Parallel()
-	rig := setupKnownRig(t)
-	clock := rig.stillClock()
-	start := clock.Now()
-	const sessionID = "ses_record_retry_lands"
-	var attempts atomic.Int32
-	stalled := make(chan struct{}, 1)
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
-		if id != sessionID || attempts.Add(1) > 1 {
-			return nil
-		}
-		stalled <- struct{}{}
-		<-ctx.Done()
-		return ctx.Err()
-	})
-	t.Cleanup(func() { rig.known.SetRegistrationWriteFault(nil) })
-	answers := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
-		answers <- recorder
-	}()
-	testwait.Receive(t, "the registration's first record write to stall", stalled)
-	clock.Advance(knownRecordWriteBound())
-	recorder := testwait.Receive(t, "the registration's answer after its record write was sent again", answers)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("the registration whose first record write stalled answered %d %s; want the 200 of the retry that landed", recorder.Code, recorder.Body.String())
-	}
-	if got := attempts.Load(); got != 2 {
-		t.Fatalf("the registration made %d record writes; want the stalled one and one retry", got)
-	}
-	if revision := rig.revision(t, sessionID); revision == 0 {
-		t.Fatalf("the registration answered 200 %s with no known-session record in the bucket", recorder.Body.String())
-	}
-	if final := start.Add(rig.deps.registrationBudgetOr() + knownRecordWriteBound()); clock.Now().After(final) {
-		t.Fatalf("the route's clock reads %v at the answer, past the record's window, which ends at %v", clock.Now(), final)
-	}
-	if lines := linesIn(rig.harness.logs.String(), "listener known-session record write sent again: no answer settled the attempt before", nil); len(lines) != 1 {
-		t.Fatalf("the registration logged %d retry lines; want one:\n%s", len(lines), rig.harness.logs.String())
-	}
-}
-
-// A registration whose first record write stalls past its bound, and whose retry stalls to just
-// short of the end of the time the retry may write and is then refused by the bucket, still gives
-// the read of the bucket's leader after that retry time of its own, and answers within the
-// record's window, the budget and the write's bound after it (4.5 s): the retry's write is bounded
-// to end knownRecordLeaderRead before that window does (answerRegistration). The session's first
-// registration recorded it as the principal it registers as, so the leader read finds the record
-// standing and the registration is answered 200 with the record's WARN. The refusal is returned
-// while the retry's context still runs, so it is the store's answer and not that context's end.
-func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *testing.T) {
-	t.Parallel()
-	rig := setupKnownRig(t)
-	clock := rig.stillClock()
-	const sessionID = "ses_record_retry_refused"
-	first := httptest.NewRecorder()
-	rig.mux.ServeHTTP(first, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", "notifications.team.first")))
-	if first.Code != http.StatusOK {
-		t.Fatalf("the session's first registration answered %d %s; want 200", first.Code, first.Body.String())
-	}
-	start := clock.Now()
-	final := start.Add(rig.deps.registrationBudgetOr() + knownRecordWriteBound())
-	var attempts atomic.Int32
-	stalled := make(chan int32, 2)
-	refuse := make(chan struct{})
-	var refused sync.Once
-	t.Cleanup(func() { refused.Do(func() { close(refuse) }) })
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
-		if id != sessionID {
-			return nil
-		}
-		attempt := attempts.Add(1)
-		stalled <- attempt
-		if attempt == 1 {
-			<-ctx.Done()
-			return ctx.Err()
-		}
-		<-refuse
-		return fmt.Errorf("%w: the bucket refused the retry in this test", bus.ErrRefused)
-	})
-	t.Cleanup(func() { rig.known.SetRegistrationWriteFault(nil) })
-	answers := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", "notifications.team.second")))
-		answers <- recorder
-	}()
-	if attempt := testwait.Receive(t, "the registration's first record write to stall", stalled); attempt != 1 {
-		t.Fatalf("attempt %d stalled first", attempt)
-	}
-	clock.Advance(knownRecordWriteBound())
-	if attempt := testwait.Receive(t, "the registration's retry to stall", stalled); attempt != 2 {
-		t.Fatalf("attempt %d stalled second", attempt)
-	}
-	// The retry's write is bounded to end knownRecordLeaderRead before the record's window does,
-	// so the leader read after it keeps its own time. A fake clock's context reports no deadline
-	// of its own, so the bound is read where it is armed.
-	clock.AwaitArmedAt(t, "the retry's write bound, knownRecordLeaderRead before the record's window ends", final.Add(-knownRecordLeaderRead))
-	// To just short of the end of the time the retry may write, where the bucket refuses it.
-	clock.Set(final.Add(-knownRecordLeaderRead - time.Millisecond))
-	refused.Do(func() { close(refuse) })
-	recorder := testwait.Receive(t, "the registration's answer after its refused retry", answers)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("the registration answered %d %s; want the 200 of a record that stands, read by the leader read after the refused retry", recorder.Code, recorder.Body.String())
-	}
-	if clock.Now().After(final) {
-		t.Fatalf("the route's clock reads %v at the answer, past the record's window, which ends at %v", clock.Now(), final)
-	}
-	if got := attempts.Load(); got != 2 {
-		t.Fatalf("the registration made %d record writes; want the stalled one and the refused retry", got)
-	}
-	if lines := linesIn(rig.harness.logs.String(), "listener known-session record not written; the record that stands names this registration's principal", nil); len(lines) != 1 {
-		t.Fatalf("the registration logged %d lines of a record that stands; want one:\n%s", len(lines), rig.harness.logs.String())
-	}
-}
-
-// A registration whose first record write lands and loses its answer, as one a reconnect cut off
-// is, sends the write again (answerRegistration), and that retry's compare-and-swap is refused by
-// the record the first attempt wrote. The leader names this registration's principal, so the
-// registration is answered 200 with the record's WARN (session.ErrRecordStands beside
-// session.ErrRecordWrittenSince), and the record the first attempt wrote is left as it is. The
-// store's fault makes the first attempt's write itself, through the store, and then answers it
-// with a lost answer.
-func TestARecordWriteThatLandedAndLostItsAnswerIsAnswered200AfterItsRetry(t *testing.T) {
-	t.Parallel()
-	rig := setupKnownRig(t)
-	rig.stillClock()
-	const sessionID = "ses_record_answer_lost"
-	var attempts atomic.Int32
-	var landing atomic.Bool
-	// firstRevision is the revision the first attempt's write landed at.
-	var firstRevision atomic.Uint64
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
-		if id != sessionID || landing.Load() || attempts.Add(1) > 1 {
-			return nil
-		}
-		// The first attempt's write lands: the same compare-and-swap the route's admission
-		// allows, made here through the store with this fault out of its way.
-		landing.Store(true)
-		defer landing.Store(false)
-		admission, err := rig.known.AdmitRegistration(ctx, sessionID, "", nil, nil)
-		if err == nil {
-			err = rig.known.RecordRegistrationWithin(ctx, admission, session.KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.lost"}}, nil)
-		}
-		if err != nil {
-			return fmt.Errorf("the row could not land the first attempt: %w", err)
-		}
-		if entry, err := rig.kv.Get(sessionID); err == nil {
-			firstRevision.Store(entry.Revision())
-		}
-		return errors.New("the write landed and its answer was lost with the connection")
-	})
-	t.Cleanup(func() { rig.known.SetRegistrationWriteFault(nil) })
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", "notifications.team.lost")))
-	landed := firstRevision.Load()
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("the registration whose first write landed and lost its answer answered %d %s; want 200", recorder.Code, recorder.Body.String())
-	}
-	if got := attempts.Load(); got != 2 {
-		t.Fatalf("the registration made %d record writes; want the lost one and its retry", got)
-	}
-	if landed == 0 {
-		t.Fatalf("the first attempt of %s landed no record the row could read", sessionID)
-	}
-	if lines := linesIn(rig.harness.logs.String(), "listener known-session record write sent again: no answer settled the attempt before", nil); len(lines) != 1 {
-		t.Fatalf("the registration logged %d retry lines; want one:\n%s", len(lines), rig.harness.logs.String())
-	}
-	if lines := linesIn(rig.harness.logs.String(), "listener known-session record not written; the record that stands names this registration's principal", nil); len(lines) != 1 {
-		t.Fatalf("the registration logged %d lines of a record that stands; want one:\n%s", len(lines), rig.harness.logs.String())
-	}
-	if got := rig.revision(t, sessionID); got != landed {
-		t.Fatalf("the record of %s moved from revision %d to %d; want the record the first attempt wrote left as it is", sessionID, landed, got)
 	}
 }

@@ -25,7 +25,6 @@ type budgetVectors struct {
 	} `json:"copy_header_bounds"`
 	RepublishHeaderGrowthBytes         int `json:"republish_header_growth_bytes"`
 	SessionServiceFrameHeaderBaseBytes int `json:"session_service_frame_header_base_bytes"`
-	RoleServiceFrameHeaderMaxBytes     int `json:"role_service_frame_header_max_bytes"`
 	JetStreamHeaderMaxBytes            int `json:"jetstream_header_max_bytes"`
 	StoredReadPageMetadataMaxBytes     int `json:"stored_read_page_metadata_max_bytes"`
 	HeaderBlocks                       []struct {
@@ -99,13 +98,13 @@ func buildCopyHeader(t *testing.T, writer string, in copyHeaderInput) (native.He
 		})
 	}
 	return native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:   in.OriginSubject,
-		Sender:          in.Sender,
-		PublicationID:   in.PublicationID.asWritten(t),
-		OriginProject:   in.OriginProject,
-		MailboxSubject:  in.MailboxSubject,
-		MailboxStreamID: in.MailboxStreamID,
-		Predecessor:     in.Predecessor,
+		OriginSubject:               in.OriginSubject,
+		Sender:                      in.Sender,
+		PublicationID:               in.PublicationID.asWritten(t),
+		OriginProject:               in.OriginProject,
+		MailboxSubject:              in.MailboxSubject,
+		MailboxStreamID:             in.MailboxStreamID,
+		ExpectedLastSubjectSequence: in.ExpectedLastSubjectSequence,
 	})
 }
 
@@ -134,15 +133,6 @@ func headersOf(pairs [][2]string) native.Headers {
 	return headers
 }
 
-// TestCopyHeaderBound holds the rebuilt copy header to its stated bound: the largest fan-out copy
-// header block at context caps of 1, 8 and 64, Nats-TTL: 72h included, is exactly
-// FanoutCopyHeaderMaxBytes of its cap, the formula FanoutCopyHeaderBaseBytes + 26 + 65·cap − 1,
-// whatever the source's own header block held; the largest role copy header is exactly
-// RoleCopyHeaderMaxBytes; a block one byte over, one that copies the source's block and one of a
-// larger cap each fail the size case; every stage budget and stored-read page holds the
-// committed values, every header block under JetStream's header limit; and each budget takes the
-// largest source limit whose budget stays at JSONSequenceMax or below, to its exact budget, and
-// refuses that limit plus one.
 func TestCopyHeaderBound(t *testing.T) {
 	var digests digestVectors
 	readVectors(t, "digest", &digests)
@@ -212,7 +202,6 @@ func TestCopyHeaderBound(t *testing.T) {
 		"most context ids":           {native.SessionContextsMaxIDs, vectors.SessionContextsMaxIDs},
 		"republish growth":           {native.RepublishHeaderGrowthBytes, vectors.RepublishHeaderGrowthBytes},
 		"session service frame base": {native.SessionServiceFrameHeaderBaseBytes, vectors.SessionServiceFrameHeaderBaseBytes},
-		"role service frame header":  {native.RoleServiceFrameHeaderMaxBytes, vectors.RoleServiceFrameHeaderMaxBytes},
 		"JetStream header limit":     {native.JetStreamHeaderMaxBytes, vectors.JetStreamHeaderMaxBytes},
 		"page metadata":              {native.StoredReadPageMetadataMaxBytes, vectors.StoredReadPageMetadataMaxBytes},
 	} {
@@ -261,10 +250,6 @@ func TestCopyHeaderBound(t *testing.T) {
 		}
 	}
 
-	// The TypeScript twins compute each budget as a JavaScript number, exact up to JSONSequenceMax,
-	// so both languages refuse a source limit whose budget passes it. Each budget has a vector at
-	// the largest limit it takes at caps of 1 and 64, or one vector, which names no cap, where it
-	// reads none.
 	type budgetFunc = func(sourceLimit int64, contextCap int) (int64, error)
 	budgets := map[string]struct {
 		budget budgetFunc
@@ -341,9 +326,6 @@ func TestCopyHeaderBound(t *testing.T) {
 		}
 	}
 
-	// The item bound is the codec's own: an envelope at the source limit and a subject at the
-	// subject bound whose every byte takes JSON's longest escape encode to exactly the bound, and
-	// a page of the longest metadata and that item fills the page budget exactly.
 	const sourceLimit = 65537
 	item := native.StoredReadItem{
 		Seq:      native.JSONSequenceMax,
@@ -359,7 +341,7 @@ func TestCopyHeaderBound(t *testing.T) {
 		t.Errorf("the largest item encodes to %d bytes, its bound is %d", itemSize, itemMax)
 	}
 	encoded, err := native.EncodeStoredReadPage(native.StoredReadPage{
-		StreamID: longestStreamID,
+		StreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		Messages: []native.StoredReadItem{item},
 		NextSeq:  native.JSONSequenceMax,
 		Gap:      &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: native.JSONSequenceMax},

@@ -1,5 +1,6 @@
 /** @stack real The server signs the reader in and redirects to the ask named in the sign-in link. */
 import { createAsk, createIssue, createProject, devSignInPath } from "./api";
+import { keepTodaysConversation } from "./conversation-option";
 import { expect, test } from "./test";
 
 test.use({ signedIn: false });
@@ -12,7 +13,6 @@ test("sign-in returns a signed-out reader to their ask", async ({ page }) => {
   const ask = await createAsk(issue.key, { question });
   const address = `/issues/${issue.key}/asks/${ask.id}?source=push%26email`;
 
-  // The local server has no Google issuer. Keep the link's actual destination through dev sign-in.
   await page.route(
     (url) => url.pathname === "/auth/start",
     async (route) => {
@@ -23,6 +23,7 @@ test("sign-in returns a signed-out reader to their ask", async ({ page }) => {
       await route.fulfill({ status: 302, headers: { location: dev.href } });
     }
   );
+  await keepTodaysConversation(page.context(), "alice");
   await page.goto(address);
   await Promise.all([
     page.waitForResponse((response) => new URL(response.url()).pathname === "/auth/_dev/signin"),

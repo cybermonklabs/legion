@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -138,7 +140,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	other.Pass(t.Context())
 	h.Evaluator.Load = groupLoad(1)
 	other.Load = h.Evaluator.Load
-	if err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
+	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	h.Pass()
@@ -153,9 +155,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	if reserved != 0 {
 		t.Fatalf("a request never sent consumed %d attempts", reserved)
 	}
-	if _, err := h.Store.Pool.Exec(t.Context(), `delete from github_rate_limits`); err != nil {
-		t.Fatal(err)
-	}
+	ratelimittest.ClearLimits(t, h.Store)
 	h.Clock.Advance(time.Hour)
 	h.Pass()
 	other.Pass(t.Context())

@@ -3,24 +3,23 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"log"
+	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestAForeignRunsMetaHoldsNoTokenOrPassword: under -allow-foreign the URLs are flags and the
-// tokens come from files, and meta.json records them as the normalized flag list: each token file
-// as its path alone, each URL without its userinfo, the user too, since nats.go takes a user with
-// no password as the auth token; a comma-separated -nats server list loses every element's, and
-// -pg is recorded from pgx's own parse as its hosts, ports and database alone. A -pg that sets a
-// password is refused before a run records anything (readCredentials), and the cases below that
-// give one hold the redactor itself to every spelling of it, since a URL read from -pg-file is
-// recorded through the same redactEndpoint. Neither meta.json nor the log holds a token, a
-// password or a NATS token user.
 func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	isolatePG(t)
@@ -35,15 +34,7 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 	for _, c := range []struct {
 		args, want []string
-		// Fragments of a case's own credentials, found in no output. meta.json and the log
-		// also hold text this machine supplies: the temporary root's path, the CPU model, the
-		// kernel release, and the login name and the resolver's address in pgx's connect
-		// error. Only the root's path changes between runs, in one run of decimal digits -
-		// os.MkdirTemp writes a uint32, so at most ten of them, between the test's name and a
-		// "/" - so every fragment here holds a character that is not a digit, or more than
-		// ten digits. A shorter run of digits, "123", matched that path by chance and failed
-		// the test at random on any pull request.
-		secrets []string
+		secrets    []string
 	}{
 		{
 			args: []string{"-allow-foreign", "-token-file", agentFile, "--listener-token-file=" + listenerFile, "-name", "-token", "-pg", pg},
@@ -64,12 +55,10 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			},
 		},
 		{
-			// A -nats URL whose user is the NATS token.
 			args: []string{"-allow-foreign", "-token-file", agentFile, "-listener-token-file", listenerFile, "-nats", "nats://" + natsToken + "@127.0.0.1:3"},
 			want: []string{"-allow-foreign=true", "-listener-token-file=" + listenerFile, "-nats=nats://127.0.0.1:3", "-token-file=" + agentFile},
 		},
 		{
-			// A -nats server list and a -pg host list, credentials in more than the first element.
 			args: []string{
 				"-allow-foreign", "-token-file", agentFile, "-listener-token-file", listenerFile,
 				"-nats", "nats://" + natsToken + "@127.0.0.1:3,nats://loadgen:" + password + "@127.0.0.1:6",
@@ -81,10 +70,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			},
 		},
 		{
-			// A -pg password or password parameter with a comma, which pgx reads whole: the
-			// value is one URL, not a list, and no fragment of the password is recorded. The
-			// password starts with digits, which net/url reads as a port, so a redactor built
-			// on net/url parses this value and records the fragment instead of refusing it.
 			args:    foreignPG("postgres://u:58302917406,zx-9k@h/db"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"58302917406", "zx-9k"},
@@ -100,8 +85,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			secrets: []string{"zq7-vk3", "63019458277", "mn5-jd"},
 		},
 		{
-			// pgx ends the userinfo at the first @ before any /, so a # or ? in the password
-			// stays in it, where net/url would read a fragment or a query.
 			args:    foreignPG("postgres://u:#hush-6rw3@h/db"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"hush-6rw3"},
@@ -117,8 +100,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			secrets: []string{"74120596338", "vr4-mq7"},
 		},
 		{
-			// pgx splits the query at & alone and reads no fragment, so ; and # stay in the
-			// password parameter; sslpassword is a secret too.
 			args:    foreignPG("postgres://h/db?sslmode=disable&password=ws4-kd9;jt6-pb"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"ws4-kd9", "jt6-pb"},
@@ -145,7 +126,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			t.Fatalf("%q parsed to token file %q, listener token file %q: the test does not pass the tokens", c.args, ef.tokenFile, ef.listenerTokenFile)
 		}
 		var logged logtest.Buffer
-		// The endpoints hold the tokens as readCredentials reads them out of the two files.
 		cfg := runConfig{
 			name: *name, allowForeign: true, boxBusyBefore: 0, args: recordedArgs(fs),
 			ep: endpoints{pg: ef.pg, token: agent, listenerToken: listener, pids: map[string]int{}},
@@ -166,9 +146,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 }
 
-// TestMetaRecordsTheLoopListenersWithoutCredentials: -loop-listeners is a list of listener URLs,
-// and meta.json records every element of it without its userinfo, as it records the endpoint
-// flags (TestAForeignRunsMetaHoldsNoTokenOrPassword).
 func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.String("loop-listeners", "", "")
@@ -179,5 +156,157 @@ func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	want := []string{"-loop-listeners=http://127.0.0.1:1,http://127.0.0.1:2"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("recorded %q, want %q", got, want)
+	}
+}
+
+func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
+	t.Setenv("LOADTEST_ROOT", t.TempDir())
+	tokenFile := credentialFileAt(t, "token", "fixture-token\n")
+	for _, source := range []string{sourceRequests, sourceReplay} {
+		for _, explicit := range []bool{false, true} {
+			for _, tc := range []struct {
+				name, step, sequence string
+				accepted             bool
+			}{
+				{"boundary", strings.Repeat("s", 184), "", true},
+				{"one byte over", strings.Repeat("s", 185), "", false},
+				{"reference seq7 clipped at 259 bytes", strings.Repeat("s", 214), "", false},
+				{"conditional seq10000 clipped at 257 bytes", strings.Repeat("s", 200), "", false},
+				{"conditional seq10 becomes validated", strings.Repeat("s", 214), "10", false},
+				{"conditional seq1000 becomes validated", strings.Repeat("s", 212), "1000", false},
+				{"space", "two words", "", false},
+				{"non-ASCII", "café", "", false},
+			} {
+				t.Run(fmt.Sprintf("%s/explicit=%t/%s", source, explicit, tc.name), func(t *testing.T) {
+					if tc.sequence != "" {
+						agent := "loadgen/1 " + tc.step + " " + tc.sequence + " " + conditionalUnvalidatedAgent
+						clipped := accesslog.ClipShown(agent)
+						_, _, tag, ok := requestAgentParts(clipped)
+						if len(agent) != 268 || len(clipped) != 256 || !ok || tag != conditionalAgent {
+							t.Fatalf("collision fixture: %d-byte agent clipped to %q, parsed tag %q valid %t", len(agent), clipped, tag, ok)
+						}
+					}
+					dir := t.TempDir()
+					out := filepath.Join(dir, tc.step)
+					args := []string{"-allow-foreign", "-url", "http://127.0.0.1:1", "-listener", "http://127.0.0.1:1",
+						"-nats", "nats://127.0.0.1:1", "-nats-mon", "http://127.0.0.1:1", "-pprof", "http://127.0.0.1:1",
+						"-pg", "postgres://postgres@127.0.0.1:1/dispatch", "-token-file", tokenFile, "-listener-token-file", tokenFile,
+						"-events", "0", "-requests", "0", "-source", source, "-out", out}
+					if explicit {
+						out = filepath.Join(dir, "step")
+						args = append(args, "-name", tc.step, "-out", out)
+					}
+					missing := filepath.Join(dir, "absent-copy.json")
+					if source == sourceRequests {
+						args = append(args, "-sessions", "1")
+					}
+					args = append(args, "-copy-meta", missing)
+					err := runLoad(args)
+					if tc.accepted {
+						if err == nil || !strings.Contains(err.Error(), missing) {
+							t.Fatalf("boundary name did not reach input loading: %v", err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), "-name") || !strings.Contains(err.Error(), "184") {
+						t.Fatalf("invalid step name: %v, want a -name refusal with the size bound", err)
+					}
+					if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("launch created its output before refusing: %v", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+const (
+	ungroupedReads    = "1 cli agent GET /api/v2/projects"
+	equalGroupReads   = "1 loop agent GET /api/v2/projects group=1\n1 loop agent GET /api/v2/issues/{key} group=2"
+	unequalGroupReads = "2 loop agent GET /api/v2/issues/{key}/comments\n2 loop agent GET /api/v2/projects group=1\n6 loop agent GET /api/v2/issues/{key} group=2"
+	sharedGroupReads  = "2 loop agent GET /api/v2/issues/{key}/comments\n4 loop agent GET /api/v2/projects group=1\n4 loop agent GET /api/v2/issues/{key} group=2"
+)
+
+func tenMinuteReadStep(t *testing.T, baselinePerS float64, factors, loopReads string) *step {
+	t.Helper()
+	sched, err := parseSchedule(factors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := parseRouteMix("baseline", ungroupedReads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop, err := parseRouteMix("loop", loopReads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newStep(runConfig{bothSeeds: true, sessions: 1, requests: baselinePerS + 50, baselineRequests: baselinePerS,
+		warmup: 2 * time.Minute, groupWarmup: 2 * time.Minute, duration: 10 * time.Minute, schedule: sched,
+		baselineRoutes: baseline, routes: loop, loop: eventTestSeed(t)}, planFixtureSeed(1), log.New(io.Discard, "", 0), 0)
+	st.openWindow(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	for _, p := range st.pops {
+		p.reqs = &requestLoad{}
+	}
+	return st
+}
+
+func TestRequestTargetCountsOnlyTheRateOfJudgedSpans(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                  string
+		baselinePerS          float64
+		factors, loopReads    string
+		baseline, loop, total float64
+	}{
+		{"no group, constant rate", 100, "", ungroupedReads, 100, 50, 150},
+		{"no group, changing rate", 100, "1x:4m,0.1x:2m,1x:4m", ungroupedReads, 82, 41, 123},
+		{"groups, constant rate", 100, "", sharedGroupReads, 80, 24, 104},
+		{"groups, idle baseline", 0, "", sharedGroupReads, 0, 24, 24},
+		{"groups, low rate inside the excluded warm-up", 100, "1x:4m,0.1x:2m,1x:4m", equalGroupReads, 80, 20, 100},
+		{"groups, high rate inside the excluded warm-up", 100, "1x:4m,3x:2m,1x:4m", equalGroupReads, 80, 20, 100},
+		{"groups, low rate in the judged spans", 100, "0.1x:4m,1x:2m,0.1x:4m", equalGroupReads, 8, 2, 10},
+		{"groups, rate change inside a judged span", 100, "1x:2m,2x:8m", unequalGroupReads, 140, 44, 184},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := tenMinuteReadStep(t, tc.baselinePerS, tc.factors, tc.loopReads)
+			if got := st.requestTarget(); math.Abs(got-tc.total) > 1e-9 {
+				t.Errorf("the step's target is %g requests/s, want %g", got, tc.total)
+			}
+			want := map[string]float64{populationBaseline: tc.baseline, populationLoop: tc.loop}
+			for _, p := range st.populationSummaries(nil, nil, nil, nil, 600) {
+				if got := p.Requests.TargetPerS; math.Abs(got-want[p.Name]) > 1e-9 {
+					t.Errorf("the %s population's target is %g requests/s, want %g", p.Name, got, want[p.Name])
+				}
+			}
+		})
+	}
+}
+
+func TestAStepShortOfItsJudgedTargetIsBelowTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		baseline, loop int
+		below          bool
+	}{
+		{"90 of 100 requests/s", 72, 18, true},
+		{"100 of 100 requests/s", 80, 20, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := tenMinuteReadStep(t, 100, "1x:4m,0.1x:2m,1x:4m", equalGroupReads)
+			for i, perS := range []int{tc.baseline, tc.loop} {
+				st.pops[i].rs = slices.Repeat([]reqRec{{route: "GET /api/v2/projects", status: 200}}, perS*600)
+			}
+			step := summarizeRequests(slices.Concat(st.pops[0].rs, st.pops[1].rs), 0, nil, st.requestTarget(), 600)
+			if step.BelowTarget != tc.below {
+				t.Errorf("the step sent %g of %g requests/s and reports below_target %t, want %t", step.SentPerS, step.TargetPerS, step.BelowTarget, tc.below)
+			}
+			for _, p := range st.populationSummaries(nil, nil, nil, nil, 600) {
+				if q := p.Requests; q.BelowTarget != tc.below {
+					t.Errorf("the %s population sent %g of %g requests/s and reports below_target %t, want %t", p.Name, q.SentPerS, q.TargetPerS, q.BelowTarget, tc.below)
+				}
+			}
+		})
 	}
 }

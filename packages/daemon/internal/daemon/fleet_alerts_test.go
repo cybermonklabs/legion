@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Loading the writer suppresses only the open lines of its own project.
 func TestLoadFleetAlertsReadsTheOpenLinesOfItsOwnProject(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -54,7 +53,6 @@ func TestLoadFleetAlertsReadsTheOpenLinesOfItsOwnProject(t *testing.T) {
 	}
 }
 
-// A case that stays open through a daemon restart writes no second line.
 func TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -77,7 +75,6 @@ func TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen(t *testing.T) {
 	d.stop()
 	rebindHeldPorts(t, &cfg)
 
-	// The restart boots over a fresh runtime, as a restarted daemon's process starts with none.
 	restarted := fakeRuntime(fake.NewRuntime(), &built{})
 	restarted.fleetAlerts = o.fleetAlerts
 	var secondLog testlog.Buffer
@@ -95,7 +92,6 @@ func TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen(t *testing.T) {
 	wantFleetAlertBootLog(t, logs, cfg.Project)
 }
 
-// wantFleetAlertBootLog requires one boot entry for project with one open line.
 func wantFleetAlertBootLog(t *testing.T, logs, project string) {
 	t.Helper()
 	boot := loggedMessages(t, logs, "fleet alert: lines open at boot")

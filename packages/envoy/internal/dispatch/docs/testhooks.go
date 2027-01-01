@@ -1,33 +1,38 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// blockReadBacksCounted is the count a test installs over every read-back of a document-level
-// block this package makes (blockReadBacks.of, pmdoc.ReadBackBlock), as documentRenders is the
-// record over its renders: the block an edit lands in can hold the whole document's text, so an
-// edit costs what its read-backs cost. Outside a test it is nil, and a read-back loads it and does
-// nothing else. One test at a time holds it, and clears it in a cleanup.
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
 
-// countBlockReadBack counts one read-back of a document-level block on the count a test installed.
 func countBlockReadBack() {
 	if count := blockReadBacksCounted.Load(); count != nil {
 		count.Add(1)
@@ -43,6 +48,21 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 			fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
 		})
 	})
+}
+
+// HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
+func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		return nil, err
+	}
+	instance := s.liveInstance(room)
+	if instance == nil {
+		return nil, errDocUnloaded
+	}
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() { instance.catchUp.Release(1) }), nil
 }
 
 // UnknownElementForTest is the type name of the element InjectUnknownElementForTest writes. No
@@ -115,9 +135,9 @@ var (
 	// ErrSeedTreeOverContent refuses a tree SeedStoredVersionForTest would write into a document
 	// whose live tree is not empty.
 	ErrSeedTreeOverContent = errors.New("the document's live tree is not empty: a tree is seeded only into a document that holds nothing")
-	// ErrSeedMarkdownUncounted refuses markdown SeedStoredVersionForTest is given with no tree whose
-	// rendering the reader cannot read (pmdoc.ParseRendering), so it has no tree to count: markdown
-	// nested past its bounds.
+	// ErrSeedMarkdownUncounted refuses a counted seed with no tree whose markdown renders no tree
+	// (pmdoc.ParseRendering), so it has no tree to count: a form the Proof schema refuses, or
+	// markdown nested past the reader's bounds.
 	ErrSeedMarkdownUncounted = errors.New("the seeded markdown's task items cannot be counted")
 	// ErrSeedTaskProgress refuses a SeedTaskProgress SeedStoredVersionForTest does not know.
 	ErrSeedTaskProgress = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
@@ -128,9 +148,8 @@ var (
 type SeedTaskProgress string
 
 const (
-	// SeedCounted records this build's count of the tree the version is seeded from, and its
-	// stamp, in the version's transaction (RecordTaskProgress), as every writer of a version
-	// counts the tree it wrote: the mode of the form fixtures.
+	// SeedCounted records this build's count and stamp in the version's transaction, the mode
+	// of the form fixtures.
 	SeedCounted SeedTaskProgress = "counted"
 	// SeedUncounted counts nothing: it clears the issue's three count columns together, as the
 	// migration that added them left every row, and leaves the stamp as it stood, absent or naming
@@ -140,10 +159,6 @@ const (
 	SeedUncounted SeedTaskProgress = "uncounted"
 )
 
-// clearSeededTaskProgress clears the count of the issue whose primary document is $1, its three
-// columns in one update as their constraint holds them (issues_task_progress_complete), and
-// writes no stamp: SeedUncounted's write, after the version's insert. A document that is no
-// issue's primary updates no row.
 const clearSeededTaskProgress = `
 	update issues set tasks_done = null, tasks_total = null, tasks_version = null
 	where key = (select issue_key from artifacts where id = $1 and is_primary)`
@@ -157,17 +172,12 @@ const clearSeededTaskProgress = `
 // Dispatch's test-hook route, and it is fixture provenance: a version it wrote says nothing of
 // what a writer accepts.
 //
-// Under SeedCounted the count is recorded by RecordTaskProgress, after the version's insert, of
-// the tree the version is seeded from: the given tree, where there is one, which seedTree has read
-// whole and inside the schema before anything is written, so it is always counted; else the
-// rendering of markdown, the tree every read of the version renders (pmdoc.ParseRendering).
-// Markdown with no tree whose rendering the reader cannot read (nested past its bounds,
-// pmdoc.ErrSchema) is refused, ErrSeedMarkdownUncounted, and the transaction rolls back, so no
-// version stands without the count of its tree. No count reads markdown a second way: the one
-// reading of a task count is pmdoc.CountTasks of a tree. Under SeedUncounted no count is taken at
-// all, before or after the insert: the
-// issue's count is cleared (clearSeededTaskProgress) and its stamp left as it stood, so the
-// version stands uncounted until a reconciliation counts it. Any other progress is
+// Under SeedCounted the count is of the tree the version is seeded from, as every writer of a
+// version counts the tree it wrote: the supplied tree, else the rendering of markdown, the tree
+// every read of the version renders (pmdoc.ParseRendering). Markdown with no tree that renders
+// none (pmdoc.ErrSchema) is refused before anything is written, with ErrSeedMarkdownUncounted.
+// Under SeedUncounted the issue's count is cleared (clearSeededTaskProgress) and its stamp is
+// left as it stood, so the version stands uncounted until reconciliation. Other modes return
 // ErrSeedTaskProgress.
 //
 // The version carries no render stamp (RenderStamp), so a read of the document's text renders
@@ -204,6 +214,18 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 			return model.Version{}, err
 		}
 	}
+	var counted pmdoc.TaskProgress
+	if progress == SeedCounted {
+		if node := seed.Node(); node != nil {
+			counted = pmdoc.CountTasks(node)
+		} else {
+			rendered, err := pmdoc.ParseRendering(markdown)
+			if err != nil {
+				return model.Version{}, uncountedSeed(err)
+			}
+			counted = pmdoc.CountTasks(rendered)
+		}
+	}
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return model.Version{}, fmt.Errorf("begin the seeded version: %w", err)
@@ -228,20 +250,22 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
 		schemaVersion = pmdoc.DocumentSince(parsed)
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
+	ids, err := versions.StoredPlanTaskIDs(markdown)
+	if err != nil {
+		return model.Version{}, err
+	}
+	runs, err := prepareVersionTaskRuns(ctx, tx, artifactID, ids)
+	if err != nil {
+		return model.Version{}, err
+	}
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs)
 	if err != nil {
 		return model.Version{}, err
 	}
 	switch progress {
 	case SeedCounted:
-		counted := seed.Node()
-		if counted == nil {
-			if counted, err = pmdoc.ParseRendering(markdown); err != nil {
-				return model.Version{}, uncountedSeed(err)
-			}
-		}
-		if err := RecordTaskProgress(ctx, tx, artifactID, counted); err != nil {
-			return model.Version{}, uncountedSeed(err)
+		if err := recordTaskProgress(ctx, tx, artifactID, counted); err != nil {
+			return model.Version{}, err
 		}
 	case SeedUncounted:
 		if err := writeExec(ctx, tx, "clear the seeded issue's task progress", clearSeededTaskProgress, artifactID); err != nil {
@@ -254,9 +278,6 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	return version, nil
 }
 
-// uncountedSeed is err, a failure to count a seeded version's task items or to record the count,
-// marked ErrSeedMarkdownUncounted where it is the reader's refusal of the markdown
-// (pmdoc.ErrSchema) rather than a failure of the store or a bug of the reader.
 func uncountedSeed(err error) error {
 	if errors.Is(err, pmdoc.ErrSchema) {
 		return fmt.Errorf("%w: %w", ErrSeedMarkdownUncounted, err)
@@ -264,10 +285,6 @@ func uncountedSeed(err error) error {
 	return err
 }
 
-// seedTree is the tree of update, the whole state of a document a browser wrote: decoded on a
-// document of its own, as a room decodes stored state, and read there inside the Proof schema
-// (pmdoc.ReadUnshared). An update holding structs or deletions that wait on state it does not
-// carry is refused, since the tree read without them is not the tree the browser held.
 func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 	doc := newDocumentCopy()
 	if err := decodeStoredState(doc, update); err != nil {
@@ -284,12 +301,6 @@ func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 	return tree, nil
 }
 
-// seedLiveTree writes tree into artifactID's live tree through the document's room, loading the
-// room where none is resident, when that tree holds nothing, and waits until the room has stored
-// the update (SeedStoredVersionForTest). The emptiness is read in the transaction that writes, so
-// no edit lands between the two. The caller holds the owner's lock and read the issue's state
-// under it, so the injection carries that mark (withOwnerVerified) and reads the issue through no
-// second pooled connection.
 func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdoc.ValidDocument) error {
 	var writeErr error
 	err := s.srv.Apply(withOwnerVerified(ctx), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -316,11 +327,10 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	if writeErr != nil {
 		return writeErr
 	}
-	// A tree equal to the empty one the document holds writes nothing.
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
-	if err := s.waitForPendingUpdates(ctx, artifactID); err != nil {
+	if err := s.waitForRoomIdle(ctx, artifactID, (*roomState).pendingLocked); err != nil {
 		return err
 	}
 	if err := s.waitForDurableAppends(ctx, artifactID); err != nil {
@@ -338,25 +348,39 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 }
 
 // SettlementApplicationName is the application_name a settlement's transaction shows in
-// pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
-// name comes back when the transaction ends.
+// pg_stat_activity while it runs, before the process's identity (store.SessionName), where the test
+// hooks are on (Deps.TestHooks); the connection's own name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
 
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
 // queued that version, past its last check of the room's generation and before its write phase
 // (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
-// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
-// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
-// abandons the settlement.
+// Tests in api/tests/legion hold a close's settlement there while they raise the Legion fence, so
+// the fence refuses the settlement at its step. It is set before the service settles anything,
+// since a settlement reads it unlocked; an error it returns abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
 
+// AfterCommitFailedForTest sets the hook a failed document commit runs after releasing its room state.
+func (s *Service) AfterCommitFailedForTest(hook func(room string)) {
+	s.afterCommitFailed = hook
+}
+
+// BeforeFailedEvictionForTest sets the hook a failed room runs before its eviction starts.
+func (s *Service) BeforeFailedEvictionForTest(hook func(room string)) {
+	s.beforeFailedEviction = hook
+}
+
+// LimitRoomItemsForTest makes limit the items a document may hold, so that a settlement that has
+// something to write into a room finds the document full. Set it while no settlement runs.
+func (s *Service) LimitRoomItemsForTest(limit int) { s.roomItemLimit = limit }
+
 // BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
 // the room's generation and before it takes any lock (beforeSettleStart). A test holds a
 // settlement there until the room's own append has landed, which that settlement's lock would
-// otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
-// reads it unlocked.
+// otherwise hold back. It is set before the service settles anything, since a settlement reads it
+// unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
@@ -374,7 +398,7 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
 // before ctx ends. For the first two it waits on the service's own signals: the evictions' group
-// (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
+// (waitEvictions) and each such room's idle signal (waitForRoomIdle, waitForDurableAppends),
 // and it looks the rooms over again after each wait, since an eviction or an append can leave work
 // behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
 // service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
@@ -403,7 +427,7 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 			return nil
 		}
 		for _, room := range busy {
-			if err := s.waitForPendingUpdates(ctx, room); err != nil {
+			if err := s.waitForRoomIdle(ctx, room, (*roomState).pendingLocked); err != nil {
 				return err
 			}
 			if err := s.waitForDurableAppends(ctx, room); err != nil {
@@ -413,11 +437,6 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 	}
 }
 
-// roomWorkForTest answers every room whose record counts an update its persistence has not taken
-// or an append that has not landed (IdleForTest), a room a settlement runs on, and a room whose
-// settlement timer is armed and due before ctx's deadline (settlesBeforeForTest) with what is left
-// of its delay on the service's clock, "" when none is. Each record is read under its own lock, as
-// every lookup reads one.
 func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling, armed string, left time.Duration) {
 	var rooms []string
 	s.rooms.Range(func(key, _ any) bool {
@@ -445,24 +464,8 @@ func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling,
 	return busy, settling, armed, left
 }
 
-// noDeadlineWindowForTest is how far ahead of a read settlesBeforeForTest looks under a ctx with
-// no deadline (go test -timeout 0): 10 minutes, go test's default -timeout, the deadline a run
-// that names no -timeout has.
 const noDeadlineWindowForTest = 10 * time.Minute
 
-// settlesBeforeForTest reports whether a settlement due in left counts as work for IdleForTest:
-// what is left of its delay, read on the service's clock (Deps.Clock) as its due time
-// (roomState.settleDue) less that clock's now. It does when that span ends before ctx's deadline,
-// the test binary's deadline less testwait's margin for a ctx testwait.Context gives, which is a
-// wall-clock moment. The due time is when the timer was armed plus its delay, so a timer armed
-// earlier counts though now plus its delay is past the deadline. Under go test -timeout 0 ctx has
-// no deadline, and it counts when left is less than noDeadlineWindowForTest: a 20 ms settlement
-// counts in every mode, and one a fixture arms a day out (package api's xidFixtureSettlesNothing)
-// in none. Under a clocktest.Fake the span is the fake's, which only the test moves. An armed
-// settlement is counted at all because ignoring it let a wait return beside one about to run: in
-// 2 of 5 runs of the setup of package api's route window row for an issue reopen
-// (readyIssueReopen), the settlement the close armed took its owner lock after a wait that counted
-// only running settlements had returned.
 func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
 	deadline, bounded := ctx.Deadline()
 	if !bounded {
@@ -555,6 +558,15 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 	return nil
 }
 
+// FillItemsForTest writes items map entries into a document, one CRDT item each, so that it nears
+// the items ygo decodes in one update (MaxUpdateItems). Each call of a document takes a name of its own.
+func FillItemsForTest(transaction *crdt.Transaction, name string, items int) {
+	filler := transaction.GetMap("item-limit-filler")
+	for entry := range items {
+		filler.Set(transaction, name+strconv.Itoa(entry), true)
+	}
+}
+
 // StoredTreeForTest is artifactID's document tree as its stored history holds it now: the state a
 // room loads, which every update a settlement wrote into the live document is part of once it
 // commits. Tests in package api read a settlement's repairs of the live tree through it.
@@ -570,8 +582,6 @@ func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID st
 	return pmdoc.Read(doc.GetXmlFragment(fragmentName))
 }
 
-// appendTextMark persists attrs, one mark, over the whole of the document's first text, so that
-// text carries the mark on every run.
 func appendTextMark(attrs crdt.Attributes) func(context.Context, *store.Store, string) error {
 	return func(ctx context.Context, database *store.Store, artifactID string) error {
 		return AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -585,22 +595,17 @@ func appendTextMark(attrs crdt.Attributes) func(context.Context, *store.Store, s
 	}
 }
 
-// appendMarkedCodeBlock persists, as the document's first block, a code block whose text carries
-// a strong mark: the one place a Y tree can put a mark on a node the schema keeps marks off, since
-// the reader gives marks to text alone and a code block's text holds only the record marks.
 func appendMarkedCodeBlock(ctx context.Context, database *store.Store, artifactID string) error {
 	return AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		code := crdt.NewYXmlElement("code_block")
 		fragment.InsertElement(transaction, 0, code)
 		run := crdt.NewYXmlText()
 		code.InsertText(transaction, 0, run)
-		run.Insert(transaction, 0, "code", crdt.Attributes{"strong": map[string]any{}})
+		run.Insert(transaction, 0, "code", crdt.Attributes{"strong": struct{}{}})
 		return nil
 	})
 }
 
-// appendSchemaInvalidUpdate persists the element a crafted client can write, which the tree
-// reader refuses.
 func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artifactID string) error {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -613,8 +618,6 @@ func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artif
 	return nil
 }
 
-// appendTextEmbed persists the update a crafted document websocket client can send: an embed in
-// the first paragraph's text, which the tree reader refuses and pmdoc.Update cannot diff against.
 func appendTextEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	versioned := NewPgVersioned(database)
 	loaded, err := versioned.Load(ctx, artifactID)
@@ -640,7 +643,9 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 		return errors.New("document holds no paragraph text to embed into")
 	}
 	doc.Transact(func(transaction *crdt.Transaction) {
-		text.InsertEmbed(transaction, 0, map[string]any{"image": "crafted"}, nil)
+		text.InsertEmbed(transaction, 0, struct {
+			Image string `json:"image"`
+		}{Image: "crafted"}, nil)
 	})
 	if _, err := versioned.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, before)); err != nil {
 		return fmt.Errorf("append crafted embed: %w", err)
@@ -672,6 +677,73 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	return nil
 }
 
+// SeededUpdateForTest is the update the seed of a new document stores for markdown: SeedText's
+// rendering and encoding (seedRendering, encodeDocumentTree), which an upload of a new document
+// appends as the document's one stored row. A seed draws its document's client id and every
+// block's id at random, so no two seeds of one markdown are equal byte for byte. The
+// memory-process test stores copies of it to fill the cold-read cache without uploading every
+// copy, and checks it against an upload with SeededUpdateAsStoredForTest.
+func SeededUpdateForTest(markdown string) ([]byte, error) {
+	return seededUpdateForTest(markdown, crdt.New(), nil)
+}
+
+// SeededUpdateAsStoredForTest is SeededUpdateForTest drawn as the seed that stored stored was
+// drawn: with the client id stored names and, block by block, the ids its blocks hold. It errs
+// where stored names other than one client or holds another count of blocks than markdown's
+// seed. It equals stored, byte for byte, exactly where markdown's seed stores what stored holds
+// but for those draws.
+func SeededUpdateAsStoredForTest(markdown string, stored []byte) ([]byte, error) {
+	doc := crdt.New()
+	if err := crdt.ApplyUpdateV1(doc, stored, nil); err != nil {
+		return nil, fmt.Errorf("decode the stored update: %w", err)
+	}
+	clients := doc.StateVector()
+	if len(clients) != 1 {
+		return nil, fmt.Errorf("the stored update names %d clients, want the one a seed writes as", len(clients))
+	}
+	var client crdt.ClientID
+	for id := range clients {
+		client = id
+	}
+	tree, err := treeOf(doc)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored update's tree: %w", err)
+	}
+	var ids []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return seededUpdateForTest(markdown, crdt.New(crdt.WithClientID(client)), ids)
+}
+
+// seededUpdateForTest encodes markdown's seed into doc, its blocks taking ids in order where ids
+// is not nil.
+func seededUpdateForTest(markdown string, doc *crdt.Doc, ids []string) ([]byte, error) {
+	seeded, _, err := seedRendering(markdown, notInTransaction)
+	if err != nil {
+		return nil, err
+	}
+	if ids != nil {
+		var blocks []*pmdoc.Node
+		pmdoc.Walk(seeded.tree, func(node *pmdoc.Node) bool {
+			if node.ID() != "" {
+				blocks = append(blocks, node)
+			}
+			return true
+		})
+		if len(blocks) != len(ids) {
+			return nil, fmt.Errorf("the seed holds %d blocks with an id, the stored update %d", len(blocks), len(ids))
+		}
+		for index, block := range blocks {
+			block.SetID(ids[index])
+		}
+	}
+	return encodeDocumentTreeInto(doc, seeded.tree, nil, nil)
+}
+
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
 // memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.
@@ -684,7 +756,7 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	read, err := buildDocumentRead("", DocumentStamp{}, valid)
+	read, err := buildDocumentRead("", DocumentStamp{}, pmdoc.ServedSchema(), valid)
 	if err != nil {
 		return 0, err
 	}
@@ -695,6 +767,10 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 // including builds that reuse a rendering or refuse the tree.
 func (s *Service) ResidentReadBuildsForTest() int64 {
 	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
+func (s *Service) BlockPathWalksForTest() int64 {
+	return int64(s.renderPaths.blockPathWalks.Load())
 }
 
 // OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
@@ -748,6 +824,19 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// SetHistorySizeLimitForTest sets the time after which PostgreSQL ends the read of
+// StoredHistoryBytes. It is set before the first edit, since an edit uses it unlocked.
+func (s *Service) SetHistorySizeLimitForTest(limit time.Duration) {
+	s.historySizeLimit = limit
+}
+
+// OnRowsBehindReadForTest sets the hook that a read of an open document runs before it reads the
+// stored updates that the document lacks (beforeRowsBehindRead). It is set before the service reads
+// anything, since a read uses it unlocked.
+func (s *Service) OnRowsBehindReadForTest(hook func(room string)) {
+	s.beforeRowsBehindRead = hook
+}
+
 // OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
 // has read the commit position and before it copies the document. nil clears it.
 func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
@@ -758,8 +847,20 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	s.commitHooks.afterForkPointPosition.Store(&hook)
 }
 
-// OnReadPointDrainForTest sets the hook atPoint runs after its live-document read has returned and
-// before its drain under deliver. nil clears it.
+// OnColdForkDecodedForTest sets the hook coldDocument runs once it has folded the stored history
+// under the lock and decoded the result. It does not run where the store gives a document that the
+// edit can own. nil clears it.
+func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterColdForkDecoded.Store(nil)
+		return
+	}
+	s.commitHooks.afterColdForkDecoded.Store(&hook)
+}
+
+// OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact
+// commit position (atPoint, a settlement's stamp read) has returned and before its drain under
+// deliver. nil clears it.
 func (s *Service) OnReadPointDrainForTest(hook func(room string)) {
 	if hook == nil {
 		s.commitHooks.beforeReadPointDrain.Store(nil)
@@ -823,19 +924,29 @@ func (s *Service) OnResidentBuildForTest(hook func(room string)) {
 	s.commitHooks.beforeResidentBuildPublish.Store(&hook)
 }
 
-// documentRenders is the record a test installs over every rendering of a document tree this
-// package makes, in place of a hook field on Service: the renders are made by the package's
-// render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
-// test, finds it nil and does nothing else, so no production path changes. One test at a time
-// holds it, as the hook fields on Service are held, and clears it in a cleanup (testcleanup.Add).
+// OnWriteSchemaCheckForTest sets the hook a joined write runs at each check of its block schema,
+// once it has read and rendered what it stores and before it appends, stores or carries it. nil
+// clears it.
+func (s *Service) OnWriteSchemaCheckForTest(hook func()) {
+	if hook == nil {
+		s.commitHooks.beforeWriteSchemaCheck.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteSchemaCheck.Store(&hook)
+}
+
+// OnWriteStepForTest sets the hook a joined write runs as each schema-dependent step starts, before
+// the step reads or decides anything, with the write's ledger. nil clears it.
+func (s *Service) OnWriteStepForTest(hook func(ledger *Ledger)) {
+	if hook == nil {
+		s.commitHooks.beforeWriteStep.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteStep.Store(&hook)
+}
+
 var documentRenders atomic.Pointer[renderRecord]
 
-// renderRecord is what the renderings a test watches produced: the markdown of each, in the
-// order the renders finished. It is the markdown and not a count alone because what a write
-// costs is which documents it rendered and not only how many times it rendered one: a write
-// that renders the text it was given twice costs the same count as one that renders the
-// document it replaces and then that text. A document's writes render on the request's
-// goroutine and its room renders on the room's, so the lock is held for every record.
 type renderRecord struct {
 	mu       sync.Mutex
 	markdown []string
@@ -847,30 +958,413 @@ func (r *renderRecord) record(markdown string) {
 	r.markdown = append(r.markdown, markdown)
 }
 
-// rendered is the markdown of every rendering recorded so far, a copy the caller may read while
-// later renders are recorded.
 func (r *renderRecord) rendered() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.markdown)
 }
 
-// countDocumentRender records one rendering of a document tree, and the markdown that rendering
-// produced, on the record a test installed. It runs after the render, so what it records is what
-// the render answered - the empty string for a render that failed, which is a rendering made all
-// the same. Every rendering of a whole document goes through one of its callers, so what a read
-// or a write costs in renderings is what it records. A rendering of a tree derived from a
-// document - the versions an approval carry compares with their ask attributes taken off
-// (carryVerdict), a single block (renderBlock) - is not one of them.
 func countDocumentRender(markdown string) {
 	if record := documentRenders.Load(); record != nil {
 		record.record(markdown)
 	}
+	countStoredWork(StoredRender, len(markdown))
 }
 
-// RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
-// cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
-// DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
-func (s *Service) RoomCapsForTest() (rooms, connections int) {
-	return s.roomCap, s.connectionCap
+// StoredWorkKind names what a StoredWork counts.
+type StoredWorkKind string
+
+const (
+	// StoredDecode is a decode of an encoded document state or update.
+	StoredDecode StoredWorkKind = "decode"
+	// StoredRender is a render of a whole document as Markdown.
+	StoredRender StoredWorkKind = "render"
+)
+
+// StoredWork is one pass over a document's stored history or its whole text: a decode with the
+// bytes it read, or a render with the bytes of the Markdown it wrote.
+type StoredWork struct {
+	Kind  StoredWorkKind
+	Bytes int
+}
+
+var storedWork atomic.Pointer[func(StoredWork)]
+
+// CountStoredWorkForTest calls report with each StoredWork of this process until stop is called.
+// It counts for the whole process, from any goroutine, so report must be safe for concurrent use,
+// and a test that calls it runs beside no other. It does not see the renders inside
+// pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
+// two blocks in the place of one, reaches them and renders and reads back the whole document there.
+// pmdoc.CountReadBacksForTest counts the parses, and renders of one edit that are equal share one.
+func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
+	previous := storedWork.Swap(&report)
+	return func() { storedWork.Store(previous) }
+}
+
+func countStoredDecode(bytes int) { countStoredWork(StoredDecode, bytes) }
+
+func countStoredWork(kind StoredWorkKind, bytes int) {
+	if report := storedWork.Load(); report != nil {
+		(*report)(StoredWork{Kind: kind, Bytes: bytes})
+	}
+}
+
+// ConnectionCapForTest is the service's connection cap (reserveConnection). cmd/dispatch's
+// settings test reads it to see DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
+func (s *Service) ConnectionCapForTest() int {
+	return s.connectionCap
+}
+
+type roomSettleDue struct{ time.Time }
+
+func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.Time = c.Now().Add(delay) }
+
+type settleSeams struct {
+	afterSettleLock         func(room string)
+	beforeSettleStart       func(room string)
+	afterSettleVersionWrite func(room string) error
+}
+
+func (seams *settleSeams) afterLock(room string) {
+	if seams.afterSettleLock != nil {
+		seams.afterSettleLock(room)
+	}
+}
+
+func (seams *settleSeams) beforeStart(room string) {
+	if seams.beforeSettleStart != nil {
+		seams.beforeSettleStart(room)
+	}
+}
+
+func (seams *settleSeams) afterVersionWrite(room string) error {
+	if seams.afterSettleVersionWrite != nil {
+		return seams.afterSettleVersionWrite(room)
+	}
+	return nil
+}
+
+type issueSeams struct {
+	beforeWakeRecords       func(room string)
+	afterWakeFoundNoRecord  func(room string)
+	beforeSocketIssueRecord func(room string)
+}
+
+func (seams *issueSeams) beforeWake(room string) {
+	if seams.beforeWakeRecords != nil {
+		seams.beforeWakeRecords(room)
+	}
+}
+
+func (seams *issueSeams) afterMissingRecord(room string) {
+	if seams.afterWakeFoundNoRecord != nil {
+		seams.afterWakeFoundNoRecord(room)
+	}
+}
+
+func (seams *issueSeams) beforeSocketRecord(room string) {
+	if seams.beforeSocketIssueRecord != nil {
+		seams.beforeSocketIssueRecord(room)
+	}
+}
+
+type persistenceSeams struct {
+	afterAppendCommit       func(room string, version persistence.Version)
+	afterAppendCommitFailed func(room string, cause error)
+	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
+	afterAppendRelease      func(room string)
+	storedHistoryHeld       func(room string)
+	beforePruneLock         func(room string)
+	duringCompactionFold    func(room string)
+	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
+	beforeFold              func(room string)
+}
+
+func (seams *persistenceSeams) onAppendCommit(room string, run []persistence.Version) {
+	if seams.afterAppendCommit != nil {
+		for _, version := range run {
+			seams.afterAppendCommit(room, version)
+		}
+	}
+}
+
+func (seams *persistenceSeams) onAppendCommitFailed(room string, cause error) {
+	if seams.afterAppendCommitFailed != nil {
+		seams.afterAppendCommitFailed(room, cause)
+	}
+}
+
+func (seams *persistenceSeams) onAppendRollback(room string, conn *pgxpool.Conn) {
+	if seams.beforeAppendRollback != nil {
+		seams.beforeAppendRollback(room, conn)
+	}
+}
+
+func (seams *persistenceSeams) onAppendRelease(room string) {
+	if seams.afterAppendRelease != nil {
+		seams.afterAppendRelease(room)
+	}
+}
+
+func (seams *persistenceSeams) onHistoryHeld(room string) {
+	if seams.storedHistoryHeld != nil {
+		seams.storedHistoryHeld(room)
+	}
+}
+
+func (seams *persistenceSeams) onPruneLock(room string) {
+	if seams.beforePruneLock != nil {
+		seams.beforePruneLock(room)
+	}
+}
+
+func (seams *persistenceSeams) onCompactionFold(room string) {
+	if seams.duringCompactionFold != nil {
+		seams.duringCompactionFold(room)
+	}
+}
+
+func (seams *persistenceSeams) onHistoryMerge(readBack *crdt.Doc) *crdt.Doc {
+	if seams.duringHistoryMerge != nil {
+		return seams.duringHistoryMerge(readBack)
+	}
+	return readBack
+}
+
+func (seams *persistenceSeams) onFold(room string) {
+	if seams.beforeFold != nil {
+		seams.beforeFold(room)
+	}
+}
+
+type catchUpSeams struct {
+	decided   func(room string)
+	afterRead func(room string)
+}
+
+func (seams *catchUpSeams) noteRead(room string) {
+	if seams.afterRead != nil {
+		seams.afterRead(room)
+	}
+}
+
+func (seams *catchUpSeams) noteDecided(room string) {
+	if seams.decided != nil {
+		seams.decided(room)
+	}
+}
+
+type closeGateSeams struct {
+	awaitingCloseGate func(room string)
+}
+
+func (seams *closeGateSeams) onGateWait(room string) {
+	if seams.awaitingCloseGate != nil {
+		seams.awaitingCloseGate(room)
+	}
+}
+
+type roundTripSeams struct {
+	roundTripped func(received, returned time.Time, outcome string)
+}
+
+func (seams *roundTripSeams) onRoundTrip(received, returned time.Time, applied bool) {
+	if seams.roundTripped == nil {
+		return
+	}
+	outcome := roundTripRefused
+	if applied {
+		outcome = roundTripApplied
+	}
+	seams.roundTripped(received, returned, outcome)
+}
+
+// kept for one release: one-source-ref-repair
+type oneSourceSeams struct {
+	held func(refs.OneSourceSeedBatch) time.Duration
+}
+
+func (seams *oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch, held *time.Duration) {
+	if seams.held != nil {
+		*held = seams.held(batch)
+	}
+}
+
+type awarenessWindows struct {
+	beforeWatch        func(room string, aw *awareness.Awareness)
+	beforeSnapshot     func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeResolve      func(room string, batch map[uint64]awarenessEntry)
+	beforeRaise        func(room string, batch map[uint64]awarenessEntry)
+}
+
+func (s *Service) awarenessWindows() awarenessWindows {
+	return awarenessWindows{
+		beforeWatch:        s.beforeAwarenessWatch,
+		beforeRecord:       s.beforeAwarenessRecord,
+		beforeAnswerRecord: s.beforeAwarenessAnswerRecord,
+		beforeResolve:      s.beforeAwarenessResolve,
+	}
+}
+
+func (w awarenessWindows) onWatch(room string, aw *awareness.Awareness) {
+	if w.beforeWatch != nil {
+		w.beforeWatch(room, aw)
+	}
+}
+
+func (w awarenessWindows) onSnapshot(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeSnapshot != nil {
+		w.beforeSnapshot(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onRecord(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeRecord != nil {
+		w.beforeRecord(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onAnswerRecord(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeAnswerRecord != nil {
+		w.beforeAnswerRecord(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onResolve(room string, batch map[uint64]awarenessEntry) {
+	if w.beforeResolve != nil {
+		w.beforeResolve(room, batch)
+	}
+}
+
+func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) {
+	if w.beforeRaise != nil {
+		w.beforeRaise(room, batch)
+	}
+}
+
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
+	if h == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName))
+	return err
+}
+
+var (
+	// ErrSocketPausePoint refuses a pause at a point a document socket's token step has no seam for.
+	ErrSocketPausePoint = errors.New("unknown socket pause point")
+	// ErrSocketPauseArmed refuses a pause armed for a document and point already armed.
+	ErrSocketPauseArmed = errors.New("a socket pause is already armed for this document and point")
+	// ErrSocketPauseNotArmed refuses a wait for, or a release of, a pause nobody armed.
+	ErrSocketPauseNotArmed = errors.New("no socket pause is armed for this document and point")
+)
+
+// SocketPausePoint names where the token step of a document socket (authorizeSchemaVersion) parks
+// for a test, so the test can commit a delete between the socket's admission and its token's
+// answer.
+type SocketPausePoint string
+
+const (
+	// SocketPauseBeforeToken parks the token step before it reads the document's count of deletes
+	// again.
+	SocketPauseBeforeToken SocketPausePoint = "before-token"
+	// SocketPauseAfterTokenRead parks the token step once it has read that count, before it
+	// judges it.
+	SocketPauseAfterTokenRead SocketPausePoint = "after-token-read"
+)
+
+type socketPauseKey struct {
+	artifactID string
+	point      SocketPausePoint
+}
+
+// ArmSocketPause makes the next token step of a socket of artifactID to reach point park there
+// until ReleaseSocketPause. AwaitSocketParked says when it has.
+func (s *Service) ArmSocketPause(artifactID string, point SocketPausePoint) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	if point != SocketPauseBeforeToken && point != SocketPauseAfterTokenRead {
+		return ErrSocketPausePoint
+	}
+	return armPause(h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseArmed)
+}
+
+// AwaitSocketParked waits until a token step has parked at the pause armed for artifactID and
+// point, or ctx ends.
+func (s *Service) AwaitSocketParked(ctx context.Context, artifactID string, point SocketPausePoint) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	return awaitPause(ctx, h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseNotArmed)
+}
+
+// ReleaseSocketPause disarms the pause armed for artifactID and point and lets the token step
+// parked there, if one is, go on. It reports whether a token step had parked.
+func (s *Service) ReleaseSocketPause(artifactID string, point SocketPausePoint) (bool, error) {
+	h := s.hooks
+	if h == nil {
+		return false, ErrTestHooksOff
+	}
+	return releasePause(h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseNotArmed)
+}
+
+func (s *Service) socketPause(ctx context.Context, room string, point SocketPausePoint) {
+	h := s.hooks
+	if h == nil {
+		return
+	}
+	pause := takePause(h, h.socketPauses, socketPauseKey{artifactID: room, point: point})
+	if pause == nil {
+		return
+	}
+	s.log().Info("dispatch: test hook parked a document socket's token step", "room", room, "point", string(point))
+	pause.hold(ctx)
+	s.log().Info("dispatch: test hook let a document socket's token step go on", "room", room, "point", string(point),
+		"socket_ended", ctx.Err() != nil)
+}
+
+func (s *Service) pauseBeforeToken(ctx context.Context, room string) {
+	s.socketPause(ctx, room, SocketPauseBeforeToken)
+}
+
+func (s *Service) pauseAfterTokenRead(ctx context.Context, room string) {
+	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
+}
+
+// HoldFoldsForTest takes every slot in which a load folds a document, so each load waits for one inside its own read
+// transaction. The function it returns gives them back.
+func (p *PgVersioned) HoldFoldsForTest() (release func()) {
+	for range cap(p.foldSlots) {
+		p.foldSlots <- struct{}{}
+	}
+	return sync.OnceFunc(func() {
+		for range cap(p.foldSlots) {
+			<-p.foldSlots
+		}
+	})
+}
+
+// SetWriterWaitForTest sets how long a write waits for its document's previous writer (awaitEarlierWork), and how much of
+// that the session's own idle bound covers.
+func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
+	s.writerWait, s.writerGrace = wait, grace
+}
+
+// ForgetColdReads clears renderings whose document stamps can recur after a test restore (the
+// forget test hook, api/core.forgetDatabaseReads).
+func (s *Service) ForgetColdReads() {
+	r := s.reads
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = make(map[string]*list.Element)
+	r.order = list.New()
+	r.bytes = 0
 }

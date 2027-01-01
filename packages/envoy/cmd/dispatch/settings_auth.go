@@ -34,31 +34,16 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
 			Description: "Audience those service-account tokens must carry, from every issuer." +
 				" Set the audience your tokens carry, for example `dispatch`."},
-		{Name: "DISPATCH_PROJECT_REPOSITORY_READERS", Required: "no",
-			Description: "Whitespace-separated entries naming the verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`) that may read `GET /api/v2/access/projects/{key}/repositories`: the repositories of every issue of a project and of their pull requests, a private project's included." +
-				" Beside one bare issuer URL an entry is a subject (`sub`), such as " +
-				"`system:serviceaccount:<namespace>:<name>`. Beside named issuers an entry is `<subject>=<issuer " +
-				"name>`, such as `system:serviceaccount:cipher:cipherd=cipher`, and only that issuer's token of that " +
-				"subject matches it, so a service account of the same name in another trusted cluster does not. " +
-				"Startup refuses an entry with no subject, an issuer name beside one bare issuer URL or none, no " +
-				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
-				" Every other caller with a credential, a broker token whose service is one of these subjects " +
-				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. While " +
-				"it lists any entry, a verified service-account token is accepted as a listed entry on that " +
-				"route alone: every other route of the API, public ones and the test hooks included, and `GET " +
-				"/ws/live` answer a listed entry's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
-				"Dispatch does not know, and so does every route, that one included, for a token no entry " +
-				"names. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
-				"dashboard's files) answer such a token as they answer any request. Unset, it narrows no " +
-				"token of one bare issuer URL; beside named issuers, a token is admitted only as a listed entry, " +
-				"so with no entry listed no token of them is: an actor a write records names its subject " +
-				"alone, and two trusted clusters can each run a service account of one name."},
-		{Name: "DISPATCH_EXCLUSION_ROSTER_READERS", Required: "no",
-			Description: "Whitespace-separated `PROJECT=service` entries authorizing only `GET /api/v2/projects/{key}/exclusion-roster` for their exact project. The broker must verify a read-only credential naming that service and a session of the same name, no person and no project scope. Wildcards, duplicate projects and malformed entries refuse startup. Unset, no caller may read a roster."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 93,
+	Settings: []setting{
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",
-			Description: "File holding Dispatch's own projected Kubernetes service-account token, which every call to the secrets broker presents; the broker verifies it and reads the caller from `BROKER_API_ACCOUNTS`. In the cluster it is the projected-token volume's path (`/var/run/secrets/…/token`), which the kubelet rewrites in place; the file is read at call time, so a rotation needs no restart, and a local run writes a token into a file of its own and names that."},
+			Description: "File holding Dispatch's own projected Kubernetes service-account token, which every call to the secrets broker presents; the broker verifies it and reads the caller from `BROKER_API_ACCOUNTS`. In the cluster it is the projected-token volume's path (`/var/run/secrets/…/token`), which the kubelet rewrites in place; the file is read again once what was last read is thirty seconds old or ten seconds from its own expiry, so a rotation needs no restart; a token that near its expiry is not presented, and a local run writes a token into a file of its own and names that."},
 		{Name: "DISPATCH_PROOF_ORIGINS", Default: "`DISPATCH_SERVER_URL`'s origin alone", Required: "no",
 			Description: "Comma-separated origins Dispatch is reached at beside `DISPATCH_SERVER_URL`, such as the in-cluster address pods and daemons call: a secrets-broker access token's DPoP proof may name any of them, or `DISPATCH_SERVER_URL`'s origin, in its `htu`, and is spent once whichever it names. Each entry is an absolute http(s) URL with no path, query, fragment or user; any other entry refuses startup, naming it, and an entry equal to `DISPATCH_SERVER_URL`'s origin or to another entry is taken once." +
 				" A broker token's DPoP proof can also name a served origin in `htu`, regardless of the request's " +

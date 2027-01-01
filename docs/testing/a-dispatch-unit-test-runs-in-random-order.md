@@ -1,12 +1,15 @@
 # A Dispatch unit test runs in random order
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`.
-Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them CI's `//packages/dispatch:bun_test` and `//packages/dispatch:bun_test_harness_cached` targets and the weekly repeated run.
+Bun reads that file only from the directory where it starts.
+`bun run <script>` starts in the package's directory.
+The file therefore reaches `bun run test`, `test:web`, `test:web:cold` and `test:repeat` from any directory.
+CI's `//packages/dispatch:bun_test` suite, the separate `//packages/dispatch:bun_test_web_sign_out` target and the weekly repeated run read the same configuration.
 It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
 Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 
 - To reproduce a failing row, run its file alone with the seed its lane printed in its summary (` --seed=<n>`):
-  `bun run test:web web/src/<file> --seed=<n>`, `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane, or `bun run test:harness e2e/__tests__/<file> --seed=<n>`.
+  `bun run test:web web/src/<file> --seed=<n>`, or `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane.
   Add `--rerun-each=<k>` for a row that first failed on run k, which the report of `bun run test:repeat` names.
   The order of the tests in a file depends only on the seed and on that file, so this repeats the order the row failed in.
   A row that failed from the lane's load, such as one that times a real process, or from another file that ran beside it, can pass alone:
@@ -21,14 +24,12 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 - Read the order a run used from its junit file (`--reporter=junit --reporter-outfile=<f>`), not
   from its console: Bun prints no `(pass)` lines where `CLAUDECODE` or `AGENT` is set.
 
-- `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>] [--deadline <s>] --out <dir>` runs one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes a report of every row that failed, with how many of its runs failed, its seed and the command that runs it again, and of every failure that belongs to no row.
+- `bun run test:repeat --lane <web|web-cold> [--reruns <k>] [--seed <n>] [--deadline <s>] --out <dir>` runs one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes a report of every row that failed, with how many of its runs failed, its seed and the command that runs it again, and of every failure that belongs to no row.
   A SIGTERM or a SIGINT stops it: it stops Bun and reports each test file a worker was in, with the run and the row it was in, by the row's place and name.
   One that comes after Bun has ended, while it writes its report, is named in the report beside Bun's results.
   A worker, or Bun's test process, killed from outside, as the out-of-memory killer kills one, is named the same way:
   each file it was in, with the run and the row.
-  `.github/workflows/dispatch-unit-repeat.yaml` runs it weekly, each lane under three seeds, under a deadline that sends it that SIGTERM;
-  the step `exec`s `timeout`, so the SIGINT that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
-  The step also gives it that deadline as `--deadline`:
+  For a standalone repeat with an outer deadline, pass the same limit as `--deadline` so the tool can report a forecast before the process is stopped.
   Bun runs every run of a file one after another in one worker, so once a file's ended runs project its runs past the deadline (its latest ended run's end, then each run to come as fast as its fastest), the tool stops the leg then and names that file, its runs ended, its fastest run and the projection, rather than run on to the deadline.
   A file whose projection stays inside the deadline does not trigger a stop of the leg.
   A nonempty `DISPATCH_UNIT_REPEAT_PROJECTION_MS` that is not a whole number of milliseconds of at least 1 is refused with exit 2 before Bun starts, even without `--deadline`.
@@ -57,7 +58,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 - `bun run test:web:late-reads` is `test:web` with `web/src/__tests__/hold-read-answers.ts` added last to its preloads.
   That file wraps the `queryFn` of every TanStack query, so each read's answer reaches its cache one turn of the real event loop after its request has answered, while what a page draws without a read comes at once.
   A row that waits for what the page draws at once, then reads what a read brings without waiting for it, fails there under every seed, where under `test:web` it fails only on a runner loaded enough to split the two commits:
-  a row of `settings.test.tsx` read the sidebar's Settings link after the page's heading, and the sidebar draws its links only once its inbox, pinned issues and projects have answered.
+  the sidebar draws its Settings link at once, but a project's link only once the projects have answered, so a row that waits for Settings and then reads a project's link without waiting fails there.
   The wait is the real `setImmediate`, which a fake clock does not hold, and a cache a row seeds, a mutation and a write of the page's store run no `queryFn`, so none of them is held.
   A row that fails there and passes under `test:web` reads before it waits.
   Waiting fixes none of three other kinds of failure, which the head of `hold-read-answers.ts` names:
@@ -82,13 +83,11 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 
 - A row that reads a Markdown body or a lazily loaded part in the commit that mounts it first waits for it (`warmMarkdownRenderer()` from `web/src/features/refs/markdown-engine.ts`, or a `findBy*` query), because the earlier row that loaded it may run after it.
   A lazily loaded part is anything that renders from a module that `import()` or `lazy()` loads, not the Markdown engine alone.
+  The parts of the panels (`web/src/components/panel-parts.ts`) and the dialog for a new issue, the search palette and the list of shortcuts (`web/src/features/shell/dialog-parts.ts`) are the exception: `web/src/__tests__/setup.ts` loads them before the first row, so a row reads a panel or one of these dialogs in the commit that opens it.
+  A row about the time before they come takes them out first (`resetPanelParts`, as `WaitingPanel.test.tsx` does, or `resetDialogParts`, as `ShellDialogs.test.tsx` does) and loads them again after.
   A row whose wait can end before such a load does warms the module before it mounts:
   a `waitFor` or `findBy*` on a held clock (`jest.useFakeTimers()`) spends its budget in fake time, and a load can outlast a `timeout` a row sets below the suite's budget (`web/src/__tests__/setup.ts`).
   The web-cold lane holds each lazy load 1 s, and the engine's loads come one after another, 2 to 3 s in all:
   rows of `reference-titles.test.tsx` and `document-references.test.tsx` that waited 2 s, and rows of `SearchPalette.test.tsx` on a held clock, failed there.
   A test file whose rows mount a lazily loaded part that no row reads, such as the shell's margin, imports that module at its top:
   a load that a row starts can arrive between two of that row's `act` scopes or in a later row, where React reports a suspended resource outside `act` (`web/src/app-sign-out.test.tsx`, `web/src/app.test.tsx`, `web/src/__tests__/responsive-shell.test.tsx` and `web/src/features/agents/AgentsPage.test.tsx` do).
-
-- A harness test drops a database it made with `dropDatabase` from `e2e/psql.ts`, never with
-  `drop database … with (force)`, which refuses a login that is not a superuser, as CI's is not,
-  while an autovacuum worker is attached (the doc of `dropDatabase` says why).

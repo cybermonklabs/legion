@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 type skip struct {
@@ -21,35 +21,18 @@ var shapeOnly = skip{all: true, text: true}
 
 func (s skip) has(name string) bool { return s.all || s.names[name] }
 
-// A document's markdown reads back as written when Parse gives back its blocks, their attributes and
-// their text, as the markdown writes them (asWritten). Block ids, a typed block's server-owned
-// attributes and anchor marks are not written, so they are not compared, and neither is an empty
-// paragraph the renderer does not write (writtenChildren).
-
-// WrittenReadBack is a document a write makes rendered - the markdown the write stores it as -
-// and that markdown read back (ParseRendering). Every whole document a write makes is read back
-// already, to refuse one that reads back otherwise (RefuseMisreadDocument), so ParseWritten hands
-// that reading to the write: a step of the same write that would read the same rendering again -
-// the task items its issue records, the blocks its advice counts - reads this tree instead of
-// making a second one of the same markdown. Markdown is the rendering this tree was read from,
-// which a caller compares with the markdown it stored before it shares the tree: a write that
-// renders the tree it stores otherwise - an upload whose server-owned attributes are taken off
-// before it is rendered (docs' asUploaded) - stored another rendering, which this is not.
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
+	refused  error
+	reading  TextReading
+	schema   Schema
 }
 
 func ReadBack(doc *Node) (*Node, error) {
-	written, err := readBackWritten(doc, maxSpanCells)
-	return written.Tree, err
+	return readBack(doc, maxSpanCells, nil)
 }
 
-// RenderingOf is what this build renders stored as, stored being a document's markdown that any
-// build of the store may have written, an older renderer version's among them: the tree stored
-// reads as (ParseRendering), rendered as the store renders a document (Render, the markdown
-// RenderWithBlockOffsets writes). read is false where stored reads as no document, and then
-// nothing was rendered; err is the refusal of the read or of the render.
 func RenderingOf(stored string) (rendering string, read bool, err error) {
 	tree, err := ParseRendering(stored)
 	if err != nil {
@@ -59,9 +42,6 @@ func RenderingOf(stored string) (rendering string, read bool, err error) {
 	return rendering, true, err
 }
 
-// SameRendering reports whether a and b are one rendering: equal once each is taken without the
-// line feeds it ends in (withoutFinalLineFeeds), so a fragment cut from a document - a decision,
-// a block - compares with its own slice of the document's rendering.
 func SameRendering(a, b string) bool {
 	return withoutFinalLineFeeds(a) == withoutFinalLineFeeds(b)
 }
@@ -74,14 +54,6 @@ func withoutFinalLineFeeds(rendering string) string {
 	return strings.TrimRight(rendering, "\n")
 }
 
-// readsAsRendering reports whether stored, markdown that any build of the store may have written,
-// reads as rendering, each read alone: this build reads stored and renders it again (RenderingOf),
-// and that is one rendering (SameRendering) with rendering as given or, where it is not, with what
-// this build reads rendering as and renders again. The first comparison reads stored alone; only
-// stored text that renders otherwise than rendering pays for reading rendering too. A side that
-// reads as no document, or whose tree does not render, reads as nothing. It is
-// the rule FragmentReadsAs applies to a fragment that holds no `[^`, which says why both sides
-// are read alone.
 func readsAsRendering(stored, rendering string) bool {
 	again, _, err := RenderingOf(stored)
 	if err != nil {
@@ -94,93 +66,57 @@ func readsAsRendering(stored, rendering string) bool {
 	return err == nil && SameRendering(again, renderingAgain)
 }
 
-// FragmentReadsAs reports whether stored reads as rendering where both are cut from documents - a
-// block, a decision - and each is read alone, away from the rest of its document: false where
-// either holds `[^`, and readsAsRendering otherwise.
-//
-// Both sides are read alone because a slice keeps what its place in the document gave it. The
-// renderer writes a list that follows a list of its kind with that kind's other marker (`*` after
-// `-`, `N)` after `N.`: otherListMarkers), so the two read back as two lists, and the same list
-// read alone renders with `-` or `N.`. A stored `* a\n* b\n\n* c` read alone renders
-// `- a\n\n- b\n\n- c`, never `* a\n\n* b\n\n* c`, its slice of a document that writes it second,
-// though the two are one tree; read alone too, that slice renders as the stored text does.
-//
-// Whether `[^label]` reads as a footnote reference depends on the labels its whole document
-// defines, and so does whether the renderer escapes text shaped like one as `\[^label]`
-// (definedFootnoteLabels, footnoteReferenceText). A fragment holds none of its document's
-// definitions, so literal text `see \[^1] here` and a reference `see [^1] here`, two trees in a
-// document that defines 1, read alone as one. A reference is written `[^`, its label and `]`, and
-// text shaped like one is escaped as `\[^`, so every spelling whose reading depends on the labels
-// holds `[^`: where neither side holds it, no reading of either depends on a definition it was
-// cut away from.
-//
-// It does not give a fragment back the container it was cut from. A block inside a list item, a
-// quote or a footnote definition starts after its container's marker, and its later lines carry
-// the container's prefix, which its text read alone loses, so two trees can read as one. The inner
-// list of `- a\n  - b\n  - c` is `- b\n  - c`: c stands beside b, but the prefix of its line is
-// also the content indent of a `- ` item, so read alone c stands under b, as it does in the inner
-// list of `- a\n  - b\n    - c`, `- b\n    - c`, and the two slices read alone as one.
 func FragmentReadsAs(stored, rendering string) bool {
 	return !strings.Contains(stored, "[^") && !strings.Contains(rendering, "[^") && readsAsRendering(stored, rendering)
 }
 
-// OtherRenderer reports whether stamp, the renderer version a stored rendering was written at (a
-// document version's renderer_version), names a renderer other than this build's
-// (RendererVersion): another renderer version's, or none, for a rendering stored before
-// renderings were stamped or with no stamp. Such a rendering may spell the tree it holds otherwise
-// than this build does, so where its bytes are not this build's rendering it is compared as this
-// build reads it and renders it again: a whole document through docs' counted path (docs'
-// readsAs and holdsRendering), which records the render as every render of a whole document is
-// recorded, and a fragment cut from it by FragmentReadsAs. A rendering this renderer version
-// stored is compared byte for byte.
 func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
-func readBack(doc *Node, spanCells int) (*Node, error) {
-	written, err := readBackWritten(doc, spanCells)
-	return written.Tree, err
+const rendererBeforeImageLinks = 12
+
+// MayHold reports whether stored, a text a build of renderer stamp wrote, can read as the
+// document that this build writes as rendering, so that a caller reads stored again only where it
+// can. Renderer 12 writes a document as this build does but for three things: the links of its
+// images, and an address or a last line break that a person typed, none of which reading its text
+// again brings back, and the line feeds of titles, which some of its builds write as they are.
+// The texts of an older renderer differ in other ways, and of those it always answers true.
+func MayHold(stamp *int, stored, rendering string) bool {
+	return stamp == nil || *stamp != rendererBeforeImageLinks || strings.Contains(rendering, "&#10;") || SameRendering(stored, rendering)
 }
 
-// readBackWritten is readBack with the markdown it read back, so a caller that stores that
-// markdown shares this reading of it.
-func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
+func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 	r, err := render(doc, spanCells)
 	if err != nil {
-		return WrittenReadBack{}, err
+		return nil, err
 	}
-	return readStored(doc, r.b.String())
+	read, err := readKept(doc, r.b.String(), kept)
+	return read.Tree, err
 }
 
-// readStored reads the exact text a write stores, using the stored-markdown parser.
-func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
+func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
+	schema := ServedSchema()
+	if kept != nil && (kept.Tree != nil || kept.refused != nil) && kept.schema == schema && kept.Markdown == markdown {
+		return *kept, renderedNesting(doc, kept.refused)
+	}
+	countReadBack(len(markdown))
+	budget := countingBudget()
+	back, refused := parseStampedAt(markdown, fromStart, dropLeadingMark, budget, MintBlockID)
+	read := WrittenReadBack{Markdown: markdown, Tree: back, refused: refused, schema: schema, reading: readingOf(schema, markdown, countsOf(budget))}
+	if kept != nil {
+		*kept = read
+	}
+	return read, renderedNesting(doc, refused)
 }
 
-// NewMisread names how after, which a write made from before, reads back otherwise where before
-// did not, or is "" when it does not. Each block that reads back otherwise is found as far down as
-// its markdown still pairs with what reads back (misreads), and one that before already read back
-// otherwise the same way, under the same block id, is not the write's: a textblock whose text
-// differs in the same characters, an attribute with the same values, or a block that pairs with
-// nothing. So a write beside a stale misread, or inside the block that holds one, is judged by what
-// it changed, while a new misread in that block is still named. An attribute before read back with
-// another value anywhere (a table cell's alignment) is not compared. A before whose markdown the
-// parser refuses (a browser edit can leave one) gives nothing to judge against, and is "" whether
-// or not after parses: the checks that read each changed block alone still refuse one the write
-// leaves unreadable. A before whose read-back would pad more cells than a read-back's budget is no
-// such document, and is the verdict: its markdown reads, so a write into it is refused rather than
-// stored unjudged. Only a refusal (ErrSchema) reading either back is a verdict; any other error, a
-// panic (ErrPanic) among them, is this package's bug, not a misread, and is the error.
 func NewMisread(before, after *Node) (string, error) {
-	found, err := newMisread(before, after, maxSpanCells)
+	found, err := newMisread(before, after, maxSpanCells, nil)
 	return found.reason, err
 }
 
-// newMisread is NewMisread reading before and after back with their tables' spans adding at most
-// spanCells cells each, returning the zero misread when there is none.
-func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBack(after, spanCells)
+func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misread, error) {
+	backAfter, err := readBack(after, spanCells, kept)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
@@ -188,7 +124,7 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells)
+	backBefore, beforeErr := readBack(before, spanCells, nil)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}
@@ -215,19 +151,11 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 	return misread{}, nil
 }
 
-// refusedMisread keeps the writer's full refusal separate from its safe log class.
 func refusedMisread(refused error) misread {
 	return misread{kind: RefusalClass(refused), reason: refused.Error()}
 }
 
-// documentMisread describes how doc, a whole document a write makes, reads back otherwise, or is
-// the zero misread when it does not: every block that reads back otherwise is the write's, named
-// as far down as its markdown still pairs (misreads). A doc whose markdown no reader of this package
-// reads at all is that parser's own refusal instead, answered as refused, which refuseMisread
-// turns into ErrRenderingRefused. Only a refusal (ErrSchema) is a verdict; any other error is the
-// error. It answers the read-back it judged as well, which is the zero value where it made none,
-// so a write that stores that rendering shares the one parse of it (WrittenReadBack).
-func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
+func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
 	r, err := render(doc, maxSpanCells)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
@@ -235,56 +163,25 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String())
+	rendering := r.b.String()
+	if given != nil && SameRendering(given.Markdown, rendering) {
+		given.Markdown = rendering
+	}
+	reading, refused, err := storedMisread(doc, rendering, given)
 	return reading.read, reading.misread(), refused, err
 }
 
 type sameMisread struct{ id, differs string }
 
-// RefuseMisreadDocument refuses (ErrSchema) a whole document a write makes, a spec, an upload or a
-// version, that reads back otherwise (documentMisread), and RefuseMisreadWrite a write into a
-// document, an insert, whose result reads back otherwise where before did not (NewMisread). What
-// is stored is the rendering, which the next read would give back as another document or refuse.
-// The rules that read a shape refuse what they know first, so a refusal here names a shape none of
-// them reads, and every one of them is logged. Any other error reading it back, a panic (ErrPanic)
-// among them, is the error.
-func RefuseMisreadDocument(doc *Node) error {
-	_, misread, refused, err := documentMisread(doc)
-	return refuseMisread(misread, refused, err)
-}
-
-// RefuseMisreadWrite refuses a write into a document; see RefuseMisreadDocument. It reads both
-// documents back as renderSpanless writes them. An insert checks its write with it once for each
-// operation of a batch, and a batch holds as many as a request carries, where a budget of span
-// cells for each read-back would let one batch spend two for every operation. An insert of blocks
-// writes markdown, which carries no span, between blocks no table holds - the document's, a typed
-// block's, a list item's, a blockquote's or a list's children (ValidDocument.BlockBoundary,
-// ValidDocument.ListBoundary) - so it changes no table, and every table reads back the same way
-// before and after it under the same block ids: a table that reads back otherwise does so in
-// both, and NewMisread's filter of misreads before already held, which keys on the block id, sets
-// it aside either way. A row insert changes the one table it writes rows into, and its rows carry
-// no span either (InsertTableRows), so only that table can read back otherwise for the first
-// time. Spanless, a render writes no more than the cells the tables hold, and its parse pads the
-// rows a span leaves short on the read-back's own budget (ParseRendering).
-func RefuseMisreadWrite(before, after *Node) error {
-	misread, err := newMisread(before, after, 0)
+func RefuseMisreadWrite(before, after *Node, kept *WrittenReadBack) error {
+	misread, err := newMisread(before, after, 0, kept)
 	return refuseMisread(misread, nil, err)
 }
 
-// ErrRenderingRefused is the refusal of a document whose own rendering no reader of this package
-// reads at all. It wraps that reader's own refusal, which names the shape and carries ErrSchema,
-// so a caller tests for either with errors.Is.
 var ErrRenderingRefused = errors.New("the markdown the document would be stored as cannot be read back")
 
-// ErrMisreadRendering is the refusal of a document whose own rendering reads back as another
-// document. A caller that answers such a write with a reason of its own (docs' ask rules) tests
-// for this and for ErrRenderingRefused rather than for either sentence.
 var ErrMisreadRendering = fmt.Errorf("%w: the markdown the document would be stored as reads back otherwise", ErrSchema)
 
-// refuseMisread is the one place either refusal is built: refused is the rendering's own refusal
-// where no reader read it, found how it reads back otherwise, and err anything else.
-// The writer keeps the full reason, but the log names only a block and difference kind or a
-// refusal class: reasons can quote private text from the document.
 func refuseMisread(found misread, refused, err error) error {
 	switch {
 	case err != nil:
@@ -299,16 +196,11 @@ func refuseMisread(found misread, refused, err error) error {
 	return fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
 }
 
-// misread separates a block's id and text-free difference kind from its full reason.
-// differs identifies the same drift across writes and can contain document text; kind cannot.
 type misread struct {
 	id, differs, kind, reason string
-	spreadAlone               bool
+	spread                    bool
 }
 
-// misreads lists the blocks under want, a block as written, that read back otherwise in got, in
-// document order, each as far down as the two still pair: children pair one to one when both hold
-// as many, and otherwise as alignChildren pairs them, a child it cannot pair naming itself.
 func misreads(want, got *Node, ignore skip) []misread {
 	var found []misread
 	collectMisreads(want, got, ignore, &found)
@@ -320,18 +212,19 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
 	}
 	own := selfDifference(want, got, ignore)
-	switch {
-	case own.kind != "":
+	if own.kind != "" {
 		kind := want.Type + " as " + got.Type
 		add(want.ID(), kind, kind, own.kind)
 		return
-	case own.attribute != "":
+	}
+	for _, attribute := range own.attributes {
+		reason := attribute.reason(want)
 		*found = append(*found, misread{
-			id:          want.ID(),
-			differs:     want.Type + " " + own.attribute,
-			kind:        want.Type + " " + own.attributeKey,
-			reason:      own.attribute,
-			spreadAlone: own.attributeKey == "spread" && !differsBeside(want, got, ignore, "spread"),
+			id:      want.ID(),
+			differs: want.Type + " " + reason,
+			kind:    want.Type + " " + attribute.key,
+			reason:  reason,
+			spread:  attribute.key == "spread",
 		})
 	}
 	if isTextblock(want.Type) {
@@ -357,9 +250,6 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	}
 }
 
-// pairChildren pairs written, a parent's children as written, with back's: one to one when both
-// hold as many, so a pair that reads back otherwise is looked into, and otherwise as alignChildren
-// pairs them, with the children it cannot pair.
 func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
 	if len(written) != len(back) {
 		return alignChildren(parent, written, back, ignore)
@@ -371,18 +261,16 @@ func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, 
 	return pairs, nil
 }
 
-// ownDifference is how a block differs from its read-back apart from its child blocks: its kind,
-// its first differing attribute and its name, and a textblock's text, each "" where they agree.
 type ownDifference struct {
-	kind, attribute, attributeKey, text, textDiffers string
+	kind, text, textDiffers string
+	attributes              []attributeDifference
 }
 
 func selfDifference(want, got *Node, ignore skip) ownDifference {
 	if want.Type != got.Type {
 		return ownDifference{kind: blockName(want.Type) + " reads back as " + blockName(got.Type)}
 	}
-	own := ownDifference{}
-	own.attribute, own.attributeKey = attributeReason(want, got, ignore)
+	own := ownDifference{attributes: attributeDifferences(want, got, ignore)}
 	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
 		wanted, read := TextContent(want), TextContent(got)
 		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
@@ -404,24 +292,13 @@ func differingSpan(wanted, read string) string {
 	return fmt.Sprintf("%q as %q", string(w[prefix:len(w)-suffix]), string(r[prefix:len(r)-suffix]))
 }
 
-// AgreeWithReadBack is doc with its document-level blocks first to last, which a write changed,
-// holding what their markdown reads back as where the write left a shape the markdown cannot carry
-// but reads back unambiguously, touching only what the write wrote. With halves, an empty
-// paragraph without a block id that the renderer does not write goes, as Splice leaves the empty
-// halves of the textblock a block replacement lands in. Each list and list item takes the spread
-// its markdown reads back with, paired as far down as misreads pairs blocks, so one in a list that
-// already reads back otherwise elsewhere takes it too, and so does an item the write left alone
-// in a list it made loose, since a list's looseness is its whole markdown's. The exception is one
-// before holds unchanged under its id whose spread already read back otherwise there (or when
-// before does not read back): that spread is not the write's, and it is kept. Blocks outside
-// first to last are doc's own.
-func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *WrittenReadBack) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
 		out.Children[index] = cloneNode(doc.Children[index])
 	}
 	if halves {
-		kept := make([]*Node, 0, len(out.Children))
+		children := make([]*Node, 0, len(out.Children))
 		written := writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
@@ -433,12 +310,15 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 				dropped++
 				continue
 			}
-			kept = append(kept, child)
+			children = append(children, child)
 		}
-		out.Children = kept
+		out.Children = children
 		last -= dropped
 	}
-	back, err := ReadBack(out)
+	if !slices.ContainsFunc(out.Children[first:last+1], holdsList) {
+		return out
+	}
+	back, err := readBack(out, maxSpanCells, kept)
 	if err != nil {
 		return out
 	}
@@ -449,15 +329,26 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		}
 		return true
 	})
-	stale, known := staleSpreads(before)
+	staleBefore := sync.OnceValues(func() (map[string]bool, bool) { return staleSpreads(before) })
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
 		id := node.ID()
-		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
-			return
+		if previous, ok := held[id]; ok && previous.Equal(node) {
+			if stale, known := staleBefore(); !known || stale[id] {
+				return
+			}
 		}
 		setListSpread(node, listSpread(read))
 	})
 	return out
+}
+
+func holdsList(block *Node) bool {
+	found := false
+	Walk(block, func(node *Node) bool {
+		found = isList(node) || node.Type == "list_item"
+		return !found
+	})
+	return found
 }
 
 func staleSpreads(before *Node) (map[string]bool, bool) {
@@ -468,8 +359,6 @@ func staleSpreads(before *Node) (map[string]bool, bool) {
 	return spreadIDs(before, back), true
 }
 
-// spreadIDs is the block ids of doc's lists and list items whose spread back, doc's read-back,
-// holds otherwise (spreadDifferences).
 func spreadIDs(doc, back *Node) map[string]bool {
 	ids := map[string]bool{}
 	spreadDifferences(doc, back, 0, len(doc.Children)-1, func(node, _ *Node) {
@@ -478,9 +367,6 @@ func spreadIDs(doc, back *Node) map[string]bool {
 	return ids
 }
 
-// spreadDifferences pairs doc's document-level blocks first to last with back, doc's read-back, as
-// misreads does, and calls visit with each list and list item under them and the block it pairs
-// with when the two hold different spreads.
 func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *Node)) {
 	pairs, _ := pairChildren("doc", writtenChildren(StripAnchorMarks(doc)), back.Children, spreadAside)
 	writtenIndex := writtenIndexes(doc)
@@ -509,8 +395,6 @@ func dropUnwrittenHalves(node *Node) {
 	node.Children = kept
 }
 
-// blockSpreadDifferences is spreadDifferences for node, which pairs with back, and the blocks it
-// holds, visiting node before them.
 func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 	blockDerivedDifferences(node, back, func(node, read *Node, name string) {
 		if name == "spread" {
@@ -519,11 +403,6 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 	})
 }
 
-// writtenChildren is node's children as its markdown writes them: an empty paragraph is not
-// written, except where the parser reads one as the browser editor does (emptyParagraphFirst), as
-// its container's only child, ahead of a list item's first block when that is not a paragraph, and
-// ahead of the first block of a typed block whose schema opens with a paragraph
-// (opensWithAParagraph), which both parsers fill in again.
 func writtenChildren(node *Node) []*Node {
 	only := len(node.Children) == 1
 	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
@@ -537,7 +416,6 @@ func writtenChildren(node *Node) []*Node {
 	return written
 }
 
-// writtenIndexes maps each of doc's written document-level blocks to its index in doc.
 func writtenIndexes(doc *Node) []int {
 	written := writtenChildren(doc)
 	indexes := make([]int, 0, len(written))
@@ -577,7 +455,6 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 			break
 		}
 		if di == 0 {
-			// back holds blocks the document does not: the block before wrote them.
 			misread[max(i-1, 0)] = reason
 		}
 		for k := i; k < i+di; k++ {
@@ -613,11 +490,6 @@ func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
 	return 0, 0, false
 }
 
-// attributeDrift is the attributes doc's blocks read back with other values where they read back
-// holding the same blocks and text - but a task item's checked, which is its own item's: a task
-// item emptied of its text is written as a plain empty item and reads back with checked none, and
-// NewMisread tells a stale one from a new one by its block id, so the attribute drifting would hide
-// every other task item emptied.
 func attributeDrift(doc, back *Node) map[string]bool {
 	drift := map[string]bool{}
 	pairs, _ := alignBlocks(doc, back, skip{all: true})
@@ -630,12 +502,8 @@ func attributeDrift(doc, back *Node) map[string]bool {
 }
 
 func collectDrift(node, back *Node, drift map[string]bool) {
-	for {
-		key, _, _, differs := attributeDifference(node, back, skip{names: drift})
-		if !differs {
-			break
-		}
-		drift[key] = true
+	for _, attribute := range attributeDifferences(node, back, skip{names: drift}) {
+		drift[attribute.key] = true
 	}
 	children := back.Children
 	if isTextblock(node.Type) {
@@ -653,11 +521,9 @@ func readDifference(want, got *Node, ignore skip) string {
 	if own.kind != "" {
 		return own.kind
 	}
-	// A list's own attributes follow its items, which name a list the next one joins; any other
-	// block's come first, which names a task item that reads back plain rather than its text.
 	list := want.Type == "bullet_list" || want.Type == "ordered_list"
-	if !list && own.attribute != "" {
-		return own.attribute
+	if !list && len(own.attributes) > 0 {
+		return own.attributes[0].reason(want)
 	}
 	if isTextblock(want.Type) {
 		return own.text
@@ -667,7 +533,6 @@ func readDifference(want, got *Node, ignore skip) string {
 		switch {
 		case index >= len(written):
 			if list && got.Children[index].Type == "list_item" {
-				// A list of the same kind right after it continues it.
 				return blockName(want.Type) + " beside another of its kind reads back as one list"
 			}
 			return endOf(want.Type) + " reads back as " + blockName(got.Children[index].Type)
@@ -678,20 +543,22 @@ func readDifference(want, got *Node, ignore skip) string {
 			return reason
 		}
 	}
-	return own.attribute
+	if len(own.attributes) > 0 {
+		return own.attributes[0].reason(want)
+	}
+	return ""
 }
 
-// attributeReason returns the first differing attribute's full reason and its text-free name.
-func attributeReason(want, got *Node, ignore skip) (reason, key string) {
-	key, wanted, read, differs := attributeDifference(want, got, ignore)
-	switch {
-	case !differs:
-		return "", ""
-	case want.Type == "list_item" && key == "checked" && read == nil:
-		return "a task item reads back as a plain list item", key
-	default:
-		return fmt.Sprintf("%s reads back with %s %v, not %v", blockName(want.Type), key, orNone(read), orNone(wanted)), key
+type attributeDifference struct {
+	key          string
+	wanted, read any
+}
+
+func (d attributeDifference) reason(want *Node) string {
+	if want.Type == "list_item" && d.key == "checked" && d.read == nil {
+		return "a task item reads back as a plain list item"
 	}
+	return fmt.Sprintf("%s reads back with %s %v, not %v", blockName(want.Type), d.key, orNone(d.read), orNone(d.wanted))
 }
 
 func orNone(value any) any {
@@ -701,15 +568,11 @@ func orNone(value any) any {
 	return value
 }
 
-func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
-	if ignore.all {
-		return "", nil, nil, false
+func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
+	if ignore.all || attributesAlike(want, got) {
+		return nil
 	}
 	wanted, read := writtenAttrs(want), tokenAttrs(got.Type, got.Attrs)
-	// The capacity is a hint that only moves where a growth happens, so it names the written
-	// attributes alone rather than their sum with the read ones: a sum of two lengths is what
-	// CodeQL's go/allocation-size-overflow refuses, and the same keys are appended in the same
-	// order either way.
 	keys := make([]string, 0, len(wanted))
 	for key := range wanted {
 		keys = append(keys, key)
@@ -720,45 +583,42 @@ func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) 
 		}
 	}
 	sort.Strings(keys)
+	var differ []attributeDifference
 	for _, key := range keys {
 		if !ignore.has(key) && !sameRawAttrValue(wanted[key], read[key]) {
-			return key, wanted[key], read[key], true
+			differ = append(differ, attributeDifference{key: key, wanted: wanted[key], read: read[key]})
 		}
 	}
-	return "", nil, nil, false
+	return differ
 }
 
-func differsBeside(want, got *Node, ignore skip, name string) bool {
-	names := map[string]bool{name: true}
-	maps.Copy(names, ignore.names)
-	_, _, _, differs := attributeDifference(want, got, skip{all: ignore.all, names: names})
-	return differs
+func attributesAlike(want, got *Node) bool {
+	a, b := want.Attrs, got.Attrs
+	cell, _ := a.Core.(TableCellAttrs)
+	alignment, held := cell.Alignment.Get()
+	return want.Type == got.Type && (!held || writesAlignment(alignment)) &&
+		len(a.Block)+len(a.carried)+len(b.Block)+len(b.carried) == 0 && attrsEqualButBlockID(a, b)
 }
 
-// writtenAttrs is the attributes node's markdown writes: tokenAttrs, with a table column that has
-// no alignment - null, or the "none" this parser once stored - written unaligned (tableAlignment),
-// which reads back with none.
+func writesAlignment(alignment any) bool {
+	return alignment == "left" || alignment == "center" || alignment == "right"
+}
+
 func writtenAttrs(node *Node) map[string]any {
 	attrs := tokenAttrs(node.Type, node.Attrs)
-	if node.Type == "table_header" || node.Type == "table_cell" {
-		switch attrs["alignment"] {
-		case "left", "center", "right":
-		default:
-			delete(attrs, "alignment")
-		}
+	if (node.Type == "table_header" || node.Type == "table_cell") && !writesAlignment(attrs["alignment"]) {
+		delete(attrs, "alignment")
 	}
 	return attrs
 }
 
-// inlineEqual compares a textblock's inline content: each node's kind, text, attributes and marks,
-// the marks in any order and without their unwritten marker attribute.
 func inlineEqual(want, got []*Node) bool {
 	if len(want) != len(got) {
 		return false
 	}
 	for index := range want {
 		w, g := want[index], got[index]
-		if w.Type != g.Type || w.Text != g.Text || !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
+		if w.Type != g.Type || w.Text != g.Text || !attributesAlike(w, g) && !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
 			return false
 		}
 	}
@@ -766,6 +626,9 @@ func inlineEqual(want, got []*Node) bool {
 }
 
 func sortedMarks(marks []Mark) []Mark {
+	if len(marks) < 2 {
+		return marks
+	}
 	sorted := slices.Clone(marks)
 	sortMarks(sorted)
 	return sorted

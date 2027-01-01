@@ -9,11 +9,8 @@ import (
 	"testing"
 )
 
-// placeLimit is the bound of one file in TestPlace.
 const placeLimit = 4096
 
-// The nodes of TestPlace: a top statement, a statement under it, two checks and a component and a
-// term.
 var (
 	placeTop   = Statement{ID: "acme-keeps-each-order", Kind: KindBehavior, Text: "ACME keeps each order that a customer sends."}
 	placeChild = Statement{ID: "an-order-survives-a-restart", Kind: KindBehavior, Parent: placeTop.ID, Text: "ACME keeps each order after a restart."}
@@ -25,15 +22,10 @@ var (
 	placeTerm      = Term{ID: "order", Name: "order", Definition: "An order is a request of a customer."}
 )
 
-// placeRow is one row of the table of the cases of Place (its doc comment): a kind of node and
-// whether the directory holds its statement or its parent. layout gives the directory before the
-// write and the node, new or replaced (the replacement has text more), and the home of the node;
-// want is the answer of each column: W writes at the home, M moves the block to the next file of
-// the home's series, T, S and P are ErrTooLarge, ErrNoStatement and ErrNoParent.
 type placeRow struct {
 	name         string
 	layout       func(t *testing.T, replaced bool) (l Layout, node Node, home string)
-	newWant      [3]string // fits at home; does not fit, block fits alone; block alone over the bound
+	newWant      [3]string
 	replacedWant [3]string
 }
 
@@ -184,8 +176,6 @@ func TestPlace(t *testing.T) {
 	})
 }
 
-// expectPlace places node into l and holds the answer to want: W, the home; M, the file after the
-// home in its series, each of the two within the bound; T, S or P, the refusal and l unchanged.
 func expectPlace(t *testing.T, l Layout, node Node, home, want string) {
 	t.Helper()
 	before := cloneLayout(l)
@@ -214,7 +204,6 @@ func expectPlace(t *testing.T, l Layout, node Node, home, want string) {
 	}
 }
 
-// placeDocument is the document of node, as Print writes it.
 func placeDocument(t *testing.T, node Node) Document {
 	t.Helper()
 	text, err := printNode(node)
@@ -224,7 +213,6 @@ func placeDocument(t *testing.T, node Node) Document {
 	return Document{Node: node, Text: text}
 }
 
-// more is node with one more word in its text.
 func more(node Node) Node {
 	switch n := node.(type) {
 	case Statement:
@@ -243,7 +231,6 @@ func more(node Node) Node {
 	return node
 }
 
-// huge is node with a text of more than placeLimit bytes, so its block is over the bound alone.
 func huge(node Node) Node {
 	text := strings.Repeat("order ", placeLimit/5)
 	switch n := node.(type) {
@@ -263,8 +250,6 @@ func huge(node Node) Node {
 	return node
 }
 
-// writeDelta is how many bytes the write of node adds to its home in l: its document, less the
-// document that it replaces.
 func writeDelta(t *testing.T, l Layout, node Node) int64 {
 	t.Helper()
 	delta := int64(len(placeDocument(t, node).Text))
@@ -274,8 +259,6 @@ func writeDelta(t *testing.T, l Layout, node Node) int64 {
 	return delta
 }
 
-// fillTo is documents with term documents after them, so that they are exactly target bytes; the
-// ids of those terms start with prefix.
 func fillTo(t *testing.T, documents []Document, target int64, prefix string) []Document {
 	t.Helper()
 	documents = slices.Clone(documents)
@@ -298,7 +281,6 @@ func fillTo(t *testing.T, documents []Document, target int64, prefix string) []D
 	}
 }
 
-// holdsEachNodeOnce fails the test when a node of l stands in two places.
 func holdsEachNodeOnce(t *testing.T, l Layout) {
 	t.Helper()
 	seen := map[string]string{}
@@ -313,7 +295,6 @@ func holdsEachNodeOnce(t *testing.T, l Layout) {
 	}
 }
 
-// cloneLayout is a copy of l that a change of l does not change.
 func cloneLayout(l Layout) Layout {
 	c := Layout{Files: make(map[string][]Document, len(l.Files))}
 	for name, documents := range l.Files {
@@ -322,7 +303,6 @@ func cloneLayout(l Layout) Layout {
 	return c
 }
 
-// sameLayout fails the test when l is not before.
 func sameLayout(t *testing.T, l, before Layout) {
 	t.Helper()
 	if !maps.EqualFunc(l.Files, before.Files, func(a, b []Document) bool {
@@ -332,7 +312,6 @@ func sameLayout(t *testing.T, l, before Layout) {
 	}
 }
 
-// idOf is the id of n, "" for a document that gives no node.
 func idOf(n Node) string {
 	if n == nil {
 		return ""

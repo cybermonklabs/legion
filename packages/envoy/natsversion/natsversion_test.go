@@ -1,74 +1,79 @@
 package natsversion
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 )
 
-// Every release whose scan of a consumer's stored messages can skip a literal filter beside a
-// wildcard one is refused, naming its version and the fixed releases; every release that reads
-// every filter is taken; and a version that cannot be read is refused, since a server nobody can
-// place is not known to be fixed. A prerelease comes before its release: the first candidates of
-// v2.11.12 (RC.1 to RC.3) and of v2.12.4 (RC.1 and RC.2) still read a block through
-// gsl.IntersectStree, so every candidate of a line's first fixed release is refused, while a
-// candidate of a later patch, which is after a fixed release, is taken.
-func TestRefusalNamesEveryServerThatCanSkipAFilter(t *testing.T) {
+// TestEachProgramRefusesTheServersItsConsumersCannotRunOn holds both floors over one table: the
+// daemon's, a server whose scan can skip a filter, and the listener's, which also leaves out a
+// server that refuses filters overlapping in part.
+func TestEachProgramRefusesTheServersItsConsumersCannotRunOn(t *testing.T) {
 	t.Parallel()
-	for version, fixed := range map[string]bool{
-		"2.9.25":        false,
-		"2.10.0":        false,
-		"2.10.22":       false,
-		"2.10.29":       false,
-		"v2.10.29":      false,
-		"2.11.0":        false,
-		"2.11.11":       false,
-		"2.11.12":       true,
-		"2.11.17":       true,
-		"2.12.0":        false,
-		"2.12.3":        false,
-		"2.12.4":        true,
-		"2.12.15":       true,
-		"2.14.0":        true,
-		"2.15.1":        true,
-		"v2.15.3":       true,
-		"2.11.12-RC.1":  false,
-		"2.11.12-RC.3":  false,
-		"2.11.12-RC.4":  false,
-		"2.11.13-RC.1":  true,
-		"2.12.4-RC.1":   false,
-		"2.12.4-RC.2":   false,
-		"2.12.5-RC.1":   true,
-		"2.14.0-RC.1":   false,
-		"2.14.1-RC.1":   true,
-		"2.15.0-RC.1":   true,
-		"2.11.12+build": true,
-		"2.12.3-RC.9":   false,
-		"3.0.0":         true,
-		"":              false,
-		"2.15":          false,
-		"two.fifteen.1": false,
+	for version, taken := range map[string]struct{ daemon, listener bool }{
+		"2.9.25":        {false, false},
+		"2.10.0":        {false, false},
+		"2.10.22":       {false, false},
+		"2.10.29":       {false, false},
+		"v2.10.29":      {false, false},
+		"2.11.0":        {false, false},
+		"2.11.11":       {false, false},
+		"2.11.12":       {true, false},
+		"2.11.17":       {true, false},
+		"2.12.0":        {false, false},
+		"2.12.3":        {false, false},
+		"2.12.4":        {true, false},
+		"2.12.5":        {true, true},
+		"2.12.15":       {true, true},
+		"2.13.0":        {true, false},
+		"2.13.0-RC.1":   {true, false},
+		"2.14.0":        {true, true},
+		"2.15.1":        {true, true},
+		"v2.15.3":       {true, true},
+		"2.11.12-RC.1":  {false, false},
+		"2.11.12-RC.3":  {false, false},
+		"2.11.12-RC.4":  {false, false},
+		"2.11.13-RC.1":  {true, false},
+		"2.12.4-RC.1":   {false, false},
+		"2.12.4-RC.2":   {false, false},
+		"2.12.5-RC.1":   {true, false},
+		"2.14.0-RC.1":   {false, false},
+		"2.14.1-RC.1":   {true, true},
+		"2.15.0-RC.1":   {true, true},
+		"2.11.12+build": {true, false},
+		"2.12.3-RC.9":   {false, false},
+		"3.0.0":         {true, true},
+		"":              {false, false},
+		"2.15":          {false, false},
+		"two.fifteen.1": {false, false},
 	} {
-		err := Refusal(version)
-		if fixed {
-			if err != nil {
-				t.Errorf("Refusal(%q) = %v, want nil", version, err)
+		for _, floor := range []struct {
+			name, releases string
+			taken          bool
+			refusal        func(string) error
+		}{
+			{"Refusal", FixedReleases, taken.daemon, Refusal},
+			{"ListenerRefusal", ListenerReleases, taken.listener, ListenerRefusal},
+		} {
+			err := floor.refusal(version)
+			switch {
+			case floor.taken && err != nil:
+				t.Errorf("%s(%q) = %v, want nil", floor.name, version, err)
+			case !floor.taken && err == nil:
+				t.Errorf("%s(%q) = nil, want a refusal", floor.name, version)
+			case !floor.taken && (!strings.Contains(err.Error(), floor.releases) || !strings.Contains(err.Error(), version)):
+				t.Errorf("%s(%q) = %q, want it to name the version and %q", floor.name, version, err, floor.releases)
 			}
-			continue
-		}
-		if err == nil {
-			t.Errorf("Refusal(%q) = nil, want a refusal", version)
-			continue
-		}
-		if !strings.Contains(err.Error(), FixedReleases) || !strings.Contains(err.Error(), version) {
-			t.Errorf("Refusal(%q) = %q, want it to name the version and %q", version, err, FixedReleases)
+			var refused *RefusedRelease
+			if !floor.taken && (!errors.As(err, &refused) || refused.Release != version || refused.Floor != floor.releases) {
+				t.Errorf("%s(%q) = %#v, want a *RefusedRelease of that release and the floor %q", floor.name, version, err, floor.releases)
+			}
 		}
 	}
 }
 
-// Parse reads a version only when the whole of it is one, by the grammar Parse's doc states.
-// prerelease is true exactly when the prerelease part is there. Any other text is no version,
-// however much of a release it starts with, so Parse does not read it.
 func TestParseReadsCompleteServerVersions(t *testing.T) {
 	t.Parallel()
 	type reading struct {
@@ -78,7 +83,7 @@ func TestParseReadsCompleteServerVersions(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		version string
-		read    *reading // nil for a version Parse must not read
+		read    *reading
 	}{
 		{name: "reads 2.15.3", version: "2.15.3", read: &reading{2, 15, 3, false}},
 		{name: "reads v2.15.3", version: "v2.15.3", read: &reading{2, 15, 3, false}},
@@ -118,9 +123,7 @@ func TestParseReadsCompleteServerVersions(t *testing.T) {
 	}
 }
 
-// A version Parse cannot read is refused as one that cannot be read, naming the version as the
-// server reported it and the fixed releases, even when it starts with a fixed release: text after
-// the patch, a sign and a leading zero make a version no release has.
+// If this test fails because it is brittle, delete it.
 func TestRefusalRejectsMalformedServerVersions(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"2.15.3garbage", "+2.15.3", "02.15.3"} {

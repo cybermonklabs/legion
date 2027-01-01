@@ -1,7 +1,10 @@
 /** @stack real sends refused by the server and held across pages */
-import { agentRow, openAgents, plannerSession, seedAgents } from "./agents";
+import { agentRow, openAgents, plannerSession, seedAgents, setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
+import { pressFaults } from "./design-audits";
 import { openFromSidebar } from "./editor";
+import { expectClearPresses } from "./press-areas";
+import { refuseLabelSave } from "./refused-label-write";
 import {
   answeredPost,
   MESSAGE_REFUSED,
@@ -14,10 +17,6 @@ import { expandedState } from "./settled";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// A composer holds its draft and its refusal while its send is out, whatever unmounts it. These
-// rows take the reader away from a composer in the middle of its send - another page, a collapsed
-// thread - let the server refuse it there, and expect the draft and the refusal back when the
-// reader returns to the composer.
 const refusedText = WRITE_REFUSED_TEXT;
 
 test("a docked Conversation send refused while the reader is on the Inbox is there on the return", async ({
@@ -71,8 +70,6 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await openAgents(page);
     const row = agentRow(page, plannerSession.session_id);
     const field = row.getByRole("textbox", { name: "Comment" });
-    // A server that is down is tried again under the send's key; Dispatch's own verdict is what
-    // hands a message to one session back refused.
     const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
     await page.keyboard.press("j");
     await page.keyboard.press("Enter");
@@ -81,7 +78,6 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await page.keyboard.press("Control+Enter");
     await expect(field).toBeDisabled();
 
-    // Away to the Inbox and back by the sidebar's own links, which openFromSidebar explains.
     await openFromSidebar(page, "Inbox");
     await expect(row).toHaveCount(0);
     const refused = page.waitForResponse(
@@ -94,8 +90,6 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await refused;
     await openFromSidebar(page, "Agents");
     const planner = row.getByRole("button", { exact: true, name: "Planner" });
-    // The page draws the row open or shut, so it reads which once the row has drawn, and opens
-    // it only where it came back shut.
     if ((await expandedState("the Planner row", planner)) === "shut") await planner.click();
     await expect(row.getByText(`Couldn't send — ${MESSAGE_REFUSED.error}`)).toBeVisible();
     await expect(field).toHaveValue("Status please");
@@ -104,11 +98,6 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
   }
 });
 
-// At a desktop width a comment's Reply answers the same docked composer and send name a
-// message's Reply answers at every width: a refusal it holds for one comment or message must
-// redirect a later Reply onto it, not be silently overwritten, the same way the phone thread
-// composer already redirects a Reply on another comment (`redirectedReplyTarget` in
-// `held-sends.ts`, read by both `beginReply`s).
 test("a docked Reply on a different comment redirects onto the one whose refusal it holds", async ({
   browser,
 }) => {
@@ -152,9 +141,6 @@ test("a docked Reply on a different comment redirects onto the one whose refusal
   }
 });
 
-// Past the send's deadline Collapse thread lets the reader leave a thread whose own reply is
-// still out. The reply's composer goes with the thread it is in; the send does not, and the
-// thread opened again has its draft and refusal.
 test("a thread's own reply refused after the reader left it past the deadline is there when the thread opens again", async ({
   browser,
 }) => {
@@ -198,5 +184,87 @@ test("a thread's own reply refused after the reader left it past the deadline is
     await expect(field).toBeEnabled();
   } finally {
     await alice.close();
+  }
+});
+
+const LONG_REFUSAL = {
+  ...MESSAGE_REFUSED,
+  error:
+    "the session has not answered since it was last seen, and Dispatch keeps the message until it does or until you discard it here",
+};
+
+test("the held send's buttons keep their press areas off its words at 1280 px by touch", async ({
+  browser,
+}) => {
+  await setLiveSessions([plannerSession]);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/agents/${plannerSession.session_id}/live`);
+    const input = page.getByTestId("agent-composer").locator("textarea");
+    await expect(input).toBeVisible();
+    const refuse = await refusePosts(
+      page,
+      `**/api/v1/agents/${plannerSession.session_id}/messages`,
+      LONG_REFUSAL
+    );
+    await input.fill("and this one is refused");
+    await page.getByRole("button", { exact: true, name: "Send" }).click();
+    refuse();
+    await expect(page.getByTestId("agent-send-error")).toBeVisible();
+
+    const words = page.getByTestId("agent-send-error");
+    const lines = await words.evaluate((said) =>
+      Math.round(
+        said.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(said).lineHeight)
+      )
+    );
+    expect(lines, "the refusal did not wrap, so no button stands under its words").toBeGreaterThan(
+      1
+    );
+    for (const name of ["Retry", "Discard"]) {
+      const button = words.locator("..").getByRole("button", { exact: true, name });
+      await expect(button, `the held send draws no ${name}`).toBeVisible();
+      expect(
+        await pressFaults(button, ':has(> [data-testid="agent-send-error"]) :is(p, button)'),
+        name
+      ).toEqual([]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two saves refused on their pages, and a second tab that finds the session ended.
+test("on a touch screen each Discard on the sign-in page takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "SIGN", name: "Signed out" });
+  const issues = [
+    await createIssue({ project: "SIGN", title: "First refused save" }),
+    await createIssue({ project: "SIGN", title: "Second refused save" }),
+  ];
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    for (const issue of issues) await refuseLabelSave(page, issue);
+
+    await context.clearCookies();
+    const other = await context.newPage();
+    await other.goto("/");
+    await expect(other.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+
+    const discards = page
+      .getByRole("region", { name: "Kept changes" })
+      .getByRole("button", { exact: true, name: "Discard" });
+    await expect(discards).toHaveCount(issues.length);
+    await expectClearPresses(discards, "on the sign-in page");
+  } finally {
+    await context.close();
   }
 });

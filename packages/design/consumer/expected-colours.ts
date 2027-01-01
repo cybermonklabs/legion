@@ -1,24 +1,39 @@
-// Values from Dispatch's built-theme-light.css and built-theme-dark.css fixtures. The keys are
-// package roles; each pair is light, dark. The source tokens are recorded beside each pair.
 export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]>> = {
-  bg: ["oklch(98.4% .003 247.858)", "oklch(12.9% .042 264.695)"], // canvas
-  surface: ["#fff", "oklch(20.8% .042 265.755)"], // surface
-  "surface-hover": ["oklch(96.8% .007 247.896)", "oklch(27.9% .041 260.031)"], // surface-muted
-  border: ["oklch(92.9% .013 255.508)", "oklch(27.9% .041 260.031)"], // line
-  "border-strong": ["oklch(86.9% .022 252.894)", "oklch(37.2% .044 257.287)"], // line-strong
-  // Use Dispatch's slate-500 palette shade for a visible unchecked edge in both schemes.
+  bg: ["oklch(98.4% .003 247.858)", "oklch(12.9% .042 264.695)"],
+  surface: ["#fff", "oklch(20.8% .042 265.755)"],
+  "surface-hover": ["oklch(96.8% .007 247.896)", "oklch(27.9% .041 260.031)"],
+  border: ["oklch(92.9% .013 255.508)", "oklch(27.9% .041 260.031)"],
+  "border-strong": ["oklch(86.9% .022 252.894)", "oklch(37.2% .044 257.287)"],
   "border-choice": ["oklch(55.4% .046 257.417)", "oklch(55.4% .046 257.417)"],
-  text: ["oklch(20.8% .042 265.755)", "oklch(96.8% .007 247.896)"], // ink-primary
-  "text-muted": ["oklch(37.2% .044 257.287)", "oklch(86.9% .022 252.894)"], // ink-secondary
-  accent: ["oklch(68.5% .169 237.323)", "oklch(74.6% .16 232.661)"], // accent
-  focus: ["oklch(58.8% .158 241.966)", "oklch(74.6% .16 232.661)"], // focus
-  primary: ["oklch(50% .134 242.749)", "oklch(50% .134 242.749)"], // primary
-  "on-primary": ["#fff", "#fff"], // on-accent
-  attention: ["oklch(76.9% .188 70.08)", "oklch(76.9% .188 70.08)"], // rail-needs-you
-  "attention-text": ["oklch(47.3% .137 46.201)", "oklch(87.9% .169 91.605)"], // warning-ink
-  "attention-tint": ["oklch(98.7% .022 95.277)", "oklch(27.9% .077 45.635)"], // callout-warning
-  danger: ["oklch(51.4% .222 16.935)", "oklch(71.2% .194 13.428)"], // danger
-  success: ["oklch(50.8% .118 165.612)", "oklch(76.5% .177 163.223)"], // success
-  progress: ["oklch(68.5% .169 237.323)", "oklch(68.5% .169 237.323)"], // status-in-progress
-  merged: ["#57534e", "#cad5e2"], // page-muted, used by the issue header's merged PR word
+  text: ["oklch(20.8% .042 265.755)", "oklch(96.8% .007 247.896)"],
+  "text-disabled": ["oklch(70.4% .04 256.788)", "oklch(44.6% .043 257.281)"],
+  "text-muted": ["oklch(37.2% .044 257.287)", "oklch(86.9% .022 252.894)"],
+  "page-ink": ["#1c1917", "#f1f5f9"],
+  "page-muted": ["#57534e", "#cad5e2"],
+  accent: ["oklch(68.5% .169 237.323)", "oklch(74.6% .16 232.661)"],
+  focus: ["oklch(58.8% .158 241.966)", "oklch(74.6% .16 232.661)"],
+  disclosure: ["oklch(44.6% .043 257.281)", "oklch(70.4% .04 256.788)"],
+  link: ["oklch(50% .134 242.749)", "oklch(74.6% .16 232.661)"],
+  primary: ["oklch(50% .134 242.749)", "oklch(50% .134 242.749)"],
+  "primary-hover": ["oklch(44.3% .11 240.79)", "oklch(44.3% .11 240.79)"],
+  "on-primary": ["#fff", "#fff"],
+  attention: ["oklch(76.9% .188 70.08)", "oklch(76.9% .188 70.08)"],
+  "attention-text": ["oklch(47.3% .137 46.201)", "oklch(87.9% .169 91.605)"],
+  "attention-tint": ["oklch(98.7% .022 95.277)", "oklch(27.9% .077 45.635)"],
+  "warning-line": ["oklch(55.5% .163 48.998)", "oklch(82.8% .189 84.429)"],
+  danger: ["oklch(51.4% .222 16.935)", "oklch(71.2% .194 13.428)"],
+  "callout-danger-line": ["oklch(89.2% .058 10.001)", "oklch(41% .159 10.272)"],
+  success: ["oklch(50.8% .118 165.612)", "oklch(76.5% .177 163.223)"],
+  "callout-success-line": ["oklch(90.5% .093 164.15)", "oklch(37.8% .077 168.94)"],
+  progress: ["oklch(68.5% .169 237.323)", "oklch(68.5% .169 237.323)"],
+  backdrop: ["oklch(12.9% .042 264.695)", "oklch(12.9% .042 264.695)"],
+  merged: ["#57534e", "#cad5e2"],
+  "surface-recessed": ["#fff", "oklch(12.9% .042 264.695)"],
+  "badge-info-raised": ["oklch(95.1% .026 236.824)", "oklch(39.1% .09 240.876)"],
+  "badge-danger-ink": ["oklch(45.5% .188 13.697)", "oklch(81% .117 11.638)"],
+  "badge-danger-raised": ["oklch(94.1% .03 12.58)", "oklch(41% .159 10.272)"],
+  "ink-muted": ["oklch(55.4% .046 257.417)", "oklch(70.4% .04 256.788)"],
+  "ink-muted-strong": ["oklch(44.6% .043 257.281)", "oklch(70.4% .04 256.788)"],
+  "surface-muted-strong": ["oklch(92.9% .013 255.508)", "oklch(37.2% .044 257.287)"],
+  "filter-active-ink": ["oklch(50% .134 242.749)", "oklch(82.8% .111 230.318)"],
 };

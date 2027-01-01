@@ -3,23 +3,18 @@ package main
 import (
 	"encoding/json"
 	"strconv"
-	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first freeze pass names the whole catalog class, not just the tables it vacuums. Its
-// inventory line follows the pass's table attempts, so that line also lets the test check that a
-// below-threshold table got no run line without racing an unfinished pass.
-//
 //nolint:paralleltest // the fixture advances the server-wide xid counter, and its young table must stay below the threshold through the first pass.
 func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	// Build before staging the ages: compilation must not spend the young table's headroom.
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	const threshold = int64(10000)
 	const (
@@ -39,9 +34,6 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		`create table freeze_inventory.without_hnsw (id integer primary key, embedding vector(3))
 			with (autovacuum_enabled = false)`,
 		`insert into freeze_inventory.without_hnsw values (0, '[1,0,0]')`,
-		// Each insert assigns a subtransaction an xid, then rolls its row back. This ages the
-		// first two tables in one round trip, without changing any server-wide setting or
-		// editing pg_catalog. A top-level pg_current_xact_id() alone would reuse one xid.
 		`do $$
 		begin
 			for i in 1..20000 loop
@@ -60,7 +52,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		`create index below_threshold_cosine on freeze_inventory.below_threshold
 			using hnsw (embedding vector_cosine_ops)`,
 	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+		if err := storetest.RunScript(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("stage the HNSW inventory fixture: %v", err)
 		}
 	}
@@ -78,8 +70,6 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		t.Fatalf("fixture has %d valid, ready HNSW indexes, want one on each side of the threshold", validIndexes)
 	}
 
-	// This oracle reads every HNSW table independently of the worker's implementation. In
-	// particular, embeddings has several HNSW indexes but belongs in the inventory only once.
 	type catalogTable struct {
 		frozenXID string
 		ageBefore int64
@@ -141,16 +131,13 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		},
 	})
 	process.waitHealthy(t)
-	// Only the threshold is overridden, under the fixture's DISPATCH_TEST_HOOKS=1. An hourly
-	// loop must make its first pass at startup; shortening its interval would hide that defect.
-	inventory := testwait.Until(t,
+	var inventoryLine dispatchlog.Line
+	testwait.Until(t,
 		"the first HNSW freeze pass to log its complete startup inventory (including below-threshold tables, distinct from vacuum run lines)",
 		func() (withOutput[string], bool) {
-			for raw := range strings.Lines(process.Output.String()) {
-				line, whole := strings.CutSuffix(raw, "\n")
-				if whole && logAttributes(line)["msg"] == inventoryMessage {
-					return readWith(line, process.Output), true
-				}
+			if lines := process.linesMatching(logLine(inventoryMessage)); len(lines) > 0 {
+				inventoryLine = lines[0]
+				return readWith(inventoryLine.Raw, process.Output), true
 			}
 			select {
 			case <-process.Exited:
@@ -158,16 +145,17 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 			default:
 			}
 			return readWith("missing startup HNSW inventory; below-threshold tables still need an inventory entry, not a vacuum run line", process.Output), false
-		}).read
-	attributes := logAttributes(inventory)
-	if attributes["level"] != "INFO" || attributes["threshold"] != strconv.FormatInt(threshold, 10) {
+		})
+	inventory := inventoryLine.Raw
+	if logged, _ := inventoryLine.Field("threshold"); inventoryLine.Level != "INFO" || logged != strconv.FormatInt(threshold, 10) {
 		t.Errorf("startup inventory must be INFO and name the test threshold %d: %s", threshold, inventory)
 	}
 	var listed []struct {
 		Table string `json:"table"`
 		Age   *int64 `json:"age"`
 	}
-	if err := json.Unmarshal([]byte(attributes["tables"]), &listed); err != nil {
+	tables, _ := inventoryLine.Field("tables")
+	if err := json.Unmarshal([]byte(tables), &listed); err != nil {
 		t.Fatalf("read the startup inventory's tables and ages: %v: %s", err, inventory)
 	}
 	seen := map[string]bool{}
@@ -185,8 +173,6 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 			t.Errorf("startup inventory omits HNSW table %s's age: %s", table.Table, inventory)
 			continue
 		}
-		// Startup writes can advance xids, and the freeze can change relfrozenxid. Read the
-		// upper bound from the captured xid, not from the table the pass may have frozen.
 		var ageAfter int64
 		if err := database.Pool.QueryRow(ctx, `select pg_catalog.age($1::xid)::bigint`, catalog.frozenXID).Scan(&ageAfter); err != nil {
 			t.Fatalf("read the post-inventory age of %s's captured relfrozenxid: %v", table.Table, err)
@@ -205,24 +191,22 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		}
 	}
 
-	// The inventory marks the end of the first pass. Stop the process before reading the final
-	// log so an hourly second pass cannot race the assertions, even on a stalled test runner.
 	process.Terminate(t)
 	process.WaitExit(t, "the startup inventory was read and SIGTERM was sent")
 	inventoryLines, aboveRuns := 0, 0
-	for _, line := range process.logLines() {
-		fields := logAttributes(line)
-		switch fields["msg"] {
+	for _, line := range process.serverLines() {
+		table, _ := line.Field("table")
+		switch line.Message {
 		case inventoryMessage:
 			inventoryLines++
 		case runMessage:
-			switch fields["table"] {
+			switch table {
 			case above:
 				aboveRuns++
 			case below:
-				t.Errorf("below-threshold HNSW table %s got a vacuum run line; it belongs only in the startup inventory: %s", below, line)
+				t.Errorf("below-threshold HNSW table %s got a vacuum run line; it belongs only in the startup inventory: %s", below, line.Raw)
 			case plain:
-				t.Errorf("non-HNSW table %s got a vacuum run line: %s", plain, line)
+				t.Errorf("non-HNSW table %s got a vacuum run line: %s", plain, line.Raw)
 			}
 		}
 	}

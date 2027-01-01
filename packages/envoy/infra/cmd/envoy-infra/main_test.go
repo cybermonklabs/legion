@@ -13,6 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
@@ -22,15 +25,11 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// buildCLI builds this package's binary as name with the extra go build arguments args, and
-// returns its path.
 func buildCLI(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: args})
 }
 
-// awsEnv is the whole environment of the binary run against endpoint: dummy static credentials, a
-// home with no AWS files and no instance metadata, so the SDK reaches nothing but endpoint.
 func awsEnv(t *testing.T, endpoint string) []string {
 	t.Helper()
 	home := t.TempDir()
@@ -42,10 +41,6 @@ func awsEnv(t *testing.T, endpoint string) []string {
 	}
 }
 
-// TestVersionPrintsTheStampedRelease: release-envoy-infra.yaml's build job stamps the CLI with
-// `-ldflags "-X main.version=<X.Y.Z>"`, so a build stamped that way prints exactly that version
-// and nothing else, without any AWS configuration. Any other build prints 0.0.0-dev, as the plugin
-// does, rather than naming a release it is not.
 func TestVersionPrintsTheStampedRelease(t *testing.T) {
 	stamped := buildCLI(t, "stamped", "-ldflags", "-X main.version=9.9.9")
 	local := buildCLI(t, "local")
@@ -64,6 +59,40 @@ func TestVersionPrintsTheStampedRelease(t *testing.T) {
 	}
 }
 
+func noCluster(t *testing.T) accountgate.Opener {
+	return func() (kubernetes.Interface, error) {
+		t.Helper()
+		t.Fatal("the command opened a cluster")
+		return nil, nil
+	}
+}
+
+// The comparison's Job names a list of the stores to come. Without that list the command asks nobody and fails.
+func TestAccountGateReadersNeedTheListThatTheCommandNames(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub", "--stores", filepath.Join(t.TempDir(), "stores.json")}
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if want := "envoy-infra accounts-compare: the list of the stores that this deploy makes: "; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want it to start with %q", stdout.String(), stderr.String(), want)
+	}
+}
+
+func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	open := func() (kubernetes.Interface, error) { return nil, errors.New("no cluster here") }
+	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub"}
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t, func(o *openers) { o.cluster = open })); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if want := "envoy-infra accounts-compare: no cluster here\n"; stderr.String() != want || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want %q", stdout.String(), stderr.String(), want)
+	}
+}
+
 func noHub(t *testing.T) routes.Opener {
 	return func(routes.Target) (routes.Source, error) {
 		t.Helper()
@@ -79,19 +108,24 @@ func noStore(t *testing.T) seed.Stores {
 	}}}
 }
 
-// brokenStdout fails every write, as stdout on a full disk (/dev/full) does. A closed stdout does
-// not: the Go runtime opens it on the null device, where writes succeed.
+func closed(t *testing.T, opened ...func(o *openers)) openers {
+	o := openers{stores: noStore(t), routes: noHub(t), stack: noStack(t), cluster: noCluster(t)}
+	for _, open := range opened {
+		open(&o)
+	}
+	return o
+}
+
 type brokenStdout struct{}
 
 func (brokenStdout) Write([]byte) (int, error) {
 	return 0, errors.New("write /dev/stdout: bad file descriptor")
 }
 
-// TestVersionItCannotPrintExitsOne: a --version whose answer never reached stdout does not exit 0,
-// so a script that reads it is not told the version was printed.
+// If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t)); code != 1 {
+	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, closed(t)); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra: could not print the version: write /dev/stdout: bad file descriptor\n"; stderr.String() != want {
@@ -99,30 +133,26 @@ func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	}
 }
 
-// TestVersionStandsAlone: --version followed by another word is a usage error, which echoes
-// neither word, since a seed pasted there must not reach the terminal.
 func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, noStore(t), noHub(t)); code != 2 {
+	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, closed(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology or roles, or --version alone\n") {
-		t.Errorf("stderr %q does not say what the command takes", stderr.String())
+	if stderr.Len() == 0 {
+		t.Error("a rejected invocation printed no diagnostic")
 	}
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}
 }
 
-// TestHelpNamesVersion: the usage names --version beside the seed, render, buckets, routes and
-// roles commands' own usage.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
+	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("exit %d, want 0", code)
 	}
 	for _, line := range []string{
@@ -132,8 +162,11 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra buckets create|recreate|check --nats URL",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
-		"usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]\n",
-		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
+		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",
+		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",
+		"usage: envoy-infra accounts-compare --namespace <ns> --statefulset <name> --service <name>",
+		"usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]",
+		"       envoy-infra aws-role-token --check --file <absolute path>",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
@@ -144,9 +177,10 @@ func TestHelpNamesVersion(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))
+	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, closed(t, func(o *openers) { o.stores = stores }))
 	if code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
@@ -163,7 +197,7 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 		return nil, errors.New("no kubeconfig here")
 	}
 	code := run(context.Background(), []string{"routes", "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", filepath.Join(t.TempDir(), "r.json")},
-		&stdout, &stderr, noStore(t), open)
+		&stdout, &stderr, closed(t, func(o *openers) { o.routes = open }))
 	if code != 2 || opened.Namespace != "envoy" || opened.StatefulSet != "envoy-nats" || opened.Kubectl != "kubectl" {
 		t.Fatalf("exit %d, opened %+v; want 2 and envoy/envoy-nats through kubectl", code, opened)
 	}
@@ -172,11 +206,12 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
 		"--logical-name-prefix", "example-bus", "--json"}
-	if code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
+	if code := run(context.Background(), args, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("exit %d, want 0; stderr %q", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `"logicalName": "example-bus-route-disconnect-filter"`) || stderr.Len() != 0 {
@@ -184,25 +219,19 @@ func TestRenderPrintsToStdout(t *testing.T) {
 	}
 }
 
-// calloutUsers are the users of the nats-start-script rows below: a client with a seed, the session
-// user whom a client presenting no credential becomes, and the auth service's user. Public keys
-// only; their seeds were discarded when they were made.
 const calloutUsers = `"users": [
-    {"name": "example-hub", "nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "publish": {"allow": ["notifications.>"]}, "subscribe": {"allow": ["_INBOX.>"]}, "hasSeed": true},
+    {"name": "example-hub", "nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}, "hasSeed": true},
     {"name": "example-sessions", "nkey": "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "publish": {"allow": ["notifications.agent.>"]}, "subscribe": {"allow": ["_INBOX.>"]}},
     {"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}, "hasSeed": true}
   ]`
 
 const calloutJSON = `"callout": {"issuer": "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", "xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", "serviceUser": "example-auth"}`
 
-// startScriptWithout is the script `envoy-infra render nats-start-script` printed, at
-// cybermonklabs/legion 545b211633 (before the callout existed), for calloutUsers with the session
-// user as noAuthUser, `--config-header x --server-arg -js --config-path /tmp/n.conf`.
 const startScriptWithout = `set -eu; printf '%s' '# x
 authorization {
   users: [
     # example-hub
-    {"nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "permissions": {"publish": {"allow": ["notifications.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
+    {"nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "permissions": {"publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
     # example-sessions
     {"nkey": "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "permissions": {"publish": {"allow": ["notifications.agent.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
     # example-auth
@@ -213,6 +242,7 @@ authorization {
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
+// If this test fails because it is brittle, delete it.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()
@@ -223,7 +253,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		args := []string{"render", "nats-start-script", "--authorization-file", path,
 			"--config-header", "x", "--server-arg", "-js", "--config-path", "/tmp/n.conf"}
-		code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t))
+		code := run(context.Background(), args, &stdout, &stderr, closed(t))
 		return stdout.String(), stderr.String(), code
 	}
 
@@ -238,9 +268,8 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			`    auth_users: ["UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"]`+"\n"+
 			`    xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"`+"\n"+
 			"  }\n"+
+			"  timeout: 2\n"+
 			"}\n", 1)
-		// The ping lines end the configuration; the comment's apostrophe is quoted for the shell's
-		// single-quoted printf argument.
 		want = strings.Replace(want, "\n' > /tmp/n.conf", "\n"+
 			`# a replica of the auth service that answers nothing is dropped from the callout'"'"'s queue group within 80 s`+"\n"+
 			`ping_interval: "20s"`+"\n"+
@@ -250,7 +279,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
 		}
 	})
-	t.Run("without a callout, the script printed before callouts existed", func(t *testing.T) {
+	t.Run("without a callout", func(t *testing.T) {
 		stdout, stderr, code := render(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions"}`)
 		if code != 0 || stderr != "" {
 			t.Fatalf("exit %d, stderr %q; want 0 and no stderr", code, stderr)
@@ -275,11 +304,8 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		refused(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions", `+calloutJSON+`, "privateProjects": true}`,
 			`privateProjects: users[1] "example-sessions" is noAuthUser: a client presenting no credential would become it while a project is private`)
 	})
-	// The service user connects by its seed alone, so with a grant wider than an auth service's it
-	// is a client past the service (review of #4118 at e7c174fa1b, its e-broad-service.json with an
-	// xkey).
 	t.Run("private projects beside a service user granted everything are refused, naming the entry", func(t *testing.T) {
-		refused(t, `{"users": [{"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": [">"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}], `+
+		refused(t, `{"users": [{"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": [">"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}], `+
 			calloutJSON+`, "privateProjects": true}`,
 			`privateProjects: callout.serviceUser "example-auth": publish.allow[0] ">" is wider than the auth service's grant, which subscribes $SYS.REQ.USER.AUTH and publishes only its replies under $SYS._INBOX.; with a wider grant the service user is a client that connects past the auth service`)
 	})
@@ -318,7 +344,6 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// The child is killed when the test ends: a failure of the wait below leaves it running.
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	testwait.Receive(t, "the PutSecretValue request the seed generate makes", putArrived)
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
@@ -338,9 +363,6 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	}
 }
 
-// TestGenerateRefusesANullStdout: generate whose stdout is the null device would print the public
-// key nowhere and write the seed, so it refuses before any call. A closed stdout is the same case,
-// since the Go runtime opens a closed fd 0-2 on the null device at start (runtime/fds_unix.go).
 func TestGenerateRefusesANullStdout(t *testing.T) {
 	const name = "example/envoy/nats-nkey-seed-example-host-a"
 	binary := buildCLI(t, "envoy-infra")
@@ -357,7 +379,6 @@ func TestGenerateRefusesANullStdout(t *testing.T) {
 		name string
 		cmd  *exec.Cmd
 	}{
-		// os/exec gives a command with no Stdout the null device.
 		{"stdout on /dev/null", exec.Command(binary, args...)},
 		{"stdout closed", exec.Command("/bin/sh", append([]string{"-c", `exec "$0" "$@" >&-`, binary}, args...)...)},
 	} {

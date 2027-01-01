@@ -13,22 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
-// followedWakeInterval is the span in which messages on one subject wake one session once.
 const followedWakeInterval = roleWakeInterval
 
-// followedWakeID names one report across listeners. JetStream uses it as the message ID and
-// the daemon reads it as the envelope's dedupe key.
-func followedWakeID(sessionID, subject string, now time.Time) string {
-	return "legion.wake.followed." + sessionID + "." + subject + "." +
+func followedWakeID(sessionID, subject string, lastSeen int64, now time.Time) string {
+	key := "legion.wake.followed." + sessionID + "." + subject + "." +
 		strconv.FormatInt(now.Truncate(followedWakeInterval).Unix(), 10)
+	if lastSeen != 0 {
+		key += "." + strconv.FormatInt(lastSeen, 10)
+	}
+	return key
 }
 
-// followedWakeMemo holds the current interval's keys. A nil entry means the stream stored the
-// report. A non-nil entry lets overlapping deliveries share an attempt and its result. It holds
-// the interval's read of each woken session's registry entry too (projects), so a session's
-// followed-topic wakes read its entry at most once an interval however many subjects wake it.
 type followedWakeMemo struct {
 	mu       sync.Mutex
 	interval time.Time
@@ -36,30 +34,30 @@ type followedWakeMemo struct {
 	projects map[string]*followedProjectRead
 }
 
-// followedWakeKey names a session and the stored message's subject, which the durable also
-// reads, within the memo's own interval. The report and its ID (followedWakeID) use the
-// envelope's topic, which can differ from the subject on a stored copy.
 type followedWakeKey struct {
-	session string
-	subject string
+	session  string
+	subject  string
+	lastSeen int64
 }
 
-// followedWakeAttempt is one publish of a report that is under way; done closes when it ends,
-// and err is its outcome, which every delivery that waited on it reads.
+// followedWakeKeyOf tells one stop of a session from the next by its known-session record's
+// last_seen: a stop moves it, and no message moves it while the session is gone. The reaper moves it
+// once more for a session that ended without a stop.
+func followedWakeKeyOf(cfg listenerDeliveryHandlerConfig, sessionID, subject string) followedWakeKey {
+	record, _ := cfg.known.Get(sessionID)
+	return followedWakeKey{session: sessionID, subject: subject, lastSeen: record.LastSeen}
+}
+
 type followedWakeAttempt struct {
 	done chan struct{}
 	err  error
 }
 
-// followedProjectRead is one interval's read of one session's project for its followed-topic
-// wakes (followedWakeMemo.project): done closes when it ends, and project is what it found, which
-// every report of the session in the interval takes.
 type followedProjectRead struct {
 	done    chan struct{}
 	project wakeProject
 }
 
-// stored reports whether the stream stored the report of key in interval, as this listener saw.
 func (m *followedWakeMemo) stored(interval time.Time, key followedWakeKey) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -74,7 +72,6 @@ func (m *followedWakeMemo) begin(interval time.Time, key followedWakeKey) (*foll
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if interval.Before(m.interval) {
-		// An older delivery can still publish, but it cannot change the current memo.
 		return &followedWakeAttempt{done: make(chan struct{})}, true
 	}
 	m.moveToLocked(interval)
@@ -100,8 +97,6 @@ func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAtte
 	close(pending.done)
 }
 
-// moveToLocked makes interval, no earlier than the memo's own, the memo's interval, with nothing
-// held for it where it is a later one. The caller holds m.mu.
 func (m *followedWakeMemo) moveToLocked(interval time.Time) {
 	if !interval.Equal(m.interval) || m.keys == nil {
 		m.interval = interval
@@ -110,10 +105,6 @@ func (m *followedWakeMemo) moveToLocked(interval time.Time) {
 	}
 }
 
-// project is the project of sessionID's followed-topic wakes in interval: read's answer, read once
-// for the session in the interval, and shared by every report of it in the interval, the reports
-// that wait for the read included. An older interval's delivery reads on its own and changes
-// nothing the memo holds.
 func (m *followedWakeMemo) project(interval time.Time, sessionID string, read func() wakeProject) wakeProject {
 	m.mu.Lock()
 	if interval.Before(m.interval) {
@@ -136,52 +127,69 @@ func (m *followedWakeMemo) project(interval time.Time, sessionID string, read fu
 	return pending.project
 }
 
-// followedWakeOwed is the part of the wake decision that does not need the envelope.
-// The caller checks private overlap once per subject, not once per follower.
 func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
 	return cfg.edge == nil &&
 		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil)) &&
 		!cfg.followedWakes.stored(interval, key)
 }
 
-// reportFollowedWakes tries each gone local follower and each stopped follower before fan-out
-// settles the message. A failed store needs redelivery unless this is the last delivery or the
-// message has no delivery count. At that point each failed store is logged and fan-out settles
-// the message normally. Private subjects and a session's own publishes do not wake it this way.
-// Each report is stored on the shared wake subject and on the wake subject of the project the
-// session's registry entry names, read once an interval for the session (followedWakeMemo.project,
-// agentWakeProject), each read bounded by legionRegistryReadBound on cfg's clock; a wake of no
-// known project is counted (wakesWithoutProjectMetric), and a store is failed until both copies
-// are stored.
-func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
-	if cfg.edge != nil {
-		return false
+func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() visible.Copy) (bool, error) {
+	if cfg.private == nil {
+		return true, nil
+	}
+	entry, _ := cfg.sessions.Lookup(sessionID)
+	record, recorded := cfg.known.Get(sessionID)
+	scopes, held, unread := stoppedScopes(cfg.known, entry, record, recorded)
+	if !held {
+		scopes = []sessionScope{{noToken: unread == nil}}
+	}
+	for _, last := range scopes {
+		access := last.mail()
+		if last.noToken || !last.known {
+			access = mailAccess{known: true, noToken: last.noToken}
+		}
+		switch privateAnswerVerdict(visible.JudgeWake(privateReader("", access), cfg.private.visibilityList(), published())).action {
+		case framePass:
+		case frameGiveBack:
+			return false, errPrivateProjectsUnknown
+		default:
+			return false, unread
+		}
+	}
+	return true, nil
+}
+
+func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack, lost bool) {
+	if cfg.edge != nil || cfg.besideDispatch {
+		return false, false
 	}
 	stopped := cfg.registry.MatchStopped(item.Topic)
 	if len(owned) == 0 && len(stopped) == 0 {
-		return false
+		return false, false
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
-	canRetry := message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+	canRetry := !cfg.lastTry(message)
 	var reports errgroup.Group
-	// Set the limit only if there is something to publish or wait for.
 	started := false
 	var seen map[string]struct{}
 	if len(owned) > 0 && len(stopped) > 0 {
-		// The reaper can stop a row between the two matches.
 		seen = make(map[string]struct{})
 	}
-	// Use the subject the durable saw for both the private check and the memo. If a stored copy
-	// carries a different envelope topic, check that topic for private reach as well.
-	subject := item.Topic
+	subject, origin := item.Topic, message.frame.Subject()
 	if message.msg != nil {
-		subject = message.msg.Subject
+		subject, origin = message.msg.Subject, bus.KeepOf(message.msg.Subject, message.msg.Header).Origin
+	}
+	published := sync.OnceValue(func() visible.Copy { return checkedCopyScope("", origin, message.frame).copied })
+	undecided := false
+	notStored := func(key followedWakeKey, err error) {
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", key.session, item.Topic, item.EventID, "wake_not_stored",
+			slog.String("dedupe_key", followedWakeID(key.session, item.Topic, key.lastSeen, interval)), slog.String("error", err.Error()))
 	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	report := func(sessionID string) {
-		key := followedWakeKey{session: sessionID, subject: subject}
+		key := followedWakeKeyOf(cfg, sessionID, subject)
 		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
 			!followedWakeOwed(cfg, interval, key, overlapsPrivate) {
 			return
@@ -191,6 +199,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				return
 			}
 			seen[sessionID] = struct{}{}
+		}
+		if shown, err := followedWakeShown(cfg, sessionID, published); !shown {
+			if err != nil {
+				undecided = true
+				if !canRetry {
+					notStored(key, err)
+				}
+			}
+			return
 		}
 		if !started {
 			reports.SetLimit(wakeReportsInFlight)
@@ -206,16 +223,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
 				})
 				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
-				err := storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+				err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
-					followedWakeID(sessionID, item.Topic, interval), project)
+					followedWakeID(sessionID, item.Topic, key.lastSeen, interval), project)
 				cfg.followedWakes.finish(key, pending, err)
 			} else {
 				<-pending.done
 			}
 			if pending.err != nil && !canRetry {
-				cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
-					slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", pending.err.Error()))
+				notStored(key, pending.err)
 			}
 			return pending.err
 		})
@@ -228,5 +244,6 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	for _, interest := range stopped {
 		report(interest.SessionID)
 	}
-	return reports.Wait() != nil && canRetry
+	failed := reports.Wait() != nil || undecided
+	return failed && canRetry, failed && !canRetry
 }

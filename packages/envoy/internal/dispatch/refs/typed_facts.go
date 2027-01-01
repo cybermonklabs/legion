@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// readHeld reads what the store holds of each typed node that fits its key, in one statement:
-// the node's supertag and state (heldNodes), and the newest tuple of each value it holds and of
-// its decided_by and its authored_by (held). It then names the author of each decision and
-// reading that holds none from sources (authored), and each decision's decided_by (decidedBy).
 func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources TypedSources) error {
 	refKey := f.document.RefKey
 	addresses := make([]string, 0, len(f.typed))
@@ -64,8 +60,6 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 			return fmt.Errorf("read what the store holds of the decisions and readings of %s: %w", refKey, err)
 		}
 	}
-	// A node holding its author keeps it: the author a block takes is the one of the write that
-	// introduced it, and only a node that holds none yet is given one.
 	var unauthored []string
 	for _, decision := range f.decisions {
 		if !f.serverDecided || !blockIDFits(refKey, decision.id) {
@@ -116,9 +110,6 @@ func (f *TypedFacts) setDecidedBy(id string, author Target) {
 	f.decidedBy[id] = author
 }
 
-// supertag is the supertag of the node of block id, of type typ: its own type's for a decision
-// and for a reading the facts hold to be one, and BlockSupertag for every other block. Facts that
-// read nothing tag every decision and reading by its type.
 func (f TypedFacts) supertag(id, typ string) string {
 	if f.read {
 		if supertag, typed := f.supertags[id]; typed {
@@ -133,10 +124,6 @@ func (f TypedFacts) supertag(id, typ string) string {
 	return BlockSupertag
 }
 
-// withTies is pointers with each decision's written ties beside them (a from_ask), which the
-// block index pairs as it pairs a pointer: a from_ask value is written in its decision's opening
-// line, so the mention the extraction finds there is the tie's and no mention of its own
-// (pointerPairs).
 func (f TypedFacts) withTies(pointers []Pointer) []Pointer {
 	if len(f.ties) == 0 {
 		return pointers
@@ -144,11 +131,6 @@ func (f TypedFacts) withTies(pointers []Pointer) []Pointer {
 	return slices.Concat(pointers, f.ties)
 }
 
-// pairs is a version's pairs (blockPairs) as planBlockRefs reconciles them: a tie naming
-// another issue left out (foreign), an ask block's shaped marked with its ask's node or, where no
-// row names that node yet, left out, and each decision's decided_by added, its far end the author
-// decidedBy names. The typed-node pass hands the same function the pairs of its own ties, so the
-// rows it writes above the deferral bound are the rows the block index writes for one version.
 func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 	if !f.read {
 		return pairs
@@ -176,16 +158,11 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 	return kept
 }
 
-// typedPairs is the pairs of the facts' own ties: each decision's and ask block's shaped and each
-// decision's from_ask, paired as the block index pairs a pointer (pointerPairs), and its
-// decided_by (pairs).
 func (f TypedFacts) typedPairs() []blockPair {
 	paired, _ := pointerPairs(f.nodes, slices.Concat(f.shaped, f.ties))
 	return f.pairs(paired)
 }
 
-// typedScope is the rows of block_refs the facts' own ties are: those of typedKinds held by the
-// version's decisions and ask blocks.
 func (f TypedFacts) typedScope() *pairScope {
 	blocks := make([]string, 0, len(f.decisions)+len(f.askBlocks))
 	for _, decision := range f.decisions {
@@ -198,11 +175,6 @@ func (f TypedFacts) typedScope() *pairScope {
 	return &pairScope{kinds: typedKinds, blocks: blocks}
 }
 
-// holding is s widened to every block whose rows of s's kinds index holds. A block the version
-// removed, or holds under a type whose ties are none of those kinds - a decision or an ask block
-// taken out or retyped into a paragraph - holds no pair of them any more, so a reconcile of the
-// widened scope drops its rows and retracts each one's tuple out of the node the row names, the
-// ask's for an ask block's shaped, as the block index's reconcile of every row would.
 func (s *pairScope) holding(index BlockIndex) *pairScope {
 	blocks := slices.Clone(s.blocks)
 	for _, link := range index.links {
@@ -214,18 +186,6 @@ func (s *pairScope) holding(index BlockIndex) *pairScope {
 	return &pairScope{kinds: s.kinds, blocks: slices.Compact(blocks)}
 }
 
-// indexedFacts is what the typed-node pass states of the version beside the block index that
-// indexes it in the same write (PlanBlocks), which writes the node of every block whose text the
-// version moved, states each typed node's part_of, reconciles every block_refs row of the
-// document with the facts' ties among them, and states gone each block the version no longer
-// holds. So the pass adds only the node of a decision or a reading the store holds otherwise than
-// the version leaves it - under another supertag (a block retyped into a decision, a reading
-// whose ask now holds an answer) or gone - with its type's supertag, the same node the block index
-// writes (blockNode); a block the store holds no node of is one whose text this version wrote,
-// and the block index writes its node. So a version that moves one word of a document of many
-// decisions writes no node of its own. Beside those it states each author and each decision's
-// values (typedValues). written is the nodes the block index writes, none of which the pass
-// writes again: one write of the store takes each node once.
 func (f TypedFacts) indexedFacts(versionAt time.Time, written []graphstore.Node) ([]graphstore.Node, []graphstore.Tuple) {
 	if !f.read {
 		return nil, nil
@@ -248,29 +208,16 @@ func (f TypedFacts) indexedFacts(versionAt time.Time, written []graphstore.Node)
 		if _, indexed := writes[address]; indexed {
 			continue
 		}
-		// The block index marks the blocks whose words the version moved changed (blockNode's
-		// changed); this pass moves a node's type or brings it back, never its words.
 		nodes = append(nodes, blockNode(address, f.document, versionAt, graphstore.StateLive, f.supertags[id], false))
 	}
 	authors, tuples := f.typedValues(versionAt)
 	return append(nodes, authors...), tuples
 }
 
-// typedValues is what the typed-node pass states of the version's decisions and readings beyond
-// their nodes: of a decision, uncertainty, uncertainty_reason and replaced as values where they
-// moved, and a retraction of one the decision no longer holds, so a decision whose author recorded
-// neither level nor reason holds neither; and of a decision or a reading that holds no author, the
-// node of the person or session who introduced the block (TypedFacts.authored, through
-// graphstore.AuthorFacts) and the aliases the server proved of it, the far end of a decision's
-// decided_by and a reading's authored_by. A decision's tie itself is its block_refs row's, stated
-// by the reconcile that writes the row (planBlockRefs), and a reading's authored_by is stated
-// here, both once. It answers the author nodes and the tuples.
 func (f TypedFacts) typedValues(versionAt time.Time) ([]graphstore.Node, []graphstore.Tuple) {
 	refKey, writer := f.document.RefKey, f.document.Writer
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
-	// Each author's node and the aliases the server proved of it are stated once however many
-	// blocks name it, since one write of the store takes each node once.
 	authors := map[Target]struct{}{}
 	author := func(address string, actor model.Actor) []graphstore.Tuple {
 		authorNodes, stated, named := graphstore.AuthorFacts(BlockNodeKind, address, actor, versionAt, graphstore.NoEvent)

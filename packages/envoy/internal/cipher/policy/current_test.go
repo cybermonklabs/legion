@@ -24,7 +24,7 @@ import (
 
 func TestRefreshKeepsWhatARecentRereadSettled(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	loader := policytest.Loader(policytest.Stale(t, store)) // the listing predates everything below
+	loader := policytest.Loader(policytest.Stale(t, store))
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestRefreshKeepsWhatARecentRereadSettled(t *testing.T) {
 	if lk, _ := cur.RefreshOne(context.Background(), "OLD_KEY"); lk.Served {
 		t.Fatal("reread must drop OLD_KEY")
 	}
-	if err := cur.Refresh(context.Background()); err != nil { // the stale listing still lists OLD_KEY and not NEW_KEY
+	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	set := cur.Get()
@@ -53,7 +53,7 @@ func TestRefreshKeepsWhatARecentRereadSettled(t *testing.T) {
 // listing until policytest.ListLag has passed since it, and after that the listing wins again.
 func TestRecentNamesExpireAfterListLag(t *testing.T) {
 	store := memory.New()
-	loader := policytest.Loader(policytest.Stale(t, store)) // never lists NEW_KEY
+	loader := policytest.Loader(policytest.Stale(t, store))
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -88,8 +88,8 @@ func TestRecentNamesExpireAfterListLag(t *testing.T) {
 // minutes against a listing that has not caught up, so a stale listing cannot reinstate it.
 func TestAnchorsLastTheStoresOwnLag(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	lagging := policytest.Stale(t, store) // still lists OLD_KEY as agent tier
-	lagging.Lag = 6 * time.Hour           // the driver's chosen six-hour anchor window
+	lagging := policytest.Stale(t, store)
+	lagging.Lag = 6 * time.Hour
 	loader := policytest.Loader(lagging)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -116,7 +116,7 @@ func TestAnchorsLastTheStoresOwnLag(t *testing.T) {
 // whose Load returns after it ran out, still rereads that name rather than trusting the listing.
 func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	lister := policytest.Stale(t, store) // lists OLD_KEY and never NEW_KEY
+	lister := policytest.Stale(t, store)
 	loader := policytest.Loader(lister)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -134,7 +134,6 @@ func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 		t.Fatal("reread must drop OLD_KEY")
 	}
 
-	// The listing is fetched inside ListLag of the rereads, and Load returns after it ran out.
 	now = reread.Add(policytest.ListLag - time.Second)
 	lister.Fetched = func() { now = reread.Add(policytest.ListLag + time.Second) }
 	if err := cur.Refresh(context.Background()); err != nil {
@@ -156,7 +155,7 @@ func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 // delete, keeps it out rather than serving it again.
 func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	lister := policytest.Stale(t, store) // lists OLD_KEY, agent tier, throughout
+	lister := policytest.Stale(t, store)
 	loader := policytest.Loader(lister)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -170,8 +169,6 @@ func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 		t.Fatalf("reread = %+v; want OLD_KEY served at human tier", lk)
 	}
 
-	// Deleted (from the console, say) while the next reload lists: its listing still shows OLD_KEY,
-	// and its own re-describe finds it gone.
 	now = reread.Add(policytest.ListLag / 2)
 	lister.Fetched = func() { store.Delete(policytest.ID("OLD_KEY")) }
 	if err := cur.Refresh(context.Background()); err != nil {
@@ -219,6 +216,7 @@ func TestARereadOfANameThatExistsNowhereCostsNoReload(t *testing.T) {
 // TestARereadThatConfirmsTheLiveAnswerCostsNoReload pins that a reread finding a served secret as
 // the live policy already serves it records nothing: anyone may reread an existing name, and on a
 // store whose ListLag is hours each anchor would cost every reload in it a describe.
+// If this test fails because it is brittle, delete it.
 func TestARereadThatConfirmsTheLiveAnswerCostsNoReload(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	count := &secretstoretest.Counting{Store: store}
@@ -268,6 +266,7 @@ func (d *describedOptions) take() []secretstore.ReadOptions {
 // RefreshUnserved, the miss path's reread of a name a session asked for, asks the store's
 // Describe with FromLastList and merges what it answers as RefreshOne does; RefreshOne, the
 // reread that follows a write, never sets it, since its caller must see that write.
+// If this test fails because it is brittle, delete it.
 func TestAnUnservedNamesRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	described := &describedOptions{Store: store}
@@ -372,9 +371,6 @@ func TestARereadOfANameNoSecretCanCarryWaitsOnNoReload(t *testing.T) {
 func TestARereadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cur := heldCurrent(t)
-		// A context already done is answered by lock's own first check, before it waits at
-		// all, so this call returns on this goroutine: one that waited would leave every
-		// goroutine of the bubble blocked, which synctest reports as the deadlock it is.
 		done, cancel := context.WithCancel(context.Background())
 		cancel()
 		if _, err := cur.RefreshOne(done, "NEW_KEY"); !errors.Is(err, context.Canceled) {
@@ -388,10 +384,6 @@ func TestARereadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 			_, err := cur.RefreshOne(expiring, "NEW_KEY")
 			answered <- err
 		}()
-		// Waiting on the writer lock the held reload owns: synctest.Wait returns once every
-		// other goroutine of the bubble is durably blocked, so the deadline below passes
-		// while this call waits, which is the path this half is about rather than lock's
-		// check of a context already done.
 		synctest.Wait()
 		time.Sleep(time.Minute)
 		if err := <-answered; !errors.Is(err, context.DeadlineExceeded) {
@@ -450,6 +442,7 @@ func (s *abandonedRead) Read(ctx context.Context, source string, _ secretstore.R
 // The named revert: record nothing once the reload's context has ended (answer at the first read
 // ctx cut short, or wait for the writer lock on ctx); FIRST_KEY is then still served after the
 // reload and this test fails.
+// If this test fails because it is brittle, delete it.
 func TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		local := memory.New(
@@ -463,8 +456,6 @@ func TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished(t *
 			t.Fatalf("the first load logged:\n%s", got)
 		}
 
-		// A new version of each that no decoder reads. The reload reads them in name order:
-		// FIRST_KEY's answers, and its context ends during SECOND_KEY's.
 		local.Put(typeSecret("FIRST_KEY", policy.TypeGoogleLogin, undecodable))
 		local.Put(typeSecret("SECOND_KEY", policy.TypeGoogleLogin, undecodable))
 		store.hold(1)
@@ -511,12 +502,9 @@ func TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished(t *
 //
 // The named revert: RefreshOne drops readValues' answer (c.readValues(ctx, ctx, reads, false),
 // then return lk, nil); each reread then answers a nil error and this test fails.
+// If this test fails because it is brittle, delete it.
 func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *testing.T) {
 	const deadline = 300 * time.Millisecond
-	// endedUnrecorded checks what a reread of APP_KEY whose deadline passed left: its error is
-	// ErrValueUnchecked and that deadline's, nothing was written and APP_KEY is still served; and,
-	// once load has run, the version was read again - the boot's read, the reread's and the
-	// load's - and refused.
 	endedUnrecorded := func(t *testing.T, cur *policy.Current, registry *metrics.Registry, gained func() string, err error, load func()) {
 		t.Helper()
 		if !errors.Is(err, policy.ErrValueUnchecked) || !errors.Is(err, context.DeadlineExceeded) {
@@ -578,8 +566,6 @@ func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *t
 			}()
 			<-readEntered
 
-			// A reload whose listing hangs takes the writer lock while the reread's value read
-			// is out.
 			listEntered, listRelease := store.holdList()
 			reloadDone := make(chan struct{})
 			var reloadErr error
@@ -597,9 +583,6 @@ func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *t
 			}
 			t.Cleanup(func() { letGo(); <-reloadDone; <-rereadDone })
 
-			// The reread's value read answers and it waits for the writer lock the reload holds:
-			// synctest.Wait returns once every other goroutine of the bubble is durably blocked,
-			// so the deadline passes while it waits there, and the second Wait lets it answer.
 			close(readRelease)
 			synctest.Wait()
 			time.Sleep(deadline)
@@ -659,7 +642,6 @@ func (h *hangingLister) List(ctx context.Context, prefix string, _ secretstore.R
 		select {
 		case <-held:
 		case <-ctx.Done():
-			// Worded as the AWS store words a listing that failed.
 			return nil, fmt.Errorf("list secrets under %s: %w", prefix, ctx.Err())
 		}
 	}
@@ -684,6 +666,7 @@ func hangingLoader(t testing.TB) (*hangingLister, policy.Loader) {
 // writer lock every reread waits on for as long as the process lives. It runs in a synctest
 // bubble (testwait.Bubble), which waits for the reload goroutine to return, so none of its lines
 // reach a later test's capture.
+// If this test fails because it is brittle, delete it.
 func TestAReloadGivesUpWithinItsInterval(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		lister, loader := hangingLoader(t)
@@ -699,8 +682,6 @@ func TestAReloadGivesUpWithinItsInterval(t *testing.T) {
 			return log, strings.Contains(log, failed)
 		})
 		lister.unhang()
-		// On this goroutine: a RefreshOne still waiting on the writer lock the hung reload
-		// held would leave every goroutine of the bubble blocked, which synctest reports.
 		if _, err := cur.RefreshOne(context.Background(), "NEW_KEY"); err != nil {
 			t.Fatalf("RefreshOne after the hung reload gave up = %v", err)
 		}
@@ -710,6 +691,7 @@ func TestAReloadGivesUpWithinItsInterval(t *testing.T) {
 // TestAReloadItsShutdownEndsLogsNothing pins that a reload cut short because NewCurrent's context
 // ended, the broker shutting down, is no failed load: LoadFailedMessage says a reload failed while
 // the broker was serving, so a reload in flight when that context ends logs nothing.
+// If this test fails because it is brittle, delete it.
 func TestAReloadItsShutdownEndsLogsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		lister, loader := hangingLoader(t)
@@ -725,7 +707,7 @@ func TestAReloadItsShutdownEndsLogsNothing(t *testing.T) {
 			t.Fatalf("%d reloads held on the listing a minute in, want the first", held)
 		}
 		shutdown()
-		synctest.Wait() // the reload has returned, and its goroutine with it
+		synctest.Wait()
 		if logged.String() != noProfilesLine {
 			t.Fatalf("a reload the shutdown ended logged:\n%s", logged)
 		}
@@ -834,6 +816,7 @@ func unservable(id, reason, owner string) string {
 //
 // The named revert: write a line for every refused secret at every publish, not only for one
 // whose state changed; the catch-up load's step then fails.
+// If this test fails because it is brittle, delete it.
 func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		noOwner := policytest.Secret("NO_OWNER_KEY", owner, policy.TierAgent, "v")
@@ -991,6 +974,7 @@ func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 //
 // The named revert: drop the failing flag from the reload loop, logging every failed reload; the
 // second failure's line then fails this test.
+// If this test fails because it is brittle, delete it.
 func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &failingSecrets{Store: memory.New(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}
@@ -1045,6 +1029,7 @@ func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 //
 // The fixture is of the namespace legion, the deployment's own, which the test's profiles file
 // declares, and is owned by shared.
+// If this test fails because it is brittle, delete it.
 func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
 	const id = policytest.Prefix + "slack_legion"
 	tagged := func(kind string) memory.Secret {

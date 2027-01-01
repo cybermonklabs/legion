@@ -31,7 +31,6 @@ const ISSUE = {
   artifacts: [],
 };
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 export interface CliRun {
@@ -44,19 +43,9 @@ export interface IssueUpdateCli {
   run(argv: readonly string[]): Promise<CliRun>;
   calls(): string[];
   patchBody(): Record<string, unknown>;
-  /** Forgets every request recorded so far, so a second run in one test reads alone. */
   forget(): void;
 }
 
-/**
- * Starts a fake Dispatch serving DSP-1 (the fixture above with `overrides` applied) and returns
- * the CLI that runs against it. Its answer to a PATCH is DSP-1 with the sent fields stored, then
- * `answered` laid over it: a field `answered` names keeps that value whatever the PATCH sent.
- * Call it at a test file's module scope: it registers that file's `beforeEach`, which forgets the
- * requests and gives each test a fresh state directory, and the `afterAll` that stops the server,
- * and Bun evaluates this module once per process, so a hook in its body would take the scope of
- * whichever file imported it first.
- */
 export function useIssueUpdateCli(
   prefix: string,
   overrides: Partial<Record<keyof typeof ISSUE, unknown>> = {},
@@ -76,13 +65,13 @@ export function useIssueUpdateCli(
       if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
         return Response.json(issue);
       }
-      if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
+      if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
         const sent = Object.entries((body ?? {}) as Record<string, unknown>).filter(
           ([field]) => field in issue
         );
         const { artifacts: _documents, ...stored } = issue;
         return Response.json(
-          routeAnswer("PATCH /api/v1/issues/{key}", {
+          routeAnswer("PATCH /api/v2/issues/{key}", {
             ...stored,
             ...Object.fromEntries(sent),
             ...answered,

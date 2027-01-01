@@ -15,25 +15,12 @@ import (
 	"testing"
 )
 
-// A file system can exchange two directories and refuse a rename that keeps an existing name: a
-// pod's gVisor volume (v9fs) exchanges two directories with renameat2 and RENAME_EXCHANGE, and
-// answers EINVAL for RENAME_NOREPLACE. On such a system print still moves each entry of the
-// directory that is no spec file back into it after the exchange (a file that is no spec file, a
-// subdirectory and a symbolic link), and leaves nothing beside it: it moves a file or a link by a
-// second name and a removal, which refuse an existing name, and a directory by taking the name
-// itself, an empty directory, which the system refuses where an entry has it, and renaming over
-// what it took. The stand-in answers EINVAL for each rename with no-replace. A
-// system that refuses those moves too refuses print before any change, and the line names the
-// system's refusal: the directory is as it was, and nothing is beside it. The control is the same
-// run on the file system of the process.
 func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 	t.Parallel()
 	first := "---\ntype: term\nid: first-term\nname: first term\ndefinition:\n  - A term is a unit of meaning.\n"
 	second := strings.Replace(first, "unit", "part", 1)
 	approved := writeApproved(t, map[string]string{"first-term": second})
 	a := readApprovedFile(t, approved)
-	// setUp is a spec directory of one spec file, a file that is no spec file, a subdirectory with a
-	// file in it and a symbolic link.
 	setUp := func(t *testing.T) string {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "spec")
@@ -54,7 +41,6 @@ func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 		code := printApproved(io.Discard, &stderr, fsys, approved, a, []string{"first-term"}, dir, printBounds{limit: 1 << 20, wait: 0})
 		return code, stderr.String()
 	}
-	// others is each entry of dir that is no spec file, with its text or its target.
 	others := func(t *testing.T, dir string) map[string]string {
 		t.Helper()
 		got := map[string]string{}
@@ -82,8 +68,6 @@ func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 			return do()
 		}}
 	}
-	// macOS answers a refused flag with ENOTSUP or EOPNOTSUPP, numbers of its own, which Go reads
-	// as errors.ErrUnsupported, as it reads ENOSYS; the last row stands for them on any system.
 	unsupported := fmt.Errorf("the flag: %w", errors.ErrUnsupported)
 	for _, row := range []struct {
 		name string
@@ -131,14 +115,6 @@ func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 	})
 }
 
-// The fallback move, on a system with no rename that refuses an existing name, replaces no entry
-// that another program made at the name: print takes the name itself first, an empty directory for
-// a directory and a new file for a file, so another program that makes the name meanwhile gets the
-// refusal, and print replaces nothing but what it made. The rows: a directory and a file whose
-// hard link the system refuses, which falls through to the rename; in each, another program makes
-// the name at the one moment the move could replace it, which the stand-in plays at each call by
-// which print takes a name or renames. The control is each move with no other program, which moves
-// the entry.
 func TestTheFallbackMoveReplacesNoEntryOfAnotherProgram(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -170,11 +146,6 @@ func TestTheFallbackMoveReplacesNoEntryOfAnotherProgram(t *testing.T) {
 			} else {
 				writeFile(t, from, []byte(text))
 			}
-			// made is the inode of the entry that the other program holds at the name, 0 for none:
-			// it takes the name at the first call by which print takes it or renames over it, which
-			// is the one moment a move could replace it. It makes the kind of entry that a rename
-			// of this move's kind replaces: an empty directory for a directory, since a directory
-			// over a file answers ENOTDIR on every system tried, and a file for a file.
 			var made uint64
 			fsys := callFS{func(op, path string, do func() error) error {
 				if op == "link" && !row.directory {
@@ -214,7 +185,6 @@ func TestTheFallbackMoveReplacesNoEntryOfAnotherProgram(t *testing.T) {
 	}
 }
 
-// fileExists reports whether path names an entry.
 func fileExists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil

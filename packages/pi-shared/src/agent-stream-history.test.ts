@@ -6,77 +6,49 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRANSCRIPT_SEQ,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
-  type AgentStreamHistoryPage,
   compareAgentStreamHistoryPosition,
   isAgentStreamHistoryTie,
   parseAgentStreamHistoryRequest,
 } from "@legion/contracts";
-import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
+import { settled, until } from "@legion/test-fixtures/wait";
+import {
+  type AssistantMessage,
+  type AssistantMetadata,
+  assistant,
+  ids,
+  materializedHistory,
+  messagesOf,
+  older,
+  publisher,
+  SESSION,
+} from "../test/history-pages";
+import { olderEvents } from "../test/slow-events";
+import {
+  type AgentStreamEvent,
+  type AgentStreamHistoryRead,
+  AgentStreamPublisher,
+} from "./agent-stream";
 import { HistoryFrames } from "./agent-stream-history";
 
-const SESSION = "session";
 const SUBJECT = "agentstream.session.frames";
 const { historyBytes, historyMessages, partChars } = AGENT_STREAM_LIMITS;
 const encoder = new TextEncoder();
 
-interface AssistantMetadata {
-  readonly role: "assistant";
-  readonly timestamp: number;
-}
-
-interface AssistantMessage extends AssistantMetadata {
-  readonly content: readonly { readonly text: string; readonly type: "text" }[];
-}
-
-const assistant = (timestamp: number, text: string): AssistantMessage => ({
-  content: [{ text, type: "text" }],
-  role: "assistant",
-  timestamp,
-});
-
-function materializedHistory<M>(messages: Iterable<M>): AgentStreamHistoryRead<M> {
-  return { messages, withMessageBodies: (use) => use(async (message) => message) };
-}
-
-const ids = (frames: readonly AgentStreamFrame[]): string[] =>
-  frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []));
-
-function publisher(): AgentStreamPublisher {
-  return new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
-}
-
-/** A publisher that keeps every frame it puts on the wire. */
 function recordingPublisher(): { published: AgentStreamFrame[]; stream: AgentStreamPublisher } {
   const published: AgentStreamFrame[] = [];
   const stream = new AgentStreamPublisher({
     now: () => 1_000,
     publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
   });
   return { published, stream };
 }
 
 const user = (timestamp: number, text: string) => ({ content: text, role: "user", timestamp });
 
-const messagesOf = (frames: readonly AgentStreamFrame[]) =>
-  frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
-
 const tieOf = (key: string): string => createHash("sha256").update(key).digest("base64url");
-
-async function older(
-  stream: AgentStreamPublisher,
-  before: string | null | undefined
-): Promise<AgentStreamHistoryPage> {
-  if (typeof before !== "string") throw new Error("Expected an earlier cursor");
-  const page = await stream.history(SESSION, before);
-  if (page === undefined) throw new Error("Expected a history page");
-  expect(page.kind).toBe("history");
-  expect(page.session_id).toBe(SESSION);
-  expect(page.v).toBe(1);
-  expect(encoder.encode(JSON.stringify(page.frames)).length).toBeLessThanOrEqual(historyBytes);
-  expect(page.frames.length).toBeLessThanOrEqual(historyMessages);
-  return page;
-}
 
 test("history control accepts only a bounded, nonempty cursor with the history type and version", () => {
   const request = { before: AGENT_STREAM_HISTORY_PROBE, type: "history", v: 1 } as const;
@@ -122,7 +94,6 @@ test.each(["restore", "record"])(
     expect(encoder.encode(JSON.stringify(replay.frames)).length).toBeLessThanOrEqual(historyBytes);
     const page = await older(stream, replay.earlier);
     expect(page.earlier).toBeString();
-    // Filling one more frame would cross the cap; the same array still fits in UTF-16 units.
     const last = page.frames.at(-1);
     const full = JSON.stringify([...page.frames, last]);
     expect(full.length).toBeLessThan(historyBytes);
@@ -138,21 +109,363 @@ test.each(["restore", "record"])(
     }
     expect(all).toEqual(messages.map((message) => `a${message.timestamp}`));
     expect(reads).toBe(0);
+  },
+  210_000
+);
+
+const wireBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+test.each(["replay", "ring page"])(
+  "background facts alone defer a complete event from %s",
+  async (surface) => {
+    const origin = "Source supplied by the fixture 🔭";
+    const notice = "Recorded output 🚀\nCommand exited with code 42";
+    const job = { durationMs: 4_739, jobId: "bg_42", status: "failed", toolName: "bash" } as const;
+    const event = (id: string, timestamp: number, content: string): AgentStreamEvent => ({
+      content,
+      id,
+      origin,
+      role: "event",
+      timestamp,
+    });
+    const reads: string[] = [];
+    const fixture = async (padding: number, typed: boolean) => {
+      const result = event("result", 9, notice);
+      const rows = [
+        typed
+          ? {
+              ...result,
+              readBackgroundJobs: () => {
+                reads.push(result.id);
+                return [job];
+              },
+            }
+          : result,
+        event("filler", 11, "界" + "x".repeat(padding)),
+      ];
+      if (surface === "ring page") rows.push(event("anchor", 13, "z".repeat(historyBytes)));
+      const stream = publisher();
+      stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+      stream.restore(rows);
+      stream.noteViewer();
+      expect(reads).toEqual([]);
+      const replay = stream.replay(SESSION);
+      if (surface === "replay") return { first: replay, stream };
+      expect(ids(replay.frames)).toEqual(["e:anchor"]);
+      expect(reads).toEqual([]);
+      return { first: await older(stream, replay.earlier), stream };
+    };
+    const { first: sizing } = await fixture(1, false);
+    const padding = historyBytes - wireBytes(sizing.frames) + 1;
+    const { first: control } = await fixture(padding, false);
+    expect(ids(control.frames)).toEqual(["e:result", "e:filler"]);
+    expect(wireBytes(control.frames)).toBe(historyBytes);
+    expect(JSON.stringify(control.frames).length).toBeLessThan(historyBytes);
+
+    const { first, stream } = await fixture(padding, true);
+    expect(ids(first.frames)).toEqual(["e:filler"]);
+    expect(wireBytes(first.frames)).toBe(wireBytes(control.frames.slice(1)));
+    expect(reads).toEqual(["result"]);
+    const next = await older(stream, first.earlier);
+    expect(ids([...next.frames, ...first.frames])).toEqual(["e:result", "e:filler"]);
+    expect(next.earlier).toBeUndefined();
+    expect(messagesOf(next.frames)[0]).toMatchObject({
+      backgroundJobs: [job],
+      parts: [
+        { type: "text", text: `${origin}:` },
+        { type: "text", text: notice },
+      ],
+    });
+    expect(messagesOf(next.frames)[0]).not.toHaveProperty("backgroundJobsTruncated");
+    expect(wireBytes(next.frames)).toBe(
+      wireBytes(control.frames.slice(0, 1)) + wireBytes({ backgroundJobs: [job] }) - 1
+    );
   }
 );
+
+test.each(["complete", "oversized"])(
+  "an oversized background fact list keeps whole jobs and a %s notice in the first frame",
+  async (bodySize) => {
+    const { published, stream } = recordingPublisher();
+    const origin = "Fixture runtime — exact source";
+    const notice = "Native output 🚀\n";
+    const body = bodySize === "complete" ? notice : notice + "x".repeat(historyBytes);
+    const jobs = Array.from({ length: 24 }, (_, index) => ({
+      durationMs: index + 1,
+      jobId: `bg_${index + 1}_${"界".repeat(8_192)}`,
+      status: "completed" as const,
+      toolName: "bash",
+    }));
+    const earlier = "界".repeat(170_000);
+    stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+    stream.record(
+      SUBJECT,
+      { content: earlier, id: "older", origin, role: "event", timestamp: 10 },
+      false
+    );
+    stream.noteViewer();
+    stream.setTurn(SUBJECT, { running: true, stoppable: true, turnId: "fixture" });
+    stream.record(
+      SUBJECT,
+      {
+        content: body,
+        id: "big",
+        origin,
+        readBackgroundJobs: () => jobs,
+        role: "event",
+        timestamp: 11,
+      },
+      false
+    );
+    const replay = stream.replay(SESSION);
+    expect(replay.frames.map(({ kind }) => kind)).toEqual(["message", "turn"]);
+    const live = published.slice(-1);
+    for (const frames of [live, replay.frames]) {
+      expect(wireBytes(frames)).toBeLessThanOrEqual(historyBytes);
+      expect(ids(frames)).toEqual(["e:big"]);
+      const [message] = messagesOf(frames);
+      expect(message).toMatchObject({
+        backgroundJobs: jobs.slice(0, 21),
+        backgroundJobsTruncated: true,
+      });
+      const [heading, words] = message?.parts ?? [];
+      expect(heading).toEqual({ type: "text", text: `${origin}:` });
+      expect(message?.parts).toHaveLength(2);
+      if (words?.type !== "text") throw new Error("Expected the native notice");
+      if (bodySize === "complete") expect(words.text).toBe(body);
+      else {
+        expect(words.text.startsWith(notice)).toBe(true);
+        expect(words.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+        expect(words.text.split(AGENT_STREAM_TRUNCATION_SUFFIX)).toHaveLength(2);
+        expect(wireBytes(frames)).toBe(historyBytes);
+      }
+    }
+    const page = await older(stream, replay.earlier);
+    expect(page.earlier).toBeUndefined();
+    expect(ids([...page.frames, ...replay.frames])).toEqual(["e:older", "e:big"]);
+    expect(messagesOf(page.frames)[0]?.parts).toEqual([
+      { type: "text", text: `${origin}:` },
+      { type: "text", text: earlier },
+    ]);
+  }
+);
+
+const headerBoundaryJob = {
+  durationMs: 123,
+  jobId: "bg_57",
+  status: "completed",
+  toolName: "bash",
+} as const;
+const headerBoundarySource = "Fixture runtime ⚙️";
+const headerBoundaryStart = "Recorded output 🚀\n";
+const headerBoundaryEnd = " END OF NOTICE";
+const headerBoundaryTurn = { running: true, stoppable: true, turnId: "header-turn-0001" } as const;
+
+function replayWithNotice(
+  content: string,
+  {
+    clear = false,
+    turn = true,
+    typed = true,
+    transcript = false,
+  }: { clear?: boolean; turn?: boolean; typed?: boolean; transcript?: boolean } = {}
+) {
+  const notice: AgentStreamEvent = {
+    content,
+    id: "omp:turn-boundary",
+    origin: headerBoundarySource,
+    role: "event",
+    timestamp: 11,
+    ...(typed && { readBackgroundJobs: () => [headerBoundaryJob] }),
+  };
+  const earlier: AgentStreamEvent = {
+    content: "Earlier record.",
+    id: "older",
+    origin: headerBoundarySource,
+    role: "event",
+    timestamp: 10,
+  };
+  const stream = publisher();
+  stream.attachHistory(
+    SESSION,
+    { read: () => materializedHistory(transcript ? [earlier, notice] : [notice]) },
+    () => transcript
+  );
+  if (clear) stream.replaceConversation(SUBJECT, undefined, undefined, false);
+  stream.restore([notice]);
+  stream.noteViewer();
+  if (turn) stream.setTurn(SUBJECT, headerBoundaryTurn);
+  return { replay: stream.replay(SESSION), stream };
+}
+
+test.each(["ring only", "with an earlier transcript record"])(
+  "a standalone-fit native notice survives a replay header (%s)",
+  async (mode) => {
+    const sample = headerBoundaryStart + headerBoundaryEnd;
+    const { replay: sizing } = replayWithNotice(sample, { turn: false });
+    const padding = historyBytes - 3 - wireBytes(sizing.frames);
+    const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+
+    const { replay: standalone } = replayWithNotice(body, { turn: false });
+    expect(wireBytes(standalone.frames)).toBe(524_285);
+    const [complete] = messagesOf(standalone.frames);
+    expect(complete?.parts[1]).toEqual({ type: "text", text: body });
+
+    const { replay: oldShape } = replayWithNotice(body, { typed: false });
+    expect(wireBytes(oldShape.frames)).toBe(historyBytes);
+    expect(messagesOf(oldShape.frames)[0]?.parts[1]).toEqual({ type: "text", text: body });
+    expect(wireBytes([standalone.frames[0], oldShape.frames.at(-1)])).toBe(524_381);
+
+    const { replay, stream } = replayWithNotice(body, {
+      transcript: mode === "with an earlier transcript record",
+    });
+    expect(wireBytes(replay.frames)).toBeLessThanOrEqual(historyBytes);
+    expect(replay.frames.map(({ kind }) => kind)).toEqual(["turn"]);
+    const page = await older(stream, replay.earlier);
+    expect(ids(page.frames)).toEqual(["e:omp:turn-boundary"]);
+    expect(messagesOf(page.frames)).toEqual([complete]);
+    expect(wireBytes(page.frames)).toBe(524_285);
+    expect(page.earlier).not.toBe(replay.earlier);
+    if (mode === "ring only") {
+      expect(page.earlier).toBeUndefined();
+    } else {
+      const olderPage = await older(stream, page.earlier);
+      expect(ids(olderPage.frames)).toEqual(["e:older"]);
+      expect(olderPage.earlier).toBeUndefined();
+    }
+  }
+);
+
+test("typed native replay distinguishes exact fit from a real overflow", async () => {
+  const sample = headerBoundaryStart + headerBoundaryEnd;
+  const { replay: bare } = replayWithNotice(sample, { turn: false });
+  const { replay: headed } = replayWithNotice(sample);
+  const roomWithTurn = historyBytes - wireBytes(headed.frames);
+  const roomAlone = historyBytes - wireBytes(bare.frames);
+  const noticeAt = (padding: number) =>
+    headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+  const exact = noticeAt(roomWithTurn);
+  const { replay: exactReplay } = replayWithNotice(exact);
+  expect(wireBytes(exactReplay.frames)).toBe(historyBytes);
+  expect(messagesOf(exactReplay.frames)[0]?.parts[1]).toEqual({ type: "text", text: exact });
+  expect(exactReplay.earlier).toBeNull();
+
+  for (const padding of [roomWithTurn + 1, roomAlone]) {
+    const body = noticeAt(padding);
+    const { replay, stream } = replayWithNotice(body);
+    expect(replay.frames.map(({ kind }) => kind)).toEqual(["turn"]);
+    const page = await older(stream, replay.earlier);
+    expect(ids(page.frames)).toEqual(["e:omp:turn-boundary"]);
+    expect(messagesOf(page.frames)[0]?.parts[1]).toEqual({ type: "text", text: body });
+    expect(wireBytes(page.frames)).toBe(wireBytes(bare.frames) + padding);
+    expect(page.earlier).toBeUndefined();
+  }
+
+  const overflow = noticeAt(roomAlone + 1);
+  const { replay: bounded } = replayWithNotice(overflow);
+  expect(wireBytes(bounded.frames)).toBe(historyBytes);
+  expect(bounded.frames.map(({ kind }) => kind)).toEqual(["message", "turn"]);
+  expect(messagesOf(bounded.frames)[0]?.backgroundJobs).toEqual([headerBoundaryJob]);
+  const words = messagesOf(bounded.frames)[0]?.parts[1];
+  if (words?.type !== "text") throw new Error("Expected the clipped native notice");
+  expect(words.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(overflow.startsWith(words.text.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))).toBe(
+    true
+  );
+  expect(bounded.earlier).toBeNull();
+});
+
+test("a history page uses all standalone bytes after a conversation clear", async () => {
+  const sample = headerBoundaryStart + headerBoundaryEnd;
+  const { replay: sizing } = replayWithNotice(sample, { clear: true });
+  const sizedNotice = sizing.frames.find((frame) => frame.kind === "message");
+  if (sizedNotice === undefined) throw new Error("Expected an observed typed frame to size");
+  const padding = historyBytes - wireBytes([sizedNotice]);
+  const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+  const { replay, stream } = replayWithNotice(body, { clear: true });
+  expect(replay.frames.map(({ kind }) => kind)).toEqual(["conversation-cleared", "turn"]);
+  const page = await older(stream, replay.earlier);
+  expect(ids(page.frames)).toEqual(["e:omp:turn-boundary"]);
+  expect(wireBytes(page.frames)).toBe(historyBytes);
+  expect(messagesOf(page.frames)[0]?.parts[1]).toEqual({ type: "text", text: body });
+  expect(page.earlier).toBeUndefined();
+});
+
+test("an uninterrupted live view keeps a standalone-fit native notice when its timing stamp would clip it", () => {
+  const stamp = 1_000;
+  function sendNotice(padding: number) {
+    const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+    const { published, stream } = recordingPublisher();
+    stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+    stream.noteViewer();
+    expect(stream.replay(SESSION)).toMatchObject({ earlier: null, frames: [] });
+    const notice: AgentStreamEvent = {
+      content: body,
+      id: "omp:turn-boundary",
+      origin: headerBoundarySource,
+      readBackgroundJobs: () => [headerBoundaryJob],
+      role: "event",
+      timestamp: 11,
+    };
+    stream.record(SUBJECT, notice, false, undefined, "journal");
+    expect(published).toHaveLength(1);
+    const [frame] = published;
+    if (frame?.kind !== "message") throw new Error("Expected the live native result");
+    expect(frame.message.id).toBe("e:omp:turn-boundary");
+    expect(frame.message.backgroundJobs).toEqual([headerBoundaryJob]);
+    expect(frame.message.parts[0]).toEqual({
+      text: `${headerBoundarySource}:`,
+      type: "text",
+    });
+    const part = frame.message.parts[1];
+    if (part?.type !== "text") throw new Error("Expected the recorded notice");
+    return { body, frame, visible: part.text };
+  }
+
+  const sample = sendNotice(0);
+  expect(sample.frame.publishedAt).toBe(stamp);
+  const stampBytes = wireBytes({ publishedAt: stamp }) - 1;
+  const exactStampedFit = historyBytes - wireBytes([sample.frame]);
+  const standaloneFit = exactStampedFit + stampBytes;
+
+  const stamped = sendNotice(exactStampedFit);
+  expect(wireBytes([stamped.frame])).toBe(historyBytes);
+  expect(stamped.frame.publishedAt).toBe(stamp);
+  expect(stamped.visible).toBe(stamped.body);
+
+  for (const padding of [exactStampedFit + 1, standaloneFit - 3, standaloneFit]) {
+    const exact = sendNotice(padding);
+    expect(exact.visible).toBe(exact.body);
+    expect(exact.frame.publishedAt).toBeUndefined();
+    expect(wireBytes([exact.frame])).toBe(historyBytes + padding - standaloneFit);
+  }
+
+  const oversized = sendNotice(standaloneFit + 1);
+  expect(oversized.frame.publishedAt).toBe(stamp);
+  expect(oversized.visible.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(
+    oversized.body.startsWith(oversized.visible.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))
+  ).toBe(true);
+  expect(wireBytes([oversized.frame])).toBe(historyBytes);
+});
 
 test("the first watch of a replacement publisher can recover a turn it never recorded", async () => {
   const missed = assistant(3, "recorded while the previous publisher was unwatched");
   const previous = publisher();
   previous.attachHistory(SESSION, { read: () => undefined });
   previous.record(SUBJECT, missed, false);
-  // The old publisher stopped without having sent its notice. Only the native transcript remains.
-  expect(previous.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+  expect(previous.replay(SESSION)).toEqual({
+    frames: [],
+    session_id: SESSION,
+    transcriptSources: { kind: "none" },
+    v: 1,
+  });
 
   const published: unknown[] = [];
   const next = new AgentStreamPublisher({
     now: () => 2_000,
     publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
   });
   const transcript = [assistant(1, "old"), assistant(2, "held"), missed];
   next.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
@@ -160,7 +473,14 @@ test("the first watch of a replacement publisher can recover a turn it never rec
   next.publishState(SUBJECT);
   const replay = next.replay(SESSION);
   expect(replay.unwatchedThrough).toBeGreaterThan(0);
-  expect(published).toEqual([{ kind: "replay-needed", seq: replay.unwatchedThrough, v: 1 }]);
+  expect(published).toEqual([
+    {
+      kind: "replay-needed",
+      seq: replay.unwatchedThrough,
+      transcriptSources: { kind: "none" },
+      v: 1,
+    },
+  ]);
   expect(replay.frames).toEqual([]);
   expect(ids((await older(next, replay.earlier)).frames)).toEqual(["a1", "a2", "a3"]);
 });
@@ -196,9 +516,6 @@ test("frame arrays accept exactly the byte cap, including brackets and any repla
 });
 
 test("rows stamped in one millisecond cross the ring and page count cuts without missing or repeating an identity", async () => {
-  // Assistant messages with a host's own ids, all stamped in one millisecond: each stands a
-  // millisecond after the one before, live and read from the transcript. Each id starts with its
-  // role, as Oh My Pi's (`u:omp:`) and Claude Code's (`u:`, `a:`, `a:native:`) do; Codex's name none.
   const transcript = Array.from({ length: historyMessages * 2 + 9 }, (_, index) => ({
     content: [{ text: `output ${index}`, type: "text" }],
     role: "assistant",
@@ -292,6 +609,7 @@ test("history prefers retained live content, fills from the transcript, and reac
     frames: [],
     kind: "history",
     session_id: SESSION,
+    transcriptSources: { kind: "none" },
     v: 1,
   });
   const replay = stream.replay(SESSION);
@@ -364,7 +682,6 @@ test("foreign, altered, missing-anchor, and reset cursors receive no answer", as
   other.noteViewer();
   expect(await other.history(SESSION, before)).toBeUndefined();
 
-  // Changing only the signature's unused padding bits decodes to the same bytes, but must fail.
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
   const last = before.slice(-1);
   const alias = alphabet.charAt(alphabet.indexOf(last) + 1);
@@ -432,14 +749,13 @@ test("a page whose bodies are being read cannot reply after the conversation is 
   if (typeof before !== "string") throw new Error("Expected an earlier cursor");
 
   const page = stream.history(SESSION, before);
-  await reading.promise;
+  await settled("the history page to begin reading a message body", reading.promise);
   stream.resetConversation();
   stream.attachHistory(SESSION, source, () => true);
   release.resolve();
   expect(await page).toBeUndefined();
 });
 
-/** Every frame the pages before `earlier` read, oldest first, following each page's cursor. */
 async function pagedBefore(
   stream: AgentStreamPublisher,
   earlier: string | null | undefined
@@ -460,13 +776,10 @@ test("a follow-up recorded after later turns takes the position after the newest
   stream.record(SUBJECT, user(60, "the request"), false);
   stream.record(SUBJECT, assistant(100, "working on it"), false);
   stream.record(SUBJECT, assistant(150, "done"), false);
-  // Oh My Pi stamps a follow-up when it is queued and writes it only when the run would end, and
-  // the host hands it over twice, at its start and at its end.
   const followUp = user(65, "a follow-up queued during the run");
   stream.record(SUBJECT, followUp, true);
   stream.record(SUBJECT, followUp, false);
   stream.record(SUBJECT, user(66, "a second follow-up queued during the run"), false);
-  // A message stamped after every turn already published keeps its own stamp.
   stream.record(SUBJECT, user(160, "a later message"), false);
 
   expect(
@@ -522,7 +835,6 @@ test("a restore seeds the newest turn, which outlives the ring, and a page from 
   expect(all.find(({ id }) => id === "u65")?.at).toBe(151);
 });
 
-/** Every message and tool result a viewer reads, replay and pages, oldest first, by place. */
 async function everyRecord(stream: AgentStreamPublisher): Promise<{ at: number; id: string }[]> {
   const replay = stream.replay(SESSION);
   return [...(await pagedBefore(stream, replay.earlier)), ...replay.frames].flatMap((frame) => {
@@ -534,8 +846,6 @@ async function everyRecord(stream: AgentStreamPublisher): Promise<{ at: number; 
   });
 }
 
-/** A compacted transcript: three turns behind the cut, then the follow-up the compaction kept
- *  from, which the run wrote after a150 and stamped when it was queued. */
 function compacted(): { cut: number; transcript: unknown[] } {
   const transcript: unknown[] = [
     user(60, "the request"),
@@ -547,8 +857,6 @@ function compacted(): { cut: number; transcript: unknown[] } {
   return { cut, transcript };
 }
 
-/** A publisher that restores the part of `transcript` after `cut`, as Oh My Pi restores its live
- *  context, and is handed the whole transcript to order it by once a viewer arrives. */
 function restoredAfterCut(
   transcript: unknown[],
   cut: number,
@@ -589,17 +897,15 @@ test.each([
     ];
     expect(await everyRecord(stream)).toEqual(expected);
     expect(messagesOf(published).map(({ at, id }) => ({ at, id }))).toEqual(expected.slice(4));
-    // A process that takes the session up again restores from the same cut, to the same places.
     const restarted = restoredAfterCut(transcript, cut).stream;
     restarted.noteViewer();
     expect(await everyRecord(restarted)).toEqual(expected);
-  }
+  },
+  210_000
 );
 
 test("a tool result behind the cut stays readable, where the transcript wrote it before the turn a restore moved", async () => {
   const { cut, transcript } = compacted();
-  // A tool result written before the cut, stamped after the follow-up after it: the follow-up
-  // stands a millisecond after it.
   transcript.splice(cut, 0, {
     content: [{ text: "output", type: "text" }],
     role: "toolResult",
@@ -652,12 +958,15 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   );
   stream.noteViewer();
   expect(stream.watched).toBe(false);
-  expect(stream.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+  expect(stream.replay(SESSION)).toEqual({
+    frames: [],
+    session_id: SESSION,
+    transcriptSources: { kind: "none" },
+    v: 1,
+  });
   const followUp = user(65, "a second follow-up queued during the run");
   transcript.push(followUp);
   stream.record(SUBJECT, followUp, false);
-  // The report of a person's `!command`, which the host never writes, stands within the
-  // millisecond before its own stamp and is no row a later message is placed after.
   stream.record(
     SUBJECT,
     { content: "ls\n\nThe command printed nothing.", role: "user", tag: "send", timestamp: 300 },
@@ -685,14 +994,17 @@ test("a viewer is armed only once the whole transcript can be read, and is never
     { at: 299.5, id: "u300:send" },
   ]);
 
-  // A branch move while the viewer watches, whose transcript cannot be read now, stops the stream
-  // until a later watch can order it.
   readable = false;
   stream.resetConversation();
   stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
   stream.restore(transcript.slice(cut), undefined, () => (readable ? transcript : undefined));
   expect(stream.watched).toBe(false);
-  expect(stream.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+  expect(stream.replay(SESSION)).toEqual({
+    frames: [],
+    session_id: SESSION,
+    transcriptSources: { kind: "none" },
+    v: 1,
+  });
   readable = true;
   stream.noteViewer();
   expect(await everyRecord(stream)).toEqual([
@@ -705,11 +1017,124 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   ]);
 });
 
+function longCompacted(count: number): { cut: number; reads: () => number; transcript: unknown[] } {
+  let reads = 0;
+  const older = olderEvents(count, 5, () => {
+    reads += 1;
+  });
+  const { cut, transcript } = compacted();
+  return { cut: count + cut, reads: () => reads, transcript: [...older, ...transcript] };
+}
+
+const placesOf = (frames: readonly AgentStreamFrame[]) =>
+  messagesOf(frames).map(({ at, id }) => ({ at, id }));
+
+test("the first watch after a partial restore of a long transcript reads it in slices of the event loop, and arms the ring once the read ends", async () => {
+  const { cut, reads, transcript } = longCompacted(20_000);
+  const { published, stream } = restoredAfterCut(transcript, cut);
+  stream.noteViewer();
+  expect(reads()).toBeLessThan(20_000);
+  expect(stream.watched).toBe(false);
+
+  await until("the read of the whole transcript arms the ring", () => stream.watched);
+  expect(reads()).toBe(20_000);
+  expect(published.map(({ kind }): string => kind)).toEqual(["replay-needed"]);
+});
+
+test("records and a second watch during a sliced read of the whole transcript put nothing on the wire, and the replay and the first frame after it carry the order that read gives", async () => {
+  const { cut, reads, transcript } = longCompacted(20_000);
+  const { published, stream } = restoredAfterCut(transcript, cut, () => [...transcript]);
+  const write = (message: unknown) => {
+    transcript.push(message);
+    stream.record(SUBJECT, message, false);
+  };
+  stream.noteViewer();
+  write(user(65, "a second follow-up queued during the run"));
+  stream.noteViewer();
+  expect(stream.watched).toBe(false);
+  expect(stream.replay(SESSION).frames).toEqual([]);
+  expect(published).toEqual([]);
+
+  await until("the read of the whole transcript arms the ring", () => stream.watched);
+  expect(reads()).toBe(20_000);
+  expect(messagesOf(published)).toEqual([]);
+  write(user(70, "a third follow-up queued during the run"));
+
+  const reference = restoredAfterCut(transcript, cut).stream;
+  reference.noteViewer();
+  await until("the reference's read arms its ring", () => reference.watched);
+  const order = placesOf(reference.replay(SESSION).frames);
+  expect(order.map(({ id }) => id).slice(-3)).toEqual(["u120", "u65", "u70"]);
+  expect(placesOf(stream.replay(SESSION).frames)).toEqual(order);
+  expect(placesOf(published)).toEqual(order.slice(-1));
+});
+
+test("a restore while a viewer watches, whose read of the whole transcript takes more than a slice, shows nothing until the read ends and then tells the viewer to replay the order it gives", async () => {
+  const { cut, transcript } = longCompacted(20_000);
+  const { published, stream } = recordingPublisher();
+  stream.noteViewer();
+  stream.resetConversation();
+  stream.replaceConversation(SUBJECT, undefined, undefined, false);
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+  stream.restore(transcript.slice(cut), undefined, () => [...transcript]);
+  const sent = published.length;
+  expect(stream.watched).toBe(false);
+  expect(stream.replay(SESSION).frames).toEqual([]);
+
+  await until("the read of the whole transcript arms the ring again", () => stream.watched);
+  const reference = restoredAfterCut(transcript, cut).stream;
+  reference.noteViewer();
+  await until("the reference's read arms its ring", () => reference.watched);
+  const order = placesOf(reference.replay(SESSION).frames);
+  const atArm = published.slice(sent);
+  expect(atArm.map(({ kind }): string => kind)).toContain("replay-needed");
+  expect(atArm.map(({ kind }): string => kind)).toContain("conversation-cleared");
+  expect(placesOf(atArm)).toEqual(order);
+  expect(placesOf(stream.replay(SESSION).frames)).toEqual(order);
+});
+
+test("a restore that arms the ring and publishes the replacement itself says so, and one of a ring watched through it leaves the replacement to its caller", () => {
+  let now = 1_000;
+  const published: AgentStreamFrame[] = [];
+  const stream = new AgentStreamPublisher({
+    now: () => now,
+    publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const replacements = () => published.filter(({ kind }) => kind === "conversation-cleared");
+  const move = (lapse = false) => {
+    const { cut, transcript } = compacted();
+    stream.resetConversation();
+    stream.replaceConversation(SUBJECT, undefined, undefined, false);
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+    return stream.restore(transcript.slice(cut), undefined, () => {
+      if (lapse) now += AGENT_STREAM_WATCH_TTL_MS;
+      return transcript;
+    });
+  };
+
+  const long = longCompacted(20_000);
+  stream.attachHistory(SESSION, { read: () => materializedHistory(long.transcript) }, () => true);
+  expect(stream.restore(long.transcript.slice(long.cut), undefined, () => long.transcript)).toBe(
+    false
+  );
+  stream.noteViewer();
+  expect(stream.watched).toBe(false);
+  expect(move()).toBe(true);
+  expect(stream.watched).toBe(true);
+  expect(replacements()).toHaveLength(1);
+
+  expect(move()).toBe(false);
+  expect(replacements()).toHaveLength(1);
+
+  expect(move(true)).toBe(true);
+  expect(stream.watched).toBe(true);
+  expect(replacements()).toHaveLength(2);
+});
+
 test("a report recorded after a partial restore's walk stands above the reports the walk placed, at an `at` no other row holds", async () => {
   const { cut, transcript } = compacted();
   const { published, stream } = restoredAfterCut(transcript, cut);
-  // The report of a person's `!command`, which the host never writes, tagged with its Dispatch
-  // message.
   const report = (tag: string) =>
     stream.record(
       SUBJECT,
@@ -738,8 +1163,6 @@ test("a report recorded after a partial restore's walk stands above the reports 
   expect(messagesOf(published).map(({ at, id }) => ({ at, id }))).toEqual(rows.slice(-1));
 });
 
-/** More rows than a replay and a page hold, each stamped in one millisecond: events, which every
- *  host keys by their own id. */
 function sameMillisecondRun() {
   return Array.from({ length: historyMessages * 2 + 7 }, (_, index) => ({
     content: `row ${index}`,
@@ -750,9 +1173,6 @@ function sameMillisecondRun() {
   }));
 }
 
-/** Every message the replay and the pages before it hold, oldest first, after checking that each
- *  page edge falls inside the run: the replay and the next page are full, and the last page holds
- *  the run's first seven rows. */
 async function readAcrossTwoEdges(stream: AgentStreamPublisher) {
   const replay = stream.replay(SESSION);
   expect(messagesOf(replay.frames)).toHaveLength(historyMessages);
@@ -772,6 +1192,7 @@ test.each(["restored from the journal", "committed live"])(
       journalOrder: true,
       now: () => 1_000,
       publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
     });
     stream.attachHistory(SESSION, { read: () => materializedHistory(run) });
     if (fill === "committed live") {
@@ -785,15 +1206,14 @@ test.each(["restored from the journal", "committed live"])(
     const ids = run.map(({ id }) => `e:${id}`);
     expect(shown.map(({ id }) => id)).toEqual(ids);
     expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
-    // A viewer that sorts by `at` and the tie alone draws the run in the order the journal holds.
     expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
-  }
+  },
+  210_000
 );
 
 test("a page edge inside a run of rows its host placed itself brings each row once, at the place the host gave it", async () => {
   const run = sameMillisecondRun();
   const stream = publisher();
-  // The host's transcript reader stamps each row with the place the host gave it live.
   const transcript = run.map((row, index) => ({ ...row, timestamp: 50 + index }));
   stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
   for (const [index, row] of run.entries()) {

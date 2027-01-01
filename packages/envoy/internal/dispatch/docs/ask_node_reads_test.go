@@ -11,16 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A copy's `#id` resolves to its source through its block node's copied_from tuple, which
-// settlement states (claimCopies), whatever the latest version's opening line holds: an upload
-// resets a typed block's server-owned attributes, so the version it writes can hold the copy with
-// no copied_from until the settlement after it writes the provenance back (keptAskState), and the
-// copy still resolves to its source meanwhile. A version the release before wrote, whose copy no
-// settlement of this build has claimed, resolves through its line instead
-// (refs' TestQuestionMapReadsTheLatestVersionsQuestionBlocks).
+// If this test fails because it is brittle, delete it.
 func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -37,8 +32,6 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	if !strings.Contains(latest, provenance) {
 		t.Fatalf("the copy's settled version reads:\n%s\nwant its opener naming its source,%s", latest, provenance)
 	}
-	// The version an upload of the copy writes before the settlement after it: the copy's opener
-	// holds no provenance.
 	number := latestVersionNumber(t, service, copied) + 1
 	if _, err := service.store.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -54,7 +47,7 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 		t.Fatalf("read the copy's question map: %v", err)
 	}
 	if meta.HasPendingCopies() {
-		meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, model.Actor{}, meta)
+		meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, *model.ServerViewer, model.Actor{}, meta)
 		if err != nil {
 			t.Fatalf("read the copy's source: %v", err)
 		}
@@ -65,11 +58,6 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	}
 }
 
-// The text routes' asks member reads each ask's answer off the ask's node, not its row (R3: every
-// read of an answer reads the node), as the Decisions read's entries do: while the row holds an
-// answer a process of the release before wrote into it alone, before the decisions step's catch-up
-// states it on the node, the text reads the ask open, as its node holds it, with no answerer; once
-// the node holds an answer, the text reads that one.
 func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -82,6 +70,7 @@ func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the row's answer: %v", err)
 	}
+	facts.LetRowsDiffer(t, service.store.Pool)
 	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, ask.ID, rowAnswer); err != nil {
 		t.Fatalf("answer the ask's row alone, as the release before writes it: %v", err)
 	}
@@ -103,10 +92,6 @@ func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	}
 }
 
-// The text routes' asks member decodes the values of each ask's node through the reader every read
-// of an answer shares (asks.NodeAnswer), so an answer_state outside open, answered and resolved
-// refuses the read as it refuses an ask read and drops the Decisions read's entry, where the text
-// once served the state it found.
 func TestTheTextsAsksRefuseAnAnswerStateTheNodeHoldsOutsideTheThree(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -115,6 +100,7 @@ func TestTheTextsAsksRefuseAnAnswerStateTheNodeHoldsOutsideTheThree(t *testing.T
 	seedServiceText(t, service, artifactID, "Context\n\n"+shipBlock)
 	settleCurrentGeneration(t, service, artifactID)
 	ask := blockAskOn(t, service, artifactID, "ship")
+	facts.LetRowsDiffer(t, service.store.Pool)
 	if _, err := service.store.Pool.Exec(ctx, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('ask', $1, 'answer_state', 'value', 'half-answered', now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)

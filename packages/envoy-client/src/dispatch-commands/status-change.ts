@@ -9,6 +9,8 @@ import {
   type DispatchClient,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
+  type StatusChangeOfTree,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import {
@@ -29,18 +31,11 @@ import { notSubscribed, withWriteRecipients } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
 
-/** An issue as a read before a status change found it: its status, and its parent. */
 interface IssueBefore {
   readonly status: string;
   readonly parent: string | null;
 }
 
-/**
- * The route returns the final status and parent, so read the prior state before sending any write.
- * The issue read includes direct children. The project listing adds deeper descendants in the
- * same project without requiring a deployment-wide read. A change not in these reads is printed
- * with its final status only.
- */
 export async function issuesBeforeStatusChange(
   client: DispatchClient,
   before: IssueDetails,
@@ -64,37 +59,34 @@ export async function issuesBeforeStatusChange(
   return issues;
 }
 
-/** The body of the status change `dispatch issue-update` sends with `options`. */
-function statusChangeInput(
-  context: CommandContext,
-  options: readonly IssueStatusOption[]
-): StatusChangeInput {
-  const { args, actor } = context;
+function statusChangeInput({ args, actor }: CommandContext): StatusChangeInput {
   return {
     status: stringArg(args, "status"),
-    ...(options.includes("include_children") ? { include_children: true } : {}),
-    ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
-    // The caller's own read of the issue, as on the PATCH (`issueUpdateCommand`).
     ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
     actor,
   };
 }
 
-/**
- * The route's dry run of the status change `dispatch issue-update` sends with `options`, asked
- * before a close posts its reason, so a status change the dry run refuses leaves no reason on the
- * issue: a build that refuses a close with include_children from a token refuses its dry run the
- * same way. The dry run answers 409 PARENT_STATUS_CONFLICT as the rule is on, whatever Dispatch's
- * setting, so that answer goes on to the reason and the call, whose own answer tells whether
- * Dispatch takes it; a call refused then keeps the reason posted before it (statusChangeCommand).
- * Any other failure stops the command, and nothing has been written.
- */
-export async function checkStatusChange(
+function statusChangeOfTree(
   context: CommandContext,
   options: readonly IssueStatusOption[]
+): StatusChangeOfTree {
+  const change = statusChangeInput(context);
+  return options.includes("include_children")
+    ? { ...change, include_children: true }
+    : { ...change, unlink_children: true };
+}
+
+export async function checkStatusChange(
+  context: CommandContext,
+  options: readonly IssueStatusOption[],
+  basis: Pick<StatusChangeInput, "external_links" | "repo" | "parent">
 ): Promise<void> {
   try {
-    await context.client.dryRunStatusChange(context.issue(), statusChangeInput(context, options));
+    await context.client.dryRunStatusChange(context.issue(), {
+      ...(options.length === 0 ? statusChangeInput(context) : statusChangeOfTree(context, options)),
+      ...basis,
+    });
   } catch (error) {
     if (dispatchAnswered(error, 409) && error.code === "PARENT_STATUS_CONFLICT") return;
     const told =
@@ -104,14 +96,6 @@ export async function checkStatusChange(
   }
 }
 
-/**
- * The status change of `dispatch issue-update` with an option (`POST /api/v1/issues/{key}/status-change`),
- * sent after the closing reason, where the call has one, was posted. It prints one line for each
- * issue the call changed, in the order its steps ran: `KEY: status a -> b`, or `KEY: unlinked
- * from P` for a child the call removed from the issue. The issue the call names carries the
- * reason's line too, and is printed last when the call left its status as it was. A refusal keeps
- * what the steps before it changed, and the closing reason's account where one landed.
- */
 export async function statusChangeCommand(
   context: CommandContext,
   before: IssueDetails,
@@ -131,19 +115,24 @@ export async function statusChangeCommand(
   };
   let answer: StatusChangeAnswer;
   try {
-    answer = await client.changeIssueStatus(issue(), statusChangeInput(context, options));
+    answer = await client.changeIssueStatus(issue(), statusChangeOfTree(context, options));
   } catch (error) {
-    // The status change is this call's own last write: one that landed without its answer is
-    // the call's landing, which the caller reports as done.
     if (error instanceof DispatchWriteLandedError) throw error;
-    // A call refused midway committed the steps before the refusal, each a write of its own.
-    const committed = error instanceof DispatchServiceError ? (error.changed ?? []) : [];
+    // The write commits steps before Dispatch decides the named issue's close, so a 503 close
+    // refusal keeps its attempts under one login and can end it unsettled. Dispatch's last answer
+    // still names the steps it committed.
+    const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
+    const committed = answered instanceof DispatchServiceError ? (answered.changed ?? []) : [];
     const changed =
       committed.length === 0
         ? ""
         : `the steps before the refusal changed ${committed.map((entry) => `${entry.key} (${change(entry)})`).join(", ")}`;
+    const landed =
+      closingNote === undefined ? "" : closeAccount(error, closingNote, { stepsFirst: true });
+    if (error instanceof DispatchWriteUnsettledError && changed !== "") {
+      throw withAccount(error, [changed, landed].filter((clause) => clause !== "").join("; "));
+    }
     if (closingNote === undefined) throw refusalWithCode(error, changed);
-    const landed = closeAccount(error, closingNote);
     if (error instanceof DispatchServiceError) throw refusalWithCode(error, changed, landed);
     throw withAccount(error, landed);
   }

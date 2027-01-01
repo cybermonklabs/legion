@@ -1,17 +1,20 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
+import { issueDocumentAsksQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
 import { MarginProvider } from "./margin-context";
 import { anchoredAsk, issue } from "./margin-fixture";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -30,50 +33,48 @@ const answeredAsk: Ask = {
   state: "answered",
 };
 
-interface AnswerOut {
-  /** The ask's card in the margin's Needs you, or null. */
-  readonly needsYou: () => Element | null;
-  /** Lands the answer and waits until the margin has handled its landing. */
-  readonly land: () => Promise<void>;
-  /** Whether the issue's asks were read again since the margin drew. */
-  readonly listedAgain: () => boolean;
-}
+const staleRow: IssueAskRow = { ...unanchoredAsk, last_reply: null };
+const otherRow: IssueAskRow = { ...anchoredAsk, last_reply: null };
+const scopedCall: Parameters<typeof api.listIssueAsks> = [
+  issue.key,
+  "all",
+  issue.primary_artifact_id,
+  true,
+];
 
-/**
- * Draws the margin of `issue`, whose one open ask is `unanchoredAsk`, answers it from Needs you
- * with Dispatch holding the answer back, and runs `body` while that answer is out. Each read of
- * the issue's asks after the first draw waits until the row ends, so the row sees what the margin
- * holds while that read is out.
- */
-async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
+function renderAnswerRemoval() {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
+  const documentAsks = issueDocumentAsksQuery(issue.key, issue.primary_artifact_id).queryKey;
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [unanchoredAsk]);
+  queryClient.setQueryData(documentAsks, [staleRow, otherRow]);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    answers: [],
-    ask: unanchoredAsk,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => {
+    const ask = [unanchoredAsk, anchoredAsk].find((row) => row.id === id);
+    if (ask === undefined) throw new Error(`no fixture ask ${id}`);
+    return {
+      answers: [],
+      ask,
+      claimant: null,
+      edits: [],
+      followers: [],
+      replies: [],
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    };
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const listed = Promise.withResolvers<IssueAskRow[]>();
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockReturnValue(listed.promise);
-  const held = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(held.promise);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([otherRow]);
+  const write = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(write.promise);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -83,54 +84,103 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const needsYou = () =>
-    document.querySelector(
-      `[data-margin-item="${unanchoredAsk.id}"][data-margin-section="needs-you"]`
-    );
-  try {
-    const card = await waitFor(() => {
-      const found = needsYou();
-      if (!(found instanceof HTMLElement)) throw new Error("no Needs you card");
-      return found;
-    });
-    await user.click(await within(card).findByRole("radio", { name: "Ship" }));
-    await user.click(within(card).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(answerAsk).toHaveBeenCalled());
-    await body({
-      land: async () => {
-        held.resolve(answeredAsk);
-        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-      },
-      listedAgain: () => listIssueAsks.mock.calls.length > 0,
-      needsYou,
-    });
-  } finally {
-    held.resolve(answeredAsk);
-    listed.resolve([{ ...answeredAsk, last_reply: null }]);
-    view.unmount();
-    answerAsk.mockRestore();
-    listIssueAsks.mockRestore();
-    getIssue.mockRestore();
-    getAsk.mockRestore();
-  }
+  const margin = within(view.getByTestId("margin-sheet"));
+  return {
+    answerAsk,
+    documentAsks,
+    listIssueAsks,
+    margin,
+    queryClient,
+    user,
+    write,
+    close: () => {
+      view.unmount();
+      write.resolve(answeredAsk);
+      queryClient.clear();
+      answerAsk.mockRestore();
+      listIssueAsks.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+    },
+  };
 }
 
-// An issue-level ask answered from the margin's Needs you leaves that list as the answer goes
-// out, before Dispatch answers, even with no RUM configured.
 test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
-  await onAnswerOut(async ({ needsYou }) => {
-    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
-  });
+  const { answerAsk, close, listIssueAsks, margin, queryClient, user } = renderAnswerRemoval();
+  try {
+    const card = await margin.findByTestId(`ask-${unanchoredAsk.id}`);
+    expect(card).toBeVisible();
+    await user.click(await within(card).findByRole("radio", { name: "Ship" }));
+    await user.click(within(card).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(card).not.toBeInTheDocument());
+    expect(margin.queryByTestId(`ask-${unanchoredAsk.id}`)).not.toBeInTheDocument();
+    expect(queryClient.isMutating({ mutationKey: ["outstanding-answer"] })).toBe(1);
+    expect(await margin.findByTestId(`ask-${anchoredAsk.id}`)).toBeVisible();
+    expect(listIssueAsks).not.toHaveBeenCalled();
+  } finally {
+    close();
+  }
 });
 
-// The landing reads the issue's asks again; until that read answers, the margin draws the ask as
-// the answer's landing gave it, not as the open ask its list held before the press.
-test("an answered margin ask stays out of Needs you while its issue's asks are read again", async () => {
-  await onAnswerOut(async ({ land, listedAgain, needsYou }) => {
-    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
-    await land();
-    await waitFor(() => expect(listedAgain()).toBe(true));
-    for (const _ of [0, 1, 2, 3]) await nextFrame();
-    expect(needsYou()).toBeNull();
-  });
+test("a stale document read cannot restore an answered ask while its refresh fails or after its mutation expires", async () => {
+  const { answerAsk, close, documentAsks, listIssueAsks, margin, queryClient, user, write } =
+    renderAnswerRemoval();
+  const earlier = Promise.withResolvers<IssueAskRow[]>();
+  const refresh = Promise.withResolvers<IssueAskRow[]>();
+  const earlierRows = [{ ...staleRow, question: "Approve the Friday release?" }, otherRow];
+  listIssueAsks.mockReturnValueOnce(earlier.promise).mockReturnValueOnce(refresh.promise);
+  const shownAsk = () => margin.queryByTestId(`ask-${unanchoredAsk.id}`);
+  try {
+    const card = await margin.findByTestId(`ask-${unanchoredAsk.id}`);
+    expect(card).toBeVisible();
+    await user.click(await within(card).findByRole("radio", { name: "Ship" }));
+    await act(async () => {
+      void queryClient.refetchQueries({ exact: true, queryKey: documentAsks });
+    });
+    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall]));
+
+    await user.click(within(card).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await act(async () => write.resolve(answeredAsk));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(listIssueAsks.mock.calls).toEqual([scopedCall]);
+
+    await act(async () => earlier.resolve(earlierRows));
+    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall, scopedCall]));
+    await act(nextFrame);
+    expect(queryClient.getQueryData<IssueAskRow[]>(documentAsks)).toEqual(earlierRows);
+    expect(shownAsk()).toBeNull();
+
+    await act(async () => refresh.reject(new Error("Ask lists unavailable")));
+    const alert = await margin.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not load this document's asks.");
+    expect(queryClient.getQueryData<IssueAskRow[]>(documentAsks)).toEqual(earlierRows);
+    expect(shownAsk()).toBeNull();
+
+    const cache = queryClient.getMutationCache();
+    const [answer] = cache.findAll({
+      exact: true,
+      mutationKey: ["outstanding-answer"],
+      status: "success",
+    });
+    if (answer === undefined) throw new Error("The answer has not succeeded");
+    await act(async () => {
+      cache.remove(answer);
+      await nextFrame();
+    });
+    expect(cache.getAll()).not.toContain(answer);
+    expect(await margin.findByTestId(`ask-${anchoredAsk.id}`)).toBeVisible();
+    expect(shownAsk()).toBeNull();
+
+    await user.click(margin.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+    expect(listIssueAsks.mock.calls).toEqual([scopedCall, scopedCall, scopedCall]);
+    expect(queryClient.getQueryData<IssueAskRow[]>(documentAsks)).toEqual([otherRow]);
+    expect(shownAsk()).toBeNull();
+  } finally {
+    earlier.resolve(earlierRows);
+    refresh.resolve([otherRow]);
+    close();
+  }
 });

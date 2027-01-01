@@ -1,59 +1,126 @@
 package main
 
-// Background work is classified at each start in this command. Woken loops run on a wake,
-// retry or due time and may also run at startup. Boot passes and fills start at boot and may
-// retry unfinished work without becoming recurring passes. Timers that stay check for work on a recurring
-// schedule even without a notification. Held duties keep a renewable hold across passes or
-// deliveries. Per-process workers serve one process's own connections or memory. Synchronous
-// boot repairs marked unleased are idempotent and can run safely in concurrent boots.
-func main() {
-	runDispatch(prepareStartup())
+import (
+	"context"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+)
+
+type buildOptions struct {
+	limits               delivery.IntakeLimits
+	grace                time.Duration
+	githubRateFirstAfter time.Duration
+	holds                testHolds
 }
 
-// runDispatch serves Dispatch from startup, the state prepareStartup resolved, until it stops:
-// main's whole run, and the cmd/dispatch test binary's signed-IAP fixture role
-// (iap_fixture_entry_test.go), which hands it a startup whose boot reads IAP's keys from a
-// loopback key set, the one bootConfig.IAPKeySetURL injection no setting makes.
+func mustBuildSettings() buildOptions {
+	build := buildOptions{grace: stopGrace}
+	if err := build.readTestSettings(); err != nil {
+		slog.Error("dispatch: read the build's settings", "error", err)
+		os.Exit(1)
+	}
+	return build
+}
+
+func main() {
+	setDefaultLogger(os.Stderr)
+	build := mustBuildSettings()
+	logOutsideTurns()
+	if len(os.Args) > 1 {
+		os.Exit(subcommandMain(os.Args[1:], build.holds.eventMarks()))
+	} else {
+		serveDispatch(build)
+	}
+}
+
+func serveDispatch(build buildOptions) {
+	startup := prepareStartup(build)
+	startup.holds.beforeLines()
+	startLines(startup.holds.eventMarks())
+	startup.holds.afterLines()
+	defer startup.lines.StopLog()
+	runDispatch(startup)
+}
+
+func subcommandMain(args []string, marks []eventline.Option) int {
+	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
+		startLines(marks)
+		defer eventline.Stop()
+	}
+	return runSubcommand(context.Background(), args, processSettings(), os.Stdout, os.Stderr)
+}
+
+func startLines(marks []eventline.Option) {
+	replica, err := os.Hostname()
+	if err != nil {
+		slog.Warn("dispatch: the event lines name no replica: the host name could not be read", "error", err)
+	}
+	eventline.Start(eventline.Dispatch, replica, marks...)
+}
+
+func (state *startupState) exit(code int) {
+	state.lines.Begin()
+	if receipts := state.gitHubCalls.ReceiptStream(); receipts != nil {
+		receipts.Close()
+	}
+	state.stopping.wait("log lines", state.closeLogLines)
+	state.lines.StopLog()
+	os.Exit(code)
+}
+
+func (state *startupState) killAfter(arrived time.Time) time.Time {
+	if context.Cause(state.signals) == context.Canceled {
+		return time.Time{}
+	}
+	return arrived.Add(state.grace)
+}
+
 func runDispatch(startup *startupState) {
+	defer startup.stopping.end()
+	defer startup.stopping.wait("log lines", startup.startLogLines())
+	defer startup.holds.stopEnded()
+	defer startup.stopSignals()
 	defer startup.cancel()
-	// Defer the watch end and both NATS closes here so a boot return also cleans up what it
-	// opened. End the watch while its publisher can still delete the consumer, then close the
-	// agent-stream connection, then the publisher.
-	closeStream, closeNATS := startup.connectMessageBus()
-	defer closeNATS()
-	defer closeStream()
+	defer startup.stopping.wait("access lines", startup.startAccessLines())
+	closeNATS := startup.connectMessageBus()
+	defer startup.stopping.wait("NATS connections", closeNATS)
+	startup.listenWhileStarting()
+	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
 	startup.prepareServices()
-	// Boot pass (unleased).
-	restoreDecidedWordings(startup.ctx, startup.documentService, decidedWordingRestoreTimeout)
-	// Boot fill (unleased).
-	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
-	startup.startServiceTokens()
+	startup.prepareServiceTokens()
 	startup.configureRuntime()
-	// Deferred before the later cleanup defers so the close runs after them, on every return
-	// including a boot return before the server starts. Dispatch's GitHub loops are not waited
-	// for, so an attempt one of its installation-token clients makes after the close is refused
-	// by the counter rather than sent without a receipt.
 	defer startup.gitHubCalls.ReceiptStream().Close()
-	startup.openLeasePool()
-	startup.reserveLeases()
-	closeWatch, ok := startup.buildAppContext()
-	if !ok {
+	if !startup.buildAppContext() {
 		return
 	}
-	defer closeWatch()
-	startup.startOutbox()
+	if !startup.registerBeforeLoops() {
+		return
+	}
+	startup.startIssuers()
+	outboxPool := startup.openOutboxPools()
 	startup.configureWakes()
 	startup.startStoreLoops()
-	startup.startGitHubLoops()
-	waitIntakes := startup.startDelivery()
-	if startup.natsClient != nil {
-		// A stop before serving (the admission wait in serve, below) returns without shutdown, and
-		// a panic before serving unwinds past it, so the intakes are stopped here too; after
-		// shutdown has waited for them, this returns at once.
-		defer stopIntakesOnExit(startup.cancel, waitIntakes)
+	closePrivateProjects := startup.startPrivateProjects()
+	defer startup.stopping.wait("NATS connections of the rooms and the private projects", func() {
+		closeTogether(closePrivateProjects, startup.closeRooms)
+	})
+	stopGitHubLoops := startup.startGitHubLoops()
+	defer func() {
+		startup.cancel()
+		startup.stopping.wait(jobs[jobCIReconcile].name+", "+jobs[jobCIVerify].name, stopGitHubLoops)
+		startup.stopping.wait(jobs[jobGitHubRatePublisher].name, startup.stopGitHubRate)
+	}()
+	startup.startDelivery()
+	if startup.startsIntakes() {
+		defer stopIntakesOnExit(startup.cancel, startup.intakes)
 	}
 	startup.prepareServer()
+	startup.startOutbox(outboxPool)
 	startup.startLateBackgroundLoops()
 	startup.serve()
 }

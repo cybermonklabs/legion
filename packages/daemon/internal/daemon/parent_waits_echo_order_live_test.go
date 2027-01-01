@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -17,71 +18,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A person reopens the child after Dispatch took the daemon's done write, and a controller
-// listing puts that reopen in the mirror before the child's record applies the close echo. Once
-// the close echo and then the reopen reach the record, the reopen holds the parent.
-//
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
-func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *testing.T) {
-	r := newParentWaitsCloseLive(t)
-	r.mergedChildReturnsTheParent()
-	r.holdReads.Store(false)
-	testwait.Receive(t, "the checks close to commit before its done write", r.closeBlocked)
-	r.releaseClose()
-	testwait.Eventually(t, "the child's done write to reach Dispatch", func() bool { return r.board.wrote(r.child, "done") })
-	reopen := r.seq + 2
-	r.board.place(r.child, "todo", r.key, false)
-	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "todo", Seq: reopen})
-	child, mirror := r.childAndMirror(r.child)
-	if child == nil || child.Status != "done" || child.DispatchStatus != "testing" || mirror.Status != "todo" || mirror.Seq != reopen {
-		t.Fatalf("the reopen-before-close-echo ordering was not established: child %+v, mirror %+v", child, mirror)
-	}
-	r.note("reopen in the mirror before the close echo: record done, DispatchStatus %s at %d; mirror todo at %d; parent %+v",
-		child.DispatchStatus, child.LastDispatchSeq, mirror.Seq, r.parentWork())
-	r.publishIssue(r.child, "done", r.key, true)
-	testwait.Eventually(t, "the close echo to reach the child's record", func() bool {
-		child, _ := r.childAndMirror(r.child)
-		return child != nil && child.DispatchStatus == "done" && child.LastDispatchSeq == r.seq
-	})
-	if _, mirror := r.childAndMirror(r.child); mirror.Status != "todo" || mirror.Seq != reopen {
-		t.Fatalf("the close echo replaced the newer reopen in the mirror: %+v", mirror)
-	}
-	r.tick()
-	r.heldOn(r.child, "the reopen seen before the close echo holds the parent once the close echo applies")
-	r.publishIssue(r.child, "todo", r.key, false)
-	testwait.Eventually(t, "the reopen to reach the child's record", func() bool {
-		child, _ := r.childAndMirror(r.child)
-		return child != nil && child.LastDispatchSeq == reopen && child.Phase != phase.Done && record.InWorkflow(*child)
-	})
-	for range 3 {
-		r.tick()
-		r.heldOn(r.child, "the applied reopen still holds the parent")
-	}
-}
-
-// A closed child that ran as a tree of its own is moved back to in_progress by a person, and a
-// controller listing puts that move in the mirror before its event. Without the legion label the
-// move re-admits nothing, so the child's own record reads it closed once the event applies: the
-// running parent keeps its work before the event and after it.
-//
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *testing.T) {
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.takeTask("")
+	r.imp.startTurn("")
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 {
-		t.Fatalf("the parent is not working in its slot: %+v", before)
+	if before.phase != phase.Implementing || before.slot < 0 || before.entry != parentWaitsEntry {
+		t.Fatalf("the parent is not working in its slot on its implementer's entry %d: %+v", parentWaitsEntry, before)
 	}
 	var mark int64
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
 	moved := r.seq + 1
+	// The issue worker reads the child's Dispatch history from its recorded sequence through the event's,
+	// so the stand-in serves that history and shows the move's revision, as Dispatch does.
+	r.board.feed(r.child, r.seq)
 	r.board.place(r.child, "in_progress", r.key, false)
+	r.board.sequence(r.child, "U", moved)
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "in_progress", Seq: moved})
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Status != "done" || child.DispatchStatus != "done" || mirror.Status != "in_progress" || mirror.Seq != moved {
@@ -91,19 +49,22 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 		t.Fatalf("moving the closed child that is a tree of its own to in_progress interrupted its parent before the event: got %+v, want %+v", got, before)
 	}
 	r.noParentEffects(mark)
+	r.board.startCountingReads()
 	r.publishIssue(r.child, "in_progress", r.key, false)
-	testwait.Eventually(t, "the move to reach the child's record", func() bool {
-		child, _ := r.childAndMirror(r.child)
-		return child != nil && child.LastDispatchSeq == moved
-	})
+	// The issue worker writes nothing to a closed child's record for a move that changes no work. Intake
+	// acknowledges an envelope it refuses without reading anything, so the Dispatch consumer's
+	// acknowledgement together with the worker's read of the child's events shows that the daemon took
+	// the event.
+	r.eventHandled("notifications.dispatch.issue." + r.child + ".issue.updated")
+	events := "/api/v2/issues/" + r.child + "/events"
+	if reads := r.board.stopCountingReads()[events]; reads == 0 {
+		t.Fatalf("the daemon acknowledged the move's envelope without a read of %s: the issue worker did not take the event", events)
+	}
 	child, _ = r.childAndMirror(r.child)
 	r.note("after the move's event: record phase %s, status %s, tree %s, in the workflow %t", child.Phase, child.Status, child.Tree, record.InWorkflow(*child))
 	r.parentKeeps(before, mark, "moving the closed child that is a tree of its own to in_progress interrupted its parent after the event")
 }
 
-// newClosedRootChildLive boots the daemon over the parent seed implements, implementing in its
-// slot, with a closed Dispatch child of it that ran as the root of a tree of its own: recorded
-// done under its own key, and done in Dispatch at the first sequence.
 func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent of a closed child that ran as a tree of its own")}
@@ -135,28 +96,53 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	return r
 }
 
-// A completed own-tree child can still show its previously applied todo in Dispatch before the
-// daemon's queued phase and close writes echo. Reading that same sequence is not a new reopen.
-//
+func (r *parentWaitsCloseLive) eventHandled(subject string) {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), 20*time.Second)
+	defer cancel()
+	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		r.t.Fatalf("read the notification stream: %v", err)
+	}
+	message, err := stream.GetLastMsgForSubject(ctx, subject)
+	if err != nil {
+		r.t.Fatalf("read the last envelope on %s: %v", subject, err)
+	}
+	name := "legion-go-" + r.cfg.Project + "-dispatch"
+	var info *jetstream.ConsumerInfo
+	if !testwait.Holds(20*time.Second, 100*time.Millisecond, func() bool {
+		consumer, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", name)
+		if err != nil {
+			return false
+		}
+		if info, err = consumer.Info(ctx); err != nil {
+			return false
+		}
+		return info.AckFloor.Stream >= message.Sequence
+	}) {
+		r.t.Fatalf("the Dispatch consumer %s did not acknowledge stream message %d, the envelope on %s, within 20s: %+v",
+			name, message.Sequence, subject, info)
+	}
+	r.note("the daemon's Dispatch consumer acknowledged stream message %d, the envelope on %s", message.Sequence, subject)
+}
+
 //nolint:paralleltest // this proof owns the stream and daemon log supplied by its runner.
 func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *testing.T) {
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.takeTask("")
+	r.imp.startTurn("")
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 {
-		t.Fatalf("the parent is not working in its slot: %+v", before)
+	if before.phase != phase.Implementing || before.slot < 0 || before.entry != parentWaitsEntry {
+		t.Fatalf("the parent is not working in its slot on its implementer's entry %d: %+v", parentWaitsEntry, before)
 	}
 	var mark int64
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
 	r.restart(func() {
-		// Seed the closed child's last applied observation as todo, with the legion label still
-		// present. This is a fixture snapshot, not a simulated status-change event or move proof.
 		r.write("the closed own-tree child whose last applied observation is still todo", func(tx pgx.Tx) error {
 			child, err := r.records.Issue(context.Background(), tx, r.child)
 			if err != nil {

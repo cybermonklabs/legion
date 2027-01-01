@@ -1,6 +1,7 @@
 package rerank
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,11 +9,18 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,8 +36,6 @@ type staticTokens struct {
 
 func (s staticTokens) Token(context.Context) (string, error) { return s.token, s.err }
 
-// contextTokens signs in only when the caller's context carries signInKey, so a client that
-// signs in with any other context fails.
 type contextTokens struct{}
 
 type signInKey struct{}
@@ -41,8 +47,6 @@ func (contextTokens) Token(ctx context.Context) (string, error) {
 	return testToken, nil
 }
 
-// testAzureClient builds an AzureClient against server, signed in with testToken unless cfg sets
-// its own token source.
 func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *AzureClient {
 	t.Helper()
 	cfg.Endpoint = server.URL
@@ -60,9 +64,6 @@ func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *Az
 	return client
 }
 
-// rerankAnswer renders Cohere's rerank response with one result per index, best first in the
-// order given. It runs inside a test server's handler, so it takes no *testing.T: encoding ints
-// and finite floats cannot fail.
 func rerankAnswer(indices ...int) []byte {
 	type result struct {
 		Index          int     `json:"index"`
@@ -80,7 +81,6 @@ func rerankAnswer(indices ...int) []byte {
 	return body
 }
 
-// fourInputs are four hits, enough for an order to leave some out.
 func fourInputs(text string) []Input {
 	return []Input{
 		{Kind: "issue", OwnerKey: "INFRA-1", OwnerTitle: "one", Text: text},
@@ -90,10 +90,6 @@ func fourInputs(text string) []Input {
 	}
 }
 
-// TestSelectedProviderRequestAndCredentials checks the request field by field: POST to the route with
-// no query, the bearer from the token source signed in with the caller's context, JSON in and out,
-// the deployment as model, the query as typed, one document per input built from its head and
-// text, top_n of every input, and nothing else in the body.
 func TestSelectedProviderRequestAndCredentials(t *testing.T) {
 	var gotMethod, gotPath, gotQuery, gotContentType, gotAccept, gotAuthorization, gotKey string
 	var gotBody map[string]any
@@ -150,9 +146,6 @@ func TestSelectedProviderRequestAndCredentials(t *testing.T) {
 	}
 }
 
-// TestSelectedProviderResponsePermutationAndFailures: an answer becomes a permutation of every input, the model's
-// order first and the inputs it left out after it in input order; every failure is an error and
-// no order, and no error carries the token, the query, a text or the answer's body.
 func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	const secret = "secret-text-of-a-hit"
 	for _, tc := range []struct {
@@ -164,7 +157,7 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	}{
 		{name: "a complete order", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)), want: []int{2, 0, 3, 1}},
 		{name: "a partial order", status: http.StatusOK, body: string(rerankAnswer(3, 1)), want: []int{3, 1, 0, 2}},
-		{name: "an empty results list", status: http.StatusOK, body: `{"results":[]}`, want: []int{0, 1, 2, 3}},
+		{name: "an empty results list", status: http.StatusOK, body: `{"results":[]}`, err: "no results"},
 		{name: "a duplicate index", status: http.StatusOK, body: string(rerankAnswer(1, 0, 1)), err: "index 1 twice"},
 		{name: "an index past the inputs", status: http.StatusOK, body: string(rerankAnswer(0, 4)), err: "index 4 for 4 documents"},
 		{name: "a negative index", status: http.StatusOK, body: string(rerankAnswer(-1)), err: "index -1 for 4 documents"},
@@ -230,8 +223,6 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	})
 
 	t.Run("a captured order", func(t *testing.T) {
-		// The order Cohere Rerank v4.0 Pro gave the first query of the 2026-12-19 measurement, on
-		// its top 50 (ic5-pro-si-50.jsonl, query A001): indexes alone, no text.
 		captured := []int{6, 32, 35, 12, 38, 25, 7, 16, 11, 34, 15, 13, 42, 44, 37, 24, 2, 46, 3, 0, 1, 39, 17, 36, 31,
 			19, 20, 48, 49, 8, 18, 43, 10, 21, 9, 5, 4, 45, 41, 14, 40, 22, 47, 26, 29, 30, 23, 33, 27, 28}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -251,9 +242,6 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	t.Run("an answer with bytes after its JSON leaves the connection to the next call", func(t *testing.T) {
 		var connections atomic.Int64
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			// The order, flushed, then 16 KiB of white space in a second flush: a JSON decoder
-			// stops after the order and reads at most its buffer of what follows, so a client
-			// that closes the body there leaves bytes unread and loses the connection.
 			_, _ = w.Write([]byte(`{"results":[{"index":1},{"index":0}]}`))
 			w.(http.Flusher).Flush()
 			_, _ = w.Write([]byte(strings.Repeat(" ", 16<<10) + "\n"))
@@ -278,15 +266,10 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	})
 }
 
-// TestSelectedProviderCancellationAndRedirectRefusal: the caller's cancel ends the request in flight, and
-// a redirect is not followed, so the bearer never reaches a host the client was not configured
-// with.
 func TestSelectedProviderCancellationAndRedirectRefusal(t *testing.T) {
 	t.Run("a cancel ends the request in flight", func(t *testing.T) {
 		arrived, ended, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			// Reading the body whole lets net/http watch the connection and end r's context when
-			// the client gives up.
 			_, _ = io.Copy(io.Discard, r.Body)
 			close(arrived)
 			select {
@@ -338,9 +321,92 @@ func TestSelectedProviderCancellationAndRedirectRefusal(t *testing.T) {
 	})
 }
 
-// An endpoint that carries a made-up token as its user name, with nothing listening: the error is
-// the failure's class alone and holds no part of the token, though net/http's error quotes the
-// request URL with only a password masked.
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestASignInSlowerThanTheTimeoutIsSharedAndServesTheLaterSearches(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("assertion"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const timeout, signIn = 200 * time.Millisecond, 300 * time.Millisecond
+	for _, tc := range []struct {
+		name          string
+		refused, want int64
+		next          []string
+	}{
+		{"the sign-in succeeds", 0, 1, nil},
+		{"the first sign-in is refused", 1, 2, []string{"HTTP 503", "context deadline exceeded"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var exchanges, calls atomic.Int64
+				service := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+					status, body := http.StatusOK, rerankAnswer(1, 0, 2, 3)
+					if strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/token") {
+						n := exchanges.Add(1)
+						select {
+						case <-time.After(signIn):
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						}
+						body = []byte(`{"access_token":"` + testToken + `","expires_in":3600}`)
+						if n <= tc.refused {
+							status, body = http.StatusServiceUnavailable, nil
+						}
+					} else {
+						calls.Add(1)
+						if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+							t.Errorf("Authorization = %q, want the exchanged token", got)
+						}
+					}
+					return &http.Response{StatusCode: status, Status: strconv.Itoa(status), Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+				})}
+				tokens, err := embed.NewEntraTokenSource(embed.EntraConfig{
+					TenantID: "test-tenant", ClientID: "test-client", TokenFile: tokenFile, Scope: embed.DefaultEntraScope, HTTPClient: service,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				client, err := NewAzure(AzureConfig{Endpoint: "https://rerank.example.com", Deployment: "example-rerank", Tokens: tokens, HTTPClient: service})
+				if err != nil {
+					t.Fatal(err)
+				}
+				search := func() ([]int, error) {
+					ctx, cancel := context.WithTimeout(t.Context(), timeout)
+					defer cancel()
+					return client.Rerank(ctx, "q", fourInputs("text"))
+				}
+				var early sync.WaitGroup
+				for range 5 {
+					early.Go(func() {
+						began := time.Now()
+						order, err := search()
+						if waited := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || order != nil || waited != timeout {
+							t.Errorf("a search during the sign-in = %v, %v after %s; want no order and its deadline after %s", order, err, waited, timeout)
+						}
+					})
+				}
+				early.Wait()
+				for i, want := range tc.next {
+					if order, err := search(); err == nil || order != nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("search %d after the refusal = %v, %v; want no order and %q", i+1, order, err, want)
+					}
+				}
+				for i := range 3 {
+					if order, err := search(); err != nil || !reflect.DeepEqual(order, []int{1, 0, 2, 3}) {
+						t.Errorf("later search %d = %v, %v; want [1 0 2 3]", i+1, order, err)
+					}
+				}
+				if e, c := exchanges.Load(), calls.Load(); e != tc.want || c != 3 {
+					t.Errorf("%d sign-ins and %d rerank calls, want %d and 3", e, c, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestAzureRerankPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
 	const token = "madeUpRerankToken0123"
 	client, err := NewAzure(AzureConfig{
@@ -376,7 +442,7 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 		change func(*AzureConfig)
 	}{
 		{"no endpoint", func(c *AzureConfig) { c.Endpoint = "" }},
-		{"a relative endpoint", func(c *AzureConfig) { c.Endpoint = "theorem-dispatch-models-rerank.services.ai.azure.com" }},
+		{"a relative endpoint", func(c *AzureConfig) { c.Endpoint = "example-rerank.services.ai.azure.com" }},
 		{"an endpoint with no host", func(c *AzureConfig) { c.Endpoint = "https:///models" }},
 		{"an unparsable endpoint", func(c *AzureConfig) { c.Endpoint = "https://exa mple/%zz" }},
 		{"an endpoint with a query", func(c *AzureConfig) { c.Endpoint += "?api-version=2024-05-01-preview" }},
@@ -394,21 +460,19 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 	}
 }
 
-// TestAzureIdentityAndRoute: the identity names the resource's host in lower case and the
-// deployment, and the route is appended to the endpoint whatever its trailing slash.
 func TestAzureIdentityAndRoute(t *testing.T) {
 	client, err := NewAzure(AzureConfig{
-		Endpoint:   "https://Theorem-Dispatch-Models-Rerank.services.ai.azure.com/",
+		Endpoint:   "https://Example-Rerank.services.ai.azure.com/",
 		Deployment: "Cohere-rerank-v4.0-pro",
 		Tokens:     staticTokens{token: "t"},
 	})
 	if err != nil {
 		t.Fatalf("NewAzure: %v", err)
 	}
-	if got, want := client.Identity(), "azure:theorem-dispatch-models-rerank.services.ai.azure.com/Cohere-rerank-v4.0-pro"; got != want {
+	if got, want := client.Identity(), "azure:example-rerank.services.ai.azure.com/Cohere-rerank-v4.0-pro"; got != want {
 		t.Errorf("Identity() = %q, want %q", got, want)
 	}
-	if got, want := client.url, "https://Theorem-Dispatch-Models-Rerank.services.ai.azure.com/models/v1/rerank"; got != want {
+	if got, want := client.url, "https://Example-Rerank.services.ai.azure.com/models/v1/rerank"; got != want {
 		t.Errorf("request URL = %q, want %q", got, want)
 	}
 }

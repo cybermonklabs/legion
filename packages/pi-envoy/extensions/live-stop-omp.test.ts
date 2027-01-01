@@ -1,345 +1,66 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_PROTOCOL,
-  type AgentStreamInterruptAnswer,
-  type AgentStreamTurnFrame,
-  agentStreamControlSubject,
-  agentStreamFramesSubject,
-  isAgentStreamTurnFrame,
-  legacyAgentSubject,
-  parseAgentStreamInterruptAnswer,
 } from "@legion/contracts";
+import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { call, newestMessage, ownMessages } from "@legion/pi-shared/test/omp-harness";
 import {
-  type Block,
-  type Cleanup,
-  call,
-  deleteRelayCapturingStreams,
-  deliveryFor,
-  messageStream,
-  newestMessage,
-  ompNatsGuard,
-  ompRoot,
-  ownMessages,
-  type Request,
-  sendRelayFrame,
-  serveStandin,
-  spawnRpc,
-  transcriptRecordsIn,
-  writeStandinProfile,
-} from "@legion/pi-shared/test/omp-harness";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
-import { z } from "zod";
-import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+  AssistantEntry,
+  CardEntry,
+  ConversationLine,
+  createLiveStopFixture,
+  stopped,
+  UserEntry,
+} from "../test/live-stop-omp-fixture";
+import {
+  attemptsIn,
+  completionsIn,
+  handOversIn,
+  storedEntries,
+  withdrawnIn,
+} from "../test/stored-records";
 
-// Run these rows on their own: bun run test extensions/live-stop-omp.test.ts.
-// The model and Dispatch are stand-ins. Only the pinned host and real NATS can show that Stop
-// withdraws queued Sends without recording them or passing them to a later model request.
-const { skip, setup } = ompNatsGuard();
-const STOP_LIMIT_MS = 2_000;
-const cleanup: Cleanup = [];
-const stopped: AgentStreamInterruptAnswer = {
-  outcome: "stopped",
-  v: AGENT_STREAM_PROTOCOL,
-  withdrawn: [],
-};
+const { cleanup, extensionDirectory, skip, startSession } = createLiveStopFixture();
 
-afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
-});
+type LiveSession = Awaited<ReturnType<typeof startSession>>;
 
-const RpcState = z.object({
-  isSettled: z.boolean(),
-  queuedMessages: z.object({ steering: z.array(z.string()) }),
-  sessionFile: z.string(),
-  sessionId: z.string(),
-});
+const modelCalls = (session: LiveSession) =>
+  session.requests.filter(({ path }) => path === "/anthropic/v1/messages");
 
-const AssistantEntry = z.object({
-  type: z.literal("message"),
-  message: z.object({ role: z.literal("assistant"), stopReason: z.string().optional() }),
-});
+const cardLines = async (file: string, card: string) =>
+  (await storedEntries(file)).flatMap((entry) => {
+    const line = CardEntry.safeParse(entry);
+    return line.success && JSON.stringify(line.data.content).includes(card) ? [line.data] : [];
+  });
 
-const UserEntry = z.object({
-  type: z.literal("message"),
-  message: z.object({
-    role: z.literal("user"),
-    tag: z.string().optional(),
-    content: z.unknown(),
-  }),
-});
-
-interface ModelTurn {
-  readonly request: Request;
-  reply(blocks: readonly Block[]): void;
-  stream(text: string): void;
+async function expectHandedOnceMore(session: LiveSession, file: string, card: string) {
+  const next = `Read what stands above: ${randomUUID()}`;
+  await session.send(next);
+  const last = await session.observe("the next Send's request", () =>
+    modelCalls(session).find(({ body }) => JSON.stringify(ownMessages(body)).includes(next))
+  );
+  await session.waitForIdle();
+  await session.heartbeats(2);
+  await session.waitForIdle();
+  const stored = await cardLines(file, card);
+  expect(stored.map(({ details }) => details.handOver)).toEqual(["startup"]);
+  expect(JSON.stringify(ownMessages(last.body)).split(card)).toHaveLength(
+    JSON.stringify(stored[0]?.content).split(card).length
+  );
 }
 
-async function startSession() {
-  const { binary, nats } = setup();
-  const { root, home, workspace, sessions } = await ompRoot(binary, "live-stop-omp-", cleanup);
-  const modelTurns: ModelTurn[] = [];
-  const releaseModel: (() => void)[] = [];
-  const stored = new Map<string, string>();
-  const { requests, base } = serveStandin(cleanup, async (url, body) => {
-    if (url.pathname === "/anthropic/v1/messages") {
-      const id = `msg_${modelTurns.length}`;
-      const response = Promise.withResolvers<string | ReadableStream<Uint8Array>>();
-      modelTurns.push({
-        request: { path: url.pathname, body },
-        reply: (blocks) => response.resolve(messageStream(blocks, id)),
-        stream: (text) => {
-          // Send a real SSE delta, but never finish the block or message. The host cannot
-          // settle this request normally while the test holds the rest of the stream.
-          const wire = messageStream([{ type: "text", text }], id);
-          const prefix = wire.slice(0, wire.indexOf("event: content_block_stop"));
-          response.resolve(
-            new ReadableStream<Uint8Array>({
-              start: (stream) => stream.enqueue(new TextEncoder().encode(prefix)),
-            })
-          );
-        },
-      });
-      releaseModel.push(() => response.resolve(messageStream([], id)));
-      return new Response(await response.promise, {
-        headers: { "content-type": "text/event-stream" },
-      });
-    }
-    if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    // Do not arm the stop-time open-ask nudge: every model request is from the tested run.
-    if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
-    const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
-    if (answers?.[1] !== undefined) {
-      return Response.json({
-        session_id: decodeURIComponent(answers[1]),
-        since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-        total: 0,
-        items: [],
-      });
-    }
-    const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname);
-    if (accept?.[1] !== undefined) {
-      const message = stored.get(accept[1]);
-      if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-      return Response.json({
-        message_id: accept[1],
-        body: message,
-        delivery: "steer",
-        accepted_as: "user_turn",
-        attempt: Number(accept[2]),
-      });
-    }
-    const sid = typeof body.session_id === "string" ? body.session_id : "";
-    return Response.json({
-      session_id: sid,
-      machine_id: "live-stop-machine",
-      dir: workspace,
-      topics: [],
-      ...deliveryFor(url.pathname, body, sid),
-    });
-  });
-  cleanup.push(async () => {
-    for (const release of releaseModel) release();
-  });
-  await writeStandinProfile(home, base);
-
-  const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
-  const events: object[] = [];
-  const closed: { error?: unknown } = {};
-  const rpc = spawnRpc(
-    binary,
-    {
-      extensions: [join(import.meta.dir, "envoy.ts")],
-      home,
-      workspace,
-      sessions,
-      env: {
-        ENVOY_URL: base,
-        ENVOY_NATS_URL: nats,
-        DISPATCH_URL: base,
-        DISPATCH_TOKEN: fixtureSecret("dsp"),
-      },
-      onFrame: (frame) => {
-        if ("type" in frame && frame.type === "response" && "id" in frame) {
-          waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
-        } else {
-          events.push(frame);
-        }
-      },
-    },
-    cleanup
+const linesWith = (entries: readonly unknown[], words: string): readonly unknown[] =>
+  entries.filter(
+    (entry) => ConversationLine.safeParse(entry).success && JSON.stringify(entry).includes(words)
   );
-  void rpc.closed.catch((error: unknown) => {
-    closed.error = error;
-  });
-  function observe<T>(what: string, probe: () => T | Promise<T>) {
-    return until(what, () => {
-      if (closed.error !== undefined) throw closed.error;
-      return probe();
-    });
-  }
-  const sid = await observe("the session's registration", () => {
-    const id = requests.find((request) => request.path === "/v1/interests/subscribe")?.body
-      .session_id;
-    return typeof id === "string" && id !== "" ? id : undefined;
-  });
-  const connection = await connect({ servers: nats });
-  cleanup.push(() => connection.close());
-  await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
-  const control = agentStreamControlSubject(sid);
-  const subject = legacyAgentSubject(sid);
-  const frames: AgentStreamTurnFrame[] = [];
-  let invalidFrame: unknown;
-  const subscription = connection.subscribe(agentStreamFramesSubject(sid), {
-    callback(error, message) {
-      if (error !== null) {
-        invalidFrame = error;
-        return;
-      }
-      const frame: unknown = JSON.parse(codec.decode(message.data));
-      if (
-        typeof frame !== "object" ||
-        frame === null ||
-        !("kind" in frame) ||
-        frame.kind !== "turn"
-      ) {
-        return;
-      }
-      if (isAgentStreamTurnFrame(frame)) frames.push(frame);
-      else invalidFrame = frame;
-    },
-  });
-  await connection.flush();
-  // Arm the publisher as Dispatch does. The separate host uses its real clock, so send
-  // real watch pings too. The tests await events rather than wait for a ping to pass.
-  await connection.request(
-    control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
-  );
-  const ping = setInterval(() => {
-    connection.publish(
-      control,
-      codec.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
-    );
-  }, 5_000);
-  cleanup.push(async () => {
-    clearInterval(ping);
-    subscription.unsubscribe();
-  });
-  let seq = 0;
-  let modelIndex = 0;
-  const state = async () => {
-    const id = randomUUID();
-    const answer = Promise.withResolvers<Record<string, unknown>>();
-    waiting.set(id, answer.resolve);
-    try {
-      rpc.send({ id, type: "get_state" });
-      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
-      if (response.success !== true)
-        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
-      return RpcState.parse(response.data);
-    } finally {
-      waiting.delete(id);
-    }
-  };
-
-  return {
-    events,
-    frames,
-    requests,
-    observe,
-    root,
-    sid,
-    state,
-    async send(body: string) {
-      const id = randomUUID();
-      const label = `send-${id.slice(0, 8)}`;
-      stored.set(id, body);
-      const actor = { id: "alice", kind: "user" };
-      const envelope = {
-        dedupe_key: label,
-        event_id: `dispatch-${label}`,
-        issued_at: Date.now(),
-        payload: JSON.stringify({
-          event: {
-            actor,
-            issue_key: null,
-            payload: {
-              author: actor,
-              body,
-              created_at: new Date().toISOString(),
-              deliveries: [],
-              id,
-              in_reply_to: null,
-              issue_key: null,
-              target: `session:${sid}`,
-            },
-            type: "message.created",
-          },
-          delivery: { attempt: 1, mode: "steer" },
-        }),
-        payload_summary: body,
-        source: "dispatch",
-        source_event_id: "1",
-        topic: subject,
-        trace_id: label,
-      };
-      seq += 1;
-      await sendRelayFrame({
-        connection,
-        newHeaders: headers,
-        sessionID: sid,
-        subject,
-        payload: codec.encode(JSON.stringify(envelope)),
-        seq,
-        stopped: closed,
-      });
-      return id;
-    },
-    async nextModel(what: string) {
-      const turn = await observe(what, () => modelTurns[modelIndex]);
-      modelIndex += 1;
-      return turn;
-    },
-    async runningAfter(index: number) {
-      return await observe("the live view's running turn", () => {
-        if (invalidFrame !== undefined) {
-          throw new Error(`Invalid turn frame: ${JSON.stringify(invalidFrame)}`);
-        }
-        const frame = frames[index];
-        if (frame === undefined) return undefined;
-        if (!frame.running || !frame.stoppable)
-          throw new Error(`Expected a stoppable turn: ${JSON.stringify(frame)}`);
-        return frame.turnId;
-      });
-    },
-    async interrupt(turnId: string) {
-      // The extension publishes its settled turn frame before answering this request. A
-      // successful answer therefore bounds both settlement and the reply from the real host.
-      const data = codec.encode(
-        JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
-      );
-      const answer = await connection.request(control, data, { timeout: STOP_LIMIT_MS });
-      const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
-      if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
-      return parsed;
-    },
-    async waitForIdle() {
-      return await observe("the host to settle", async () => {
-        const current = await state();
-        return current.isSettled ? current : undefined;
-      });
-    },
-  };
-}
 
 test.skipIf(skip)(
-  "an interrupt during a sleeping bash tool ends the turn within 2 s and the same session takes the next Dispatch message",
+  "an interrupt during a sleeping bash tool ends the turn and the same session takes the next Dispatch message",
   async () => {
     const session = await startSession();
     const firstLine = "Run a command that waits.";
@@ -358,10 +79,8 @@ test.skipIf(skip)(
     await session.observe("bash to start sleeping", async () => await Bun.file(started).exists());
     expect(await session.interrupt(turnId)).toEqual(stopped);
     const before = await session.waitForIdle();
-    const last = (await readFile(before.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => AssistantEntry.safeParse(JSON.parse(line)))
+    const last = (await storedEntries(before.sessionFile))
+      .map((entry) => AssistantEntry.safeParse(entry))
       .findLast((entry) => entry.success);
     expect(last?.data?.message.stopReason).toBe("aborted");
 
@@ -379,27 +98,101 @@ test.skipIf(skip)(
   }
 );
 
+test.skipIf(skip)("an interrupt during a streaming model reply ends the turn", async () => {
+  const session = await startSession();
+  await session.send("Stream a reply and wait.");
+  const model = await session.nextModel("the streaming request");
+  const turnId = await session.runningAfter(1);
+  const partial = "This is only the beginning.";
+  model.stream(partial);
+  await session.observe("the host's partial text event", () =>
+    session.events.find(
+      (event) =>
+        "type" in event &&
+        event.type === "message_update" &&
+        JSON.stringify(event).includes(partial)
+    )
+  );
+  expect(await session.interrupt(turnId)).toEqual(stopped);
+  await session.waitForIdle();
+  await session.observe("the stopped turn frame", () => session.frames[2]);
+  expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false]);
+});
+
 test.skipIf(skip)(
-  "an interrupt during a streaming model reply ends the turn within 2 s",
+  "a stop whose turn end a blocked event loop holds past Dispatch's 5 s wait, withdrawing nothing, is still answered within the late window",
   async () => {
-    const session = await startSession();
-    await session.send("Stream a reply and wait.");
-    const model = await session.nextModel("the streaming request");
-    const turnId = await session.runningAfter(1);
-    const partial = "This is only the beginning.";
-    model.stream(partial);
-    await session.observe("the host's partial text event", () =>
-      session.events.find(
-        (event) =>
-          "type" in event &&
-          event.type === "message_update" &&
-          JSON.stringify(event).includes(partial)
-      )
+    const blockMs = AGENT_STREAM_INTERRUPT_ANSWER_MS + 3_000;
+    const blocker = join(extensionDirectory(), "block-after-abort.ts");
+    await writeFile(
+      blocker,
+      `export default function blockAfterAbort(pi) {
+  pi.on("message_end", (event) => {
+    if (event.message?.role !== "assistant" || event.message.stopReason !== "aborted") return;
+    const end = performance.now() + ${blockMs};
+    while (performance.now() < end);
+  });
+}
+`
     );
-    expect(await session.interrupt(turnId)).toEqual(stopped);
-    await session.waitForIdle();
-    await session.observe("the stopped turn frame", () => session.frames[2]);
+    const session = await startSession({ extensions: [blocker] });
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const pressed = performance.now();
+    const answer = await session.interrupt(
+      turnId,
+      AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS
+    );
+    expect(performance.now() - pressed).toBeGreaterThan(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+    expect(answer).toEqual(stopped);
+  }
+);
+
+test.skipIf(skip)(
+  "a real host Stop is answered while Oh My Pi still prepares the turn of a card that waited",
+  async () => {
+    const directory = extensionDirectory();
+    const hold = join(directory, "hold");
+    const holder = join(directory, "hold-start.ts");
+    await writeFile(
+      holder,
+      `import { existsSync } from "node:fs";
+
+export default function holdStart(pi) {
+  pi.on("before_agent_start", async () => {
+    while (existsSync(${JSON.stringify(hold)})) await Bun.sleep(20);
+  });
+}
+`
+    );
+    cleanup.push(() => rm(hold, { force: true }));
+    const session = await startSession({ extensions: [holder] });
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    await writeFile(hold, "");
+    const card = `Read this card after the Stop: ${randomUUID()}`;
+    await session.card(card);
+    const behind = `Withdraw the Send behind the card: ${randomUUID()}`;
+    const behindID = await session.send(behind);
+    await session.observe("the Send behind the card in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
+    );
+
+    expect(await session.interrupt(turnId, AGENT_STREAM_INTERRUPT_ANSWER_MS)).toEqual({
+      ...stopped,
+      withdrawn: [behindID],
+    });
+    expect(modelCalls(session)).toHaveLength(1);
+    await session.observe("the stopped turn's frame", () => session.frames[2]);
     expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false]);
+
+    await rm(hold);
+    const started = await session.nextModel("the turn of the card");
+    expect(JSON.stringify(ownMessages(started.request.body))).toContain(card);
+    started.reply([{ type: "text", text: "Read the card." }]);
+    await session.waitForIdle();
   }
 );
 
@@ -443,13 +236,9 @@ test.skipIf(skip)(
       (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
     );
     const before = await session.state();
-    // The host can keep the first turn in memory until it has an assistant message.
-    let beforeEntries: unknown[] = [];
+    let beforeEntries: readonly unknown[] = [];
     try {
-      beforeEntries = (await readFile(before.sessionFile, "utf8"))
-        .trimEnd()
-        .split("\n")
-        .map((line) => JSON.parse(line));
+      beforeEntries = await storedEntries(before.sessionFile);
     } catch (error) {
       if (
         typeof error !== "object" ||
@@ -473,17 +262,8 @@ test.skipIf(skip)(
     });
     const stoppedState = await session.waitForIdle();
     expect(stoppedState.queuedMessages.steering).toEqual([]);
-    const afterStop: unknown[] = (await readFile(stoppedState.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const withdrawals = transcriptRecordsIn(afterStop, STOP_WITHDRAWN_ENTRY);
-    expect(withdrawals).toHaveLength(1);
-    expect(withdrawals[0]?.data).toEqual({
-      turnId,
-      messageIds: [withdrawnID],
-      at: expect.any(Number),
-    });
+    const afterStop = await storedEntries(stoppedState.sessionFile);
+    expect(withdrawnIn(afterStop)).toEqual([withdrawnID]);
     const stoppedUsers = afterStop.flatMap((entry) => {
       const user = UserEntry.safeParse(entry);
       return user.success ? [user.data.message] : [];
@@ -503,10 +283,7 @@ test.skipIf(skip)(
     const after = await session.waitForIdle();
     expect(after.sessionId).toBe(session.sid);
     expect(after.sessionFile).toBe(before.sessionFile);
-    const finalEntries: unknown[] = (await readFile(after.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const finalEntries = await storedEntries(after.sessionFile);
     const users = finalEntries.flatMap((entry) => {
       const user = UserEntry.safeParse(entry);
       return user.success ? [user.data.message] : [];
@@ -517,20 +294,268 @@ test.skipIf(skip)(
     expect(
       users.filter((message) => JSON.stringify(message.content).includes(resend))
     ).toHaveLength(1);
-    expect(transcriptRecordsIn(finalEntries, STOP_WITHDRAWN_ENTRY)).toEqual(withdrawals);
+    expect(withdrawnIn(finalEntries)).toEqual([withdrawnID]);
     const modelRequests = session.requests.filter(
       (request) => request.path === "/anthropic/v1/messages"
     );
     expect(modelRequests).toHaveLength(2);
     for (const request of modelRequests) {
-      // Read the whole request too: private entries must not leak through system context.
       const serialized = JSON.stringify(request.body);
       expect(serialized).not.toContain(queued);
-      expect(serialized).not.toContain(STOP_WITHDRAWN_ENTRY);
+      expect(serialized).not.toContain(HOST_RECORD_ENTRY);
       expect(serialized).not.toContain(withdrawnID);
     }
     expect(
       session.requests.filter((request) => request.path === `/api/v1/messages/${withdrawnID}/reply`)
     ).toEqual([]);
+  }
+);
+
+test.skipIf(skip)(
+  "a real host Stop takes back a person's message that waits as a card, names it as withdrawn, and neither the agent nor the conversation has it",
+  async () => {
+    const session = await startSession();
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const card = `Withdraw this waiting card: ${randomUUID()}`;
+    const cardID = await session.send(card, { isAccepted: false });
+    const behind = `Withdraw the Send behind the card: ${randomUUID()}`;
+    const behindID = await session.send(behind);
+    await session.observe("the Send behind the card in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
+    );
+
+    expect(await session.interrupt(turnId)).toEqual({
+      ...stopped,
+      withdrawn: expect.arrayContaining([cardID, behindID]),
+    });
+    const stoppedState = await session.waitForIdle();
+    const afterStop = await storedEntries(stoppedState.sessionFile);
+    expect(withdrawnIn(afterStop).toSorted()).toEqual([cardID, behindID].toSorted());
+    expect(linesWith(afterStop, card)).toEqual([]);
+
+    const next = `The next Send after the Stop: ${randomUUID()}`;
+    await session.send(next);
+    const turn = await session.nextModel("the next Send, not the card, to start a turn");
+    expect(newestMessage(turn.request.body)).toContain(next);
+    turn.reply([{ type: "text", text: "Read the next Send." }]);
+    const after = await session.waitForIdle();
+    expect(linesWith(await storedEntries(after.sessionFile), card)).toEqual([]);
+    const modelRequests = session.requests.filter(
+      (request) => request.path === "/anthropic/v1/messages"
+    );
+    expect(modelRequests).toHaveLength(2);
+    for (const request of modelRequests) expect(JSON.stringify(request.body)).not.toContain(card);
+    expect(
+      session.requests.filter((request) => request.path === `/api/v1/messages/${cardID}/reply`)
+    ).toEqual([]);
+  }
+);
+
+test.skipIf(skip)(
+  "a real host Stop does not name a person's card that the run already holds, saves the Stop on it, and the agent reads the card once",
+  async () => {
+    const card = `Start a turn with this card: ${randomUUID()}`;
+    const directory = extensionDirectory();
+    const held = join(directory, "run-holds-card");
+    const holder = join(directory, "hold-before-first-line.ts");
+    await writeFile(
+      holder,
+      `import { writeFileSync } from "node:fs";
+
+export default function holdBeforeFirstLine(pi) {
+  let isHeld = false;
+  pi.on("context", (event) => {
+    if (isHeld || !JSON.stringify(event.messages).includes(${JSON.stringify(card)})) return;
+    isHeld = true;
+    writeFileSync(${JSON.stringify(held)}, "");
+    return new Promise(() => {});
+  });
+}
+`
+    );
+    const session = await startSession({ extensions: [holder] });
+    await session.card("Open the session.");
+    const opened = await session.nextModel("the turn of the session's first card");
+    opened.reply([{ type: "text", text: "Opened." }]);
+    await session.waitForIdle();
+    const cardID = await session.send(card, { isAccepted: false });
+    const turnId = await session.runningAfter(3);
+    await session.observe("the run to hold the card", async () => await Bun.file(held).exists());
+
+    expect(await session.interrupt(turnId)).toEqual(stopped);
+    const { sessionFile } = await session.waitForIdle();
+    const afterStop = await storedEntries(sessionFile);
+    expect(
+      attemptsIn(afterStop)
+        .filter(({ stoppedAt }) => stoppedAt !== undefined)
+        .map(({ identity }) => identity.person?.id)
+    ).toEqual([cardID]);
+    expect(withdrawnIn(afterStop)).toEqual([]);
+
+    const next = `The next Send after the Stop: ${randomUUID()}`;
+    await session.send(next);
+    const turn = await session.nextModel("the next Send to start a turn that also has the card");
+    expect(newestMessage(turn.request.body)).toContain(next);
+    expect(
+      ownMessages(turn.request.body).filter((message) => JSON.stringify(message).includes(card))
+    ).toHaveLength(1);
+    turn.reply([{ type: "text", text: "Read the card and the next Send." }]);
+    await session.waitForIdle();
+    const outcomes = await session.observe("the card's record", async () => {
+      const ends = completionsIn(await storedEntries(sessionFile)).filter(
+        ({ identity }) => identity.person?.id === cardID
+      );
+      return ends.length > 0 ? ends.map(({ outcome }) => outcome.kind) : undefined;
+    });
+    expect(outcomes).toEqual(["conversation"]);
+    expect(linesWith(await storedEntries(sessionFile), card)).toHaveLength(1);
+    expect(
+      session.requests.filter((request) => request.path === "/anthropic/v1/messages")
+    ).toHaveLength(2);
+    expect(
+      session.requests.filter((request) => request.path === `/api/v1/messages/${cardID}/reply`)
+    ).toEqual([]);
+  }
+);
+
+test.skipIf(skip).each([
+  { sent: "a Send", line: (file: string) => `Withdraw this Send once it is accepted: ${file}` },
+  { sent: "a shell command", line: (file: string) => `!touch '${file}'` },
+])(
+  "a Stop while Dispatch has not answered the accept of $sent ends the turn at once, withdraws it once it is accepted, and it never runs",
+  async ({ line }) => {
+    const session = await startSession();
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const accept = session.holdNextAccept();
+    const ran = join(session.root, `ran-${randomUUID()}`);
+    const late = line(ran);
+    const lateID = await session.send(late);
+    expect(await accept.asked).toBe(lateID);
+
+    const answer = session.interrupt(turnId);
+    await session.waitForIdle();
+    accept.release();
+    expect(await answer).toEqual({ ...stopped, withdrawn: [lateID] });
+
+    const next = `The next Send after the Stop: ${randomUUID()}`;
+    await session.send(next);
+    const turn = await session.nextModel("the next Send, not the withdrawn one, to start a turn");
+    expect(newestMessage(turn.request.body)).toContain(next);
+    expect(JSON.stringify(ownMessages(turn.request.body))).not.toContain(late);
+    turn.reply([{ type: "text", text: "Read the next Send." }]);
+    const entries: unknown[] = (await readFile((await session.waitForIdle()).sessionFile, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(withdrawnIn(entries)).toEqual([lateID]);
+    expect(
+      entries.some((entry) => {
+        const user = UserEntry.safeParse(entry);
+        return user.success && user.data.message.tag === lateID;
+      })
+    ).toBe(false);
+    expect(await Bun.file(ran).exists()).toBe(false);
+  }
+);
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "an Escape leaves a person's card that waits in the conversation once, and the agent reads it once",
+  async () => {
+    const session = await startSession({ heartbeatMs: 200 });
+    await session.send("Hold this turn until the Escape.");
+    await session.nextModel("the request that the Escape aborts");
+    const card = `Read this card after the Escape: ${randomUUID()}`;
+    const cardID = await session.send(card, { isAccepted: false });
+    await session.observe("the plugin to hand the card to Oh My Pi", async () => {
+      const { sessionFile } = await session.state();
+      if (!(await Bun.file(sessionFile).exists())) return false;
+      return handOversIn(await storedEntries(sessionFile)).some(
+        ({ identity }) => identity.person?.id === cardID
+      );
+    });
+    await session.heartbeats(2);
+    await session.escape();
+
+    const woken = await session.nextModel("the turn that the card starts");
+    expect(JSON.stringify(ownMessages(woken.request.body))).toContain(card);
+    session.answerModels(() => [{ type: "text", text: "Read." }]);
+    woken.reply([{ type: "text", text: "Read the card." }]);
+    const { sessionFile } = await session.waitForIdle();
+    await expectHandedOnceMore(session, sessionFile, card);
+  }
+);
+
+test.skipIf(skip)(
+  "a person's direct post is taken as the turn, and a real host Stop withdraws a second queued post",
+  async () => {
+    const session = await startSession();
+    const first = `Hold this turn until stopped: ${randomUUID()}`;
+    await session.post(first);
+    const held = await session.nextModel("the request the post started");
+    expect(newestMessage(held.request.body)).toContain(first);
+    const turnId = await session.runningAfter(1);
+    const queued = `Withdraw this queued direct post: ${randomUUID()}`;
+    const withdrawnID = await session.post(queued);
+    await session.observe("the second post in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
+    );
+
+    expect(await session.interrupt(turnId)).toEqual({ ...stopped, withdrawn: [withdrawnID] });
+    const stoppedState = await session.waitForIdle();
+    expect(stoppedState.queuedMessages.steering).toEqual([]);
+    const afterStop = await storedEntries(stoppedState.sessionFile);
+    expect(withdrawnIn(afterStop)).toEqual([withdrawnID]);
+    const users = afterStop.flatMap((entry) => {
+      const user = UserEntry.safeParse(entry);
+      return user.success ? [user.data.message] : [];
+    });
+    expect(users.filter((message) => message.tag === withdrawnID)).toEqual([]);
+    expect(users.some((message) => JSON.stringify(message.content).includes(queued))).toBe(false);
+    expect(
+      session.requests.filter((request) => request.path.endsWith("/state")).map(({ path }) => path)
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^\/api\/v2\/comments\/[^/]+\/deliveries\/1\/state$/),
+      ])
+    );
+  }
+);
+
+test.skipIf(skip)(
+  "a real host Stop is answered while another agent's card waits, a second Stop ends the turn that the card then starts, and the card stands once",
+  async () => {
+    const session = await startSession({ heartbeatMs: 200 });
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const card = `Read this card after the Stop: ${randomUUID()}`;
+    await session.card(card);
+    const behind = `Withdraw the Send behind the card: ${randomUUID()}`;
+    const behindID = await session.send(behind);
+    await session.observe("the Send behind the card in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
+    );
+
+    expect(await session.interrupt(turnId, AGENT_STREAM_INTERRUPT_ANSWER_MS)).toEqual({
+      ...stopped,
+      withdrawn: [behindID],
+    });
+    const started = await session.nextModel("the turn that the card starts after the Stop");
+    expect(JSON.stringify(ownMessages(started.request.body))).toContain(card);
+    session.answerModels(() => [{ type: "text", text: "Read." }]);
+    const cardTurn = await session.runningAfter(3);
+    expect(cardTurn).not.toBe(turnId);
+
+    expect(await session.interrupt(cardTurn)).toEqual(stopped);
+    const { sessionFile } = await session.waitForIdle();
+    await session.observe("the card's stopped turn frame", () => session.frames[4]);
+    expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false, true, false]);
+    expect(modelCalls(session)).toHaveLength(2);
+    await expectHandedOnceMore(session, sessionFile, card);
   }
 );

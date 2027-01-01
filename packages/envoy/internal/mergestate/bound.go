@@ -3,7 +3,6 @@ package mergestate
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 
@@ -12,14 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Connection is a NATS client whose connection and JetStream context it can replace together on a
-// reconnect: *bus.Client.
 type Connection interface {
 	Connection() *nats.Conn
 	JS() nats.JetStreamContext
 }
 
-// Bound opens the retained merge-state bucket again when its client's connection changes.
 type Bound struct {
 	Client Connection
 	Log    *slog.Logger
@@ -61,6 +57,14 @@ func (b *Bound) Get(key string) ([]byte, uint64, error) {
 	return kv.Get(key)
 }
 
+func (b *Bound) GetFromLeader(key string) ([]byte, uint64, error) {
+	kv, err := b.bucket()
+	if err != nil {
+		return nil, 0, err
+	}
+	return kv.GetFromLeader(key)
+}
+
 func (b *Bound) Create(key string, value []byte) (uint64, error) {
 	kv, err := b.bucket()
 	if err != nil {
@@ -93,7 +97,6 @@ func (b *Bound) Scan(ctx context.Context, filter string, visit func(string, []by
 	return kv.Scan(ctx, filter, visit)
 }
 
-// Open creates the merge-state bucket independently of CI observations' seven-day expiry.
 func Open(ctx context.Context, client Connection, replicas int) error {
 	_, err := bus.EnsureKeyValue(ctx, client.Connection(), client.JS(), &nats.KeyValueConfig{
 		Bucket: bus.MergeStateBucket, Replicas: replicas, Storage: nats.FileStorage,
@@ -101,14 +104,5 @@ func Open(ctx context.Context, client Connection, replicas int) error {
 	if err != nil {
 		return err
 	}
-	info, err := client.JS().StreamInfo("KV_"+bus.MergeStateBucket, nats.Context(ctx))
-	if err != nil {
-		return fmt.Errorf("read merge-state retention: %w", err)
-	}
-	if info.Config.MaxAge != 0 {
-		config := info.Config
-		config.MaxAge = 0
-		_, err = client.JS().UpdateStream(&config, nats.Context(ctx))
-	}
-	return err
+	return bus.ClearKeyValueMaxAge(ctx, client.Connection(), client.JS(), bus.MergeStateBucket)
 }

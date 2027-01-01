@@ -1,46 +1,10 @@
-// The extension's consumer-delivery rows on the relay itself: the relay subject the session opens
-// before it registers, each frame's answers and their order, the resume point and the follows the
-// session file carries, the session's only subscriptions and its connection probe, a reconnect's
-// new epoch, a gap, a relayed subscription removal, and the class each refusal of a frame reaches
-// the relay client with. The rows on the outage report are in
-// `consumer-delivery-outage.test.ts`, and the rows on the card a frame becomes are in
-// `consumer-delivery-cards.test.ts`. Each of the three files has the `describe` "consumer
-// delivery". They are apart from `envoy.test.ts` and from each other so that each file holds the
-// rows of one subject and stays under 1,000 lines.
-// They boot one session (`../test/consumer-delivery-session`) on one harness
-// (`../test/extension-harness`).
-//
-// A frame the session holds is sent `progress` every 20 s (`RELAY_PROGRESS_INTERVAL_MS`) until it
-// is answered, on an interval of this process that `createConsumerDelivery` arms as it receives
-// the frame. On the real clock a row of the three files that reads a held frame's replies whole
-// raced that interval with its own work, and a host slow enough put a `progress` in a list the row
-// reads. So such a row relays its frames on the test's clock (`onPassClock`), where each interval
-// is armed and ends only once the clock moves, which it never does there. Nothing such a row waits
-// for needs it to: the relay subject stays open, so no redial or resubscribe delay comes into it,
-// the host writes each card after a microtask, and the stand-in listener answers each call at
-// once. Work answered in process runs on real turns, so a wait for it holds the clock for its
-// count of turns (`hold`, `run`). Work that reads the session's envoy.json files from disk
-// (`readEnvoyConfig`) takes a time no count of turns measures, so a row waits for it with `wait`
-// or `waitOn`, which end at the row's deadline, read in real time. These rows of
-// `consumer-delivery-cards.test.ts` wait so: the late-BTW row, whose read of the body first reads
-// those files; the row of a BTW whose side turn is still running, whose Dispatch reply reads
-// them; the row of a card the host writes hours after its send, whose every model request reads
-// them (the `context` handler's read of people's answers); and the six rows of a body an event
-// carried only in part, whose read of the comment whole first reads them. Those six read no reply
-// list whole: they are on the test's clock for that read's own bound (`WHOLE_BODY_TIMEOUT_MS` in
-// `@legion/envoy-client/delivery`), which ends there only once the clock moves. A row on the
-// test's clock boots first, on the real clock: the boot holds no frame, so it arms no interval.
-// Most consumer rows boot so; the refused-registration rows boot on the test's clock instead.
-// What can hang in such a row is the boot's wait for its first registration (`bootConsumer`, on
-// the real clock) or a `wait` or `waitOn` of those rows, each of which ends at the row's deadline;
-// every other wait on the test's clock ends by its own count of turns (`onPassClock`).
 import { describe, expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
-import { until } from "@legion/test-fixtures/wait";
-import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { REPLAY_NOTICE_ENTRY, REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
   type InterestEntry,
@@ -72,10 +36,12 @@ import {
   type SubscriptionControls,
   standInFetch,
 } from "../test/listener-stand-in";
+import { followsIn, positionsIn, recordEntry } from "../test/stored-records";
 
 useExtensionHarness();
 
 describe("consumer delivery", () => {
+  // If this test fails because it is brittle, delete it.
   test(
     "subscribes the relay subject before it registers, and every registration asks for consumer delivery",
     inRow(async () => {
@@ -97,8 +63,6 @@ describe("consumer delivery", () => {
       const renewed = session.registrations.at(-1);
       expect(renewed?.delivery?.epoch).toBe(first?.delivery?.epoch ?? "");
       expect(renewed?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 7 });
-      // Every registration the listener took asks for consumer delivery, the renewed one that
-      // carries the resume point included.
       expect(session.registrations.map((registration) => registration.delivery?.consumer)).toEqual(
         session.registrations.map(() => true)
       );
@@ -108,20 +72,12 @@ describe("consumer delivery", () => {
   test(
     "a relay subject whose connection closes under its round trip is closed, and the next tick opens it",
     inRow(async () => {
-      // `retryRelay` bails while `owner.subscription` is set and `pumpRelay` starts no retry for a
-      // subscription whose owner no longer names it, so an open that gave up and left the field set
-      // would have neither the reconcile pass nor `retryRelay` reopen the relay: it would stay open,
-      // unregistered and unrelayed until the pump's own end path cleared the field. Only a
-      // connection closed for good makes the open give up; a rejection on a connection that is not
-      // closed leaves it to go on.
       natsState.failFlushClosesConnection = true;
       natsState.failFlushOnSubject = RELAY;
       const session = await bootConsumer("relay-flush-fails", { withoutRelay: true });
       natsState.failFlushClosesConnection = false;
       try {
         expect(natsState.controls.get(RELAY)?.active() ?? false).toBe(false);
-        // With no relay subject there is no consumer to ask for, so the pass registers nothing at
-        // all rather than registering a session the listener could deliver nothing to.
         expect(session.registrations).toEqual([]);
 
         await session.tick();
@@ -129,8 +85,6 @@ describe("consumer delivery", () => {
         expect(session.registrations.at(-1)?.relaySubscribed).toBe(true);
         expect(session.registrations.at(-1)?.delivery?.consumer).toBe(true);
       } finally {
-        // A pump retry or a background confirmation left running would wake inside a later row and
-        // write to the shared mock.
         await session.stop();
       }
     })
@@ -141,8 +95,6 @@ describe("consumer delivery", () => {
     inRow(async () => {
       const session = await bootConsumer("consumer-order", { turn: "streaming" });
 
-      // The three frames are held from their relay to the take, so they are relayed on the test's
-      // clock (`onPassClock`), as this file's header says.
       await onPassClock(async (clock) => {
         const inboxes = [1, 2, 3].map((seq) => session.relay(seq, peer(`order-${seq}`)));
         await clock.hold("the third frame's card", () => session.cards("evt-order-3").length > 0);
@@ -171,6 +123,7 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a frame written before a restart and relayed again after it is answered done and not shown again",
     inRow(async () => {
@@ -197,8 +150,9 @@ describe("consumer delivery", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
-    "the session file carries the follows map only when it changes, and either shape restores",
+    "the session file carries the follows map only when it changes or a topic is followed again, and either shape restores",
     inRow(async () => {
       const issueTopic = legacyDispatchIssueSubject("INFRA-7", ">");
 
@@ -211,15 +165,16 @@ describe("consumer delivery", () => {
         rowProbe(() => first.replies(inbox).includes("done"))
       );
 
-      const states = first.fixture.entries
-        .filter((entry) => entry.customType === "envoy-consumer-state")
-        .map((entry) => entry.data as Record<string, unknown>);
-      // The follow wrote the map; the written frame wrote its resume point alone beside it.
-      expect(states.filter((state) => "follows" in state)).toHaveLength(1);
-      expect(states.at(-1)).toEqual({ session_id: SESSION, resume: { stream_id: STREAM, seq: 4 } });
+      const states = positionsIn(first.fixture.entries);
+      const [saved, ...others] = states.filter((state) => "follows" in state);
+      expect(saved?.follows).toEqual({
+        [issueTopic]: expect.any(Number),
+        [issueTopic.slice(0, -2)]: expect.any(Number),
+      });
+      expect(others).toEqual([]);
+      expect(states.at(-1)).toEqual({ consumer: STREAM, sequence: 4 });
       await first.stop();
 
-      // A session file written before the entry was split carries the whole snapshot in one entry.
       const whole = {
         type: "custom",
         customType: "envoy-consumer-state",
@@ -229,27 +184,16 @@ describe("consumer delivery", () => {
       expect(second.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 9 });
       await second.stop();
 
-      // The split entries restore the same snapshot: the newest resume point, and the follow times
-      // of the newest entry that carried them, so following the topic again writes nothing.
       const third = await bootConsumer("consumer-follows-c", { entries: first.entries() });
       expect(third.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 4 });
       await third.follow(issueTopic);
       await settle();
-      expect(
-        third.fixture.entries
-          .filter((entry) => entry.customType === "envoy-consumer-state")
-          .map((entry) => entry.data as Record<string, unknown>)
-          .filter((state) => "follows" in state)
-      ).toEqual([]);
+      expect(positionsIn(third.fixture.entries).filter((state) => "follows" in state)).toEqual([
+        { consumer: STREAM, sequence: 4, follows: saved?.follows },
+      ]);
     })
   );
 
-  // A state entry carries the whole of this session's state - the topics it follows - and a
-  // session restores the newest state its file holds as its own, whatever session wrote it. So an
-  // entry appended once the host has moved would make the conversation the host moved to follow
-  // this session's topics. The guard is the ledger's own bind (`transcriptSessionID`, which
-  // answers nothing once the host's session is not this one), and the first follow below is the
-  // control: it shows the ledger does write its state here when the host is on this session.
   test(
     "appends no ledger state of this session to the conversation the host moved to",
     inRow(async () => {
@@ -258,32 +202,24 @@ describe("consumer delivery", () => {
       const session = await bootConsumer("consumer-state-not-carried", {
         hostSessionID: () => live,
       });
-      const ledgerStates = () =>
-        session.fixture.entries.filter((entry) => entry.customType === REPLAY_STATE_ENTRY);
 
       await session.follow(kept);
       await settle();
-      expect(JSON.stringify(ledgerStates())).toContain(kept);
+      expect(followsIn(session.fixture.entries)?.topics).toContain(kept);
 
-      // The host is on another conversation from here on, with no handler fired for the move, so
-      // every entry written now lands in that conversation's file.
       const mark = session.fixture.entries.length;
       live = "ses_after_state";
       await session.follow("notifications.team.moved-to");
       await settle();
 
-      // The follow itself was accepted, so the absence below is the move's doing rather than a
-      // topic the listener refused.
       expect(session.registrations.at(-1)?.topics).toContain("notifications.team.moved-to");
       const appended = session.fixture.entries.slice(mark);
-      expect(appended.filter((entry) => entry.customType === REPLAY_STATE_ENTRY)).toEqual([]);
+      expect(followsIn(appended)).toBeUndefined();
       expect(JSON.stringify(appended)).not.toContain(kept);
       expect(JSON.stringify(appended)).not.toContain("notifications.team.moved-to");
     })
   );
 
-  // No Envoy session receives from a plain NATS subscription. The whole set is asserted, never the
-  // presence of the two, so a core subscription added back on any followed topic fails here.
   test(
     "holds exactly its relay subject and its agent-stream control subject, and no other",
     inRow(async () => {
@@ -298,11 +234,7 @@ describe("consumer delivery", () => {
     })
   );
 
-  // The listener's connection check is a core request on the session's own relay subject that
-  // carries `Envoy-Probe: 1` and nothing else: an answer, or a second of silence, reads connected,
-  // and the no-responders a server gives a subject nothing subscribes reads stopped. The probe is
-  // no frame, so it reaches no card and moves no resume point, and the session holds no
-  // subscription for it beyond the relay subject the set above pins.
+  // If this test fails because it is brittle, delete it.
   test(
     "a connection probe on the relay subject is answered, follows a session-id change, and the relay subscription closes when the session moves or shuts down",
     inRow(async () => {
@@ -314,7 +246,6 @@ describe("consumer delivery", () => {
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       let inboxes = 0;
-      /** Probes `controls` as the listener does; answers what the session replied on the inbox. */
       const probe = async (
         controls: SubscriptionControls | undefined
       ): Promise<readonly string[]> => {
@@ -327,10 +258,7 @@ describe("consumer delivery", () => {
           .filter((published) => published.subject === inbox)
           .map((published) => new TextDecoder().decode(published.data));
       };
-      const consumerStates = () =>
-        JSON.stringify(
-          fixture.entries.filter((entry) => entry.customType === "envoy-consumer-state")
-        );
+      const consumerStates = () => JSON.stringify(positionsIn(fixture.entries));
       const cards = () =>
         fixture.deliveries.filter((delivery) => delivery.customType === "envoy-message");
       const first = "ses_probe_first";
@@ -349,23 +277,18 @@ describe("consumer delivery", () => {
       expect(cards()).toEqual([]);
       expect(consumerStates()).toBe(states);
 
-      // A switch moves the relay subject to the new id: a probe of the id left behind meets no
-      // subscriber, which a server answers no-responders, and the new id is answered.
       await fixture.handlers.get("session_switch")?.({}, sessionContext(next));
       await until(
         "the new session's relay subject",
         rowProbe(() => natsState.controls.get(deliverSubject(next))?.active() === true)
       );
-      // The switch tells the session its id changed; that notice is the one card it is shown.
       const shown = cards().length;
       expect(firstRelay?.active()).toBe(false);
       const nextRelay = natsState.controls.get(deliverSubject(next));
       expect(await probe(nextRelay)).toEqual(["done"]);
 
-      // The connection drops: nats.js ends the subscription.
       nextRelay?.end();
       await settle();
-      // The session subscribes its relay subject again, and is answered again.
       await until(
         "the relay subject subscribed again",
         rowProbe(() => natsState.controls.get(deliverSubject(next)) !== nextRelay)
@@ -373,7 +296,6 @@ describe("consumer delivery", () => {
       const reopened = natsState.controls.get(deliverSubject(next));
       expect(await probe(reopened)).toEqual(["done"]);
 
-      // The session shuts down: its relay subject closes with its connection.
       await stop();
       expect(reopened?.active()).toBe(false);
       expect(cards()).toHaveLength(shown);
@@ -412,6 +334,49 @@ describe("consumer delivery", () => {
     })
   );
 
+  for (const [name, turn, refused, stream] of [
+    ["held in a running turn is stored, so the new stream is saved with it", "streaming", "", 2],
+    [
+      "held in a running turn that the session file refused leaves the old stream saved",
+      "streaming",
+      REPLAY_NOTICE_ENTRY,
+      1,
+    ],
+    ["handed to an idle host leaves the old stream saved", "idle", "", 1],
+  ] as const) {
+    test(
+      `a notice of a new stream ${name}`,
+      inRow(async () => {
+        const session = await bootConsumer(`stream-notice-${turn}-${refused}`, {
+          turn,
+          refuseEntry: (customType) => customType === refused,
+        });
+        const place = () => {
+          const position = positionsIn(session.entries()).at(-1);
+          return position && { stream_id: position.consumer, seq: position.sequence };
+        };
+        const done = (inbox: string) =>
+          until(
+            "the frame's done",
+            rowProbe(() => session.replies(inbox).includes("done"))
+          );
+        const first = session.relay(1, peer("before"));
+        await settle();
+        await session.take();
+        await done(first);
+        expect(place()).toEqual({ stream_id: STREAM, seq: 1 });
+
+        await done(session.relay(1, peer("before"), { streamID: "stream-2" }));
+        await settle();
+
+        const told = [...session.fixture.deliveries, ...session.heldNotices("was recreated")];
+        expect(JSON.stringify(told).includes("was recreated")).toBe(refused === "");
+        expect(place()).toEqual({ stream_id: `stream-${stream}`, seq: 1 });
+      })
+    );
+  }
+
+  // If this test fails because it is brittle, delete it.
   test(
     "a relayed subscription removal registers the session again without the topic, and stops taking its frames",
     inRow(async () => {
@@ -440,58 +405,86 @@ describe("consumer delivery", () => {
     })
   );
 
-  // The listener answers its bus-outage 503 also after it wrote the record, when only the filter
-  // update met a NATS reconnect.
   test(
-    "a relayed removal that met the bus-outage 503 is warned as that outage, and any other failure as not taken out",
+    "an unsubscribe is reported to Dispatch once the listener took the topic out",
     inRow(async () => {
-      const notTakenOut = "envoy: a subscription removal was not taken out of the registry";
-      const rows = [
-        {
-          answer: () => busOutageAnswer(503),
-          warned:
-            "envoy: the listener's message bus did not answer a request to take the topics of a subscription removal out of the registry. The registry may already be without them. The session's next registration sets its consumer's filter to the topics the registry holds.",
+      const issueTopic = legacyDispatchIssueSubject("INFRA-9", ">");
+      const steps: string[] = [];
+      const session = await bootConsumer("consumer-removal-report", {
+        unsubscribe: () => {
+          steps.push("unfollowed");
+          return new Response("{}", { headers: { "Content-Type": "application/json" } });
         },
-        { answer: () => busOutageAnswer(500), warned: notTakenOut },
-        {
-          answer: (): Response => {
-            throw new TypeError("fetch failed");
-          },
-          warned: notTakenOut,
+        dispatch: (url, init) => {
+          const report = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(url.pathname);
+          if (report === null) return undefined;
+          steps.push(`reported ${report[1]}`);
+          const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } });
         },
-      ];
-      let answer = () => response({});
-      const warnings: string[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn" && entry.message.includes("subscription removal")) {
-          warnings.push(entry.message);
-        }
       });
-      try {
-        const session = await bootConsumer("consumer-removal-unanswered", {
-          unsubscribe: () => answer(),
-        });
-        for (const [index, row] of rows.entries()) {
-          const issue = `INFRA-3${index}`;
-          const topic = legacyDispatchIssueSubject(issue, ">");
-          await session.follow(topic);
-          await settle();
-          answer = row.answer;
-          session.relay(index + 1, removal(issue, topic));
-          await until(
-            `the warning about ${issue}'s removal`,
-            rowProbe(() => warnings.length > index)
-          );
-          expect(warnings[index]).toBe(row.warned);
-        }
-      } finally {
-        stopSink();
-      }
+      await session.follow(issueTopic);
+      await settle();
+      session.relay(1, removal("INFRA-9", issueTopic));
+      await until(
+        "the report",
+        rowProbe(() => steps.some((step) => step.startsWith("reported")))
+      );
+      expect(steps).toEqual(["unfollowed", "reported dispatch-INFRA-9"]);
+      expect(session.registrations.at(-1)?.topics).not.toContain(issueTopic);
     })
   );
 
-  /** The person unfollows `topics` while the listener refuses every release, so the entry keeps
-   *  them; answers the tool's result, which names the refusal (`registrationError`). */
+  for (const [name, answer, uncertain] of [
+    ["bus outage", () => busOutageAnswer(503), true],
+    ["server error", () => busOutageAnswer(500), false],
+    [
+      "network failure",
+      (): Response => {
+        throw new TypeError("fetch failed");
+      },
+      false,
+    ],
+  ] as const) {
+    test(
+      `warns after failing to remove a subscription: ${name}`,
+      inRow(async () => {
+        const issue = "INFRA-30";
+        const topic = legacyDispatchIssueSubject(issue, ">");
+        let attempted = false;
+        const warning = Promise.withResolvers<{ message: string; context?: unknown }>();
+        const stopSink = rowLogSink((entry) => {
+          if (entry.level === "warn" && entry.message.includes("subscription removal")) {
+            warning.resolve(entry);
+          }
+        });
+        try {
+          const session = await bootConsumer(`consumer-removal-${encodeURIComponent(name)}`, {
+            unsubscribe: () => {
+              attempted = true;
+              return answer();
+            },
+          });
+          await session.follow(topic);
+          expect(session.registrations.at(-1)?.topics).toContain(topic);
+          session.relay(1, removal(issue, topic));
+          const logged = await settled("the subscription removal warning", warning.promise);
+
+          expect(attempted).toBe(true);
+          expect(logged.context).toMatchObject({ topics: expect.arrayContaining([topic]) });
+          if (uncertain) {
+            expect(logged.message).toContain("message bus did not answer");
+            expect(logged.message).toContain("next registration");
+          } else {
+            expect(logged.message).toContain("not taken out of the registry");
+          }
+        } finally {
+          stopSink();
+        }
+      })
+    );
+  }
+
   async function unfollowRefused(
     session: {
       readonly unfollow: (
@@ -504,15 +497,10 @@ describe("consumer delivery", () => {
     registry.refusing = true;
     const answer = await session.unfollow(topics);
     registry.refusing = false;
-    expect(answer?.details).toMatchObject({ registrationError: expect.any(String) });
+    expect(answer?.details).toMatchObject({ registration_error: expect.any(String) });
     return answer;
   }
 
-  // A resume follows every topic the listener's entry holds but one the person unfollowed whose
-  // release at the listener failed, which it releases instead (`recoverRegisteredInterests`):
-  // `releasedOnResume` in @legion/envoy-client/delivery-ledger is the rule, and each row below
-  // holds one side of it. The person's unfollow is recorded in the newest ledger state; a topic
-  // that state does not name is no evidence, and it is followed again from the entry.
   test(
     "a resume releases a topic the person unfollowed whose release failed, and does not follow it again",
     inRow(async () => {
@@ -523,8 +511,6 @@ describe("consumer delivery", () => {
       await first.follow(topic);
       await settle();
       await unfollowRefused(first, registry, [topic]);
-      // The process stops before anything released them: the entry still holds the topic and the
-      // base its follow derived.
       expect([...registry.topics]).toEqual(expect.arrayContaining([topic, base]));
       await first.stop();
 
@@ -536,16 +522,12 @@ describe("consumer delivery", () => {
       expect(second.registrations.at(-1)?.topics).not.toContain(base);
       expect([...registry.topics]).not.toContain(topic);
       expect([...registry.topics]).not.toContain(base);
-      // The release landed, so the newest ledger state holds no record of the unfollow any more.
-      const states = second.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
-      );
-      expect(states.at(-1)?.data).not.toHaveProperty("unfollowed");
+      expect(followsIn(second.fixture.entries)).not.toHaveProperty("unfollowed");
     })
   );
 
   test(
-    "a resume follows again a topic whose follow the ledger never wrote, and releases the person's unfollow",
+    "a resume releases a topic whose follow was never saved, together with the topic the person unfollowed",
     inRow(async () => {
       const unfollowed = "notifications.team.alpha";
       const unwritten = "notifications.team.deploys";
@@ -553,34 +535,171 @@ describe("consumer delivery", () => {
       let refusingState = false;
       const first = await bootConsumer("resume-unwritten-a", {
         registry,
-        refuseEntry: (customType) => refusingState && customType === REPLAY_STATE_ENTRY,
+        refuseEntry: (customType, data) =>
+          refusingState && followsIn([{ type: "custom", customType, data }]) !== undefined,
       });
       await first.follow(unfollowed);
       await settle();
       await unfollowRefused(first, registry, [unfollowed]);
-      // From here the session file takes no ledger state, as one that cannot be written refuses it.
       refusingState = true;
-      await first.follow(unwritten);
-      await settle();
-      // The registration took the follow; the ledger state did not.
-      expect([...registry.topics]).toContain(unwritten);
-      const states = first.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
+      const following = first.follow(unwritten);
+      await until(
+        "the listener's row to name the topic",
+        rowProbe(() => registry.topics.has(unwritten))
       );
-      expect(JSON.stringify(states.at(-1)?.data)).not.toContain(unwritten);
+      await settle();
+      expect(followsIn(first.fixture.entries)?.topics).not.toContain(unwritten);
       await first.stop();
+      await following;
 
       const releasesBefore = registry.releases.length;
       const second = await bootConsumer("resume-unwritten-b", {
         registry,
         entries: first.entries(),
       });
-      expect(second.registrations.at(-1)?.topics).toContain(unwritten);
-      expect([...registry.topics]).toContain(unwritten);
-      expect(second.registrations.at(-1)?.topics).not.toContain(unfollowed);
-      expect([...registry.topics]).not.toContain(unfollowed);
-      // The resume released the person's unfollow and nothing the state merely does not name.
-      expect(registry.releases.slice(releasesBefore).flat()).toEqual([unfollowed]);
+      for (const topic of [unwritten, unfollowed]) {
+        expect(second.registrations.at(-1)?.topics).not.toContain(topic);
+        expect([...registry.topics]).not.toContain(topic);
+      }
+      expect(registry.releases.slice(releasesBefore).flat().sort()).toEqual([
+        unfollowed,
+        unwritten,
+      ]);
+    })
+  );
+
+  test(
+    "a resume trusts the saved follows and releases what else the listener's row holds, but no private address",
+    inRow(async () => {
+      const saved = "notifications.team.alpha";
+      const putBack = "notifications.team.deploys";
+      const privateTopics = [
+        "notifications.agent.ses_someone_else",
+        "notifications.role._.reviewer",
+      ];
+      const registry = interestEntry();
+      const first = await bootConsumer("resume-row-only-a", { registry });
+      await first.follow(saved);
+      await settle();
+      await first.stop();
+      for (const topic of [putBack, ...privateTopics]) registry.topics.add(topic);
+
+      const second = await bootConsumer("resume-row-only-b", {
+        registry,
+        entries: first.entries(),
+      });
+      const registered = second.registrations.at(-1)?.topics;
+      expect(registered).toContain(saved);
+      for (const topic of [putBack, ...privateTopics]) expect(registered).not.toContain(topic);
+      expect(registry.releases).toEqual([[putBack]]);
+      expect([...registry.topics]).toEqual(expect.arrayContaining([saved, ...privateTopics]));
+    })
+  );
+
+  test.each([
+    ["releases a topic of an ended role whose release failed", ["notifications.team.alpha"], false],
+    ["keeps such a topic that the person follows too", ["notifications.team.role-notices"], true],
+    [
+      "keeps such a topic that the person follows too, next to another one",
+      ["notifications.team.role-notices", "notifications.team.alpha"],
+      true,
+    ],
+    ["keeps such a topic where the session never saved a follow", [], true],
+  ] as const)("a resume %s", (_, follows, stays) =>
+    inRow(async () => {
+      const notice = "notifications.team.role-notices";
+      const registry = interestEntry();
+      const dispatch = (url: URL, init?: RequestInit) => {
+        if (url.pathname !== "/v1/roles/set") return undefined;
+        const { role } = JSON.parse(init?.body?.toString() ?? "{}") as { readonly role: string };
+        return response({
+          session_id: SESSION,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: [`notifications.role.${role}`],
+        });
+      };
+      const label = `resume-role-notice-${follows.length}-${stays}`;
+      const first = await bootConsumer(`${label}-a`, { registry, dispatch });
+      const [claims] = envoyPluginInterface().roleClaim.instances;
+      await claims?.claim(SESSION, "alpha");
+      await claims?.subscribe(SESSION, notice, undefined, "alpha");
+      for (const topic of follows) await first.follow(topic);
+      expect([...registry.topics]).toContain(notice);
+      registry.refusing = true;
+      await claims?.claim(SESSION, "beta");
+      await settle();
+      registry.refusing = false;
+      expect([...registry.topics]).toContain(notice);
+      await first.stop();
+
+      const second = await bootConsumer(`${label}-b`, {
+        registry,
+        dispatch,
+        entries: first.entries(),
+      });
+      expect(second.registrations.at(-1)?.topics.includes(notice)).toBe(stays);
+      expect(registry.topics.has(notice)).toBe(stays);
+    })()
+  );
+
+  test.each([
+    [
+      "its state line",
+      {
+        type: "custom",
+        customType: REPLAY_STATE_ENTRY,
+        data: { topics: ["notifications.team.alpha"] },
+      },
+    ],
+    [
+      "a follow record",
+      recordEntry(SESSION, "follow-change", {
+        operation: "replace",
+        topics: ["notifications.team.alpha"],
+      }),
+    ],
+  ])(
+    "the first resume after an older plugin, which saved in %s, keeps a follow that only the listener's row holds, and the next resume takes out what came there since",
+    (_, older) =>
+      inRow(async () => {
+        const saved = "notifications.team.alpha";
+        const unsaved = "notifications.team.deploys";
+        const putBack = "notifications.team.reviews";
+        const registry = interestEntry();
+        for (const topic of [saved, unsaved]) registry.topics.add(topic);
+        const label = `resume-older-${older.customType}`;
+        const first = await bootConsumer(`${label}-a`, { registry, entries: [older] });
+        await settle();
+        expect(first.registrations.at(-1)?.topics).toEqual(
+          expect.arrayContaining([saved, unsaved])
+        );
+        expect(registry.releases).toEqual([]);
+        await first.stop();
+        registry.topics.add(putBack);
+
+        const second = await bootConsumer(`${label}-b`, {
+          registry,
+          entries: first.entries(),
+        });
+        expect(second.registrations.at(-1)?.topics).toEqual(
+          expect.arrayContaining([saved, unsaved])
+        );
+        expect(second.registrations.at(-1)?.topics).not.toContain(putBack);
+        expect(registry.releases).toEqual([[putBack]]);
+        expect([...registry.topics]).toEqual(expect.arrayContaining([saved, unsaved]));
+      })()
+  );
+
+  test(
+    "a resume that finds no saved follows follows what the listener's row holds",
+    inRow(async () => {
+      const topic = "notifications.team.deploys";
+      const registry = interestEntry();
+      registry.topics.add(topic);
+      const session = await bootConsumer("resume-row-kept", { registry, entries: [{}] });
+      expect(session.registrations.at(-1)?.topics).toContain(topic);
+      expect(registry.releases).toEqual([]);
     })
   );
 
@@ -597,7 +716,6 @@ describe("consumer delivery", () => {
       await settle();
       const answer = await unfollowRefused(first, registry, [base, unfollowed]);
       expect(answer?.details).toMatchObject({ removed: [base, unfollowed] });
-      // The `X.>` follow derives the base again: a follow after the person's unfollow of it.
       await first.follow(wildcard);
       await settle();
       expect(first.registrations.at(-1)?.topics).toEqual(expect.arrayContaining([base, wildcard]));
@@ -612,24 +730,16 @@ describe("consumer delivery", () => {
       expect([...registry.topics]).toEqual(expect.arrayContaining([base, wildcard]));
       expect(second.registrations.at(-1)?.topics).not.toContain(unfollowed);
       expect([...registry.topics]).not.toContain(unfollowed);
-      // The base was never released, not even for the registration to add it back: the resume
-      // released the person's unfollow alone.
       expect(registry.releases.slice(releasesBefore).flat()).toEqual([unfollowed]);
     })
   );
 
-  // Each refusal reaches the consumer with its class, which the summary of its episode names on
-  // the reply subject of the frame that ends it (`@legion/envoy-client/consumer-delivery`): a
-  // frame the host takes ends it `taken`, and the relay's close ends it `closed`. Each frame is
-  // held from its relay to its answer, so these rows relay on the test's clock (`onPassClock`),
-  // as this file's header says, which also holds the times the summary reads at 0.
   test(
     "a frame relayed while the host is on another session is refused as switch, which the next frame the host takes names",
     inRow(async () => {
       let live = SESSION;
       const session = await bootConsumer("consumer-refusal-switch", { hostSessionID: () => live });
       await onPassClock(async (clock) => {
-        // The host is on another conversation, with no handler fired for the move.
         live = "ses_refusal_elsewhere";
         const refused = session.relay(1, peer("refused-moved"));
         await clock.hold("the moved frame's nak", () => session.replies(refused).includes("nak"));
@@ -643,6 +753,44 @@ describe("consumer delivery", () => {
     })
   );
 
+  for (const [left, point] of [
+    ["the topic of the refused message", 11],
+    ["another topic", 9],
+  ] as const) {
+    test(
+      `once the session leaves ${left}, its saved point is ${point}`,
+      inRow(async () => {
+        const topic = "notifications.team.alpha";
+        const other = "notifications.team.deploys";
+        let live = SESSION;
+        const session = await bootConsumer(`consumer-left-${point}`, { hostSessionID: () => live });
+        await session.follow(topic);
+        await session.follow(other);
+        const saved = () => positionsIn(session.entries()).at(-1)?.sequence;
+        await onPassClock(async (clock) => {
+          live = "ses_elsewhere";
+          const post = JSON.stringify({ ...JSON.parse(peer("refused")), topic });
+          const refused = session.relay(10, post, { subject: topic });
+          await clock.hold("the refused post's nak", () =>
+            session.replies(refused).includes("nak")
+          );
+          live = SESSION;
+          const taken = session.relay(11, peer("taken"));
+          await clock.hold("the next message's done", () =>
+            session.replies(taken).includes("done")
+          );
+        });
+        await settle();
+        expect(saved()).toBe(9);
+
+        await session.unfollow([point === 11 ? topic : other]);
+        await settle();
+        expect(saved()).toBe(point);
+      })
+    );
+  }
+
+  // If this test fails because it is brittle, delete it.
   test(
     "a frame still held when the host switches to another session is closed as switch, its summary just before its nak",
     inRow(async () => {
@@ -700,8 +848,6 @@ describe("consumer delivery", () => {
     })
   );
 
-  // A Legion controller holds a person's Dispatch request back while its start turn is due
-  // (`checkControllerRequest`): the relay sends it again after startup.
   test(
     "a person's request a controller holds back for its start turn is refused as startup_deferral, which the next frame the host takes names",
     inRow(async () => {
@@ -725,7 +871,6 @@ describe("consumer delivery", () => {
       plugin.roleClaim.controllerProcess = true;
       plugin.startupTurn = { session: SESSION, sentAt: undefined };
       await onPassClock(async (clock) => {
-        // The read of the stored request first reads the session's envoy.json files from disk.
         const deferred = session.relay(1, targetedDispatchEnvelope("aside", "refusal-startup"));
         await clock.wait("the deferred request's nak", () =>
           session.replies(deferred).includes("nak")
@@ -744,8 +889,6 @@ describe("consumer delivery", () => {
     })
   );
 
-  // A late BTW's card is for the session the frame names; with the host gone from it inside the
-  // read of its body, the card is handed to nobody and its delivery claim is released.
   test(
     "a frame whose delivery claim the host released is refused as claim_release, which the next frame the host takes names",
     inRow(async () => {

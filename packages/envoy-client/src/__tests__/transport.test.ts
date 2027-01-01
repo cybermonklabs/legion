@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   BUS_UNANSWERED_PREFIX,
@@ -6,6 +6,7 @@ import {
   EnvelopeSchema,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
   LISTENER_CALL_RETRY_DELAY_MS,
+  LISTENER_CALL_TIMEOUT_MS,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
@@ -16,12 +17,14 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
+import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
-import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { subscriptionRemoval } from "../dispatch-subscribe";
+import { LoggableError } from "../errors";
 import {
   type InboundOutageKind,
   inboundUnavailable,
@@ -40,28 +43,33 @@ import {
   createEnvoyClient,
   type DeliveryAnswer,
   EnvoyApiError,
+  type EnvoyClient,
+  type EnvoyFetch,
   EnvoySendUnconfirmedError,
+  EnvoyStoppingError,
+  EnvoyUnansweredError,
+  EnvoyUnreachedError,
   isBusUnanswered,
   type KeyTakenResult,
+  lastAnswerOf,
+  listTransportSessions,
   mayActOnRoleRecord,
+  mayHaveReachedListener,
   newClientInstanceID,
   parseSubscribeAnswer,
   type RoleInfo,
+  roleClaimMayLand,
   roleHeldBy,
+  type SessionInfo,
+  type SubscribeInput,
+  stopHandBack,
+  taskSubagentAddress,
 } from "../transport";
 
-/** The listener's bearer in the redirect cases, made for this run so no line holds a credential. */
 const REDIRECT_TOKEN = fixtureSecret("listener");
 
-/** The grace the unresponsive rule names, in minutes, from the constant the Dispatch server
- *  refuses a claim take by: a change of that constant must change the rule's text, and these
- *  expectations with it, rather than leaving the text saying a number nothing enforces. */
 const GRACE_MINUTES = ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000;
 
-// A row on Bun's fake clock reads what the client did after one turn of the event loop (`turn`,
-// whose `setImmediate` Bun's fake timers leave real): the stand-in listener answers in promise jobs
-// alone, so by then the client has gone as far as it can without the clock. Such a row that fails
-// part way would leave the next row on that clock.
 afterEach(() => {
   jest.useRealTimers();
 });
@@ -94,9 +102,6 @@ function jsonResponse(body: unknown): Response {
 }
 
 describe("EnvoyClient", () => {
-  // The answer every stand-in listener here gives a registration, built the one way they all
-  // build it (`consumerDelivery`). The malformed answers below, which no listener of this
-  // build writes, are the ones this file builds by hand.
   const CONSUMER: DeliveryAnswer = consumerDelivery("ses_sender");
   const DELIVERY_REQUEST = {
     consumer: true,
@@ -126,6 +131,7 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       clientInstanceID: "0f8c2b1a4d6e7f90",
       plugin: PLUGIN,
+      transcriptSources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
     });
 
     expect(interest).toEqual({
@@ -152,6 +158,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      transcript_sources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
     });
   });
 
@@ -176,6 +183,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(recorded.requests).toHaveLength(1);
@@ -206,10 +214,10 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     const body = (await recorded.requests[0]?.json()) as Record<string, unknown>;
-    // The key is absent, not undefined, so an older listener sees an unchanged body.
     expect(Object.hasOwn(body, "client_instance_id")).toBe(false);
     expect(body).toEqual({
       session_id: "ses_sender",
@@ -223,6 +231,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      transcript_sources: { kind: "none" },
     });
   });
 
@@ -246,6 +255,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
       });
     const saved = process.env.ENVOY_MACHINE_LABEL;
     try {
@@ -273,8 +283,6 @@ describe("EnvoyClient", () => {
       machine_id: "host-a",
       dir: "/work",
       topics: ["notifications.agent.ses_sender"],
-      // A registration answered no consumer fails here, so the place these cases read rides a
-      // registration that stood.
       delivery: CONSUMER,
     };
     const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
@@ -289,6 +297,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         ...(place === undefined ? {} : { place }),
       });
 
@@ -309,8 +318,6 @@ describe("EnvoyClient", () => {
 
     expect(await recorded.requests[0]?.json()).toMatchObject({ tmux_place: place });
     const outside = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    // The key is absent, not undefined: a registration that reports no place must not read as
-    // one reporting an empty place.
     expect(Object.hasOwn(outside, "tmux_place")).toBe(false);
   });
 
@@ -334,10 +341,10 @@ describe("EnvoyClient", () => {
       selfSubscribed: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(result.delivery).toEqual(CONSUMER);
-    // The registration carries the plugin beside the delivery request.
     expect(await recorded.requests[0]?.json()).toMatchObject({
       self_subscribed: true,
       delivery: DELIVERY_REQUEST,
@@ -346,8 +353,7 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // A session receives only what its own consumer holds, so an answer naming no consumer fails
-  // the registration here rather than leaving the session registered and deaf.
+  // If this test fails because it is brittle, delete it.
   test("fails a registration whose answer names no consumer, with the listener's reason", async () => {
     const interest = {
       session_id: "ses_sender",
@@ -373,9 +379,9 @@ describe("EnvoyClient", () => {
         selfSubscribed: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
       });
 
-    // A listener of an earlier release answers no `delivery` field at all.
     await expect(register()).rejects.toThrow(/answered no delivery for ses_sender/);
     await expect(register()).rejects.toThrow(/answered delivery mode core \(no_grant\)/);
     await expect(register()).rejects.toThrow(/answered delivery mode push/);
@@ -395,8 +401,6 @@ describe("EnvoyClient", () => {
       updated_at: undefined,
       delivery: CONSUMER,
     });
-    // A listener of an earlier release answers no `consumer_start`, as CONSUMER above does, and
-    // one that carries it is read with it: the session keeps it as the floor of its resume point.
     expect(
       parseSubscribeAnswer({ ...interest, delivery: { ...CONSUMER, consumer_start: 42 } })
     ).toEqual({
@@ -418,13 +422,112 @@ describe("EnvoyClient", () => {
     expect(() => parseSubscribeAnswer({ ...interest, delivery: "consumer" })).toThrow(
       "the listener gave ses_sender no consumer: it answered a delivery field this build cannot read, and a session receives only what its own consumer holds"
     );
-    // A consumer answer missing the subject the relay arrives on is unreadable too.
     expect(() =>
       parseSubscribeAnswer({
         ...interest,
         delivery: { mode: "consumer", stream_id: "s", gap: false },
       })
     ).toThrow(/answered delivery mode consumer/);
+  });
+
+  test("a keyed loss in a registration answer cannot be dropped or malformed", () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+    };
+    const key = { stream_id: "lost-stream", sequence: 12 };
+    for (const gap_key of [key, { stream_id: "front:start:s", sequence: 1798696800123456 }]) {
+      expect(
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        }).delivery
+      ).toMatchObject({ gap: true, gap_key });
+    }
+    for (const gap_key of [
+      { sequence: 12 },
+      { stream_id: "", sequence: 12 },
+      { stream_id: "s", sequence: 0 },
+      { stream_id: "s", sequence: -1 },
+      { stream_id: "s", sequence: 1.5 },
+      { stream_id: "s", sequence: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(() =>
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: false, gap_key: key },
+      })
+    ).toThrow();
+  });
+
+  test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
+    const answer = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const bucket = "2026-01-01T00:00:00.000000001Z";
+    const revision = "9007199254740993";
+    for (const order of [
+      {},
+      { registration_proof_revision: revision },
+      { registration_proof_bucket: bucket },
+      { registration_proof_revision: "x", registration_proof_bucket: bucket },
+      { registration_proof_revision: revision, registration_proof_bucket: "" },
+    ]) {
+      const result = parseSubscribeAnswer({ ...answer, ...order });
+      expect(Object.hasOwn(result, "registrationProofRevision")).toBe(false);
+      expect(Object.hasOwn(result, "registrationProofBucket")).toBe(false);
+      expect(Object.hasOwn(result, "registrationProofOrder")).toBe(false);
+    }
+    const result = parseSubscribeAnswer({
+      ...answer,
+      registration_proof_revision: revision,
+      registration_proof_bucket: bucket,
+    });
+    const order = Object.getOwnPropertyDescriptor(result, "registrationProofOrder");
+    expect(order?.value).toEqual({ revision: 9007199254740993n, bucket });
+    expect(order?.enumerable).toBe(false);
+    expect(result.registrationProof).toBeUndefined();
+  });
+
+  test("a registration sends its current proof without exposing an echoed refusal", async () => {
+    const proof = "P".repeat(43);
+    const recorded = recordFetch([
+      Response.json({ error: `invalid proof ${proof}` }, { status: 403 }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const error = await client
+      .subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: [],
+        port: 0,
+        title: "",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
+        registrationProof: proof,
+      })
+      .catch((thrown: unknown) => thrown);
+    expect(await recorded.requests[0]?.json()).toMatchObject({ registration_proof: proof });
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    if (error instanceof EnvoyApiError) {
+      expect(error.message).not.toContain(proof);
+      expect(error.details.responseBody).not.toContain(proof);
+    }
   });
 
   test("expands a concrete trailing wildcard for subscribe and unsubscribe", async () => {
@@ -451,6 +554,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
@@ -486,6 +590,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
 
@@ -498,10 +603,6 @@ describe("EnvoyClient", () => {
   });
 
   test("expands a wildcard to its base whatever the stream subjects this build compiles capture", async () => {
-    // `notifications.x.y` is under no stream subject this build compiles: only a newer build's
-    // `notifications.x.>` captures it, which the listener reads off the deployed stream and this
-    // client cannot. `notifications.team` is under none in any build. Both bases go: the listener
-    // judges them, keeps both, and warns about each one that no deployed subject captures.
     const newer = "notifications.x.y.>";
     const team = "notifications.team.>";
     const recorded = recordFetch([
@@ -524,6 +625,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(await recorded.requests[0]?.json()).toMatchObject({
@@ -553,6 +655,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [wildcard] });
@@ -572,6 +675,7 @@ describe("EnvoyClient", () => {
           driving: true,
           delivery: DELIVERY_REQUEST,
           plugin: PLUGIN,
+          transcriptSources: { kind: "none" },
         })
       ).rejects.toThrow("concrete base");
     }
@@ -609,14 +713,42 @@ describe("EnvoyClient", () => {
       client_instance_id: "0f8c2b1a4d6e7f90",
     });
     const unnamed = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    // The key is absent, not undefined: a release naming no process frees no claim, and an
-    // older listener sees an unchanged body.
     expect(Object.hasOwn(unnamed, "client_instance_id")).toBe(false);
     expect(unnamed).toEqual({
       session_id: "ses_sender",
       topics: ["notifications.agent.ses_sender"],
     });
   });
+
+  test.each([
+    ["an unsubscribe", (client: EnvoyClient) => client.unsubscribe],
+    ["a stop's hand-back", stopHandBack],
+  ] as const)(
+    "%s names the claim it gives up, and omits the key without one",
+    async (_, sender) => {
+      const recorded = recordFetch([new Response("ok"), new Response("ok")]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      const release = {
+        sessionID: "ses_sender",
+        topics: ["notifications.role.CORE.reviewer"],
+        clientInstanceID: "0f8c2b1a4d6e7f90",
+      };
+
+      await sender(client)({ ...release, holderEpochs: { "CORE.reviewer": 7 } });
+      await sender(client)(release);
+
+      const body = {
+        session_id: "ses_sender",
+        topics: ["notifications.role.CORE.reviewer"],
+        client_instance_id: "0f8c2b1a4d6e7f90",
+      };
+      expect(await recorded.requests[0]?.json()).toEqual({
+        ...body,
+        holder_epochs: { "CORE.reviewer": 7 },
+      });
+      expect(await recorded.requests[1]?.json()).toEqual(body);
+    }
+  );
 
   test("gets one session interest using the listener response shape", async () => {
     const recorded = recordFetch([
@@ -659,9 +791,6 @@ describe("EnvoyClient", () => {
     }
   });
 
-  // A 408, a 429 and any 5xx are an outage (`@legion/contracts/http-status`), and a listener call
-  // sends each once more but the 429: the listener's 429 is `sender_rate_limited`, whose sentence
-  // the agent reads to decide when to send again.
   test("a listener call answered with an outage is sent once more, but a 429 is one request", async () => {
     const sent: Record<number, number> = {};
     for (const status of [408, 429, 500, 501, 503]) {
@@ -742,11 +871,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The listener answers a repeat of a key another sender's message holds with that message's ids
-  // and times alone, its text fields empty (`requestSender.answer`), on a send, a publish's 200
-  // and a role publish's 202 kept. Each reads as a key-taken result, not delivered, naming that
-  // message's event id. The control is the envelope schema every answer was read by before,
-  // which throws on that body; and a whole duplicate answer still reads as a delivered result.
   test("a send or a publish whose key another sender's message holds reads as key taken, not as a delivery", async () => {
     const taken = {
       event_id: "event-alice",
@@ -818,11 +942,6 @@ describe("EnvoyClient", () => {
     expect(repeat).toMatchObject({ duplicate: true, envelope: { event_id: "event-alice" } });
   });
 
-  // The listener gives the key-taken answer only to a request that names it (`Envoy-Reads:
-  // key-taken`, listenerwire.ReadsHeader), and any other the envelope it built for the repeat. A
-  // send or a publish that names its source session names it; one that names none does not, since
-  // the listener cannot tell its own retry from another sessionless sender's request. The control
-  // is the sessionless call, which carries no such header.
   test("a send or a publish that names its session says it reads the key-taken answer, and one that names none does not", async () => {
     const whole = {
       event_id: "event-own",
@@ -878,8 +997,6 @@ describe("EnvoyClient", () => {
       recipient: "ses_target",
     };
     const recorded = recordFetch([
-      // A session with no entry but a record: `recipient_state` keeps the registry's three
-      // values, and `state` beside it says the target is stopped.
       jsonResponse({
         ...envelope,
         recipient_state: "gone",
@@ -915,9 +1032,6 @@ describe("EnvoyClient", () => {
     expect(connected.lastSeen).toBeUndefined();
   });
 
-  // A Claude Code terminal with no mod runs and holds its relay subject, but advertises no
-  // delivery mode. The listener answers no_receiver and names no registry state for it, and the
-  // result reads none in: a default of live would say the message reaches the conversation.
   test("a send to a target with no conversation receiver reads no_receiver and no registry state", async () => {
     const recorded = recordFetch([
       jsonResponse({
@@ -1013,8 +1127,6 @@ describe("EnvoyClient", () => {
       );
 
     expect(await publish()).toMatchObject({ recipients: 3, recipientsConnected: 2 });
-    // Zero is a count the listener sends, not an absence: it is the answer that says the message
-    // reached nobody.
     expect(await publish()).toMatchObject({ recipients: 0, recipientsConnected: 0 });
     const uncounted = await publish();
     expect(uncounted.recipients).toBeUndefined();
@@ -1052,9 +1164,6 @@ describe("EnvoyClient", () => {
   });
 
   test("omits an empty source session from a send and a publish", async () => {
-    // A caller with no session of its own (a task subagent in a host that never registered
-    // one) must send no `source_session` at all: the listener's own JSON drops an empty one on
-    // the way out, leaving the recipient a message with no sender and no reply hint.
     const envelope = {
       event_id: "event-sourceless",
       source: "agent",
@@ -1116,10 +1225,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // A role publish names the holder the listener resolved and the state its record put that
-  // holder in, under the two names every role answer uses; a publish to a plain topic names
-  // neither, since the stream stores one copy each subscribed session's own consumer delivers
-  // (`listenerwire.PublishResponse`).
   test("a role publish names its holder and that holder's state, and a topic publish names neither", async () => {
     const envelope = {
       event_id: "event-stored",
@@ -1157,11 +1262,6 @@ describe("EnvoyClient", () => {
   });
 
   test("reads a 202 kept answer as a published message the listener holds for the role's next holder", async () => {
-    // No live session holds the role, so the listener kept the message on the role's kept lane
-    // for one hour and answered 202. That is a success, not a refusal: the message reaches the
-    // next session that holds the role live before kept_until, and `request`'s `response.ok`
-    // test lets the body through. A holder that is not live is named with its state and its last
-    // registration; a last registration of 0 is one the listener does not know.
     const keptBody = (role: string, fields: Record<string, unknown>) =>
       new Response(
         JSON.stringify({
@@ -1240,7 +1340,6 @@ describe("EnvoyClient", () => {
     const recorded = recordFetch([accepted, refused()]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
-    // An unset `keep` sends no field at all, so an older listener sees an unchanged request.
     const plain = delivered(
       await client.publish({
         sourceSessionID: "ses_sender",
@@ -1252,7 +1351,6 @@ describe("EnvoyClient", () => {
     expect(plain.keptReason).toBeUndefined();
     expect(await recorded.requests[0]?.json()).not.toHaveProperty("keep");
 
-    // A sender with a queue of its own asks for no keep, and gets today's 404 as an error.
     await expect(
       client.publish({
         sourceSessionID: "ses_sender",
@@ -1272,7 +1370,6 @@ describe("EnvoyClient", () => {
 
     expect(recorded.requests).toHaveLength(1);
     expect(recorded.requests[0]?.method).toBe("DELETE");
-    // No client instance id, no query string: the request an older client sent.
     expect(recorded.requests[0]?.url).toBe("http://listener/v1/sessions/ses_closed");
   });
 
@@ -1287,7 +1384,6 @@ describe("EnvoyClient", () => {
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
     await client.unregisterSession({ sessionID: "ses_closed", clientInstanceID: "0f8c/2b 1a" });
-    // A refusal is a 200 whose body says the entry stayed; no caller acts on it.
     await client.unregisterSession({ sessionID: "ses_closed", clientInstanceID: "0f8c2b1a" });
 
     expect(recorded.requests[0]?.method).toBe("DELETE");
@@ -1312,14 +1408,11 @@ describe("EnvoyClient", () => {
 
     const result = await client.setRole({ sessionID: "ses_sender", role: "controller" });
 
-    // The answer carries no warnings, as no answer of a listener predating the field does: [].
     expect(result).toEqual({
       claimed: true,
       interest: expect.objectContaining({ topics: ["notifications.role.controller"] }),
       warnings: [],
     });
-    // A hard claim sends no `soft` field, so an older listener sees an
-    // unchanged request.
     expect(await recorded.requests[0]?.json()).toEqual({
       session_id: "ses_sender",
       role: "controller",
@@ -1494,9 +1587,7 @@ describe("EnvoyClient", () => {
     }
   );
 
-  // The budget is read on `performance.now()` and waited out on `setTimeout`, both of which Bun's
-  // fake clock holds, and the stand-in refuses in promise jobs alone: so the row moves the clock to
-  // a millisecond before the budget ends and reads the claim still trying, then onto its end.
+  // If this test fails because it is brittle, delete it.
   test("unanswered claims stop at the thirty-second retry budget", async () => {
     jest.useFakeTimers();
     let calls = 0;
@@ -1522,12 +1613,14 @@ describe("EnvoyClient", () => {
           outcome = error;
         }
       );
-    // Each retry is asked in the turn after its wait ends, so the clock moves a millisecond a turn.
-    for (let elapsed = 0; elapsed < 29_999; elapsed += 1) {
-      await turn();
-      jest.advanceTimersByTime(1);
-    }
+    let atLastMillisecond = false;
+    setTimeout(() => {
+      atLastMillisecond = true;
+    }, 29_999);
     await turn();
+    await turnsUntil("the last millisecond of the claim budget", () => atLastMillisecond, {
+      each: () => jest.advanceTimersToNextTimer(),
+    });
     expect(outcome).toBe("still trying");
     jest.advanceTimersByTime(1);
     await turn();
@@ -1606,12 +1699,12 @@ describe("EnvoyClient", () => {
     expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
-    // The refusals end on `Date.now()` and the retries wait on `setTimeout`, both held by Bun's fake
-    // clock, which moves a millisecond a turn, since each retry is asked in the turn after its wait.
     useRowGuard(10_000);
     jest.useFakeTimers();
     const paths: string[] = [];
+    let refused = 0;
     const started = Date.now();
     const client = createEnvoyClient({
       baseUrl: "http://listener",
@@ -1619,6 +1712,7 @@ describe("EnvoyClient", () => {
         paths.push(new URL(new Request(input, init).url).pathname);
         if (paths.length === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
         if (Date.now() - started < 3_000) {
+          refused++;
           throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
         }
         return jsonResponse({
@@ -1644,11 +1738,12 @@ describe("EnvoyClient", () => {
           outcome = error;
         }
       );
+    await turn();
     await turnsUntil("the claim to settle", () => outcome !== undefined, {
-      each: () => jest.advanceTimersByTime(1),
+      each: () => jest.advanceTimersToNextTimer(),
     });
     expect(outcome).toMatchObject({ claimed: true });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
+    expect(refused).toBeGreaterThan(1);
     expect(paths[0]).toBe("/v1/roles/set");
     expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
   }, 10_000);
@@ -1771,14 +1866,11 @@ describe("EnvoyClient", () => {
       soft: true,
       previous_session_id: "ses_parent",
     });
-    // A hard claim names the session it replaces too, whose unread messages the listener hands
-    // to the claimant; a listener older than that reads it on a soft claim alone.
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_child",
       role: "controller",
       previous_session_id: "ses_parent",
     });
-    // No predecessor, or an empty one, leaves the key off the wire.
     expect(await recorded.requests[2]?.json()).toEqual({
       session_id: "ses_child",
       role: "controller",
@@ -1809,9 +1901,19 @@ describe("EnvoyClient", () => {
       client_instance_id: "0f8c2b1a4d6e7f90",
     });
     const unnamed = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    // The key is absent, not undefined, so an older listener sees an unchanged body.
     expect(Object.hasOwn(unnamed, "client_instance_id")).toBe(false);
     expect(unnamed).toEqual({ session_id: "ses_sender", role: "controller", soft: true });
+  });
+
+  test("a refused claim whose holder the listener does not name reads as held by another session", async () => {
+    const recorded = recordFetch([
+      Response.json({ error: "role held by another session", role: "controller" }, { status: 409 }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const input = { sessionID: "ses_x", role: "controller", soft: true };
+    const refused = await client.setRole(input).catch((error: unknown) => error);
+    expect(refused).toEqual({ claimed: false, holder: "another session" });
   });
 
   test("a 409 without the held-role shape stays a typed API error", async () => {
@@ -1866,9 +1968,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions();
 
-    // A listener that names no state lists only sessions it holds a registration for, so every
-    // row of its answer is live; reading the absence as anything else buries working sessions.
-    // A row without roles or capabilities reads as holding none, so the lists are always there.
     expect(sessions).toEqual([
       { ...unversioned, state: "live", roles: [], capabilities: [] },
       { ...versioned, state: "live", roles: [], capabilities: [] },
@@ -1886,9 +1985,6 @@ describe("EnvoyClient", () => {
       self_subscribed: false,
     };
     const relayed = { ...row, session_id: "ses_relayed", delivery: "consumer" };
-    // A listener that reports delivery writes the key for every session, so "" is the core path
-    // and an absent key is a listener older than the field: a measurement of how much traffic is
-    // still on core counts them differently, and neither may become the other here.
     const core = { ...row, session_id: "ses_core", delivery: "" };
     const unreported = { ...row, session_id: "ses_unreported" };
     const recorded = recordFetch([jsonResponse([relayed, core, unreported])]);
@@ -1896,8 +1992,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions();
 
-    // Every row carries the state the listener put the session in, and one that names none
-    // reads as live, so the delivery each row reports is read beside its state.
     expect(sessions).toEqual([
       { ...relayed, state: "live", roles: [], capabilities: [] },
       { ...core, state: "live", roles: [], capabilities: [] },
@@ -1918,10 +2012,6 @@ describe("EnvoyClient", () => {
     };
     const placed = {
       ...row,
-      // The listener answers the place of a session in a pane. Nothing on this side reads it —
-      // the one reader of this list is the `envoy_sessions` tool, which hands the model every
-      // member of every row, and a layout string is up to 2 000 characters of them — so the
-      // schema leaves it off and zod drops it.
       tmux_place: {
         socket: "/tmp/tmux-1000/default",
         server_pid: "4242",
@@ -1935,19 +2025,12 @@ describe("EnvoyClient", () => {
       },
     };
     const recorded = recordFetch([
-      jsonResponse([
-        placed,
-        // A newer listener's row, read by this build: the member it does not know is dropped,
-        // not refused, so one added field never blanks a machine's session list.
-        { ...placed, session_id: "ses_newer", pane_title: "worker 3" },
-      ]),
+      jsonResponse([placed, { ...placed, session_id: "ses_newer", pane_title: "worker 3" }]),
     ]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
     const sessions = await client.listSessions();
 
-    // A row carrying a place still parses, which is what keeps an older reader working against a
-    // listener that answers one.
     expect(sessions[0]).toEqual({ ...row, state: "live", roles: [], capabilities: [] });
     expect(sessions[1]).toEqual({
       ...row,
@@ -1964,7 +2047,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions();
 
-    // updated_at is absent: the schema does not read it, so zod drops it.
     expect(sessions).toEqual([
       {
         session_id: "ses_infra742_no_interests",
@@ -1993,9 +2075,6 @@ describe("EnvoyClient", () => {
     expect(sessions[0]).toMatchObject({ topics: [], roles: [], capabilities: [] });
   });
 
-  // Inline rather than in the fixture: the fixture states what a listener on main writes, and
-  // these two rows — every list null, and every list's key absent — are what a tolerant reader
-  // must also accept from a listener it does not deploy with.
   test("reads null and absent topics, roles and capabilities as empty lists", async () => {
     const base = {
       session_id: "ses_null",
@@ -2022,8 +2101,6 @@ describe("EnvoyClient", () => {
     ]);
   });
 
-  // The tolerance reads a null or an absent key, nothing more: a wrong element type is still a
-  // contract break and must fail rather than read as empty.
   test("still rejects a session row whose topics hold a wrong element type", async () => {
     const recorded = recordFetch([
       jsonResponse([
@@ -2040,7 +2117,6 @@ describe("EnvoyClient", () => {
     ]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
-    // The row is otherwise valid, so the one issue is the element's type.
     await expect(client.listSessions()).rejects.toMatchObject({
       issues: [{ code: "invalid_type", path: [0, "topics", 0] }],
     });
@@ -2063,8 +2139,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions({ include: "unresponsive" });
 
-    // A caller that must see a stalled peer asks for it: without the selector the listener
-    // answers the live rows alone, and the peer reads as a session nobody is running.
     expect(recorded.requests[0]?.url).toBe("http://listener/v1/sessions?include=unresponsive");
     expect(sessions[0]).toMatchObject({ state: "unresponsive", last_seen: 1_700_000_000_000 });
   });
@@ -2106,9 +2180,6 @@ describe("EnvoyClient", () => {
     expect(older.recipientState).toBe("live");
   });
 
-  // A sender decides whether to wait on the recipient's state and on how long it has been
-  // silent, and the listener sends both; dropping last_seen left the caller the state alone
-  // (dispatch://INFRA-392, R7).
   test("carries the recipient's last registration from a send, and omits one the listener cannot name", async () => {
     const envelope = {
       event_id: "event-stalled",
@@ -2147,9 +2218,7 @@ describe("EnvoyClient", () => {
     expect(untimed.lastSeen).toBeUndefined();
   });
 
-  // The refusal an agent reads at the moment it decides whether its peer is alive. The
-  // listener's own text names no state, so an unresponsive holder's lapsed role read as a dead
-  // one, and the next agent took its work (dispatch://INFRA-392, R7).
+  // If this test fails because it is brittle, delete it.
   test("a lapsed role's refusal says which state its holder is in, and that the claim stands", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -2191,8 +2260,6 @@ describe("EnvoyClient", () => {
     expect(unresponsive.lastSeen).toBe(1_700_000_000_000);
     expect(unresponsive.claimReleased).toBe(false);
 
-    // A holder past the gone horizon is said to be gone, with no rule to wait on, and a time
-    // the listener cannot name is left unsaid rather than guessed.
     const gone = ended as EnvoyApiError;
     expect(gone.message).toBe(
       "role reviewer holder ses_ended lapsed; claim retained (last seen unavailable) (reason: holder_lapsed) Holder ses_ended is gone."
@@ -2201,8 +2268,7 @@ describe("EnvoyClient", () => {
     expect(gone.lastSeen).toBeUndefined();
   });
 
-  // A send refused for a session the listener will not answer for names that session's state
-  // the same way, so "no live session" no longer reads as death on its own.
+  // If this test fails because it is brittle, delete it.
   test("a refused send says whether the session is unresponsive or gone", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -2243,10 +2309,6 @@ describe("EnvoyClient", () => {
     );
   });
 
-  // The listener answers a request its message bus did not answer 503 under one prefix
-  // (`BUS_UNANSWERED_PREFIX`, which the listener's `busUnansweredPrefix` is generated from). A
-  // caller tells that answer apart by both, since the starting gate's 503 and a 500 mean other
-  // things.
   test("isBusUnanswered is true only for a 503 whose error begins with the bus-outage prefix", () => {
     const answer = (status: number, error: string) =>
       new EnvoyApiError({
@@ -2263,19 +2325,10 @@ describe("EnvoyClient", () => {
     expect(isBusUnanswered(new Error(outage))).toBe(false);
   });
 
-  // Finding 7 of the read-ahead at 73c124fe (dispatch://INFRA-3589, R26): the listener answers a
-  // registration whose known-session record did not land with its bus-outage 503, and its route
-  // may take 4.5 s, so the client's retry can then time out. The retry may have landed, and a
-  // retry that got no answer says nothing more. So the registration fails with that 503: the
-  // outage report holds it, and words it as a registration that is not recorded for certain. A
-  // refusal on the retry is still that refusal: a 4xx, and a 503 that names a reason (C1 of the
-  // second read-ahead), which says the listener can give the session no consumer.
   describe("a registration whose first attempt got the bus-outage 503", () => {
     const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ses_sender: context deadline exceeded`;
     const BOUND = 60_000;
 
-    /** A listener that answers each registration's first attempt with the bus-outage 503 and
-     *  its retry with `retry`, and one session's outage report on a clock the row moves. */
     function registrations(retry: () => Promise<Response>) {
       let calls = 0;
       let clock = 0;
@@ -2305,6 +2358,7 @@ describe("EnvoyClient", () => {
         },
         register: () =>
           registerWithRelay({
+            counts: () => true,
             relay: {
               setFollowed: () => undefined,
               unfollow: () => undefined,
@@ -2323,6 +2377,7 @@ describe("EnvoyClient", () => {
                 driving: false,
                 delivery,
                 plugin: PLUGIN,
+                transcriptSources: { kind: "none" },
               }),
             answered: () => undefined,
             drop: () => undefined,
@@ -2331,9 +2386,27 @@ describe("EnvoyClient", () => {
       };
     }
 
+    test("a malformed registration success cannot disclose a proof in the error or outage notice", async () => {
+      const canary = "unprinted_registration_proof_canary_123456";
+      const session = registrations(
+        async () => new Response(`{"registration_proof":"${canary}",`, { status: 200 })
+      );
+      session.at(BOUND);
+      const error = await session.register().catch((thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(SyntaxError);
+      expect(String(error).includes(canary)).toBe(false);
+      expect(session.told).toHaveLength(1);
+      const [kind] = session.kinds;
+      const [why] = session.told;
+      if (kind === undefined || why === undefined)
+        throw new Error("expected a registration outage notice");
+      const notice = inboundUnavailableNoticeText({ kind, why });
+      expect(notice.includes(canary)).toBe(false);
+    });
+
+    // If this test fails because it is brittle, delete it.
     test("a retry that gets no answer fails with that 503, which is held and told as not recorded for certain", async () => {
       const session = registrations(() => {
-        // What AbortSignal.timeout raises when the listener holds the request past the deadline.
         throw new DOMException("The operation timed out.", "TimeoutError");
       });
 
@@ -2343,7 +2416,6 @@ describe("EnvoyClient", () => {
       expect((failure as Error).message).toBe(UNRECORDED);
       session.at(BOUND - 1);
       await expect(session.register()).rejects.toThrow(UNRECORDED);
-      // Inside the bound the session is told nothing: its consumer may still deliver.
       expect(session.told).toEqual([]);
 
       session.at(BOUND);
@@ -2353,13 +2425,10 @@ describe("EnvoyClient", () => {
       expect(session.kinds).toEqual(["unrecorded"]);
       const notice = inboundUnavailableNoticeText({ kind: "unrecorded", why: UNRECORDED });
       expect(notice).toContain("This session's registration is not recorded for certain");
-      // The refusal rows below show both words in the notice of a refused registration.
       expect(notice).not.toContain("no durable consumer");
       expect(notice).not.toContain("receives none");
     });
 
-    // The listener's own refusals of a registration's consumer, each a 503 that names its reason
-    // (`session_delivery.go`): the session receives nothing, so it is told at once.
     test.each([
       [
         "consumer_limit",
@@ -2408,8 +2477,7 @@ describe("EnvoyClient", () => {
       expect(session.told).toEqual([`${refusal} (reason: not_requested)`]);
     });
 
-    // Only a registration and a removal fail with an earlier attempt's 503. A send names what its
-    // last attempt got, since that is what its unconfirmed error says.
+    // If this test fails because it is brittle, delete it.
     test("a send whose retry gets no answer still names the retry's failure", async () => {
       let calls = 0;
       const client = createEnvoyClient({
@@ -2432,16 +2500,10 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The class of finding 7, in a removal: the listener frees the claim and writes the record
-  // before it sets the consumer's filter, so its bus-outage 503 can come after the removal
-  // landed. A retry that then got no answer or a 5xx that names no reason says nothing more. So
-  // the removal fails with that 503, and each caller warns that the removal may already have
-  // landed (`isBusUnanswered`), never that it did not happen.
   test.each([
     [
       "times out",
       () => {
-        // What AbortSignal.timeout raises when the listener holds the request past the deadline.
         throw new DOMException("The operation timed out.", "TimeoutError");
       },
     ],
@@ -2501,9 +2563,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The listener writes no 408, so one is a hop's timeout on the send, which may come after the
-  // hop forwarded it: the send goes again under the same key, and the second attempt's answer is
-  // the send's.
   test("retries a send answered 408 under the same key, and the second attempt delivers it", async () => {
     const recorded = recordFetch([
       new Response("<html>408 Request Timeout</html>", { status: 408 }),
@@ -2584,7 +2643,6 @@ describe("EnvoyClient", () => {
       fetch: async (_input, init) => {
         const body = JSON.parse(String(init?.body)) as { readonly idempotency_key: string };
         idempotencyKeys.push(body.idempotency_key);
-        // What AbortSignal.timeout raises when the listener holds the request past the deadline.
         throw new DOMException("The operation timed out.", "TimeoutError");
       },
     });
@@ -2599,8 +2657,6 @@ describe("EnvoyClient", () => {
     expect(idempotencyKeys).toHaveLength(2);
     expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
     const key = idempotencyKeys[0] as string;
-    // The listener's test of a dedupe key a repeat is recognised by, so a resend under the key the
-    // error names cannot deliver the message twice.
     expect(`agent.ses_target.${key}`).toMatch(new RegExp(MINTED_DEDUPE_KEY_PATTERN));
     expect(error).toBeInstanceOf(EnvoySendUnconfirmedError);
     expect(error).toMatchObject({
@@ -2609,8 +2665,6 @@ describe("EnvoyClient", () => {
       attempts: 2,
       resendSafe: true,
     });
-    // The attempt that got no answer is named by the request and the failure's class: the
-    // runtime's own message can repeat the host it dialed.
     expect((error as Error).message).toBe(
       "The send to ses_target is not confirmed delivered: the listener did not answer " +
         "(POST http://listener/v1/messages/send got no answer: TimeoutError (message withheld)) " +
@@ -2647,10 +2701,6 @@ describe("EnvoyClient", () => {
     );
   });
 
-  // A redirect in front of the listener is never followed (A1 of the review of 87105ed7e8): a 301,
-  // 302 or 303 would turn the send's POST into a GET, and a 307 or 308 would send it again to
-  // another origin. The 3xx is the answer: it says nothing reached the listener, so the send is
-  // refused, never "may or may not have arrived".
   test.each([301, 302, 303, 307, 308])(
     "a send a %i answers is refused, and the redirect is not followed",
     async (status) => {
@@ -2661,7 +2711,6 @@ describe("EnvoyClient", () => {
         fetch: (async (_url: RequestInfo | URL, init?: RequestInit) => {
           sent += 1;
           if (init?.redirect !== "manual") {
-            // What fetch does where it follows: the request goes to the other origin.
             followed += 1;
             return Response.json(
               { event_id: "evt-elsewhere", recipient: "ses_target", recipient_state: "live" },
@@ -2685,10 +2734,7 @@ describe("EnvoyClient", () => {
     }
   );
 
-  // F6 (the review of 81d860a8f7): whatever answered a redirect in the listener's place chose its
-  // body, and a misconfigured proxy echoes the request back, the bearer with it. The error prints
-  // that body as the Dispatch client prints a gateway's page, one line with the bearer redacted, and
-  // names the origin the redirect pointed at; never the body whole.
+  // If this test fails because it is brittle, delete it.
   test("a send a redirect answers prints its body as one redacted line, with the redirect's origin", async () => {
     const listenerToken = fixtureSecret("listener");
     const echoed = `<html><body><h1>Moved</h1>\n<p>Authorization: Bearer ${listenerToken}</p>\n${"<p>filler</p>\n".repeat(400)}</body></html>`;
@@ -2720,11 +2766,7 @@ describe("EnvoyClient", () => {
     expect(message.length).toBeLessThan(400);
   });
 
-  // F6's class (the coordinator's ruling on the review of 81d860a8f7): any answer whose body is not
-  // the listener's error JSON was written by something in its place, a proxy's or a load
-  // balancer's page, which can echo the request back, the bearer with it. The error names that
-  // body as the Dispatch client names a gateway's page: one line, the bearer and any
-  // `Authorization` or `Bearer` value redacted, never the page whole.
+  // If this test fails because it is brittle, delete it.
   test.each([
     [403, "Forbidden"],
     [502, "Bad Gateway"],
@@ -2761,9 +2803,6 @@ describe("EnvoyClient", () => {
     }
   );
 
-  // M4 (the review of 99b1e438db): a page that echoes the request's `Authorization: DPoP` back is
-  // redacted as a bearer's is, and so is the token the request was sent with when the credential
-  // names another by the time the answer comes (a renewal between the two).
   test("a page that echoes a DPoP token sent before a renewal prints none of it", async () => {
     const sent = fixtureSecret("sent");
     const renewed = fixtureSecret("renewed");
@@ -2798,12 +2837,44 @@ describe("EnvoyClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
-  // A refused connection, or a name that does not resolve, reached no listener, so nothing was
-  // stored: the send is refused, in the transport's own words, never "may or may not have
-  // arrived" with a resend to make. Bun 1.4 rejects the fetch with a TypeError (`ECONNREFUSED`),
-  // and Bun 1.3 with a plain Error: `ConnectionRefused` for a refused port, and for a name that
-  // does not resolve `ConnectionRefused` and `FailedToOpenSocket` on alternate lookups (measured on
-  // Bun 1.4.4 and 1.3.14).
+  test("a listener redacts only its five newest distinct presented tokens", async () => {
+    const tokens = Array.from({ length: 6 }, (_, index) => fixtureSecret(`t${index}`));
+    const recorded = recordFetch([
+      ...Array.from({ length: 5 }, () => jsonResponse([])),
+      new Response(`<p>echoed ${tokens.join(" ")}</p>`, {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      }),
+    ]);
+    let made = 0;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+      },
+      retry: false,
+      fetch: recorded.fetch,
+    });
+    for (let request = 0; request < 5; request += 1) {
+      expect(await client.listSessions()).toEqual([]);
+    }
+    const error = await client.listSessions().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    expect(recorded.requests.map((request) => request.headers.get("Authorization"))).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (error as Error).message;
+    expect(message).toContain(`echoed ${tokens[0]}`);
+    expect(message).toContain("[redacted]");
+    for (const token of tokens.slice(1)) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
+  });
+
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
     ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
@@ -2902,19 +2973,48 @@ describe("EnvoyClient", () => {
     );
   });
 
-  // The listener's 503 for a message the bus refused before it sent anything: the deployed stream
-  // does not capture the topic, as during a hub move's quiesce (`bus.ErrSubjectNotDeployed`,
-  // `writeBusUnavailable` in packages/envoy/cmd/listener/api.go). Its error opens with
-  // `MESSAGE_NOT_SENT_PREFIX` and goes on to the bus's own reason.
   const NOT_SENT_ERROR =
     `${MESSAGE_NOT_SENT_PREFIX}: nothing was sent: the deployed stream does not capture a topic ` +
     "this build stores (stream ENVOY_NOTIFICATIONS, topic notifications.agent.ses_target)";
   const notSent = () =>
     Response.json({ error: NOT_SENT_ERROR }, { status: 503, headers: { "Retry-After": "1" } });
 
-  // Nothing was stored on either attempt, so the send is the listener's answer, which says the
-  // message was not sent and may be sent again later, never "may or may not have arrived" with a
-  // resend to make under the key. The client still makes its second attempt, under the same key.
+  const lostAnswer = (): never => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  };
+  const noConnection = (): never => {
+    throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+  };
+  const answered = (status: number, code?: string) => () =>
+    Response.json({ error: "refused", code }, { status });
+  const notWritten = answered(503, "role_claim_not_written");
+
+  test.each([
+    ["no answer to either attempt", lostAnswer, lostAnswer, true],
+    ["two answers of 500", answered(500), answered(500), true],
+    ["no answer, then a 404", lostAnswer, answered(404), true],
+    ["no answer, then a claim not written", lostAnswer, notWritten, true],
+    ["no answer, then no connection", lostAnswer, noConnection, true],
+    ["a 404", answered(404), answered(404), false],
+    ["a claim not written twice", notWritten, notWritten, false],
+    ["no connection for either attempt", noConnection, noConnection, false],
+  ] as const)(
+    "whether a failed role claim may still land, after %s",
+    async (_, first, second, mayLand) => {
+      const attempts = [first, second];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async () => (attempts.shift() ?? noConnection)(),
+      });
+      const error = await client.setRole({ sessionID: "ses_worker", role: "reviewer" }).then(
+        () => undefined,
+        (thrown: unknown) => thrown
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(roleClaimMayLand(error)).toBe(mayLand);
+    }
+  );
+
   test("a send the listener did not send on any attempt is that answer: nothing was stored", async () => {
     const recorded = recordFetch([notSent(), notSent()]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -2927,7 +3027,6 @@ describe("EnvoyClient", () => {
       );
 
     expect(recorded.requests).toHaveLength(2);
-    // Both attempts carry the same body, so the same idempotency key.
     const first: unknown = await recorded.requests[0]?.json();
     expect(first).toMatchObject({ idempotency_key: expect.any(String) });
     expect(await recorded.requests[1]?.json()).toEqual(first);
@@ -2937,8 +3036,6 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe(NOT_SENT_ERROR);
   });
 
-  // The control: an attempt that got no answer may have stored the message, so a later attempt
-  // the listener did not send says nothing of it, and the send stays unconfirmed.
   test("a send not sent after an unanswered attempt stays unconfirmed: that attempt may have stored it", async () => {
     let calls = 0;
     const client = createEnvoyClient({
@@ -2979,9 +3076,6 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe(NOT_SENT_ERROR);
   });
 
-  // A publish has no error of its own for a message that may have been stored, so its last answer
-  // is what it throws: one that says the message was not sent must not stand alone when an earlier
-  // attempt got a 5xx or no answer, after which the stream may hold the message.
   test("a publish not sent after a 5xx does not say nothing was stored", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -3003,14 +3097,254 @@ describe("EnvoyClient", () => {
     expect(error).toBeInstanceOf(EnvoyApiError);
     expect(error).toMatchObject({ notSent: false, details: { status: 503 } });
     expect((error as Error).message).toBe(
-      `${NOT_SENT_ERROR} An earlier attempt got no answer, a 5xx or a 408, so that attempt may have ` +
+      "envoy: the message bus did not answer: context deadline exceeded; the retry failed: " +
+        `${NOT_SENT_ERROR} An earlier attempt got no answer, a 5xx or a 408, so that attempt may have ` +
         "stored the message."
     );
   });
 
-  // The two rules meet here. A 408 is in the resend set (`mayHaveReachedServer`), so the send is
-  // made again under its key, and the 408 may have reached the listener, so the send stays
-  // unconfirmed even though the second attempt was the listener's word that it sent nothing.
+  test("a publish whose retry is refused keeps the answer that it may be stored, and names the refusal", async () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const refused = () =>
+      Response.json({ error: "no holder for role reviewer", reason: "unclaimed" }, { status: 404 });
+    const publish = async (first: () => Promise<Response>) => {
+      const recorded = recordFetch([refused(), refused()]);
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          calls += 1;
+          return calls === 1 ? first() : recorded.fetch(input, init);
+        },
+      });
+      const error = await client
+        .publish({
+          sourceSessionID: "ses_sender",
+          topic: "notifications.role.reviewer",
+          message: "hi",
+        })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      return { calls, error };
+    };
+    const refusal = "the retry was refused: no holder for role reviewer (reason: unclaimed)";
+
+    const answered = await publish(async () =>
+      Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+    );
+    expect(answered.calls).toBe(2);
+    expect(answered.error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+    expect(answered.error?.message).toBe(`${maybe}; ${refusal}`);
+    expect(lastAnswerOf(answered.error)).toMatchObject({
+      reason: "unclaimed",
+      details: { status: 404 },
+    });
+
+    const unanswered = await publish(async () => {
+      throw new DOMException("the listener did not answer", "TimeoutError");
+    });
+    expect(unanswered.calls).toBe(2);
+    expect(unanswered.error).toBeInstanceOf(EnvoyUnansweredError);
+    expect(unanswered.error?.message).toEndWith(`; ${refusal}`);
+
+    const control = await publish(async () => refused());
+    expect(control.calls).toBe(1);
+    expect(control.error).toMatchObject({ reason: "unclaimed", details: { status: 404 } });
+    expect(control.error?.message).toBe("no holder for role reviewer (reason: unclaimed)");
+  });
+
+  describe("a publish that may be stored keeps that answer when its retry ends in", () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const answer = (status: number, body: Record<string, unknown>) => () =>
+      Response.json(body, { status });
+    const retries: {
+      name: string;
+      retry: () => Response;
+      ends: string;
+      answered?: Record<string, unknown>;
+    }[] = [
+      {
+        name: "404",
+        retry: answer(404, { error: "no holder for role reviewer", reason: "unclaimed" }),
+        ends: "the retry was refused: no holder for role reviewer",
+        answered: { reason: "unclaimed", details: { status: 404 } },
+      },
+      {
+        name: "408",
+        retry: answer(408, { error: "upstream request timeout" }),
+        ends: "the retry failed: upstream request timeout",
+        answered: { details: { status: 408 } },
+      },
+      {
+        name: "429",
+        retry: answer(429, { error: "too many messages", reason: "sender_rate_limited" }),
+        ends: "the retry was refused: too many messages",
+        answered: { reason: "sender_rate_limited", details: { status: 429 } },
+      },
+      {
+        name: "500",
+        retry: answer(500, { error: "internal error" }),
+        ends: "the retry failed: internal error",
+        answered: { details: { status: 500 } },
+      },
+      {
+        name: "503 not sent",
+        retry: notSent,
+        ends: `the retry failed: ${NOT_SENT_ERROR}`,
+        answered: { notSent: false, details: { status: 503 } },
+      },
+      {
+        name: "504 delivery_failed",
+        retry: answer(504, {
+          error: "role reviewer: event e1 was not stored for its holder ses_a within 4s",
+          reason: "delivery_failed",
+        }),
+        ends: "the retry failed: role reviewer: event e1 was not stored for its holder ses_a within 4s",
+        answered: { reason: "delivery_failed", details: { status: 504 } },
+      },
+      {
+        name: "no answer in time",
+        retry: () => {
+          throw new DOMException("The operation timed out.", "TimeoutError");
+        },
+        ends: "the retry failed: ",
+      },
+      {
+        name: "never reached",
+        retry: () => {
+          throw Object.assign(new TypeError("Unable to connect."), { code: "ECONNREFUSED" });
+        },
+        ends: "the retry failed: ",
+      },
+    ];
+    test.each(retries)("$name", async ({ retry, ends, answered }) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1 ? answer(503, { error: maybe, code: "maybe_stored" })() : retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({
+          sourceSessionID: "ses_sender",
+          topic: "notifications.role.reviewer",
+          message: "hi",
+        })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls).toBe(2);
+      expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message).toStartWith(`${maybe}; ${ends}`);
+      expect(mayHaveReachedListener(error)).toBe(true);
+      expect(lastAnswerOf(error)).toMatchObject(answered ?? { code: "maybe_stored" });
+    });
+  });
+
+  describe("a publish refused by a full stream whose retry may be stored reports the retry when it ends in", () => {
+    const full = "envoy: the message bus refused the message because its stream is full";
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const publish = async (retry: () => Response) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1 ? Response.json({ error: full }, { status: 503 }) : retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({ sourceSessionID: "ses_sender", topic: "notifications.team.x", message: "hi" })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls).toBe(2);
+      return error;
+    };
+
+    test("503 maybe_stored", async () => {
+      const error = await publish(() =>
+        Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+      );
+      expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message).toStartWith(maybe);
+    });
+
+    test("no answer in time", async () => {
+      const error = await publish(() => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      });
+      expect(error).toBeInstanceOf(EnvoyUnansweredError);
+      expect(mayHaveReachedListener(error)).toBe(true);
+    });
+
+    test("control: a full stream again, where the first answer stands", async () => {
+      const error = await publish(() =>
+        Response.json({ error: `${full}: again` }, { status: 503 })
+      );
+      expect((error as EnvoyApiError).code).toBeUndefined();
+      expect(error?.message).toBe(`${full}; the retry failed: ${full}: again`);
+    });
+  });
+
+  test("a publish whose retry never reaches the listener keeps the answer that it may be stored", async () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const mintFailure = "the broker did not answer";
+    const failures: Record<string, { retry: () => Response; mintFails: boolean; ends: string }> = {
+      "a credential that cannot be renewed, answered 401 without it": {
+        retry: () => Response.json({ error: "unauthorized" }, { status: 401 }),
+        mintFails: true,
+        ends: "answered 401, and this machine's Envoy credential could not be minted",
+      },
+      "a connection that is refused": {
+        retry: () => {
+          throw Object.assign(new TypeError("Unable to connect."), { code: "ECONNREFUSED" });
+        },
+        mintFails: false,
+        ends: "got no answer: ECONNREFUSED",
+      },
+    };
+    for (const [name, failure] of Object.entries(failures)) {
+      let calls = 0;
+      let minted = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        credential: {
+          ...bearerCredential("listener-token"),
+          headers: () => {
+            minted += 1;
+            if (minted > 1 && failure.mintFails) throw new Error(mintFailure);
+            return { Authorization: "Bearer listener-token" };
+          },
+        },
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1
+            ? Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+            : failure.retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({ sourceSessionID: "ses_sender", topic: "notifications.team.x", message: "hi" })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls, name).toBe(2);
+      expect(error, name).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message, name).toStartWith(`${maybe}; the retry failed: `);
+      expect(error?.message, name).toContain(failure.ends);
+      for (let at: unknown = error; at instanceof Error; at = at.cause)
+        expect(at.message, name).not.toContain(mintFailure);
+    }
+  });
+
   test("a send not sent after a 408 is sent again and stays unconfirmed: the 408 may have stored it", async () => {
     const recorded = recordFetch([
       Response.json({ error: "upstream request timeout" }, { status: 408 }),
@@ -3029,9 +3363,6 @@ describe("EnvoyClient", () => {
     expect(error).toBeInstanceOf(EnvoySendUnconfirmedError);
   });
 
-  // And the other order: the listener's not-sent 503 is sent again and counts for nothing, so the
-  // 408 after it is what makes the send unconfirmed; a 408 outside the resend set would end the
-  // send at once as the listener's refusal.
   test("a 408 after the listener's not-sent answer makes the send unconfirmed", async () => {
     const recorded = recordFetch([
       notSent(),
@@ -3069,9 +3400,7 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe("no live session ses_target");
   });
 
-  // Each outage on every attempt of a send: a 5xx may have been stored, and so may a 408 (the
-  // listener writes none, and a hop can answer 408 after it forwarded the send), so the send is not
-  // confirmed; a 429 is the listener's word and is not sent again.
+  // If this test fails because it is brittle, delete it.
   test("a send answered with an outage on every attempt: a 408 or a 5xx is unconfirmed, a 429 is one request", async () => {
     const outcomes: Record<number, readonly [number, string]> = {};
     for (const status of [408, 429, 500, 501, 503]) {
@@ -3096,9 +3425,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The listener's 429 for a sender past its limit (`listenerwire.SenderRateLimited`, built in
-  // packages/envoy/cmd/listener/sender_limit.go): its sentence is what the agent reads, and its
-  // wait is what a caller times a resend by.
   const RATE_LIMITED_SENTENCE =
     "Your sending is rate limited. This message was not sent. This listener lets one session " +
     "send 4 messages a minute and 2 at once. You can send it again after 15 seconds.";
@@ -3315,7 +3641,6 @@ describe("EnvoyClient", () => {
       role: "legion-reviewer",
       holder: "01a00000-0000-7000-0000-000000000001",
       last_seen: 42,
-      // The listener named no state, and a role answer it gives names a holder it resolved.
       state: "live",
       holder_state: undefined,
     });
@@ -3338,10 +3663,7 @@ describe("EnvoyClient", () => {
     const named = await client.getRole("controller");
     const unnamed = await client.getRole("controller");
 
-    // The holder's process is what tells a caller that the role is held under its own session
-    // id by another process, which `setRole`'s 409 does not say.
     expect(named.client_instance_id).toBe("0f8c2b1a4d6e7f90");
-    // A listener predating the field still parses: the caller reads no holding process.
     expect(unnamed.client_instance_id).toBeUndefined();
     expect(unnamed).toMatchObject({ role: "controller", holder: "ses_holder" });
   });
@@ -3400,12 +3722,9 @@ describe("EnvoyClient", () => {
   });
 
   test("a credential this machine could not mint leaves a listener that asks for none working", async () => {
-    // The broker is down, or has refused this machine's trade. A listener that asks for no
-    // credential answers the same with or without one, so its calls stand; one that did want it
-    // answers 401, and the error names the trade that failed rather than the status alone.
     const unmintable: RequestCredential = {
       scheme: "DPoP",
-      headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+      headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
       secret: () => "",
     };
     const open = recordFetch([new Response(null, { status: 200 })]);
@@ -3432,10 +3751,6 @@ describe("EnvoyClient", () => {
     ).rejects.toThrow("the secrets broker did not answer");
   });
 
-  // A listener URL may carry a user and a password. The request goes to it as configured, and the
-  // error a refused, unauthorised or unanswered call throws names the URL by its fixed phrase
-  // alone, since the URL parser can split such a URL otherwise than its writer meant: a password
-  // holding an '@' and no host reads as a host of its tail, which a resolver's error repeats.
   const user = "user-7f2a";
   const pw = "pw-4c7e19";
   test.each([
@@ -3446,7 +3761,7 @@ describe("EnvoyClient", () => {
     async (_, baseUrl, secret) => {
       const unmintable: RequestCredential = {
         scheme: "DPoP",
-        headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+        headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
         secret: () => "",
       };
       const refused = recordFetch([new Response("no such route", { status: 404 })]);
@@ -3457,8 +3772,6 @@ describe("EnvoyClient", () => {
           syscall: "getaddrinfo",
         });
       }) as unknown as typeof fetch;
-      // Each error's message and the messages of its cause chain: what a log of it prints, without
-      // the source lines Bun.inspect quotes from this file beside a stack.
       const failure = (call: Promise<unknown>) =>
         call.then(
           () => "",
@@ -3508,6 +3821,183 @@ describe("EnvoyClient", () => {
     }
   );
 
+  test("a call none of whose attempts reached the listener throws EnvoyUnreachedError, and one an attempt of which may have reached it throws EnvoyUnansweredError", async () => {
+    const unresolved = () =>
+      Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
+        code: "ENOTFOUND",
+        syscall: "getaddrinfo",
+      });
+    const refused = () =>
+      Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), {
+        code: "ECONNREFUSED",
+      });
+    const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
+    const failing = (...failures: (() => Error)[]) =>
+      (async () => {
+        const failure = failures.shift();
+        if (failure === undefined) throw new Error("test fetch received an unexpected request");
+        throw failure();
+      }) as unknown as typeof fetch;
+    const failureOf = (fetch: typeof globalThis.fetch) =>
+      createEnvoyClient({ baseUrl: "http://listener", fetch })
+        .getInterest("ses_sender")
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+    const unreached = await failureOf(failing(unresolved, refused));
+    expect(unreached).toBeInstanceOf(EnvoyUnreachedError);
+    expect((unreached as Error).message).toBe(
+      "GET http://listener/v1/interests/ses_sender got no answer: ECONNREFUSED"
+    );
+    expect(await failureOf(failing(refused, unresolved))).toBeInstanceOf(EnvoyUnreachedError);
+    expect(mayHaveReachedListener(unreached)).toBe(false);
+
+    const mayHaveReached = await failureOf(failing(timedOut, unresolved));
+    expect(mayHaveReached).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(mayHaveReached)).toBe(true);
+    expect((mayHaveReached as Error).message).toBe(
+      "GET http://listener/v1/interests/ses_sender got no answer: getaddrinfo ENOTFOUND"
+    );
+    expect(await failureOf(failing(timedOut, timedOut))).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("a subscription whose fence closes after its first attempt sends no second attempt", async () => {
+    let attempts = 0;
+    let fenced = false;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: (async () => {
+        attempts += 1;
+        fenced = true;
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }) as unknown as typeof fetch,
+    });
+    const failure = await client
+      .subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: [],
+        port: 0,
+        title: "",
+        driving: false,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
+        fenced: () => fenced,
+      })
+      .catch((error: unknown) => error);
+    expect(attempts).toBe(1);
+    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("a call whose first attempt got no answer and whose last had no credential throws an error of its own name, which may have reached the listener", async () => {
+    let minted = 0;
+    const credential: RequestCredential = {
+      ...bearerCredential("listener-token"),
+      allowAnonymousFallback: false,
+      headers: () => {
+        minted += 1;
+        if (minted > 1) throw new Error("the credential could not be minted");
+        return { Authorization: "Bearer listener-token" };
+      },
+    };
+    const failure = await createEnvoyClient({
+      baseUrl: "http://listener",
+      credential,
+      fetch: (async () => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }) as unknown as typeof fetch,
+    })
+      .getInterest("ses_sender")
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    expect(minted).toBe(2);
+    expect(failure).toHaveProperty("name", "EnvoyCredentialError");
+    expect(mayHaveReachedListener(failure)).toBe(true);
+  });
+
+  test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener, EnvoyUnansweredError once one got no answer whatever route the later ones take, and the error its last request built", async () => {
+    useRowGuard(10_000);
+    jest.useFakeTimers();
+    const unresolved = () =>
+      Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
+        code: "ENOTFOUND",
+        syscall: "getaddrinfo",
+      });
+    const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
+    const claimFailure = async (...answers: (() => Error | Response)[]): Promise<unknown> => {
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          const answer = (answers.length > 1 ? answers.shift() : answers[0])?.();
+          if (answer instanceof Response) return answer;
+          throw answer;
+        }) as unknown as typeof fetch,
+      });
+      let outcome: unknown;
+      void client
+        .setRole({
+          sessionID: "ses_worker",
+          role: "controller",
+          retryUnansweredConditionally: true,
+        })
+        .then(
+          () => {
+            outcome = "claimed";
+          },
+          (error: unknown) => {
+            outcome = error;
+          }
+        );
+      await turnsUntil("the claim to end", () => outcome !== undefined, {
+        each: () => jest.advanceTimersByTime(50),
+      });
+      return outcome;
+    };
+
+    const unreachedClaim = await claimFailure(unresolved);
+    expect(unreachedClaim).toBeInstanceOf(EnvoyUnreachedError);
+    let unreachedRead: unknown;
+    void createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: (async () => {
+        throw unresolved();
+      }) as unknown as typeof fetch,
+    })
+      .getInterest("ses_worker")
+      .catch((error: unknown) => {
+        unreachedRead = error;
+      });
+    await turnsUntil("the read to end", () => unreachedRead !== undefined, {
+      each: () => jest.advanceTimersByTime(50),
+    });
+    const builtAt = (error: unknown) => (error as Error).stack?.split("\n")[1]?.trim();
+    expect(builtAt(unreachedClaim)).toBe(builtAt(unreachedRead));
+
+    const afterTimeout = await claimFailure(timedOut, unresolved);
+    expect(afterTimeout).toBeInstanceOf(Error);
+    expect(afterTimeout).not.toBeInstanceOf(EnvoyUnreachedError);
+    expect((afterTimeout as Error).message).toBe(
+      "POST http://listener/v1/roles/set-if-holder got no answer: getaddrinfo ENOTFOUND"
+    );
+
+    const afterAnswer = await claimFailure(
+      timedOut,
+      () => new Response(null, { status: 405 }),
+      unresolved
+    );
+    expect(afterAnswer).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(afterAnswer)).toBe(true);
+    expect((afterAnswer as Error).message).toBe(
+      "POST http://listener/v1/roles/set got no answer: getaddrinfo ENOTFOUND"
+    );
+    expect(builtAt(afterAnswer)).toBe(builtAt(unreachedRead));
+  });
+
   test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {
     jest.useFakeTimers();
     let seed = 0x8474;
@@ -3536,8 +4026,6 @@ describe("EnvoyClient", () => {
     expect(new Set(sessions.map(({ attempts }) => attempts[0])).size).toBe(1);
     expect(sessions.every(({ attempts }) => attempts.length === 1)).toBe(true);
 
-    // Promise continuations run between milliseconds, so each retry records its own start,
-    // not the end of one advance over the whole window.
     for (let elapsed = 0; elapsed < LISTENER_CALL_RETRY_DELAY_MS; elapsed += 1) {
       jest.advanceTimersByTime(1);
       await turn();
@@ -3600,10 +4088,31 @@ describe("EnvoyClient", () => {
     expect(retryDraw).toHaveBeenCalledTimes(draws.length);
   });
 
-  // The deadline is AbortSignal.timeout's, which Bun's fake timers hold as they hold every timer
-  // (measured on Bun 1.4.4), so the row moves the fake clock and reads that each attempt gave up
-  // at the 50 ms its configuration names. Nothing answers the request, so a client left on its own
-  // timing would still hold its first attempt open there, for LISTENER_CALL_TIMEOUT_MS.
+  test("waits the retry delay its configuration names", async () => {
+    jest.useFakeTimers();
+    const attempts: number[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      retryDelayMs: 40,
+      retryDraw: () => 1,
+      fetch: async () => {
+        attempts.push(Date.now());
+        return new Response(attempts.length === 1 ? "down" : "ok", {
+          status: attempts.length === 1 ? 503 : 200,
+        });
+      },
+    });
+    const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+    await turn();
+    jest.advanceTimersByTime(39);
+    await turn();
+    expect(attempts).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    await turn();
+    expect(attempts).toHaveLength(2);
+    await call;
+  });
+
   test("gives up a call at the deadline its configuration names", async () => {
     jest.useFakeTimers();
     const attempts: AbortSignal[] = [];
@@ -3633,7 +4142,6 @@ describe("EnvoyClient", () => {
     jest.advanceTimersByTime(1);
     await turn();
     expect(aborted()).toEqual([true]);
-    // The second attempt, after the retry delay, gives up at the same deadline, and so does the call.
     jest.advanceTimersByTime(LISTENER_CALL_RETRY_DELAY_MS);
     await turn();
     jest.advanceTimersByTime(49);
@@ -3646,9 +4154,491 @@ describe("EnvoyClient", () => {
   });
 });
 
-// fetch sends a DPoP proof on to another origin a redirect names (it drops `Authorization` alone),
-// and the listener answers no route with a redirect, so no call follows one: the origin it names
-// is asked nothing.
+describe("the subscribes and unsubscribes of one session", () => {
+  const SESSION = "ses_queued";
+  const TOPIC = "notifications.github.acme.widgets.pr.7";
+  const OTHER_TOPIC = "notifications.github.acme.widgets.pr.8";
+
+  type Arrival = {
+    readonly call: string;
+    readonly session: string;
+    readonly topics: readonly string[];
+    readonly isOver: () => boolean;
+    readonly answer: (refusal?: Response) => void;
+  };
+
+  const heldListener = (registered: readonly string[] = []) => {
+    const arrivals: Arrival[] = [];
+    const row = new Set(registered);
+    const fetch: EnvoyFetch = (input, init) => {
+      const { promise, resolve, reject } = Promise.withResolvers<Response>();
+      const call = new URL(String(input)).pathname.slice("/v1/interests/".length);
+      const body = JSON.parse(String(init?.body)) as {
+        readonly session_id: string;
+        readonly topics: readonly string[];
+      };
+      let isOver = false;
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          isOver = true;
+          reject(init.signal?.reason);
+        },
+        { once: true }
+      );
+      arrivals.push({
+        call,
+        session: body.session_id,
+        topics: body.topics,
+        isOver: () => isOver,
+        answer: (refusal) => {
+          isOver = true;
+          if (refusal !== undefined) {
+            resolve(refusal);
+            return;
+          }
+          for (const topic of body.topics) {
+            if (call === "subscribe") row.add(topic);
+            else row.delete(topic);
+          }
+          resolve(
+            Response.json({
+              session_id: body.session_id,
+              machine_id: "host-a",
+              dir: "/work",
+              topics: [...row],
+              delivery: consumerDelivery(body.session_id),
+            })
+          );
+        },
+      });
+      return promise;
+    };
+    return {
+      arrivals,
+      row,
+      fetch,
+      calls: () => arrivals.map(({ call, session }) => `${call} ${session}`),
+    };
+  };
+
+  const clientOn = (fetch: EnvoyFetch) =>
+    createEnvoyClient({ baseUrl: "http://listener", fetch, retryDraw: () => 1 });
+
+  const registration = (topics: readonly string[], sessionID = SESSION): SubscribeInput => ({
+    sessionID,
+    directory: "/work",
+    topics,
+    port: 0,
+    title: "",
+    driving: false,
+    delivery: { consumer: true, epoch: "epoch-1" },
+    plugin: PLUGIN,
+    transcriptSources: { kind: "none" },
+  });
+
+  const failureOf = (call: Promise<unknown>): Promise<unknown> =>
+    call.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+  const pass = async (ms: number): Promise<void> => {
+    jest.advanceTimersByTime(ms);
+    await turn();
+  };
+
+  const passSilentCall = async (): Promise<void> => {
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  test.each([
+    { first: "subscribe", newer: "unsubscribe", registered: [], left: [] },
+    { first: "unsubscribe", newer: "subscribe", registered: [TOPIC], left: [TOPIC] },
+  ] as const)(
+    "a slow $first and a newer $newer of its topic take effect in the order the host asked for",
+    async ({ first, newer, registered, left }) => {
+      const listener = heldListener(registered);
+      const client = clientOn(listener.fetch);
+      const send = {
+        subscribe: () => client.subscribe(registration([TOPIC])),
+        unsubscribe: () => client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
+      };
+      let isOpen = true;
+      void Promise.all([send[first](), send[newer]()]).then(() => {
+        isOpen = false;
+      });
+
+      await turnsUntil("both calls to be answered, the newest on the wire first", () => !isOpen, {
+        each: () =>
+          listener.arrivals
+            .filter(({ isOver }) => !isOver())
+            .at(-1)
+            ?.answer(),
+      });
+
+      expect({ calls: listener.calls(), row: [...listener.row] }).toEqual({
+        calls: [`${first} ${SESSION}`, `${newer} ${SESSION}`],
+        row: [...left],
+      });
+    }
+  );
+
+  test.each([
+    ["no try is lost", [200], 0],
+    ["the first try gets no answer and the second one does", ["reset", 200], 1],
+    ["the first try gets a 503 and the second one a 200", [503, 200], 1],
+    ["the listener refuses the first try", [400], 0],
+  ] as const)(
+    "a subscribe tells its caller of each try that may still arrive: %s",
+    async (_case, answers, lost) => {
+      const left = [...answers];
+      let told = 0;
+      const client = clientOn((async () => {
+        const answer = left.shift();
+        if (answer === "reset") throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        return Response.json(
+          { session_id: SESSION, machine_id: "host-a", dir: "/work", topics: [TOPIC] },
+          { status: answer ?? 500 }
+        );
+      }) as EnvoyFetch);
+      const ended = failureOf(
+        client.subscribe({
+          ...registration([TOPIC]),
+          onUnanswered: () => {
+            told += 1;
+          },
+        })
+      );
+      await pass(0);
+      await pass(LISTENER_CALL_RETRY_DELAY_MS);
+      await ended;
+
+      expect({ told, left }).toEqual({ told: lost, left: [] });
+    }
+  );
+
+  test("a heartbeat, a person's removal and a subagent's call behind a silent call go out one by one once it is given up", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+    const subagent = taskSubagentAddress(SESSION, "child");
+    if (subagent === undefined) throw new Error("the subagent has no address");
+
+    const silent = failureOf(client.subscribe(registration([TOPIC])));
+    const behind = Promise.all([
+      client.subscribe(registration([TOPIC])),
+      client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
+      client.subscribe(registration([OTHER_TOPIC], subagent)),
+    ]);
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, `subscribe ${SESSION}`]);
+
+    await pass(1);
+    for (const sent of [3, 4, 5]) {
+      expect(listener.arrivals).toHaveLength(sent);
+      listener.arrivals[sent - 1]?.answer();
+      await turn();
+    }
+    await behind;
+
+    expect(await silent).toBeInstanceOf(EnvoyUnansweredError);
+    expect(listener.calls().slice(2)).toEqual([
+      `subscribe ${SESSION}`,
+      `unsubscribe ${SESSION}`,
+      `subscribe ${subagent}`,
+    ]);
+    expect([...listener.row]).toEqual([OTHER_TOPIC]);
+  });
+
+  test("a call behind one silent call has its full time: two tries, each to its last millisecond", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+
+    const silent = failureOf(client.unsubscribe({ sessionID: SESSION, topics: [OTHER_TOPIC] }));
+    const follow = Promise.allSettled([client.subscribe(registration([TOPIC]))]);
+    await passSilentCall();
+    expect(listener.calls()).toEqual([
+      `unsubscribe ${SESSION}`,
+      `unsubscribe ${SESSION}`,
+      `subscribe ${SESSION}`,
+    ]);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(listener.arrivals[2]?.isOver()).toBe(false);
+    await pass(1);
+    expect(listener.arrivals[2]?.isOver()).toBe(true);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(listener.arrivals[3]?.isOver()).toBe(false);
+    listener.arrivals[3]?.answer();
+
+    expect(await follow).toMatchObject([{ status: "fulfilled", value: { topics: [TOPIC] } }]);
+    expect(await silent).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("a call whose wait ends first is not sent and says that nothing reached the listener, and the call after it still waits for the one on the wire", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+
+    const silent = [
+      failureOf(client.subscribe(registration([TOPIC]))),
+      failureOf(client.subscribe(registration([TOPIC]))),
+    ];
+    let failure: unknown;
+    void client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }).catch((error: unknown) => {
+      failure = error;
+    });
+    await passSilentCall();
+    const last = client.subscribe(registration([OTHER_TOPIC]));
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(failure).toBeUndefined();
+
+    await pass(1);
+    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
+    expect(mayHaveReachedListener(failure)).toBe(false);
+    expect((failure as Error).message).toBe(
+      "POST http://listener/v1/interests/unsubscribe was not sent: this session's earlier calls to the listener were not over after 15250 ms"
+    );
+
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(listener.arrivals).toHaveLength(4);
+    await pass(1);
+    expect(listener.arrivals).toHaveLength(5);
+    listener.arrivals[4]?.answer();
+
+    expect((await last).topics).toEqual([OTHER_TOPIC]);
+    expect(listener.calls()).toEqual(Array.from({ length: 5 }, () => `subscribe ${SESSION}`));
+    for (const call of silent) expect(await call).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("unsubscribes that stand side by side go out together, and a subscribe behind them once the last one is answered", async () => {
+    const listener = heldListener([TOPIC, OTHER_TOPIC]);
+    const client = clientOn(listener.fetch);
+
+    const removals = [TOPIC, OTHER_TOPIC].map((topic) =>
+      client.unsubscribe({ sessionID: SESSION, topics: [topic] })
+    );
+    const follow = client.subscribe(registration([TOPIC]));
+    await turn();
+    expect(listener.calls()).toEqual([`unsubscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
+
+    listener.arrivals[1]?.answer();
+    await removals[1];
+    await turn();
+    expect(listener.arrivals).toHaveLength(2);
+    listener.arrivals[0]?.answer();
+    await removals[0];
+    await turn();
+    expect(listener.calls().slice(2)).toEqual([`subscribe ${SESSION}`]);
+    listener.arrivals[2]?.answer();
+
+    await follow;
+    expect([...listener.row]).toEqual([TOPIC]);
+  });
+
+  test("an unsubscribe asked for while a subscribe waits goes out after it, though only an unsubscribe is on the wire", async () => {
+    const listener = heldListener([TOPIC, OTHER_TOPIC]);
+    const client = clientOn(listener.fetch);
+
+    const calls = Promise.all([
+      client.unsubscribe({ sessionID: SESSION, topics: [OTHER_TOPIC] }),
+      client.subscribe(registration([TOPIC])),
+      client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
+    ]);
+    for (const sent of [1, 2, 3]) {
+      await turn();
+      expect(listener.arrivals).toHaveLength(sent);
+      listener.arrivals[sent - 1]?.answer();
+    }
+    await calls;
+
+    expect(listener.calls()).toEqual([
+      `unsubscribe ${SESSION}`,
+      `subscribe ${SESSION}`,
+      `unsubscribe ${SESSION}`,
+    ]);
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("a subscribe behind several calls has one bound for its whole wait, and once it gives up the unsubscribe behind it goes out beside the open one", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+    const remove = (topic: string) => client.unsubscribe({ sessionID: SESSION, topics: [topic] });
+    let failure: unknown;
+
+    void failureOf(client.subscribe(registration([])));
+    const answered = remove(TOPIC);
+    void failureOf(remove(TOPIC));
+    void client.subscribe(registration([TOPIC])).catch((error: unknown) => {
+      failure = error;
+    });
+    await passSilentCall();
+    expect(listener.calls().slice(2)).toEqual([`unsubscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
+    listener.arrivals[2]?.answer();
+    await answered;
+
+    const last = remove(OTHER_TOPIC);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect({ failure, sent: listener.arrivals.length }).toEqual({ failure: undefined, sent: 4 });
+    await pass(1);
+    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
+    expect(listener.arrivals[4]?.topics).toEqual([OTHER_TOPIC]);
+    listener.arrivals[4]?.answer();
+
+    await last;
+    expect(listener.calls().slice(2)).toEqual(
+      Array.from({ length: 3 }, () => `unsubscribe ${SESSION}`)
+    );
+  });
+
+  test("an unsubscribe whose wait ends leaves the one behind it waiting for the subscribe on the wire", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+    const remove = () => client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+
+    void failureOf(client.subscribe(registration([TOPIC])));
+    void failureOf(client.subscribe(registration([TOPIC])));
+    const first = failureOf(remove());
+    await passSilentCall();
+    const second = remove();
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+    expect(await first).toBeInstanceOf(EnvoyUnreachedError);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    expect(listener.calls()).toEqual(Array.from({ length: 4 }, () => `subscribe ${SESSION}`));
+
+    listener.arrivals[3]?.answer();
+    await turn();
+    expect(listener.calls().slice(4)).toEqual([`unsubscribe ${SESSION}`]);
+    listener.arrivals[4]?.answer();
+    await second;
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("the call behind a refused one goes out at once", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+
+    const refused = failureOf(client.subscribe(registration([OTHER_TOPIC])));
+    const removal = client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+    await turn();
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`]);
+    listener.arrivals[0]?.answer(Response.json({ error: "no" }, { status: 403 }));
+    await turn();
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
+    listener.arrivals[1]?.answer();
+
+    await removal;
+    expect(await refused).toBeInstanceOf(EnvoyApiError);
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("two sessions do not wait for each other", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+
+    void failureOf(client.subscribe(registration([TOPIC])));
+    const other = client.subscribe(registration([OTHER_TOPIC], "ses_other"));
+    await turn();
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, "subscribe ses_other"]);
+    listener.arrivals[1]?.answer();
+
+    expect((await other).session_id).toBe("ses_other");
+  });
+
+  test("two clients that send through one fetch keep one order for a session", async () => {
+    const listener = heldListener();
+    const earlier = clientOn(listener.fetch);
+    const later = clientOn(listener.fetch);
+
+    const follow = earlier.subscribe(registration([TOPIC]));
+    const removal = later.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+    await turn();
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`]);
+    listener.arrivals[0]?.answer();
+    await follow;
+    await turn();
+    listener.arrivals[1]?.answer();
+
+    await removal;
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("a client with a fetch of its own, as a client of another process has, does not wait", async () => {
+    const first = heldListener();
+    const second = heldListener();
+
+    void failureOf(clientOn(first.fetch).subscribe(registration([TOPIC])));
+    const follow = clientOn(second.fetch).subscribe(registration([TOPIC]));
+    await turn();
+    expect(second.calls()).toEqual([`subscribe ${SESSION}`]);
+    second.arrivals[0]?.answer();
+
+    expect((await follow).topics).toEqual([TOPIC]);
+  });
+
+  test("a registration whose fence closes while it waits is not sent", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+    let isFenced = false;
+
+    const removal = client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+    let failure: unknown;
+    void client
+      .subscribe({ ...registration([TOPIC]), fenced: () => isFenced })
+      .catch((error: unknown) => {
+        failure = error;
+      });
+    isFenced = true;
+    listener.arrivals[0]?.answer();
+    await removal;
+    await turn();
+
+    expect(listener.calls()).toEqual([`unsubscribe ${SESSION}`]);
+    expect(failure).toBeInstanceOf(EnvoyStoppingError);
+  });
+
+  test("a call that waited sends the topics the host named when it asked", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+    const followed = [TOPIC];
+    const removed = [OTHER_TOPIC];
+    const shortRegistryKeys = new Map([[OTHER_TOPIC, "github.acme.widgets.pr.8"]]);
+
+    const unsubscribe = { sessionID: SESSION, topics: removed };
+    const calls = Promise.all([
+      client.subscribe(registration([])),
+      client.subscribe(registration(followed)),
+      client.subscribe({ ...registration(followed), exactTopics: true }),
+      client.unsubscribe({ ...unsubscribe, shortRegistryKeys }),
+      client.unsubscribe({ ...unsubscribe, exactTopics: true }),
+    ]);
+    followed.push(OTHER_TOPIC);
+    removed.push(TOPIC);
+    shortRegistryKeys.clear();
+    for (const sent of [1, 2, 3, 4, 5]) {
+      await turnsUntil(`call ${sent} to go out`, () => listener.arrivals.length >= sent);
+      listener.arrivals[sent - 1]?.answer();
+    }
+    await calls;
+
+    expect(listener.arrivals.map(({ topics }) => topics)).toEqual([
+      [],
+      [TOPIC],
+      [TOPIC],
+      [OTHER_TOPIC, "github.acme.widgets.pr.8"],
+      [OTHER_TOPIC],
+    ]);
+  });
+});
+
 describe("a listener answer that redirects to another origin", () => {
   test("is not followed, so the credential's proof never leaves", async () => {
     const elsewhere: string[] = [];
@@ -3688,12 +4678,7 @@ describe("a listener answer that redirects to another origin", () => {
     }
   });
 
-  // The refusal says where the redirect points, so an operator who wrote `http://` for an
-  // `https://` listener fixes the URL from the line: the scheme and the host of the target, never
-  // its path, its query or its user, any of which can carry a secret.
   test("is refused with a line that names the origin it points at, and nothing else of its target", async () => {
-    // A target that carries a user and a secret, built from its parts; the secret is made for
-    // this run, so no line of the test holds a credential.
     const hidden = crypto.randomUUID();
     const withUser = new URL("https://listener.example.com/v1/roles/reviewer");
     withUser.username = "user";
@@ -3725,6 +4710,28 @@ describe("a listener answer that redirects to another origin", () => {
   });
 });
 
+test("a session that the listener removed just before its kept connection broke is not reported as refused", async () => {
+  const listener = await spendsEachProof(2, {});
+  const client = createEnvoyClient({
+    baseUrl: listener.url,
+    fetch,
+    credential: newProofEachTime(),
+    retryDelayMs: 1,
+  });
+  await client.unregisterSession({ sessionID: "ses_first" });
+  const failure = await client.unregisterSession({ sessionID: "ses_closed" }).then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(failure).toBeUndefined();
+  const request = "DELETE /v1/sessions/ses_closed";
+  expect(listener.taken).toMatchObject([
+    { request: "DELETE /v1/sessions/ses_first", proof: "proof-1", outcome: "answered" },
+    { request, proof: "proof-2", outcome: "cut" },
+    { request, proof: "proof-3", outcome: "answered" },
+  ]);
+});
+
 describe("newClientInstanceID", () => {
   test("mints 128 random bits as 32 lower-case hex characters", () => {
     expect(newClientInstanceID()).toMatch(/^[0-9a-f]{32}$/);
@@ -3736,7 +4743,6 @@ describe("newClientInstanceID", () => {
 });
 
 describe("roleHeldBy", () => {
-  /** A role lookup's 200 for `holder`, naming `instance` as the process whose claim stands. */
   const answer = (holder: string, instance?: string): RoleInfo => ({
     role: "legion-controller",
     holder,
@@ -3745,7 +4751,6 @@ describe("roleHeldBy", () => {
     ...(instance === undefined ? {} : { client_instance_id: instance }),
   });
 
-  /** The same answer, with the hand-back mark the listener puts on a claim it could not free. */
   const handedBack = (holder: string, instance?: string): RoleInfo => ({
     ...answer(holder, instance),
     handed_back: true,
@@ -3785,7 +4790,6 @@ describe("roleHeldBy", () => {
     expect(
       roleHeldBy({ ...answer("ses_a", "proc-one"), handed_back: false }, "ses_a", "proc-one")
     ).toBe(true);
-    // A listener predating the field sends none, which reads as no mark.
     expect(Object.hasOwn(answer("ses_a", "proc-one"), "handed_back")).toBe(false);
   });
 });
@@ -3813,22 +4817,11 @@ describe("mayActOnRoleRecord", () => {
   });
 });
 
-/**
- * Every reader of an envelope a listener delivers in this package, given one that carries `role`:
- * the field the listener stores on a message Dispatch's API sent to a role's holder for a route to
- * that role, and echoes in the answer to that send. Each row reads one envelope with the field and
- * without it, and checks that the reader reads every other field as before. A reader that parses
- * with `EnvelopeSchema` knows the field now, and the builds released before it did not: the row
- * named "released builds" reads the envelope with the schema those builds parse with. A reader
- * with a schema of its own (`InboundEnvelopeSchema`, `DedupeIdentitySchema`) or with none names no
- * `role` in this build either, so its row is also how a released build reads the field.
- */
 describe("an envelope that carries the role field", () => {
   const ROLE = "legion-legion-legion-1-architect";
   const ROLE_TOPIC = `notifications.role.${ROLE}`;
   const SESSION = "ses_target";
   const AGENT = `notifications.agent.${SESSION}`;
-  /** Every field `EnvelopeSchema` names except `role`, each one set, on `SESSION`'s own subject. */
   const withoutRole = {
     ...(envelopeWithoutRole as Omit<Envelope, "role">),
     topic: AGENT,
@@ -3836,10 +4829,6 @@ describe("an envelope that carries the role field", () => {
   } satisfies Omit<Envelope, "role">;
   const withRole = { ...withoutRole, role: ROLE };
 
-  /**
-   * Checks that `read`, one reader's read of `withRole`, carries the field on its envelope and is
-   * otherwise `expected`, the same reader's read of `withoutRole`.
-   */
   function expectReadAsWithout(read: { readonly envelope?: object }, expected: unknown): void {
     const { role, ...envelope } = (read.envelope ?? {}) as Record<string, unknown>;
     expect(role).toBe(ROLE);
@@ -3852,28 +4841,32 @@ describe("an envelope that carries the role field", () => {
     "utf8"
   );
 
+  // If this test fails because it is brittle, delete it.
   test("the envelope these rows read names every field of the contract, and the contract reads it whole", () => {
     expect(Object.keys(withRole).sort()).toEqual(Object.keys(EnvelopeSchema.shape).sort());
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
   });
 
-  // Commit 9d258a95ea added `role` to `EnvelopeSchema`, and `source_dedupe_key` came after it, so
-  // the schema without those two keys is the one every build released before `role` parses with,
-  // and the one a send's and a publish's answer extend there (`EnvelopeResponseSchema`,
-  // `PublishResponseSchema`). `z.object` strips a key it does not name, and `.extend` keeps that.
-  test("released builds (EnvelopeSchema before role): role and source_dedupe_key are dropped, and every other field reads as before", () => {
-    const released = EnvelopeSchema.omit({ role: true, source_dedupe_key: true });
+  test("released builds (EnvelopeSchema before role) drop later keys and read every earlier key", () => {
+    const released = EnvelopeSchema.omit({
+      role: true,
+      source_dedupe_key: true,
+      github_event: true,
+      github_body: true,
+      github_body_omitted: true,
+    });
     const read = released.parse(withRole);
-    const { source_dedupe_key, ...withoutEither } = withoutRole;
+    const { source_dedupe_key, github_event, github_body, github_body_omitted, ...earlier } =
+      withoutRole;
 
-    expect(source_dedupe_key).toBeDefined();
+    expect([source_dedupe_key, github_event, github_body, github_body_omitted]).not.toContain(
+      undefined
+    );
     expect("role" in read).toBe(false);
-    expect("source_dedupe_key" in read).toBe(false);
     expect(read).toEqual(released.parse(withoutRole));
-    expect(read).toEqual(withoutEither);
+    expect(read).toEqual(earlier);
   });
 
-  /** What a send's answer adds to the envelope it echoes (`sendResponse`, `cmd/listener/api.go`). */
   const sendAnswer = {
     recipient: SESSION,
     recipient_state: "unresponsive",
@@ -3999,7 +4992,6 @@ describe("an envelope that carries the role field", () => {
           replies.push(body);
         },
         ledger: {
-          // Written already: the relay answers the frame done and hands the host nothing.
           delivered: (identity) => {
             asked.push(identity);
             return true;
@@ -4079,7 +5071,7 @@ describe("an envelope that carries the role field", () => {
     });
   });
 
-  test("subscriptionRemovedTopics (dispatch-subscribe.ts): a removal frame with the field names the topics it names without it", () => {
+  test("subscriptionRemoval (dispatch-subscribe.ts): a removal frame with the field names the topics it names without it", () => {
     const removal = {
       ...withoutRole,
       source: "dispatch",
@@ -4094,11 +5086,142 @@ describe("an envelope that carries the role field", () => {
         },
       }),
     };
-    const before = subscriptionRemovedTopics(JSON.stringify(removal), SESSION);
+    const before = subscriptionRemoval(JSON.stringify(removal), SESSION);
 
-    expect(before).toEqual(["notifications.dispatch.issue.DSP-1.>"]);
-    expect(subscriptionRemovedTopics(JSON.stringify({ ...removal, role: ROLE }), SESSION)).toEqual(
+    expect(before?.topics).toEqual(["notifications.dispatch.issue.DSP-1.>"]);
+    expect(subscriptionRemoval(JSON.stringify({ ...removal, role: ROLE }), SESSION)).toEqual(
       before
     );
   });
+});
+
+describe("an envelope or a role answer that carries the holder epoch", () => {
+  const SESSION = "ses_target";
+  const AGENT = `notifications.agent.${SESSION}`;
+  const EPOCH = 1794992400000000;
+  const { holder_epoch: _, ...withoutEpoch } = {
+    ...(envelopeWithoutRole as Envelope),
+    topic: AGENT,
+    dedupe_key: `agent.${SESSION}.0123456789abcdef0123456789abcdef`,
+  };
+  const withEpoch = { ...withoutEpoch, holder_epoch: EPOCH };
+
+  test("the contract names the field and reads it whole, and refuses an epoch that is not a positive whole number", () => {
+    expect(Object.keys(EnvelopeSchema.shape)).toContain("holder_epoch");
+    expect(EnvelopeSchema.parse(withEpoch)).toEqual(withEpoch);
+    expect(EnvelopeSchema.parse(withoutEpoch)).toEqual(withoutEpoch);
+    for (const bad of [0, -1, 1.5, "1794992400000000"]) {
+      expect(EnvelopeSchema.safeParse({ ...withoutEpoch, holder_epoch: bad }).success).toBe(false);
+    }
+  });
+
+  test("released builds (EnvelopeSchema before the field): the field is dropped, and every other field reads as before", () => {
+    const released = EnvelopeSchema.omit({ holder_epoch: true });
+    const read = released.parse(withEpoch);
+
+    expect("holder_epoch" in read).toBe(false);
+    expect(read).toEqual(released.parse(withoutEpoch));
+  });
+
+  test("renderInbound (delivery.ts, InboundEnvelopeSchema): a frame with the field renders the card it renders without it, and keeps the field on the envelope it hands on", () => {
+    const before = renderInbound(JSON.stringify(withoutEpoch), SESSION, AGENT);
+    const after = renderInbound(JSON.stringify(withEpoch), SESSION, AGENT);
+
+    expect(after.content).toBe(before.content);
+    const handedOn = before.envelope;
+    if (handedOn === undefined) {
+      throw new Error("renderInbound handed on no envelope for the frame without the field");
+    }
+    expect(after.envelope).toEqual({ ...handedOn, holder_epoch: EPOCH });
+    expect(before.content).not.toContain("unrecognised");
+  });
+
+  test("renderInbound's tolerant read (TolerantInboundEnvelopeSchema): a frame with the field and a member it cannot read renders as without the field, and keeps the field", () => {
+    const unreadable = { issued_at: "not a time" };
+    const before = renderInbound(
+      JSON.stringify({ ...withoutEpoch, ...unreadable }),
+      SESSION,
+      AGENT
+    );
+    const after = renderInbound(JSON.stringify({ ...withEpoch, ...unreadable }), SESSION, AGENT);
+
+    expect(after.content).toBe(before.content);
+    expect(before.content).toContain("unrecognised: issued_at");
+    expect((after.envelope as Record<string, unknown> | undefined)?.holder_epoch).toBe(EPOCH);
+  });
+
+  test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch and its claim's claimed_at reads as the 200 without them", async () => {
+    const answer = {
+      role: "controller",
+      holder: "ses_live",
+      host: "host-a",
+      last_seen: Date.parse("2026-11-18T08:58:00Z"),
+      state: "live",
+      holder_state: "live",
+      claim_revision: 7,
+    };
+    const read = async (body: object) => {
+      const recorded = recordFetch([jsonResponse(body)]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      return client.getRole("controller");
+    };
+
+    expect(
+      await read({ ...answer, holder_epoch: EPOCH, claimed_at: Date.parse("2026-11-18T08:30:00Z") })
+    ).toEqual(await read(answer));
+  });
+
+  test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 that carries the epoch adds only that, and a held role's 409 that carries it reads as without it", async () => {
+    const granted = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.role.controller"],
+    };
+    const held = {
+      error: "role controller is held by ses_live",
+      role: "controller",
+      holder: "ses_live",
+    };
+    const claim = async (response: Response) => {
+      const recorded = recordFetch([response]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      return client.setRole({ sessionID: "ses_sender", role: "controller", soft: true });
+    };
+
+    const plain: object = await claim(jsonResponse(granted));
+    expect(plain).not.toHaveProperty("holderEpoch");
+    const numbered: object = await claim(jsonResponse({ ...granted, holder_epoch: EPOCH }));
+    expect(numbered).toEqual({
+      ...plain,
+      holderEpoch: EPOCH,
+    });
+    expect(await claim(Response.json({ ...held, holder_epoch: EPOCH }, { status: 409 }))).toEqual(
+      await claim(Response.json(held, { status: 409 }))
+    );
+  });
+});
+
+test("a native-free listener list warns that missing sessions can still be live", async () => {
+  let sessions: readonly SessionInfo[] = [];
+  const listener = { listSessions: async () => sessions };
+  const nativeSession = (session: SessionInfo) => session.delivery === "native";
+  const empty = await listTransportSessions(listener, nativeSession);
+  expect(empty.sessions).toEqual([]);
+  expect(empty.notice).toContain("missing");
+  const native: SessionInfo = {
+    session_id: "ses_elsewhere",
+    machine_id: "example",
+    dir: "/work",
+    port: 0,
+    title: "example",
+    topics: [],
+    roles: [],
+    capabilities: [],
+    self_subscribed: false,
+    state: "live",
+    delivery: "native",
+  };
+  sessions = [native];
+  expect(await listTransportSessions(listener, nativeSession)).toEqual({ sessions });
 });

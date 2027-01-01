@@ -4,22 +4,13 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A settlement's version move keeps an approval request with the person when the document waits on
-// the person and the new version stores byte for byte the text of the version the request names:
-// the request names the new version at requested_version too, and its ask.edited is quiet, since
-// the text the person was asked about did not change. A version of another text then moves the
-// request onto its agent as every move does, and wakes its asker, being the first move since the
-// request waited on the person. A version of that same text again, while the request already waits
-// on its agent, keeps it there and is quiet: only a document that waits on the person keeps a turn
-// so. Every move here is a settlement's (bySettlement); a route's version of the named text moves
-// the request to its agent (api's TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson).
 func TestAnApprovalRequestKeepsItsTurnOverAVersionOfTheTextThePersonWasAskedAbout(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -72,31 +63,45 @@ func TestAnApprovalRequestKeepsItsTurnOverAVersionOfTheTextThePersonWasAskedAbou
 	}
 }
 
-// openStoredApprovalAsk stores an open approval request over version of artifactID, waiting on the
-// person, as the approval route writes one, and returns its id.
 func openStoredApprovalAsk(t *testing.T, database *store.Store, artifactID string, version int) string {
 	t.Helper()
 	documents := []model.AskApprovalDocument{{ArtifactID: artifactID, Name: "document.md", Version: version, RequestedVersion: version}}
-	approval, err := EncodeApproval(&model.AskApproval{Documents: documents})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
-		insert into asks (issue_key, author, question, options, urgency, kind, approval)
-		values ('DOC-1', '{"kind":"session","id":"asker"}', $1, '[{"label":"Approve"},{"label":"Request changes"}]', 'high', 'approval', $2)
-		returning id::text
-	`, ApprovalQuestion(documents, "Ships it."), approval).Scan(&id); err != nil {
-		t.Fatalf("store the approval request: %v", err)
-	}
-	return id
+	return openIssueAsk(t, database, "DOC-1", asks.New{
+		Author: model.Actor{Kind: "session", ID: "asker"}, Kind: "approval", Question: asks.ApprovalQuestion(documents, "Ships it."),
+		Options: []model.AskOption{{Label: "Approve"}, {Label: "Request changes"}}, Urgency: "high",
+		Approval: &model.AskApproval{Documents: documents},
+	})
 }
 
-// moveStoredApprovalAsk writes version number of artifactID with markdown and moves the open
-// approval request to it in the same transaction, as a settlement of a person's edit does
-// (bySettlement), and returns the events the move appended. The move queues its writes and its
-// event on a ledger of the transaction's own (queueWrites), as a settlement's are, and they run as
-// the transaction's write phase before it commits.
+func openIssueAsk(t *testing.T, database *store.Store, issue string, new asks.New) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the ask of %s: %v", issue, err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := queueWrites(ctx, tx)
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(issue))
+	if err != nil {
+		t.Fatalf("take issue %s's owner lock: %v", issue, err)
+	}
+	new.IssueKey = &issue
+	ask, opened, err := asks.Open(joined, ledger.Asks, lock, new)
+	if err != nil {
+		t.Fatalf("open the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return opened.Append(b, events.NewBroker(), func(model.Event) {})
+	}); err != nil {
+		t.Fatalf("queue the event of the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Commit(joined); err != nil {
+		t.Fatalf("commit the ask of %s: %v", issue, err)
+	}
+	return ask.ID
+}
+
 func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID string, number int, markdown string) []model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -113,10 +118,10 @@ func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID strin
 	}
 	queued, ledger := queueWrites(ctx, tx)
 	if err := MoveApprovalAsk(queued, tx, events.NewBroker(), artifactID, model.Version{Number: number}, markdown,
-		model.Actor{Kind: "user", ID: "alice"}, true, text.Origins{}); err != nil {
+		model.Actor{Kind: "user", ID: "alice"}, true); err != nil {
 		t.Fatalf("move the request to version %d: %v", number, err)
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		t.Fatalf("write the move to version %d: %v", number, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

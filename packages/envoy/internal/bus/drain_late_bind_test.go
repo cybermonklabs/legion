@@ -13,17 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A bind in flight when Drain stops the client, such as the role lane's restore on a connection
-// the client dialled to replace a closed one, can end after the stop with role messages the server
-// has already routed to the subscription it made. None of them is discarded with that
-// subscription. While Drain is still taking the subscriptions it drains, the deliveries finish with
-// the rest, before the connection drains, so each forward can still subscribe its reply inbox.
-// Once Drain has taken its last, the connection's drain lets them finish.
 func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// late has the bind end once Drain has taken the last subscription it drains itself.
 		late bool
 	}{
 		{name: "before Drain takes the subscriptions"},
@@ -36,14 +29,11 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			defer client.Close()
-			// The holder's agent subject, which the stream stores and acknowledges as a forward
-			// needs; no session subscribes it (INFRA-771), so the acknowledgement is the only
-			// reply.
+			if _, err := client.SubscribeCore("notifications.role.already-bound", func(*nats.Msg) {}); err != nil {
+				t.Fatalf("subscribe the first core subject: %v", err)
+			}
 			holderSubject := contracts.LegacyAgentSubject("drain-late-bind-holder")
 
-			// The handler forwards each role message to the holder, as the listener's role lane
-			// does, once the drain is under way. Late, the connection is already draining, which
-			// refuses the reply inbox, so it only records the delivery.
 			release := make(chan struct{})
 			releaseHandlers := sync.OnceFunc(func() { close(release) })
 			defer releaseHandlers()
@@ -68,12 +58,10 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 				forwarded.Add(1)
 			}
 
-			// The restore claims the role lane's registration and binds it, as restoreSubscriptions
-			// does, and the server routes two role messages to the subscription the bind made.
 			const roleSubject = "notifications.role.drain-late-bind"
 			client.subscriptionsMu.Lock()
-			slot := &client.subscriptions[coreSubscription]
-			*slot = recoverableSubscription{transport: coreSubscription, subject: roleSubject, queue: "drain-late-bind", handler: handler, binding: make(chan struct{})}
+			slot := &recoverableSubscription{transport: coreSubscription, subject: roleSubject, queue: "drain-late-bind", handler: handler, binding: make(chan struct{})}
+			client.coreSubscriptions[roleSubject] = slot
 			registration := *slot
 			client.subscriptionsMu.Unlock()
 			sub, err := bind(registration, client.Conn, client.js)
@@ -94,12 +82,10 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 				t.Fatalf("flush the publishes: %v", err)
 			}
 			testwait.Receive(t, "the first role message to reach the handler", started)
-			// nats.go counts a delivery as pending until its handler returns.
 			testwait.Until(t, "the second role message to queue behind the first (the last read is how many were pending)", func() (int, bool) {
 				pending, _, _ := sub.Pending()
 				return pending, pending == 2
 			})
-			// Drain's stop lands, and then the bind ends.
 			client.subscriptionsMu.Lock()
 			client.stopMode = clientDraining
 			if tc.late {
@@ -110,7 +96,6 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 			_ = client.endBind(slot, sub, nil, true)
 			drained := make(chan error, 1)
 			go func() { drained <- client.Drain(5 * time.Second) }()
-			// Well within this, a drain that takes no subscription has begun draining the connection.
 			time.Sleep(200 * time.Millisecond)
 			releaseHandlers()
 			if err := testwait.Receive(t, "Drain to return", drained); err != nil {
@@ -126,8 +111,6 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 	}
 }
 
-// Close may arrive after a subscription's raw bind succeeded and before it has installed the
-// subscription. That bind belongs to the stopped client: it must not be recorded as active.
 func TestCloseDoesNotInstallABindThatFinishesAfterStop(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
@@ -138,13 +121,13 @@ func TestCloseDoesNotInstallABindThatFinishesAfterStop(t *testing.T) {
 
 	const subject = "notifications.role.close-after-bind"
 	client.subscriptionsMu.Lock()
-	slot := &client.subscriptions[coreSubscription]
-	*slot = recoverableSubscription{
+	slot := &recoverableSubscription{
 		transport: coreSubscription,
 		subject:   subject,
 		handler:   func(*nats.Msg) {},
 		binding:   make(chan struct{}),
 	}
+	client.coreSubscriptions = map[string]*recoverableSubscription{subject: slot}
 	registration := *slot
 	client.subscriptionsMu.Unlock()
 	sub, err := bind(registration, client.Conn, client.js)
@@ -164,7 +147,6 @@ func TestCloseDoesNotInstallABindThatFinishesAfterStop(t *testing.T) {
 	}
 }
 
-// Once a client stops, neither subscription transport starts another registration.
 func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -194,6 +176,11 @@ func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
+			const subject, durable = "notifications.github.acme.widgets.push.branch.main", "subscribe-after-stop"
+			config := nats.ConsumerConfig{Durable: durable, DeliverSubject: client.Connection().NewInbox(), AckPolicy: nats.AckExplicitPolicy, FilterSubject: subject}
+			if _, err := client.JS().AddConsumer(Stream, &config); err != nil {
+				t.Fatalf("create the durable %s: %v", durable, err)
+			}
 			if tc.stop != nil {
 				if err := tc.stop(client); err != nil {
 					t.Fatalf("stop: %v", err)
@@ -206,7 +193,7 @@ func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 				run  func() error
 			}{
 				{"Subscribe", func() error {
-					_, err := client.Subscribe("notifications.github.acme.widgets.push.branch.main", func(*nats.Msg) {})
+					_, err := client.Subscribe(PushConsumer{Stream: Stream, Name: durable, FilterSubject: subject}, func(*nats.Msg) {})
 					return err
 				}},
 				{"SubscribeCore", func() error {

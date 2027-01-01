@@ -121,7 +121,7 @@ func TestDelegationDefaultVerifierRefusesIssuedToken(t *testing.T) {
 		BrokerURL: fixture.Broker.URL,
 		Account:   opened.config.account(),
 		Origins:   []string{listenerBrokerOrigin},
-		Replay:    spentProofs{kv: kv},
+		Replay:    newSpentProofs(kv),
 		Address:   listenerSourceAddress,
 	})
 	if err != nil {
@@ -221,7 +221,6 @@ func TestDelegationRefusesOlderIntrospectionShape(t *testing.T) {
 		if err := json.NewDecoder(response.Body).Decode(&fields); err != nil {
 			return err
 		}
-		// An older broker omits these claims; it must not erase the token's narrowing.
 		delete(fields, "sub")
 		delete(fields, "act")
 		body, err := json.Marshal(fields)

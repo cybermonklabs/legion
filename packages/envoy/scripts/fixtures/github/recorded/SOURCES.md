@@ -35,7 +35,7 @@ For each entry, fetch its source URL to `raw.json`, then run from the repository
 packages/envoy/scripts/scrub-github-fixture raw.json > scrubbed.json
 ```
 
-The scrub runs the corpus generator's scan on each body it would write, so it needs Go, or a built generator that `WEBHOOK_CORPUS` names (`packages/envoy/scripts/README.md`).
+The scrub runs the corpus generator's scan on each body it would write, so it needs Go, or a built generator that `WEBHOOK_CORPUS` names.
 
 The raw SHA256 is of the downloaded body, before parsing or scrubbing.
 The committed SHA256 is of the complete scrubbed file, including its final newline.
@@ -54,7 +54,6 @@ Compare `raw.json` and `scrubbed.json` with that entry's raw and committed hashe
 - An id value also maps where it stands as a whole number in a string: a URL's path or query, an `org-<digits>@` user, and a workflow job's `GitHub Actions <n>` runner name whose number is that job's `runner_id`.
   A recognized URL id form whose number is in no id field takes the next `1000000 + <n>`.
   Issue, pull request, milestone and attempt numbers in their URLs, avatar versions, ports, diff hunk headers, the SPDX version of a license URL and SHA references stay.
-  `scripts/README.md`, "scrub-github-fixture", gives the forms and the refusals.
 - Every other JSON value stays as published, including every non-id value in a field a consumer reads.
   jq writes two-space indentation, the input key order and a final newline.
   The command refuses a body it cannot scrub whole rather than accepting a partial redaction.
@@ -290,3 +289,192 @@ The processor and its CI measurement test are provided by INFRA-8421's pull requ
 - Committed SHA256: `8c2b273b029a3e8f3ba002e63fea9516e687a4c284f851b5c8ab45570cf9a9f4`
 - Redactions: 4 logins, 6 numeric ids, 6 node ids; ids mapped inside 17 string fields (`artifacts_url`, `avatar_url`, `cancel_url`, `check_suite_url`, `html_url`, `jobs_url`, `logs_url`, `rerun_url`, `url`, `workflow_url`); hosts in 211 fields; emails in 2 fields.
 - Use: pair `github/workflow_run/requested`; `From` for derived pair `github/workflow_run/in_progress` in `derived.go`; the CI encoded-size measurement above.
+
+## Check suites and their runs, read from GitHub's REST API
+
+These five files are not webhook examples: each holds three GitHub REST answers about one completed
+GitHub Actions check suite, under the members `suite` (`GET /repos/{o}/{r}/check-suites/{id}`),
+`latest` (`GET …/check-suites/{id}/check-runs?filter=latest&per_page=100`) and `all`
+(`GET …/check-suites/{id}/check-runs?filter=all&per_page=100`), each listing on one page. They are
+the suites dispatch://INFRA-3663/artifact/facts-suite-count-md reads, read again for the fixtures
+of Dispatch's suite count (`internal/dispatch/cievents`, plan plan-ci-from-events W2-E2).
+
+The 15 calls ran on 2026-12-20 between 01:11:03Z and 01:11:22Z, read-only under the `GITHUB_READ`
+profile, all answered 200. Suite 136214116973 was re-run once more after the facts were read (its
+third attempt's earliest run starts at 2026-12-18T23:40:12Z), so its newest attempt is the third, with
+38 runs, where the facts read the second with 9.
+The three answers of each suite were joined into one object with jq 1.7.1
+(`jq -n --slurpfile s … --slurpfile l … --slurpfile a … '{suite: $s[0], latest: $l[0], all: $a[0]}'`),
+and that object was put through `packages/envoy/scripts/scrub-github-fixture` (SHA256
+`58a02b0bad80875f3d35d28a4253928b472764350d3399506bde14cac31f34d4`) under jq 1.7.1, whose output is
+the committed file, so each id takes one value across the three answers. The scrub's scan reads
+`github.run` in four suites' run names and `host-go.test.sh` and `test-lib.sh` in one commit
+message as hosts; those three tokens are in the scan's exemption list (`hostExemptions`,
+`loadtest/cmd/webhook-corpus/scan.go`). Each id is renumbered, so a test rewrites the suite's and
+the runs' App, repository and head to its own, as the webhook examples' readers do.
+
+- Raw SHA256 is of the joined object before the scrub; the answers' own SHA256s are named after it.
+- Use: `internal/dispatch/cievents`'s suite count tests (`TestASuiteShortOfItsLatestRunsCountLeavesItsNamesTouched`).
+
+### suite-full-rerun-136214116973.json
+
+- Source: cybermonklabs/legion suite 136214116973 (workflow run 50402814049, CI), newest attempt 3, success, count 38; `latest` 38 runs, `all` 56.
+- Raw SHA256: `21cf77f351a5805dfcad8dfe8cf2678fc00f5fb2b9fe06f054b9f71b4f44da43` (suite `11a162e5c30f06955bd1e2692a6429b985e416dbd9b684e500352c005c07b8ff`, latest `d0d9abca05d162ecdfaef6ac728a1f8ff5e4cfc5d09b795454624b39663f1518`, all `c3306547d341bf5e31f5c05360bbb4d238a825a728b7976b35ffabeb0fe0c9f6`)
+- Committed SHA256: `4fa5bfbee51e43b703362e8bd4aecbe315d9292a2d76bd16fbccd376954f5dc6`
+- Redactions: 2 logins, 62 numeric ids, 61 node ids; ids mapped inside 476 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `external_id`, `html_url`, `url`); hosts in 2043 fields; emails in 2 fields.
+
+### suite-failed-rerun-136210303757.json
+
+- Source: cybermonklabs/legion suite 136210303757 (workflow run 50401346092), newest attempt 2, failure, count 9; `latest` 9 runs, `all` 18.
+- Raw SHA256: `6ef56d889d2e2d20774f1e6275de151902f9f80acbf4243d77a2dcdf8429f663` (suite `b3257f70fa9d89c1e2bf962cfb56e4d89a69b34f35c437b47538d38784d1e067`, latest `26923f4db8a2a522a10ad6b46b6e847422ddfcf01568a59d79bd0bbf1125d15b`, all `cb14809295087244fa998fc605b4515f7ccbd83569831cf18b40f4fc456ffedb`)
+- Committed SHA256: `8574fb43b5855cb2d81e8855cfea2dda39be3c85e4b5359f37f767c195612d0b`
+- Redactions: 2 logins, 23 numeric ids, 23 node ids; ids mapped inside 139 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 552 fields; emails in 3 fields.
+
+### suite-partial-rerun-136193127280.json
+
+- Source: cybermonklabs/legion suite 136193127280 (workflow run 50394833475), newest attempt 2 (a re-run of the failed job alone), success, count 20; `latest` 20 runs, `all` 40.
+- Raw SHA256: `bbc851b1275a226f8fde21e8a691ee7fbb610e02ad065707bf790b3a268ad1db` (suite `655e7fec6048d7cc5a8aa82586c09b809195bb726385aef6502d43a88462b4dd`, latest `547911909c44d1f468bc627a9b21da12fa5ded829e699af0ca7496c1e7e640cc`, all `c38b474120e8ae68b0740ee64ce116cd6ba6b5bfc51a4156053c4486977a2e90`)
+- Committed SHA256: `284e8515626ff1acc5de3c844786c3107f1af0e70d3b2eed165146744cea88d4`
+- Redactions: 2 logins, 46 numeric ids, 45 node ids; ids mapped inside 304 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 1329 fields; emails in 2 fields.
+
+### suite-cancelled-skipped-136221886086.json
+
+- Source: cybermonklabs/legion suite 136221886086 (workflow run 50405779536, CI), attempt 1, cancelled, count 9 (6 cancelled and 3 skipped runs); `latest` 9 runs, `all` 9.
+- Raw SHA256: `4fac07f5d221548da4f4b1b9bb147b2d1d37ed1157dc7a563637e88ab2ec2751` (suite `0acb24758c4a51cedba5e12abadcf03812f245d16aebf672f184c57c05ddcbff`, latest `649994a97fabb5f319bcec755ce8b0c6736a79d731dc5d27cd201eab3503da26`, all `dfcf9f4a2fbdaddec154b10ee9dc180319129efa9c9004e6cbb613a87ecb37bc`)
+- Committed SHA256: `39c27ac165af9403d27a4f38f14130c1167ed4be53af2d77e1025f74aafad436`
+- Redactions: 2 logins, 15 numeric ids, 14 node ids; ids mapped inside 94 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 447 fields; emails in 2 fields.
+
+### suite-matrix-fixed-name-jj-135917780615.json
+
+- Source: jj-vcs/jj suite 135917780615 (workflow run 50292960261, binaries.yml), attempt 1, success, count 8: one matrix job with a fixed `name:`, whose 8 legs GitHub names apart; `latest` 8 runs, `all` 8.
+- Raw SHA256: `a75818346244879a39bd97efd2a14440d32267bbba2c6538757a9d9bf2dae46d` (suite `7ba855b5533aec6994f551e85302fa65e98a2bb15e6cc43b021a298ba68b8189`, latest `6df5febfd3aedc7410dd15feb45eaf582e37bbacf4818c7985d6657dff6082c6`, all `293c9a87f76eef5d36b5421025896c5f14dfd8f5bd6500ba159c55c22b8e3d79`)
+- Committed SHA256: `92900da3721209d3651bf699f33bb5821fc326ec43edd6a4e7ef5064f73ee700`
+- Redactions: 2 logins, 15 numeric ids, 13 node ids; ids mapped inside 84 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 405 fields; emails in 2 fields.
+
+## CI deliveries assembled from cybermonklabs/legion's REST answers
+
+These eight `legion-*.json` files are not webhook examples or captured deliveries: each is the
+webhook body of one CI event that GitHub's lane copies, assembled from GitHub REST answers about
+cybermonklabs/legion pull request 12955 at its head `0518b38bca6ac3c59cfc355dd687c4ada05e1055`, so a
+test sizes the copy of Legion's own CI objects, not only of GitHub's short examples.
+
+The reads ran on 2026-12-28 between 01:54:14Z and 02:33:48Z, read-only, all answered 200:
+`GET /repos/cybermonklabs/legion`, `/orgs/cybermonklabs`, `…/pulls/12955`, `…/commits/0518b38b…`,
+`…/check-runs/159234952281` (an Actions job's run), `…/check-runs/159191149851` (the merge-window
+run, with an output), `…/check-suites/139174311603`, `…/actions/runs/51505636774` (attempt 2),
+`…/actions/workflows/397779729`, `…/actions/jobs/159224946187` (that run's `gate` job), and
+`…/commits/{sha}/statuses` for the head and the merge commit, both `[]`: Legion has no commit
+statuses, so the status delivery's own members below are made up.
+
+Each body holds the event's member and `repository`, `organization`, `sender` and `installation`, as
+GitHub's webhook bodies do. `repository` is the repository answer less `organization`,
+`network_count`, `subscribers_count`, `temp_clone_token`, `permissions` and `security_and_analysis`;
+`organization` is the organization answer's `login`, `id`, `node_id`, `url`, `repos_url`,
+`events_url`, `hooks_url`, `issues_url`, `members_url`, `public_members_url`, `avatar_url` and
+`description`; `sender` is the pull request's `user`; `installation` has a made-up id. A listed pull
+request is the pull request's `url`, `id`, `number`, and its `head` and `base` as `ref`, `sha` and
+`repo` (`id`, `url`, `name`).
+
+- `check_run` (action `completed`): a check run answer, its `check_suite` the suite answer's `id`,
+  `node_id`, `head_branch`, `head_sha`, `status`, `conclusion`, `url`, `before`, `after`, `app`,
+  `created_at` and `updated_at` with the listed pull request, and its `pull_requests` the listed pull
+  request.
+- `check_suite` (`completed`): the suite answer less `repository`, its `pull_requests` the listed
+  pull request.
+- `workflow_job` (`completed`): the job answer.
+- `workflow_run` (`completed`): the run answer, its `pull_requests` the listed pull request, and
+  `workflow` the workflow answer.
+- `status` (state `failure`): id `41234567890`, the commit answer less `files` and `stats` as
+  `commit` and its SHA as `sha`, `name` the repository's full name, context `ci/legion`, description
+  `The CI run failed.`, `target_url` the run's `html_url`, `avatar_url` null, one branch (the pull
+  request's head ref, unprotected), and `created_at` and `updated_at` the run's `updated_at`.
+- `merge_group` (`checks_requested`): `head_sha` the head, `head_ref`
+  `refs/heads/gh-readonly-queue/main/pr-12955-<base sha>`, `base_sha` and `base_ref` the base, and
+  `head_commit` from the commit answer (`id`, `tree_id`, `message`, `timestamp`, and `author` and
+  `committer` as `name` and `email`).
+- `pull_request` (`enqueued`): `number` and `pull_request` the pull request answer.
+
+Each git identity's `name` (a commit's author and committer) became `scrubbed-name-1`, since the
+scrub keeps a person's name. Python's `json.dump` wrote each body with two-space indentation and a
+final newline, and that body was put through `packages/envoy/scripts/scrub-github-fixture` (SHA256
+`325213aeecfaa3fd8d3c9d362236b62b5d84735667324ed6224488d2cf3cd0e9`) under jq 1.7, whose output is the
+committed file; the four files that hold a git identity were assembled and scrubbed again on
+2026-12-28 between 06:12:45Z and 06:13:07Z. The scrub's scan reads `gate.sh` in the workflow job's
+step name as a host; that token is in the scan's exemption list (`hostExemptions`).
+
+- Raw SHA256 is of the assembled body before the scrub.
+- Use: `internal/webhook`'s tests of the stored CI copy (`TestTheStoredCICopyHoldsTheFieldsDispatchReads`,
+  `TestMeasureStoredCICopyExamples`) and `internal/dispatch/cievents`'s test that a copy and its whole
+  body write the same record.
+
+### legion-check_run-completed.json
+
+- Source: check run 159234952281 (`test-x86_64 (13)`, GitHub Actions) of suite 139174311603.
+- Raw SHA256: `3c39378d7543ef50dbd8393667a62baf8b7acc9dfa815818c9dfd154e59b88dd`
+- Committed SHA256: `45b3c53dcf4d106f01c593452e2e0c6974bc34c6ccae80011dee53a4a4fdd430`
+
+### legion-check_run-completed-output.json
+
+- Source: check run 159191149851 (`merge-window`, Legion's App), with an output title and summary.
+- Raw SHA256: `1e489cc5e0347c6c4fecae1700f8c8287de72c562295240595fc884507194754`
+- Committed SHA256: `ef472f327f7b33cce95f7e9b9bdc891d19fb2c198d216961f008f2d57cc8b7f7`
+
+### legion-check_suite-completed.json
+
+- Source: check suite 139174311603 (GitHub Actions).
+- Raw SHA256: `3dae3d450da4a1973603b87067e317220f79f8845d5ac4da0587b90e5636d2ac`
+- Committed SHA256: `3b12325e58ef1194e47cea719e1e57b27021eedfef69051f64b2e626c14c60f2`
+
+### legion-workflow_job-completed.json
+
+- Source: job 159224946187 (`gate`) of workflow run 51505636774.
+- Raw SHA256: `9282f793c6883ffb706b26cecb5be795de4ab91cae5848e6142d8112b9de8bf9`
+- Committed SHA256: `173629f02a99e4a6adf1393f62bcbe09db13a75ceb9e7ffd53577f082586938f`
+
+### legion-workflow_run-completed.json
+
+- Source: workflow run 51505636774 (`CI`), attempt 2.
+- Raw SHA256: `4234ea16e9233acf0c1115e4467ccccad7488194bb66e8dd63e056e2cabc640a`
+- Committed SHA256: `2f4da99c5a5dcd00ff9eda3b4850f01db40fd9eef2edfdbda9c7baec0a4a56bf`
+
+### legion-status-failure.json
+
+- Source: commit `0518b38bca6ac3c59cfc355dd687c4ada05e1055`; the status's own members are made up.
+- Raw SHA256: `2b24f8cdf7343fe3feb0e2cb8f5fb956dbfde648ae5e1c33e7473c8a5adca42c`
+- Committed SHA256: `31fe149317f22b55e4157a44f14d0304b7fa6063fc4423986c77a289d02c703d`
+
+### legion-merge_group-checks_requested.json
+
+- Source: commit `0518b38bca6ac3c59cfc355dd687c4ada05e1055` and pull request 12955's base.
+- Raw SHA256: `5c8e32b242e4f1a9ab79263d322ba625935a5fe5de735b75ff385356ce832828`
+- Committed SHA256: `890177693d9eedc3b3a020cdac7a8d6e48d84985a28e810b3f50f82f49a58e42`
+
+### legion-pull_request-enqueued.json
+
+- Source: pull request 12955.
+- Raw SHA256: `12f90af974fe8b2ed73eab89bbc32ca35d9316f82c51a92f3f03c7f0eb311a3b`
+- Committed SHA256: `169f38016d17717976c0ec4b37764e784f7fc0dcf3040bbaad8be001c976ca2b`
+
+## The lists of a commit beside the single reads of its objects
+
+`head-lists.json` is not a webhook example: it holds GitHub REST answers about one commit of a public repository, whose workflows had ended.
+The members `runs`, `suites`, `checks` and `jobs` are lists:
+
+- `GET /repos/{o}/{r}/actions/runs?head_sha=<sha>`
+- `GET /repos/{o}/{r}/commits/<sha>/check-suites`
+- `GET /repos/{o}/{r}/commits/<sha>/check-runs?filter=all`
+- `GET /repos/{o}/{r}/actions/runs/<id>/jobs?filter=all`, of the run with two attempts
+
+The member `alone` holds the single reads of the same objects by kind: 4 attempts of 3 workflow runs, 3 check suites, 6 check runs and 5 jobs.
+Each of the three runs has a suite of its own, and one check run (`govet`) was made by a step of a workflow.
+
+The 22 calls ran on 2026-12-30 between 20:24:35Z and 20:25:59Z, read-only, all answered 200.
+They were joined into one object with jaq 3.1.1, which kept only the entries that the test needs and set each list's `total_count` to their number.
+That join also cut `head_commit`, `actor`, `triggering_actor` and `steps`, and emptied `pull_requests`: they hold names of people, which the scrub leaves, and no reader of the answers takes them.
+The object was then put through `packages/envoy/scripts/scrub-github-fixture` (SHA256 `325213aeecfaa3fd8d3c9d362236b62b5d84735667324ed6224488d2cf3cd0e9`), whose output is the committed file.
+
+- Source: reviewdog/action-golangci-lint at commit `3fec17b014cc9e12bd2ec1b2bf3f9da09b207e81`; workflow runs 52313159509 (two attempts), 52313159557 and 52313159608.
+- Raw SHA256: `d9cb47861b8426d0ca62ab935710e0aa6c795fce070a8626961242cd5525733c`, of the joined object before the scrub.
+- Committed SHA256: `a8f70c866b81fbc2dc3998597ffbacde0df18a00e261bf63be4331246deae4c7`
+- Redactions: 3 logins, 30 numeric ids, 21 node ids; ids mapped inside 220 string fields; hosts in 1587 fields.
+- Use: `internal/dispatch/cievents`'s test of the recovery's lists (`TestOneListAnswersTheOwedObjectsOfAHead`).

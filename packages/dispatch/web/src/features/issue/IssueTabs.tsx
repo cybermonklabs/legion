@@ -1,39 +1,37 @@
 import type { ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
 
 import { Tabs } from "../../components/Tabs";
-import { buildIssuePath, type IssueTab } from "../refs/page-routes";
-import { issueTabs } from "./issue-tab-list";
+import { useThreadsWaiting } from "../issue-threads/waiting";
+import type { IssueTab } from "../refs/page-routes";
+import { barTabOf, issueTabs } from "./issue-tab-list";
 
-/** The IssuePage tablist keeps its active view in the canonical issue route. `artifactCount` is
- *  how many rows the Artifacts tab lists - every artifact the issue has, its primary document
- *  included - so the badge and the list a reader checks it against say the same number. */
 export function IssueTabs({
   activeTab,
   artifactCount,
   issueKey,
   onBeforeTabChange,
-  toolbar,
+  onSelect,
+  threads = false,
 }: {
   activeTab: IssueTab;
   artifactCount: number;
   issueKey: string;
-  onBeforeTabChange: (current: IssueTab) => void;
-  toolbar?: ReactNode;
+  onBeforeTabChange: () => void;
+  onSelect: (tab: IssueTab) => void;
+  threads?: boolean;
 }): ReactNode {
-  const navigate = useNavigate();
+  const waiting = useThreadsWaiting(issueKey, threads);
 
   return (
     <div data-testid="issue-tabs">
       <Tabs
-        activeTab={activeTab}
+        activeTab={barTabOf(activeTab)}
         ariaLabel="Issue detail"
         compact
         idPrefix="issue"
         onBeforeTabChange={onBeforeTabChange}
-        onSelect={(tab) => navigate(buildIssuePath({ key: issueKey, kind: tab }))}
-        tabs={issueTabs(artifactCount)}
-        trailing={toolbar}
+        onSelect={onSelect}
+        tabs={issueTabs(artifactCount, threads, waiting)}
       />
     </div>
   );

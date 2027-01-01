@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -33,17 +34,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// chainDispatch answers ListIssues with listed, IssueRow with each issue's row as Dispatch
-// shows it in issues, refusing a key it shows none of, or one failing names, with Dispatch's
-// trouble, and ParkedLabelled with the issues of issues it shows parked and labelled, as
-// Dispatch's listing filters them, in key order, refusing the read where failing names any issue
-// of the project. reads counts each key's IssueRow calls, and parkedReads each project's
-// ParkedLabelled calls.
 type chainDispatch struct {
 	outboxDispatch
 	listed      []dispatch.IssueSummary
 	issues      map[string]dispatch.Issue
 	failing     string
+	gone        string
 	reads       map[string]int
 	parkedReads map[string]int
 }
@@ -58,6 +54,9 @@ func (d *chainDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue,
 	}
 	d.reads[key]++
 	issue, ok := d.issues[key]
+	if key == d.gone {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Message: "Dispatch no longer serves " + key}
+	}
 	if !ok || key == d.failing {
 		return dispatch.Issue{}, errors.New("Dispatch is restarting")
 	}
@@ -85,7 +84,6 @@ func (d *chainDispatch) ParkedLabelled(_ context.Context, project string) ([]dis
 	return parked, nil
 }
 
-// shownUnder is key as Dispatch shows it at status under parent ("" for none), on acme/widgets.
 func shownUnder(key, status, parent string, handed bool) dispatch.Issue {
 	issue := dispatch.Issue{Key: key, Status: status, Title: key, Rank: "B", HandedOver: handed, ResolvedRepo: "acme/widgets", LastSeq: 1}
 	if parent != "" {
@@ -94,26 +92,17 @@ func shownUnder(key, status, parent string, handed bool) dispatch.Issue {
 	return issue
 }
 
-// recordedOn is a record of key in tree, on acme/widgets at main.
 func recordedOn(key, tree, status string) record.Issue {
 	return record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: phase.Planning, Generation: 1, Status: status, Rank: "A",
 		HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// parkedIn is a record of key parked in tree under tree itself: a child its run finished, at
-// backlog.
 func parkedIn(key, tree string) record.Issue {
 	issue := recordedOn(key, tree, "backlog")
 	issue.Phase, issue.Parent, issue.HandedOver = phase.Done, &tree, false
 	return issue
 }
 
-// A labelled todo issue under a parent is prepared with the keys of its Dispatch parent chain, from
-// its parent upward to the top, through every ancestor, recorded or not, whether the issue is
-// unrecorded or recorded as a root of its own and whether its parent is recorded or not; the walk
-// stops only at a repeated key or back at the issue. A child already in its tree and an unlabelled
-// todo carry none, and an unlabelled todo reads nothing up its chain. A failed read of the chain
-// retries the event rather than applying it without the chain.
 func TestPrepareReadsTheDispatchChainAboveAParent(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child, other = "LEGION-168", "LEGION-169", "LEGION-214", "LEGION-170"
@@ -159,8 +148,6 @@ func TestPrepareReadsTheDispatchChainAboveAParent(t *testing.T) {
 			shown: []dispatch.Issue{shownUnder(child, "todo", parent, true), shownUnder(parent, "backlog", tree, false), top}, failing: parent, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The preparation only reads, so the cases share one migrated database (a fresh one per
-			// case cost the package a second each) and each starts from no recorded issue.
 			if _, err := pool.Exec(context.Background(), "delete from issues"); err != nil {
 				t.Fatalf("clear the recorded issues: %v", err)
 			}
@@ -199,10 +186,6 @@ func TestPrepareReadsTheDispatchChainAboveAParent(t *testing.T) {
 	}
 }
 
-// The boot read keeps the same issue out of admission's line: a labelled todo issue whose parent is
-// a backlog child of a running tree is recorded as a root of its own and takes no slot or architect
-// with one free. The boot walks the chain as its listing shows it, so a listed ancestor costs no
-// read of Dispatch.
 func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "CAPTURE-168", "CAPTURE-169", "CAPTURE-214"
@@ -215,7 +198,7 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the boot reconcile's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the boot reconcile's consumers"),
 	})
@@ -305,10 +288,6 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 	}
 }
 
-// A labelled todo issue held out of admission's line under an unrecorded parent of a running tree
-// is held only while that parent is under the tree: once a person moves the parent out of it, the
-// parent's own event leaves the issue a root of its own under no live tree, and it queues and takes
-// the free slot as any labelled todo root does. Its own next event must not be what releases it.
 func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "LEGION-168", "LEGION-169", "LEGION-214"
@@ -337,7 +316,6 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", log)
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: log}
-	// deliver is the consumer's handling of one Dispatch event: its preparation, then its fact.
 	deliver := func(event intake.DispatchIssue) {
 		t.Helper()
 		prepared, err := w.prepareRepository(ctx, event)
@@ -371,9 +349,6 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 	}
 }
 
-// ancestryLine is a running tree, recorded with its slot, under an admission of two slots, and the
-// consumer's handling of Dispatch's events against it, Dispatch showing client's issues: the tree
-// among them, at the top of its chain.
 type ancestryLine struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -411,8 +386,6 @@ func newAncestryLine(t *testing.T, tree string, recorded ...record.Issue) *ances
 		w: &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: log}}
 }
 
-// deliver prepares event and applies it as its fact, as the consumer does, and is the prepared
-// fact.
 func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue {
 	l.t.Helper()
 	prepared, err := l.w.prepareRepository(context.Background(), event)
@@ -426,15 +399,12 @@ func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue 
 	return prepared
 }
 
-// queue delivers the todo event of key, labelled under parent, as Dispatch shows it, and is the
-// prepared fact.
 func (l *ancestryLine) queue(key, parent string) intake.DispatchIssue {
 	l.t.Helper()
 	l.client.issues[key] = shownUnder(key, "todo", parent, true)
 	return l.deliver(intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
 }
 
-// slotted is whether key holds a slot, and its record.
 func (l *ancestryLine) slotted(key string) (bool, *record.Issue) {
 	l.t.Helper()
 	var slotted bool
@@ -453,7 +423,6 @@ func (l *ancestryLine) slotted(key string) (bool, *record.Issue) {
 	return slotted, issue
 }
 
-// waiting is whether key waits in admission's line (record.Waiting), held by no live root.
 func (l *ancestryLine) waiting(key string) bool {
 	l.t.Helper()
 	var waiting bool
@@ -476,11 +445,6 @@ func (l *ancestryLine) waiting(key string) bool {
 	return waiting
 }
 
-// A labelled todo issue whose chain reaches a running tree through a recorded member of it is held
-// under that tree's root, as release_children's walk of the chain reaches the root. Once a person
-// moves that member out from under the tree, the member's own event, though the workflow records
-// it, reads the held issue's chain again, and the issue takes the free slot: release_children
-// would no longer reach it from the tree, so nothing would ever release it.
 func TestAnAncestryHeldRootQueuesOnceARecordedAncestorLeavesTheLiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, member, parent, child = "LEGION-168", "LEGION-170", "LEGION-169", "LEGION-214"
@@ -500,9 +464,6 @@ func TestAnAncestryHeldRootQueuesOnceARecordedAncestorLeavesTheLiveTree(t *testi
 	}
 }
 
-// An event that reads the held roots' chains again applies even when one root's chain cannot be
-// read: that root keeps the chain it has, and every other root under the event's issue is read
-// again, so one failing read of Dispatch holds no event back.
 func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	t.Parallel()
 	const tree, shared, stuckParent, stuck, movedParent, moved = "LEGION-168", "LEGION-172", "LEGION-169", "LEGION-214", "LEGION-171", "LEGION-215"
@@ -529,10 +490,79 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	}
 }
 
-// A labelled todo issue whose Dispatch chain reaches a running tree past a recorded root parked out
-// of the workflow (INFRA-214's state: a once-queued root a person moved under the tree and did not
-// release) is held under the running tree, whose release would reach it: the parked root, not
-// live, is passed over rather than ending the chain, whether it is the issue's parent or further up.
+// TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainStillPutsItOutside drives
+// a running member's event through the regular consumer's prepare and apply while its root is live.
+// The event puts the member under an issue of another tree, with that tree's root as the last of its
+// ancestors. Where Dispatch's current rows still show that chain, the member leaves and runs as a
+// tree of its own at generation 2: that row is the control that this route moves a member at all.
+// Where Dispatch shows the new parent back under the member's root since the event, the event's
+// ancestors are stale, and the member stays in its tree at generation 1. So it does where Dispatch no
+// longer serves an issue on the chain, and where Dispatch's current row of the member, at a later
+// sequence than the event with the same parent, has no legion label or is done; a labelled row in
+// progress at that sequence is the control that lets it leave. Where a read of the chain fails, the
+// prepare fails and the event moves nothing until it is read again.
+func TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainStillPutsItOutside(t *testing.T) {
+	t.Parallel()
+	const tree, member, elsewhere, elsewhereChild = "LEGION-720", "LEGION-721", "LEGION-730", "LEGION-731"
+	for _, tc := range []struct {
+		name          string
+		under         string
+		gone, failing string
+		leaves        bool
+		current       func(*dispatch.Issue)
+	}{
+		{name: "an ancestor Dispatch still shows in the other tree", under: elsewhere, leaves: true},
+		{name: "an ancestor Dispatch shows back under the member's root since the event", under: tree},
+		{name: "an ancestor Dispatch no longer serves", under: elsewhere, gone: elsewhere},
+		{name: "an ancestor whose read fails", under: elsewhere, failing: elsewhereChild},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence labelled in progress", under: elsewhere, leaves: true,
+			current: func(row *dispatch.Issue) { row.LastSeq = 3 }},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence without the legion label", under: elsewhere,
+			current: func(row *dispatch.Issue) { row.LastSeq, row.HandedOver = 3, false }},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence done", under: elsewhere,
+			current: func(row *dispatch.Issue) { row.LastSeq, row.Status = 3, record.DoneStatus }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			running := recordedOn(member, tree, "in_progress")
+			running.Parent, running.Phase, running.DispatchStatus, running.LastDispatchSeq = new(tree), phase.Implementing, "in_progress", 1
+			otherChild := recordedOn(elsewhereChild, elsewhere, "in_progress")
+			otherChild.Parent = new(elsewhere)
+			line := newAncestryLine(t, tree, running, recordedOn(elsewhere, elsewhere, "in_progress"), otherChild)
+			line.w.engine = line.engine
+			line.client.issues[member] = shownUnder(member, "in_progress", elsewhereChild, true)
+			if tc.current != nil {
+				row := line.client.issues[member]
+				tc.current(&row)
+				line.client.issues[member] = row
+			}
+			line.client.issues[elsewhereChild] = shownUnder(elsewhereChild, "in_progress", tc.under, true)
+			line.client.issues[elsewhere] = shownUnder(elsewhere, "in_progress", "", true)
+			line.client.gone, line.client.failing = tc.gone, tc.failing
+
+			event := intake.DispatchIssue{Key: member, Seq: 2, Type: "issue.updated", Status: "in_progress", Title: member, Parent: elsewhereChild,
+				ParentKnown: true, Ancestors: []string{elsewhereChild, elsewhere}, AncestorsKnown: true, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"}
+			if tc.failing != "" {
+				if _, err := line.w.prepareRepository(context.Background(), event); err == nil {
+					t.Fatalf("prepare the event of %s while the read of %s fails = no error; want the read's error", member, tc.failing)
+				}
+			} else {
+				line.deliver(event)
+			}
+
+			moved := readIssue(t, line.pool, member)
+			if tc.leaves && (moved.Tree != member || moved.Generation != 2) {
+				t.Fatalf("%s after its event under %s, which Dispatch still shows under %s = tree %s, generation %d; want its own tree at generation 2",
+					member, elsewhereChild, tc.under, moved.Tree, moved.Generation)
+			}
+			if !tc.leaves && (moved.Tree != tree || moved.Generation != 1) {
+				t.Fatalf("%s after its event under %s, where %s = tree %s, generation %d; want it kept in %s at generation 1",
+					member, elsewhereChild, tc.name, moved.Tree, moved.Generation, tree)
+			}
+		})
+	}
+}
+
 func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
 	t.Parallel()
 	const tree, parked, parent, child = "LEGION-168", "LEGION-180", "LEGION-169", "LEGION-214"
@@ -558,10 +588,6 @@ func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
 	}
 }
 
-// An event of an issue on no held root's chain reads nothing of Dispatch and reads no chain again;
-// an event of a key on one held root's chain reads that root's chain again, and no other's; and
-// release_children's view of a child (prepareObserved) reads no chain again at all, though the
-// same issue's event would.
 func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	t.Parallel()
 	const tree, movedParent, moved, keptParent, kept, unrelated = "LEGION-168", "LEGION-171", "LEGION-215", "LEGION-169", "LEGION-214", "LEGION-300"
@@ -595,9 +621,6 @@ func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	}
 }
 
-// A recorded issue's event older than its record, arriving after its newer re-parent out of a
-// running tree, reads no held root's chain again: the root its re-parent freed stays out from
-// under the tree, as Dispatch now shows it, rather than being held there again by the stale parent.
 func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 	t.Parallel()
 	const tree, other, member, parent, child = "LEGION-168", "LEGION-190", "LEGION-170", "LEGION-169", "LEGION-214"
@@ -629,12 +652,6 @@ func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 	}
 }
 
-// A labelled todo issue whose Dispatch parent is an issue of another project is at the top of a
-// tree of its own: its chain ends before that parent, the first ancestor of another project,
-// whose own project's daemon runs its tree. So its preparation reads no ancestry, and it waits in
-// its own project's line or takes a slot as any labelled todo root does, also where that parent
-// stands under a live tree of the issue's own project, which a chain read on through the parent
-// would reach and hold the issue under.
 func TestAChainEndsBeforeItsFirstAncestorOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	const tree = "LEGION-1"
@@ -661,14 +678,9 @@ func TestAChainEndsBeforeItsFirstAncestorOfAnotherProject(t *testing.T) {
 	}
 }
 
-// A root a person moves under a parent of another project keeps what it keeps when moved to no
-// parent at all, since its chain ends before that parent: a labelled todo root waiting in the line
-// stays in its own project's line, and a member of a live tree at implementing keeps its tree, its
-// phase and its run. The two lines run the same steps and differ only in the parent the moves name.
 func TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps(t *testing.T) {
 	t.Parallel()
 	const tree, full, queued, member, foreign = "LEGION-1", "LEGION-2", "LEGION-13", "LEGION-14", "OTHR-5"
-	// kept is what the test compares of one issue after the moves.
 	type kept struct {
 		Tree             string
 		Phase            phase.Phase
@@ -681,7 +693,6 @@ func TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps(t *
 		running := recordedOn(member, tree, "in_progress")
 		running.Phase, running.Parent, running.HandedOver = phase.Implementing, record.ParentOf(tree), false
 		line := newAncestryLine(t, tree, running, recordedOn(full, full, "in_progress"))
-		// A second live tree holds the second slot, so the root queued below waits in the line.
 		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), line.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := line.records.PutSlot(ctx, tx, record.Slot{Issue: full, Index: 1, AdmittedAt: time.Now()}); err != nil {
 				return err

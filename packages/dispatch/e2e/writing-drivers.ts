@@ -8,6 +8,7 @@ import {
   createPriority,
   editArtifact,
   getArtifactText,
+  listAgentMessages,
   listPriorities,
   publishAgentStreamFrame,
   requestApproval,
@@ -18,7 +19,8 @@ import {
   barAction,
   composer,
   documentEditor,
-  marginCard,
+  installEditorHandles,
+  openMarginCard,
   openSpec,
   selectEditorText,
 } from "./editor";
@@ -38,7 +40,6 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
-import { setExpanded } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
@@ -46,17 +47,23 @@ import {
   AUTOSAVED_DOOR_ROWS,
   type BoxWorld,
   type BoxWorldOptions,
+  CALENDAR_DAY,
+  CALENDAR_DAY_LINK,
   type CommentRecipients,
   coveredBoxes,
   DOOR_ROWS,
+  dateDialog,
+  expectDateMention,
   expectDeliveryClaim,
   expectOffIssuePerson,
   expectSend,
   heldRow,
   heldRows,
+  insertCalendarDate,
   keyboardOnly,
   NO_MATCH,
   OFF_ISSUE_PERSON,
+  openDateMention,
   QUERY,
   rowsOfBox,
   SCROLL_QUERY,
@@ -68,20 +75,9 @@ import {
   seedWritingBoxes,
   startHolding,
   walkBox,
+  withoutAuthorship,
 } from "./writing-boxes";
 
-/**
- * How each writing box is reached and driven, and the test one box is held to: the body of every
- * row of `e2e/writing-surfaces.e2e.ts` and of the box rows of `e2e/answer-parties.bus.e2e.ts`.
- *
- * A module of its own rather than a part of either spec, because both run the same test with the
- * same driver and Playwright refuses a spec that imports another ("test file ... should not
- * import test file ...", `loadFileSuites` of its runner): the boxes whose answer goes by the bus
- * (`BUS_BOXES`, e2e/writing-boxes.ts) run in `chromium-bus`, whose stack has a bus, and every
- * other box in the default projects, each over one copy of what driving it means.
- */
-
-/** Check the off-issue person lookup and delivery of this writing box. */
 async function expectRow(
   field: Locator,
   box: DispatchWritingBox,
@@ -93,14 +89,12 @@ async function expectRow(
   await expectDeliveryClaim(field, box, write, send, recipients);
 }
 
-/** How one box is reached and driven. `seed` runs before the browser opens. */
 interface Driver {
   readonly extraSessions?: readonly FakeSession[];
   readonly seed?: (world: BoxWorld) => Promise<void>;
-  readonly drive: (page: Page, world: BoxWorld) => Promise<void>;
+  readonly drive: (page: Page, world: BoxWorld, browser: Browser) => Promise<void>;
 }
 
-/** The dialog's other recipient, whose title does not match the shared picker query. */
 const BROADCAST_RECIPIENT: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/checker",
@@ -110,26 +104,12 @@ const BROADCAST_RECIPIENT: FakeSession = {
   title: "Checker",
 };
 
-/** Opens the margin's composer of `kind` over the spec's anchor paragraph. */
 async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): Promise<Locator> {
   await selectEditorText(page, ANCHOR);
   await barAction(page, kind);
   return composer(page);
 }
 
-/** The margin's own thread, expanded beside the document. */
-async function openMarginCard(page: Page, id: string): Promise<Locator> {
-  const card = marginCard(page, id);
-  const toggle = card.getByRole("button", { expanded: false }).first();
-  await setExpanded("the margin thread", toggle, "open", card);
-  return card;
-}
-
-/** The Send of the comment composer in `scope` that draws the box named `box`. Every
- *  `MentionComposer` is a form named `Comment composer`, and a thread card expanded beside the
- *  box draws one of its own, whose box is its Reply, so the form is narrowed to the one holding
- *  this box. The form's submit is named for its write, which is Send for a comment and for a
- *  suggestion alike. */
 function composerSend(
   page: Page,
   box: "Comment" | "Reason" | "Reply",
@@ -141,10 +121,121 @@ function composerSend(
     .getByRole("button", { exact: true, name: "Send" });
 }
 
-/** The decision the Decisions panel's box changes: the heading of an agent's `decision` block in
- *  the spec's `## Decisions` part, which the form the change is written in is named after
- *  (`ChangeComposer`). */
 const DECISION = "Store notices in a table";
+const WRITTEN_INSTANT = "2026-03-08T03:30:00-04:00";
+
+async function expectStoredAgentDate(page: Page, field: Locator): Promise<void> {
+  const option = await openDateMention(field);
+  await field.press("Escape");
+  await expect(option).toBeHidden();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("@date");
+
+  const prefix = "Check the rollout on ";
+  const suffix = " with the team.";
+  await field.fill(suffix);
+  await field.press("Home");
+  await field.pressSequentially(prefix);
+  await insertCalendarDate(field, "pointer");
+  await page
+    .getByTestId("agent-composer")
+    .getByRole("button", { exact: true, name: "Send" })
+    .click();
+  await expect
+    .poll(async () =>
+      (await listAgentMessages(SESSION.session_id))
+        .map(({ message }) => message.body)
+        .filter((body) => body.startsWith(prefix))
+    )
+    .toEqual([`${prefix}${CALENDAR_DAY_LINK}${suffix}`]);
+  await page.reload();
+  await expect(
+    page.getByTestId("agent-thread").getByText(`${prefix}${CALENDAR_DAY}${suffix}`, { exact: true })
+  ).toBeVisible();
+}
+
+async function expectStoredDocumentDates(
+  editor: Locator,
+  world: BoxWorld,
+  browser: Browser
+): Promise<void> {
+  await editor.press("Control+End");
+  await editor.press("Enter");
+  await editor.pressSequentially("Calendar day: ");
+  await insertCalendarDate(editor, "pointer");
+  await editor.press("End");
+  await editor.press("Enter");
+  await editor.pressSequentially("Timed handoff: ");
+  await insertCalendarDate(editor, "keyboard", "03:30");
+
+  await expect
+    .poll(
+      async () =>
+        withoutAuthorship((await getArtifactText(world.spec)).markdown)
+          .split("\n")
+          .map((line) => line.trimEnd())
+          .filter((line) => /^(Calendar day|Timed handoff):/.test(line)),
+      { timeout: 30_000 }
+    )
+    .toEqual([
+      `Calendar day: ${CALENDAR_DAY_LINK}`,
+      `Timed handoff: [${WRITTEN_INSTANT}](dispatch-time:${WRITTEN_INSTANT})`,
+    ]);
+  await editor.page().close();
+  const readers = [
+    { local: "3/7/2026, 11:30:00 PM PST", timezoneId: "America/Los_Angeles" },
+    { local: "3/8/2026, 4:30:00 PM GMT+9", timezoneId: "Asia/Tokyo" },
+  ];
+  for (const { local, timezoneId } of readers) {
+    const reader = await asUser(browser, "alice", { locale: "en-US", timezoneId });
+    await reader.grantPermissions(["clipboard-read", "clipboard-write"]);
+    try {
+      const page = await reader.newPage();
+      await openSpec(page, world.host, ANCHOR);
+      const reopened = documentEditor(page);
+      await expect(reopened).toContainText(`Calendar day: ${CALENDAR_DAY}`);
+      await expect(reopened).toContainText(`Timed handoff: ${WRITTEN_INSTANT}`);
+      const picker = dateDialog(reopened);
+      const day = picker.getByLabel("Date", { exact: true });
+      await reopened.getByText(CALENDAR_DAY, { exact: true }).hover();
+      await expect(day).toHaveValue(CALENDAR_DAY);
+      await expect(picker.getByLabel("Time", { exact: true })).toHaveValue("");
+      await expect(picker.locator("output")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(picker).toBeHidden();
+      await reopened.getByText(WRITTEN_INSTANT, { exact: true }).hover();
+      await expect(day).toHaveValue(CALENDAR_DAY);
+      await expect(picker.getByLabel("Time", { exact: true })).toHaveValue("03:30");
+      await expect(picker.locator("output")).toHaveText(local);
+      await page.keyboard.press("Escape");
+      await expect(picker).toBeHidden();
+      await keyboardOnly(reopened);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await reopened.press("Control+End");
+      await reopened.press("Shift+Home");
+      await page.keyboard.press("ControlOrMeta+C");
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toContain(WRITTEN_INSTANT);
+      if (timezoneId === "Asia/Tokyo") {
+        await reopened.press("Control+End");
+        await reopened.press("ArrowLeft");
+        await reopened.press("Alt+ArrowDown");
+        await expect(day).toBeFocused();
+        await picker.getByLabel("Time", { exact: true }).fill("03:45");
+        await picker.getByRole("button", { exact: true, name: "Update date" }).press("Enter");
+        await expect(picker).toBeHidden();
+        await expect(reopened).toBeFocused();
+        const updated = "2026-03-08T03:45:00-04:00";
+        await expect
+          .poll(async () => withoutAuthorship((await getArtifactText(world.spec)).markdown))
+          .toContain(`Timed handoff: [${updated}](dispatch-time:${updated})`);
+      }
+    } finally {
+      await reader.close();
+    }
+  }
+}
 
 const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
   "agent-live-composer": {
@@ -160,12 +251,11 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(field).toBeVisible();
       await walkBox(field, world);
       await expectRow(field, "agent-live-composer", "agent-message");
-      // Enter took the row; nothing was sent by it.
       expect(sent, "Enter on a picker row sent a message").toEqual([]);
-      // The `/` door is still the session's own commands, beside the three reference doors.
       await field.fill("/");
       await expect(page.getByRole("listbox", { name: "Slash commands" })).toBeVisible();
       await field.fill("");
+      await expectStoredAgentDate(page, field);
     },
     seed: async () => {
       await publishAgentStreamFrame(
@@ -196,21 +286,13 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = row.getByRole("textbox", { name: "Comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      // With no issue picked the write is a message to the session, which names no issue and so
-      // lists everyone who has signed in.
       await expectRow(field, "agents-row-composer", "agent-message");
       await row.getByRole("button", { name: "Choose issue" }).click();
-      // The issue pick is the shared list (`components/MultiSelect.tsx`): its options read as the
-      // issue's key and title, and a click on one picks it (`issueOption`).
       await issueOption(row, world.host).click();
       await expectRow(field, "agents-row-composer", "comment", () =>
         composerSend(page, "Comment", row).click()
       );
-      // The send has landed once the box holds the issue's own mention of the session again: the
-      // composer clears its draft to that seed as it calls `onSent`, which ends any reply. Reply
-      // is pressed only then, so the landing cannot take back the reply it starts.
       await expect(field).toHaveValue(`${SESSION_MENTION} `);
-      // The reply under the message the row shows goes to that thread's target.
       await row.getByRole("button", { exact: true, name: "Reply" }).first().click();
       await expectRow(field, "agents-row-composer", "message-reply");
     },
@@ -251,10 +333,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await seedArchitecture();
     },
   },
-  // The ask card's one box, whose answer reaches the party it names by the outbox alone, so its
-  // test runs on a stack with a bus (`BUS_BOXES`, e2e/writing-boxes.ts). A question back is a
-  // comment on the ask and leaves it open, where an answer closes it, so the question back is
-  // sent first and the answer last.
   "ask-answer": {
     drive: async (page, world) => {
       await page.goto("/");
@@ -262,7 +340,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = card.locator("[data-ask-answer]");
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      // A question back is a comment. Assert that the listener gets one copy.
       await keyboardOnly(field);
       await pickReference(field, `@${QUERY}`, new RegExp(`^${SESSION.title}`));
       await field.press("End");
@@ -270,20 +347,11 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await field.pressSequentially(back);
       const body = `${SESSION_MENTION}${back}`;
       await expect(field).toHaveValue(body);
-      // With no option picked the split button's action is Ask back, and it sends the text.
       await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
       await expectSend("ask-answer", "ask-back", body, () =>
         card.locator("[data-ask-action]").click()
       );
-      // The question back has landed once the box is empty again: the card clears the draft as
-      // the comment is taken. The answer is written only then, so that landing cannot clear it.
       await expect(field).toHaveValue("");
-      // One box, two writes: the reader chooses there whether it answers or asks back. The field
-      // itself is handed the `ask-answer` row (`AskCard.tsx`, `writing={dispatchWritingBox(
-      // "ask-answer", "ask-answer")}`), so that row's claim is the one its party list draws, and
-      // Answer is the send its delivery is held to on the bus (`expectBusSend`). The ask offers
-      // options, so an answer in the reader's own words is Other's: picking it makes the action
-      // Answer, which sends the words.
       await expectRow(field, "ask-answer", "ask-answer", async () => {
         await card.getByRole("radio", { name: "Other" }).check();
         await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -318,14 +386,11 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = form.getByRole("textbox", { name: "Option 1 label" });
       await walkBox(field, world);
       await expectRow(field, "ask-option-label", "ask");
-      // Enter took the picker's row rather than adding the option Enter adds here.
       await expect(form.getByRole("textbox", { name: "Option 2 label" })).toHaveCount(0);
     },
   },
   "ask-thread-reply": {
     drive: async (page, world) => {
-      // The answered ask's own thread, which the Conversation draws behind `Write a reply`:
-      // the reply form belongs to an ask somebody has answered (`AskReplyComposer`).
       await page.goto(`/issues/${world.host}/conversation`);
       const turn = page.locator(`[data-turn="ask:${world.ask}"]`);
       await turn.getByRole("button", { exact: true, name: "Write a reply" }).click();
@@ -365,8 +430,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await issueOption(dialog, world.host).click();
       const comment = dialog.getByRole("textbox", { name: "Broadcast message" });
       await walkBox(comment, world);
-      // Both sessions take BTW, so `compositionDelivery` defaults to it and `sendIssueComment`
-      // chooses it for every mention.
       await expect(listTrigger(dialog, "Delivery mode")).toHaveAccessibleName("Delivery mode BTW");
       await expectRow(
         comment,
@@ -386,11 +449,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "conversation-composer", "comment", () =>
         composerSend(page, "Comment").click()
       );
-      // The docked box stays after a send, and clears its draft as it calls `onSent`, which ends
-      // any reply. The Reply below is pressed once the box is empty, so the landing cannot take
-      // back the reply it starts.
       await expect(field).toHaveValue("");
-      // A Reply under a message makes the same box answer that thread's target.
       await page
         .locator(`[data-turn="message:${world.message}"]`)
         .getByRole("button", { name: "Reply" })
@@ -428,8 +487,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       );
     },
     seed: async (world) => {
-      // An agent's decision waits for a person's review, so the panel offers its Change: the
-      // agent writes it into the host's spec as decisions are written.
       await editArtifact(
         world.spec,
         {
@@ -447,16 +504,13 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     },
   },
   "document-body": {
-    drive: async (page, world) => {
-      // The document's other reader, open before the pick: what the editor writes reaches them
-      // through the collaboration socket, as it reaches the document's stored text.
+    drive: async (page, world, browser) => {
       const other = await page.context().newPage();
       await openSpec(other, world.host, ANCHOR);
 
       await openSpec(page, world.host, ANCHOR);
       const editor = documentEditor(page);
       const list = refPicker(page);
-      /** Clears the line the caret is on, picker and all. */
       const clearLine = async () => {
         await page.keyboard.press("Escape");
         await page.keyboard.press("Shift+Home");
@@ -467,12 +521,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await keyboardOnly(editor);
       await page.keyboard.press("Control+End");
       await page.keyboard.press("Enter");
+      await expectDateMention(editor);
       await page.keyboard.type(SCROLL_QUERY);
       await expectPickerArrowWalk(editor, SCROLL_ROWS);
       await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
-        // Autosave can make this spec and its issue match; only the complete host tail may follow.
         await expect
           .poll(
             async () =>
@@ -488,7 +542,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       ).toBeVisible();
       await clearLine();
 
-      // The pick lands at the caret, written through the editor's own transaction.
       await page.keyboard.type(" then deploy");
       await page.keyboard.press("Home");
       await page.keyboard.type(`Ship after #${QUERY}`);
@@ -499,8 +552,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect
         .poll(async () => (await getArtifactText(world.spec)).markdown, { timeout: 30_000 })
         .toContain(written);
-      // The other reader has it, drawn as the status mark and the key of the issue it names, the
-      // issue's title in its accessible name.
       await expect(documentEditor(other)).toContainText("Ship after");
       await expectIssueReference(
         documentEditor(other).locator(
@@ -509,11 +560,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         { key: world.target, status: "triage", title: "Zephyr rollout" }
       );
 
-      // A party picked with `@` is stored as the link that names it, not as the characters of
-      // one: a document is read far outside this dashboard - `dispatch read`, an export, the Go
-      // renderer - and only the link carries the party's name there (R4). The earlier shape
-      // wrote the markdown as text, so the stored document held `\[Zephyr bot]\(dispatch://…)`
-      // and every reader saw the brackets.
       await page.keyboard.press("Control+End");
       await page.keyboard.press("Enter");
       await page.keyboard.type(`Ask @${QUERY}`);
@@ -523,11 +569,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect
         .poll(async () => (await getArtifactText(world.spec)).markdown, { timeout: 30_000 })
         .toContain(mention);
-      // And the other reader sees the party's name, with no bracket of the address it carries.
       await expect(documentEditor(other)).toContainText(`Ask @${SESSION.title}`);
       await expect(documentEditor(other)).not.toContainText("](dispatch://agent/");
       await other.close();
-      // The editor draws no party list, so the stored text and the other reader are its claim.
+      await expectStoredDocumentDates(editor, world, browser);
       heldRow("document-body", "document-text");
     },
   },
@@ -541,9 +586,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
-      // The box clears its draft once the reply lands, and the reply keeps the thread in the
-      // Inbox, with its row selected. The message's row is selected only then, so no send of this
-      // box is still out when the row it belongs to is left.
       await expect(field).toHaveValue("");
       await expect(inboxRow(page, replyRowId(world.comment))).toHaveAttribute(
         "data-inbox-selected",
@@ -552,15 +594,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await selectRow(page, replyRowId(world.message));
       const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(onMessage).toBeVisible();
+      await expectDateMention(onMessage);
       await expectRow(onMessage, "inbox-thread-reply", "message-reply");
     },
   },
-  // The new issue page's one box, at the foot of its outline, which a
-  // reader gets once their `issue.page` is `outline` (`withIssuePage`). The line's name follows
-  // what it writes, so it is reached by the attribute its form carries. It answers no ask
-  // (`OutlineWriter.answer`), so it draws no answer field. An edit of the reader's own comment is
-  // opened only by an Edit of that comment, which the page does not draw yet, so the list leaves
-  // `comment-edit` uncovered until such an Edit is under the box.
   "issue-page-composer": {
     drive: async (page, world) => {
       await withIssuePage(page.context(), "alice");
@@ -569,20 +606,15 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const box = page.getByTestId("issue-composer");
       const field = box.locator("[data-issue-composer] textarea");
       await expect(field).toBeVisible();
-      // With no target the line writes on the issue: a comment while Comment is pressed, as it
-      // is at first, sent with the line's own Send, and a question once Question is.
       await walkBox(field, world);
       await expectRow(field, "issue-page-composer", "comment", () =>
         box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }).click()
       );
-      // The box stays at the foot after a send, and clears its draft as the comment lands.
       await expect(field).toHaveValue("");
       const question = box.locator('[data-composer-kind="ask"]');
       await question.click();
       await expect(question).toHaveAttribute("aria-pressed", "true");
       await expectRow(field, "issue-page-composer", "ask");
-      // `r` on the reader's own message aims the line at a reply in that thread, which goes to
-      // the thread's target. A target takes no kind, so Question left pressed makes no ask of it.
       await focusRow(page, world.message);
       await page.keyboard.press("r");
       await expect(field).toBeFocused();
@@ -609,26 +641,22 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(body, "margin-composer", "comment", () =>
         composerSend(page, "Comment").click()
       );
-      // A send closes the margin's composer once it lands, and the selection bar refuses a new
-      // compose while the document's compose is still out; so the next kind is opened over the
-      // anchor afresh, once this box is gone.
       await expect(body).toBeHidden();
 
       const suggestion = await marginComposer(page, "Suggest");
       const reason = suggestion.getByRole("textbox", { name: "Reason" });
-      // A suggestion goes with its replacement or not at all, so its send writes one first. The
-      // Reason box is the one that delivers, and the frame carries the reason's words alone.
+      await expectDateMention(reason);
       await expectRow(reason, "margin-composer", "suggestion", async () => {
         await suggestion
           .getByRole("textbox", { name: "Replacement" })
           .fill("The anchor paragraph, reworded.");
         await composerSend(page, "Reason").click();
       });
-      // The suggestion's send closes the composer as the comment's did.
       await expect(reason).toBeHidden();
 
       const ask = await marginComposer(page, "Ask");
       const question = ask.getByRole("textbox", { name: "Question" });
+      await expectDateMention(question);
       await expectRow(question, "margin-composer", "ask");
     },
   },
@@ -654,10 +682,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await card.getByRole("button", { name: "Expand thread" }).click();
       const thread = page.getByRole("dialog", { name: "Thread" });
       await expect(thread).toBeVisible();
-      // The thread's own Reply, named exactly: the card's reply composer the thread opens with
-      // has a `Cancel reply` control, which a substring match takes first, and which closes the
-      // thread, leaving the conversation's composer at the foot of the page as the one `Comment`
-      // box a page-wide read finds. Reply docks the thread's composer, this box, in the dialog.
       await thread.getByRole("button", { exact: true, name: "Reply" }).click();
       const field = thread.getByRole("textbox", { exact: true, name: "Comment" });
       await expect(field).toBeVisible();
@@ -667,11 +691,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       );
     },
   },
-  // A priority belongs to no issue, so its box is on the priority's own page rather than the
-  // world's host, and lists everyone who has signed in. The description is drawn in the documents'
-  // editor (`PriorityDescription`), which hosts the picker as a document's body does, so the box
-  // is driven by the keyboard as that body is, and its pick is read in the priority's stored
-  // description. An unwritten description reads as the prompt above the empty editor.
   "priority-description": {
     drive: async (page, world) => {
       const priority = await createPriority({ owner: "alice", title: "Keep one build" });
@@ -679,7 +698,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(page.getByText("No description is written. Write one below.")).toBeVisible();
       const editor = page.getByRole("textbox", { exact: true, name: "Description" });
       const list = refPicker(page);
-      /** Clears the line the caret is on, picker and all. */
       const clearLine = async () => {
         await page.keyboard.press("Escape");
         await page.keyboard.press("Shift+Home");
@@ -688,6 +706,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       };
       await editor.click();
       await keyboardOnly(editor);
+      await expectDateMention(editor);
       await page.keyboard.type(SCROLL_QUERY);
       await expectPickerArrowWalk(editor, SCROLL_ROWS);
       await clearLine();
@@ -698,8 +717,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
           .toEqual(DOOR_ROWS[door]);
         await clearLine();
       }
-      // A priority's description is indexed by nothing, so a query nothing answers stays one
-      // while the typing in it is stored.
       await page.keyboard.type(`[[${NO_MATCH}`);
       await expect(list.getByTestId("ref-picker-empty")).toHaveText(REF_PICKER_WORDS.empty);
       await clearLine();
@@ -709,8 +726,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       ).toBeVisible();
       await clearLine();
 
-      // The pick lands at the caret, written through the editor's own transaction, and is
-      // written as the priority's description.
       await page.keyboard.type(" then deploy");
       await page.keyboard.press("Home");
       await page.keyboard.type(`Ship after #${QUERY}`);
@@ -721,13 +736,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect
         .poll(
           async () =>
-            (await listPriorities()).priorities?.find((row) => row.id === priority.id)
-              ?.description ?? "",
+            (await listPriorities()).find((row) => row.id === priority.id)?.description ?? "",
           { timeout: 30_000 }
         )
         .toContain(written);
-      // The editor draws no party list and its write delivers nothing, so the stored text is
-      // its claim.
       heldRow("priority-description", "priority-description");
     },
   },
@@ -741,10 +753,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "suggestion-replacement", "suggestion");
     },
   },
-  // Threads on the new issue page (dispatch://INFRA-5704), which a reader gets once their
-  // `issue.page` is `outline` (`withIssuePage`): the reader's own comment thread opened at its
-  // address, where the box at its foot writes a reply to its root and Edit opens the comment's
-  // words in the editor.
   "threads-comment-edit": {
     drive: async (page, world) => {
       await withIssuePage(page.context(), "alice");
@@ -774,16 +782,11 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
   },
 };
 
-/** The test of one covered box: the world seeded, the box's own driver run in a page signed in
- *  as alice, and the rows of the list its driver held held to the box's covered rows. `options`
- *  names the asker of the world's ask where the caller needs another (`seedWritingBoxes`). */
 export async function driveWritingBox(
   browser: Browser,
   box: DispatchWritingBox,
   options: BoxWorldOptions = {}
 ): Promise<void> {
-  // Both directions at once: a covered box with no driver fails here, and a driver for a box
-  // the list does not cover fails every row.
   expect(Object.keys(DRIVERS).sort(), "the suite's boxes and the list's covered boxes").toEqual(
     [...coveredBoxes()].sort()
   );
@@ -797,15 +800,21 @@ export async function driveWritingBox(
       : { ...options, extraSessions: driver.extraSessions }
   );
   await driver.seed?.(seeded);
-  const alice = await asUser(browser, "alice");
+  const alice = await asUser(
+    browser,
+    "alice",
+    box === "document-body" ? { locale: "en-US", timezoneId: "America/New_York" } : {}
+  );
   startHolding();
   try {
     const page = await alice.newPage();
-    await driver.drive(page, seeded);
+    if (box === "document-body" || box === "priority-description") {
+      await installEditorHandles(page);
+    }
+    await driver.drive(page, seeded, browser);
   } finally {
     await alice.close();
   }
-  // Every covered row of the box, a delivering one included, is one its driver held.
   expect(heldRows(), `${box}: the rows its driver held`).toEqual(
     rowsOfBox(box)
       .map((row) => `${box}/${row.write}`)

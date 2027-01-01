@@ -1,36 +1,4 @@
 #!/usr/bin/env bash
-# bazel/ci-tools-excerpt.sh [--registry] <manifest> <out> <row>...
-#
-# Writes to <out> the rows of the tool manifest <manifest> (.github/ci-tools.yaml) that the
-# arguments name, as a `tools:` list of the manifest's shape, in the manifest's order; with
-# --registry, the manifest's top-level `registry:` line too, for a reader that fetches a row's
-# ghcr-mirror copy from that package. It is the program of ci_tools_excerpt
-# (bazel/ci_tools_excerpt.bzl), so a test that reads a few rows holds a file whose bytes change
-# only where those rows do.
-#
-# What it copies: the `tools:` line, and each line of a named row as written, a comment after its
-# value included (a row whose first key sits below its `  -` line starts at that key). What it
-# leaves out: every other row, every line under `tools:` that holds only a comment or nothing, and
-# every other top-level key. So an edit to another row, to a comment on a line of its own or to a
-# blank line leaves <out> byte for byte as it was, and an edit to a line of a named row, the
-# comment after its value included, changes it.
-#
-# It reads the manifest in the shape .github/ci-tools.yaml keeps, the shape ci_tools_row
-# (bazel/ci_tools.bzl) reads: under the top-level `tools:` key, a row starts at a line `  -`, which
-# may hold the row's first `key: value` or a comment, and holds flat `key: value` lines indented
-# four spaces. A manifest this copy could misread is refused, naming the line, rather than copied:
-# - under `tools:`, a line indented other than a row's start, a key's four spaces or deeper (one,
-#   three or a tab, say), and a row's start whose first key is indented past the dash's one
-#   space: either hides where a row starts;
-# - in a named row, a line indented past its keys (a nested value, which a copy of the flat lines
-#   would cut off), a line that is no `key: value` (a merge key, <<, among them), and a value that
-#   starts an anchor (&), an alias (*), a tag (!), a block scalar (| or >) or a flow collection
-#   ([ or {), whose meaning reaches past its own line;
-# - a second `tools:` key, or one with a value on its own line;
-# - a named row the manifest holds none of, or more than one of;
-# - with --registry, a manifest with no top-level `registry:` line, or with more than one.
-#
-# Exits 1 on a refusal, and 2 on a usage error.
 set -euo pipefail
 
 usage='usage: ci-tools-excerpt.sh [--registry] <manifest> <out> <row>...'
@@ -46,7 +14,6 @@ fi
 manifest=$1
 out=$2
 shift 2
-# The names reach awk through its environment, one a line, so awk reads no escape in them.
 rows=
 for row in "$@"; do
   case $row in

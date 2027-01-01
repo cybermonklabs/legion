@@ -1,9 +1,5 @@
 import type { KeyTakenResult } from "../src/transport";
 
-/**
- * result as a delivered send's or publish's, which a test reads field by field; a key-taken
- * result, which carries none of those fields, fails the test that expected a delivery.
- */
 export function delivered<T extends { readonly keyTaken?: undefined }>(
   result: T | KeyTakenResult
 ): T {

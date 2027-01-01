@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A conflicting answer remains rate evidence even when the normal reading holds a lower window.
 func TestRateReadingLogsConflictingAnswer(t *testing.T) {
 	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
 		for _, conflict := range []bool{false, true} {
@@ -52,10 +51,7 @@ func TestRateReadingLogsConflictingAnswer(t *testing.T) {
 					t.Fatalf("the normal reading lost its accepted window: %v", lines[1])
 				}
 				conflicts := 0
-				for _, line := range logtest.JSONLines(t, written.String()) {
-					if line["msg"] != githubrate.ConflictMsg {
-						continue
-					}
+				for _, line := range messageLines(t, &written, githubrate.ConflictMsg) {
 					conflicts++
 					if _, hasError := line["error"]; hasError || line["conflict"] == nil || line["conflict"] == "" {
 						t.Errorf("a conflict must have conflict text and no error field: %v", line)

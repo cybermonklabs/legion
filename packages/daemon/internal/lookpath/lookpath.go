@@ -1,27 +1,17 @@
-// Package lookpath resolves an executable on a PATH string this process did not necessarily
-// start with: a pod's or a daemon child's, not this binary's own. It is exec.LookPath's search
-// alone, without exec.LookPath's refusal to run what it found (the daemon never execs the result
-// itself in the same step that resolved it) and without its own-process PATH default, since every
-// caller here already has the PATH it means to search. It also finds the first compiled
-// executable of a name on a PATH's absolute entries (CompiledOn), lists every executable of a name
-// on a PATH outside one directory, a wrapper's own (Others), reads what kind of program a file is
-// (Kind), and resolves the executable an agent's entry runs after its exec, through the installed
-// OMP wrapper to omp.real (ResolveSessionAgent).
 package lookpath
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 )
 
-// On resolves name on searchPath, filepath.SplitList's elements in order: the first regular file
-// with an execute bit wins. An empty element is skipped, as it is for exec.LookPath, and so is a
-// relative one, as exec.LookPath refuses the result it would give. The config and tmux resolvers
-// this package replaced accepted a relative element; that is the one change from their behaviour.
 func On(searchPath, name string) (string, bool) {
 	for _, dir := range filepath.SplitList(searchPath) {
 		if dir == "" || !filepath.IsAbs(dir) {
@@ -35,7 +25,6 @@ func On(searchPath, name string) (string, bool) {
 	return "", false
 }
 
-// CompiledOn returns the first compiled executable named name on an absolute PATH entry.
 func CompiledOn(searchPath, name string) string {
 	for _, dir := range filepath.SplitList(searchPath) {
 		if !filepath.IsAbs(dir) {
@@ -53,20 +42,12 @@ func CompiledOn(searchPath, name string) string {
 	return ""
 }
 
-// Found is one executable that Others found: the index of its entry in the PATH string, the path to
-// it (that entry, a slash and the name), and what os.Stat says of it.
 type Found struct {
 	Index int
 	Path  string
 	Info  os.FileInfo
 }
 
-// Others lists name on each entry of searchPath where it is a regular file with an execute bit, in
-// PATH order, leaving out every entry that is the directory own (os.SameFile, so another spelling
-// of own is left out too). It also answers the index of own's first entry, or -1 when own is on no
-// entry. An empty entry is skipped. A relative entry is kept, as a shell keeps it, unlike On: the
-// git wrappers that call this run the git they find with the PATH they were given. A wrapper's own
-// directory is own, so the list is every git that wrapper could hand a command to.
 func Others(searchPath, name, own string) (found []Found, ownAt int) {
 	ownInfo, ownErr := os.Stat(own)
 	ownAt = -1
@@ -90,17 +71,16 @@ func Others(searchPath, name, own string) (found []Found, ownAt int) {
 	return found, ownAt
 }
 
-// Kind reads the first bytes of the file at path. script is whether they are `#!`, the mark of a
-// script that the kernel runs under the interpreter that line names. compiled is whether they are
-// the magic number of a compiled program that the kernel runs itself: ELF, or Mach-O on macOS,
-// thin or fat. A file that is neither is one the kernel refuses to run (ENOEXEC), and a shell or
-// execvp then runs it with /bin/sh. A file shorter than a mark is not that kind.
 func Kind(path string) (script, compiled bool, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return false, false, err
 	}
 	defer file.Close()
+	return kindOf(file)
+}
+
+func kindOf(file io.Reader) (script, compiled bool, err error) {
 	head := make([]byte, 4)
 	n, err := io.ReadFull(file, head)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -114,33 +94,57 @@ func Kind(path string) (script, compiled bool, err error) {
 	return len(head) >= 2 && string(head[:2]) == "#!", compiled, nil
 }
 
-// ResolveSessionAgent returns the executable that an agent started from the entry at path runs
-// after its exec: the launcher's session peer check takes it from the start command, not from the
-// peer, and expects it in the agent's /proc exe link. The entry's links are resolved first. The
-// installed OMP wrapper, a regular file named omp that starts with the wrapper's marker, replaces
-// itself with the sibling omp.real, and a symlink resolution alone still names the script, which is
-// never the exec'd agent's /proc exe; so for it the answer is omp.real, which must be a regular
-// executable of the wrapper's owner, neither file group- or world-writable. Its copy in TypeScript
-// is resolveBinary (packages/pi-shared/test/omp-natives.ts): the two decide which file names the
-// natives cache that testbin.OMPHome and that file's linkOmpNatives share, so a change to one is a
-// change to both.
+// ErrReplaced marks an installed backing file that changed identity during inspection.
+var ErrReplaced = errors.New("changed while it was checked")
+var observeBacking func(stage, backing string)
+var openHeldData = readHeld
+
+func backingStage(stage, backing string) {
+	if observeBacking != nil {
+		observeBacking(stage, backing)
+	}
+}
+
+// resolveAttempts bounds the checks of one entry: an upgrade that renames a new omp.real over the
+// old one while it is checked makes the check start again.
+const resolveAttempts = 3
+
+// ResolveSessionAgent returns the program that runs for the Oh My Pi entry at path.
+// Behind a marked wrapper it is a compiled omp.real: the one beside the wrapper, or, where an
+// image wraps Oh My Pi twice and that one is a script, the one beside path.
+// A file replaced while it is checked is checked again; when it is replaced during each of
+// resolveAttempts checks, the error wraps ErrReplaced.
 func ResolveSessionAgent(path string) (string, error) {
+	var err error
+	for range resolveAttempts {
+		var agent string
+		if agent, err = resolveSessionAgentOnce(path); !errors.Is(err, ErrReplaced) {
+			return agent, err
+		}
+	}
+	return "", err
+}
+
+func resolveSessionAgentOnce(path string) (string, error) {
+	if _, err := os.Stat(path); err != nil {
+		return "", err
+	}
 	agent, err := filepath.EvalSymlinks(path)
 	if err != nil || filepath.Base(agent) != "omp" {
 		return agent, err
 	}
-	wrapper, err := os.Stat(agent)
+	entry, err := os.OpenFile(agent, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer entry.Close()
+	wrapper, err := entry.Stat()
 	if err != nil {
 		return "", err
 	}
 	if !wrapper.Mode().IsRegular() {
 		return "", fmt.Errorf("OMP entry %s is not a regular file", agent)
 	}
-	entry, err := os.Open(agent)
-	if err != nil {
-		return "", err
-	}
-	defer entry.Close()
 	const marker = "#!/bin/sh\n# agent-session omp wrapper:"
 	var header [len(marker)]byte
 	if _, err := io.ReadFull(entry, header[:]); err != nil {
@@ -152,18 +156,124 @@ func ResolveSessionAgent(path string) (string, error) {
 	if string(header[:]) != marker {
 		return agent, nil
 	}
-
-	backing := agent + ".real"
-	binary, err := os.Lstat(backing)
+	runs := agent + ".real"
+	switch selected, err := inspectBacking(agent, wrapper, runs, true); {
+	case err != nil:
+		return "", err
+	case selected:
+		return runs, nil
+	}
+	parent, _ := filepath.Split(path)
+	dir, err := filepath.EvalSymlinks(cmp.Or(parent, "."))
 	if err != nil {
 		return "", err
 	}
-	wrapperStat, wrapperOK := wrapper.Sys().(*syscall.Stat_t)
-	binaryStat, binaryOK := binary.Sys().(*syscall.Stat_t)
-	if !wrapperOK || !binaryOK || wrapperStat.Uid != binaryStat.Uid ||
-		wrapper.Mode().Perm()&0o022 != 0 || binary.Mode().Perm()&0o022 != 0 ||
-		!binary.Mode().IsRegular() || binary.Mode().Perm()&0o111 == 0 {
-		return "", fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
+	if beside := filepath.Join(dir, "omp.real"); beside != runs {
+		switch selected, err := inspectBacking(agent, wrapper, beside, false); {
+		case selected:
+			return beside, nil
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return "", err
+		}
 	}
-	return backing, nil
+	return "", fmt.Errorf("installed OMP wrapper %s runs %s, which is not a compiled executable, and the entry %s has no compiled omp.real beside it", agent, runs, path)
+}
+
+func inspectBacking(agent string, wrapper os.FileInfo, backing string, legacy bool) (bool, error) {
+	snap, err := os.Lstat(backing)
+	if err != nil {
+		return false, err
+	}
+	backingStage("lstat", backing)
+	if err := checkBacking(agent, wrapper, backing, snap); err != nil {
+		return false, err
+	}
+	descriptor, err := holdNoFollow(backing)
+	if errors.Is(err, syscall.ELOOP) {
+		current, _ := os.Lstat(backing)
+		return false, replacedBacking(agent, backing, snap, current)
+	}
+	if err != nil {
+		return false, err
+	}
+	defer descriptor.Close()
+	held, err := descriptor.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !held.Mode().IsRegular() || !os.SameFile(snap, held) {
+		return false, replacedBacking(agent, backing, snap, held)
+	}
+	if err := checkBacking(agent, wrapper, backing, held); err != nil {
+		return false, err
+	}
+	backingStage("held", backing)
+	data, err := openHeldData(descriptor)
+	var selected bool
+	switch {
+	case err == nil:
+		if data != descriptor {
+			defer data.Close()
+		}
+		backingStage("read", backing)
+		if _, selected, err = kindOf(data); err != nil {
+			return false, err
+		}
+	case legacy && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)) && executeOnly(held):
+		selected = true
+	default:
+		return false, err
+	}
+	backingStage("final", backing)
+	current, err := os.Lstat(backing)
+	if err != nil || !os.SameFile(snap, current) {
+		return false, replacedBacking(agent, backing, snap, current)
+	}
+	return selected, nil
+}
+
+func checkBacking(agent string, wrapper os.FileInfo, backing string, info os.FileInfo) error {
+	wrapperID, wrapperOK := wrapper.Sys().(*syscall.Stat_t)
+	backingID, backingOK := info.Sys().(*syscall.Stat_t)
+	if wrapperOK && backingOK && wrapperID.Uid == backingID.Uid &&
+		wrapper.Mode().Perm()&0o022 == 0 && info.Mode().Perm()&0o022 == 0 &&
+		info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		return nil
+	}
+	return fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
+}
+
+func replacedBacking(agent, backing string, original, current os.FileInfo) error {
+	before := original.Sys().(*syscall.Stat_t)
+	if current == nil {
+		return fmt.Errorf("installed OMP wrapper %s names %s, which %w: it was device %d inode %d and could not be read again",
+			agent, backing, ErrReplaced, before.Dev, before.Ino)
+	}
+	after := current.Sys().(*syscall.Stat_t)
+	return fmt.Errorf("installed OMP wrapper %s names %s, which %w: it was device %d inode %d and is now %s device %d inode %d",
+		agent, backing, ErrReplaced, before.Dev, before.Ino, current.Mode().Type(), after.Dev, after.Ino)
+}
+
+func executeOnly(info os.FileInfo) bool {
+	id := info.Sys().(*syscall.Stat_t)
+	mode := info.Mode().Perm()
+	switch os.Geteuid() {
+	case 0:
+		return false
+	case int(id.Uid):
+		mode >>= 6
+	default:
+		if os.Getegid() == int(id.Gid) {
+			mode >>= 3
+		} else {
+			groups, err := os.Getgroups()
+			if err != nil {
+				return false
+			}
+			if slices.Contains(groups, int(id.Gid)) {
+				mode >>= 3
+			}
+		}
+	}
+	return mode&0o5 == 0o1
 }

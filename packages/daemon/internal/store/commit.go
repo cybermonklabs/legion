@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 )
 
-// TxPool opens a transaction; the daemon's Pool and a raw pgx pool both satisfy it.
 type TxPool = pg.BeginPool
 
 func Transact(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error) error {
@@ -23,10 +22,17 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	return pg.TransactRaw(ctx, pool, options, write)
 }
 
+// ReadOnly runs read in a transaction that only reads: a read-only one of its own, or, on a context
+// whose transaction is open, that transaction, which it joins under its own options. Its error
+// names what where the transaction, not read, failed.
 func ReadOnly[T any](ctx context.Context, pool TxPool, what string, read func(context.Context, pgx.Tx) (T, error)) (T, error) {
 	var value, zero T
 	var readErr error
-	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	if open, joining := pg.CommitOptions(ctx); joining {
+		options = open
+	}
+	err := pg.TransactRaw(ctx, pool, options, func(ctx context.Context, tx pgx.Tx) error {
 		value, readErr = read(ctx, tx)
 		return readErr
 	})
@@ -44,8 +50,6 @@ func init() {
 	noticelog.Install(logOnCommit)
 }
 
-// logOnCommit logs after the transaction commits, or immediately with an error when the
-// caller's context has no live commit scope.
 func logOnCommit(ctx context.Context, write func(log *slog.Logger)) {
 	log := pg.LoggerOf(ctx)
 	if pg.CommitScoped(ctx) {

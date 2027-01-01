@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/stretchr/testify/require"
@@ -20,20 +20,17 @@ import (
 
 func TestABufferedPipelinedRequestKeepsItsOriginalTimeBudget(t *testing.T) {
 	t.Parallel()
-	// The server's connection stamps the first byte and the handler bounds each request from its
-	// stamp, both on one fake clock. Each store takes 200 ms of that clock, so the two requests
-	// exceed their shared 300 ms first-byte bound.
 	fake := clocktest.New(time.Now())
 	server, address := openReceiverServer(t, clocktest.WithNow(clock.Real(), fake.Now))
 	rig := newRouteRig(t, func(c *receiver.Config) {
 		c.Clock = fake
 		c.GitHubBound = 300 * time.Millisecond
-		c.Store = &recordingStore{publish: func(context.Context, *nats.Msg) (bool, error) {
+		c.Other = &recordingQueue{put: func(context.Context, delivery.Message) error {
 			fake.Advance(200 * time.Millisecond)
-			return false, nil
+			return nil
 		}}
 	})
-	server.Ready(rig.handler, rig.receiver.RefusedByServer, func() bool { return true }, nil)
+	server.Ready(rig.handler, rig.receiver.RefusedByServer, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()

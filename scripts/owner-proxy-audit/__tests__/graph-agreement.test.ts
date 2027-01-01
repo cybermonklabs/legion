@@ -31,7 +31,6 @@ interface FixtureCommit {
   files: Record<string, string>;
 }
 
-/** A clone made with one `git fast-import`, so each commit has a fixed time. */
 function fixtureClone(dir: string, home: string, commits: FixtureCommit[]): void {
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", ...versionControlEnvironment(home) };
   const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
@@ -59,17 +58,18 @@ function fixtureClone(dir: string, home: string, commits: FixtureCommit[]): void
 
 interface Run {
   code: number;
-  /** The backtest's --work. */
   work: string;
 }
 
-/** The record every backtest starts from: questions/a.md, opened at T0 and closed at T2. */
 const BASE: FixtureCommit[] = [
   { at: T0, message: "open it", files: { "questions/a.md": OPEN_V1.text } },
   { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
 ];
 
-async function backtest(judge: () => JudgeAnswer): Promise<Run & { report: string }> {
+async function backtest(
+  judge: () => JudgeAnswer,
+  dispatchGet: AgreementDeps["dispatchGet"] = dispatchGetStub
+): Promise<Run & { report: string; said: string[] }> {
   const clone = directories("clone");
   fixtureClone(clone, directories("home"), BASE);
   const work = directories("work");
@@ -77,14 +77,15 @@ async function backtest(judge: () => JudgeAnswer): Promise<Run & { report: strin
   writeFileSync(reference, "# Judging a graph item\n");
   const report = join(work, "report.md");
   const run: Run = { code: 0, work: join(work, "run") };
+  const said: string[] = [];
   const deps: AgreementDeps = {
     ctx: () => ctxStub,
-    dispatchGet: dispatchGetStub,
+    dispatchGet,
     dispatchRead: packetDeps().dispatchRead,
     gh: ghTimeline,
     judge: async () => judge(),
     now: () => new Date("2026-12-01T00:00:00Z"),
-    out: () => undefined,
+    out: (line) => said.push(line),
   };
   run.code = await main(
     [
@@ -118,7 +119,7 @@ async function backtest(judge: () => JudgeAnswer): Promise<Run & { report: strin
     ],
     deps
   );
-  return { ...run, report };
+  return { ...run, report, said };
 }
 
 test("the backtest leaves out an answer the judge's caller would refuse, and counts it apart", async () => {
@@ -129,11 +130,20 @@ test("the backtest leaves out an answer the judge's caller would refuse, and cou
   expect(report).toContain("whose answer the judge's caller would refuse 2");
 }, 30_000);
 
+test("the backtest is UNKNOWN when Dispatch's projects are no list", async () => {
+  const run = await backtest(
+    () => judgedAs({ verdict: "hand_on", act: {}, reason: "r" }),
+    async () => ({ status: 200, body: { projects: [] } })
+  );
+
+  expect(run.code).toBe(2);
+  expect(run.said).toEqual(["graph_items backtest: UNKNOWN: Dispatch returned an invalid list."]);
+});
+
 const NOW = "2026-12-01T00:00:00Z";
 const ENTRY_AT = "2026-11-10T12:00:00.000Z";
 const TEXT_A = recordText({ status: "open", sources: ["slack:C1/0"] });
 
-/** Versions newest last; `githubOf` answers them as GitHub does, newest first. */
 const HISTORY: Record<string, { sha: string; at: string; text: string }[]> = {
   "questions/b.md": [{ sha: "d1", at: T0, text: TEXT_A }],
 };

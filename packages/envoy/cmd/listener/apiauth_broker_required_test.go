@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,16 +12,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A listener whose only credential is the broker token requires one only where it is bound off
-// loopback and ENVOY_API_ALLOW_UNAUTHENTICATED is not 1: the flag keeps it serving the callers that
-// hold none yet, and on loopback it serves its own machine as before. A listener that takes no
-// broker token requires none, and one with a bearer or edge projects beside it already requires a
-// credential, which this leaves as it was. Each listener that requires one passes the start check
-// without the flag, and every other passes or fails it as before.
 func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
 	t.Parallel()
 	brokers := newBrokerTokens(listenerBrokerConfig{
@@ -65,11 +62,6 @@ func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
 	}
 }
 
-// A listener that requires a broker token answers 401 to every request that presents no broker
-// token it verifies, whatever its Authorization header or Host, as a request through a trusted
-// proxy is answered, and serves one that does. The control is the same listener without the
-// requirement: it serves the requests that present none, as credential none, and answers 421 to a
-// Host it does not serve.
 func TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -118,11 +110,6 @@ func TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential(t *testing
 	}
 }
 
-// Each caller address has a minute of its own: an admission from a second address inside the
-// first's minute logs at once, naming its User-Agent cut to admissionUserAgentBytes, while a second
-// admission from the first address, on another port, is held. Once a minute has passed, an address
-// that holds nothing is forgotten, and one with an admission still to report is kept until its next
-// line reports it.
 func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 	t.Parallel()
 	clock := time.Unix(0, 0)
@@ -159,7 +146,7 @@ func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 	}
 	want := []map[string]any{
 		{"remote": "100.64.0.21:40021", "user_agent": "first/1", "held": float64(0)},
-		{"remote": "100.64.0.22:40022", "user_agent": strings.Repeat("€", admissionUserAgentBytes/len("€")), "held": float64(0)},
+		{"remote": "100.64.0.22:40022", "user_agent": strings.Repeat("€", callerTextBytes/len("€")), "held": float64(0)},
 		{"remote": "100.64.0.23:40023", "user_agent": "third/3", "held": float64(0)},
 		{"remote": "100.64.0.21:40021", "user_agent": "first/1", "held": float64(1)},
 	}
@@ -172,10 +159,93 @@ func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 	}
 }
 
-// Addresses that each call twice inside their minute and never again leave nothing behind: two
-// minutes after an address's last line its window is dropped, and the admission it held is reported
-// in a line of its own, marked idle, so the warnings keep only the callers of the last minutes and
-// still account for every admission.
+func TestAnAdmissionWarningMasksTheCredentialOfAUserAgent(t *testing.T) {
+	t.Parallel()
+	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	upToTheMark := strings.Repeat("a", callerTextBytes-len(" ")-len(credentialform.Mark))
+	planted := credentialformtest.Planteds(t)[0].Text
+	for name, row := range map[string]struct{ agent, want string }{
+		"whole":          {"client/1 " + planted + " (linux)", "client/1 " + credentialform.Mark + " (linux)"},
+		"across the cut": {upToTheMark + " " + planted, upToTheMark + " " + credentialform.Mark},
+	} {
+		var logged logtest.Buffer
+		handler := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &logged)}, served)
+		request := bearerRequest("/v1/sessions", "")
+		request.Header.Set("User-Agent", row.agent)
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		if answer.Code != http.StatusNoContent {
+			t.Fatalf("the open listener answered %d %s", answer.Code, answer.Body)
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(logged.String()), &record); err != nil {
+			t.Fatalf("the warning is not one line of JSON: %q", logged.String())
+		}
+		if record["msg"] != openAdmittedMessage || record["user_agent"] != row.want {
+			t.Errorf("a credential %s: the listener logs %q with the user agent %q, want %q", name, record["msg"], record["user_agent"], row.want)
+		}
+	}
+}
+
+func TestTheBrokersAnswerIsMaskedBeforeItIsCut(t *testing.T) {
+	t.Parallel()
+	upToTheMark := strings.Repeat("a", edgeRepositoryErrorExcerpt-len(" "+credentialform.Mark)) + " "
+	if got, want := excerpt([]byte(upToTheMark+credentialformtest.Planteds(t)[0].Text)), upToTheMark+credentialform.Mark; got != want {
+		t.Errorf("a credential across the cut is kept as %q, want %q", got, want)
+	}
+}
+
+func TestAKeptFailureHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+	for _, planted := range credentialformtest.Planteds(t) {
+		opening := planted.Text[:4]
+		for near := range 600 {
+			for _, text := range []string{
+				strings.Repeat("a", near) + " " + planted.Text + " " + strings.Repeat("a", 600),
+				strings.Repeat("a", 600) + " " + planted.Text + " " + strings.Repeat("a", near),
+			} {
+				if kept := keptFailure(errors.New(text)); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
+					t.Fatalf("%s with %d bytes between it and an end of the text is kept as %q", planted.Name, near, kept)
+				}
+			}
+		}
+	}
+}
+
+func TestALongTextOfACallerIsReadToABoundAlone(t *testing.T) {
+	t.Parallel()
+	const reads = 16 << 10
+	token := "sk-ant-" + strings.Repeat("a", reads-100)
+	long := token + " " + strings.Repeat("b", 1<<20)
+	want := credentialform.Mark + " " + strings.Repeat("b", reads-len(token)-1)
+	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	open := func(logger *logging.Logger) http.Handler { return apiAuth(listenerAPIAuth{logger: logger}, served) }
+	starting := func(logger *logging.Logger) http.Handler { return newStartingGate("v1", logger) }
+	for _, row := range []struct {
+		message, field string
+		handler        func(logger *logging.Logger) http.Handler
+		sent           func(r *http.Request)
+	}{
+		{openAdmittedMessage, "user_agent", open, func(r *http.Request) { r.Header.Set("User-Agent", long) }},
+		{"listener: request for a host it does not serve", "host", open, func(r *http.Request) { r.Host = long }},
+		{"listener: request for a host it does not serve", "path", open, func(r *http.Request) { r.Host, r.URL.Path = "other.example", long }},
+		{"request refused while starting", "path", starting, func(r *http.Request) { r.URL.Path = long }},
+		{"request refused while starting", "method", starting, func(r *http.Request) { r.Method = long }},
+	} {
+		var logged logtest.Buffer
+		request := bearerRequest("/v1/sessions", "")
+		row.sent(request)
+		row.handler(logging.NewWithWriter("test-machine", &logged)).ServeHTTP(httptest.NewRecorder(), request)
+		var record map[string]any
+		if err := json.Unmarshal([]byte(logged.String()), &record); err != nil {
+			t.Fatalf("%s: the log is not one line of JSON: %.300q", row.message, logged.String())
+		}
+		if got, _ := record[row.field].(string); record["msg"] != row.message || got != want {
+			t.Errorf("%q holds the field %s of a caller with %d of its %d bytes, want %d", record["msg"], row.field, len(got), len(long), len(want))
+		}
+	}
+}
+
 func TestAdmissionWarningsForgetCallersThatLeft(t *testing.T) {
 	t.Parallel()
 	clock := time.Unix(0, 0)

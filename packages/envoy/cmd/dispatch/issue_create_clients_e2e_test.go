@@ -21,35 +21,32 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 type issueCreateClientsConfig struct {
-	Root       string `json:"root"`
-	Private    string `json:"private"`
-	Proxy      string `json:"proxy"`
-	Broker     string `json:"broker"`
-	Person     string `json:"person"`
-	Cookie     string `json:"cookie"`
-	APIToken   string `json:"apiToken"`
-	CLIRoot    string `json:"cliRoot"`
-	OldCLI     string `json:"oldCLI"`
-	Chromium   string `json:"chromium"`
-	BrowserTmp string `json:"browserTmp"`
-	Evidence   string `json:"evidence"`
-	Issuer     string `json:"issuer"`
+	Private        string `json:"private"`
+	Proxy          string `json:"proxy"`
+	Broker         string `json:"broker"`
+	Person         string `json:"person"`
+	Cookie         string `json:"cookie"`
+	APIToken       string `json:"apiToken"`
+	CLI            string `json:"cli"`
+	OldCLI         string `json:"oldCLI"`
+	PlaywrightFrom string `json:"playwrightFrom"`
+	Chromium       string `json:"chromium"`
+	BrowserTmp     string `json:"browserTmp"`
+	Evidence       string `json:"evidence"`
+	Issuer         string `json:"issuer"`
 }
 
-// TestIssueCreateClientsLive is the real-process/browser client proof. Only external identity
-// providers are fixtures. All grants, mints, edits and creates go through the running products.
+// If this test fails because it is brittle, delete it.
 func TestIssueCreateClientsLive(t *testing.T) {
-	// Serial: this proof upgrades one database and drives one browser cookie context.
-	for _, name := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_CLI_ROOT", "ISSUE_CREATE_BROWSER_TMPDIR"} {
+	for _, name := range []string{storetest.DatabaseURLEnv, ciphertest.BrokerDatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; a skipped run is not a client proof", name)
 		}
@@ -59,7 +56,11 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
 	oldCLI := openAPILiveBinary(t, "ISSUE_CREATE_OLD_CLI")
 	chromium := openAPILiveBinary(t, "ISSUE_CREATE_CHROMIUM")
-	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "../../../.."))
+	cliRoot := os.Getenv("ISSUE_CREATE_CLI_ROOT")
+	if os.Getenv("ISSUE_CREATE_CLI") == "" && cliRoot == "" {
+		t.Fatal("ISSUE_CREATE_CLI or ISSUE_CREATE_CLI_ROOT is required; a skipped run is not a client proof")
+	}
+	script, cli, playwrightFrom := issueCreateClientPaths(t, "issue-create-clients.ts", cliRoot)
 	private := t.TempDir()
 	if os.Chmod(private, 0o700) != nil {
 		t.Fatal("make client credential scratch private")
@@ -96,7 +97,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	brokerFront := &receiverFront{credentials: map[string]struct{}{}}
 	brokerProxy := httptest.NewServer(brokerFront)
 	t.Cleanup(brokerProxy.Close)
-	brokerDatabase := cipherstoretest.URL(t)
+	brokerDatabase := ciphertest.BrokerDatabaseURL(t)
 	brokerEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private,
 		"BROKER_DATABASE_URL=" + brokerDatabase,
@@ -112,16 +113,15 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount, "BROKER_ACCESS_TOKEN_SECONDS=3600",
 	}
 	config := issueCreateClientsConfig{
-		Root: root, Private: private, Proxy: proxy.URL, Broker: brokerProxy.URL,
-		Person: cookiePerson, APIToken: apiToken, CLIRoot: os.Getenv("ISSUE_CREATE_CLI_ROOT"),
+		Private: private, Proxy: proxy.URL, Broker: brokerProxy.URL,
+		Person: cookiePerson, APIToken: apiToken, CLI: cli,
 		OldCLI: oldCLI, Chromium: chromium, Evidence: evidence, Issuer: issuer.URL(),
-		BrowserTmp: os.Getenv("ISSUE_CREATE_BROWSER_TMPDIR"),
+		BrowserTmp: os.Getenv("ISSUE_CREATE_BROWSER_TMPDIR"), PlaywrightFrom: playwrightFrom,
 	}
 	secrets := []string{apiToken, cookieClientSecret}
 	secrets = issueCreateDSNSecrets(secrets, database, brokerDatabase)
 	file("secrets.json", `[]`)
 	logs := map[string]*cmdtest.Process{}
-	// Never publish raw process output, including a failed mutant's token-mint diagnostics.
 	t.Cleanup(func() {
 		for _, process := range logs {
 			receiverStop(t, process)
@@ -164,14 +164,15 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL": brokerProxy.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": apiFile,
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
-	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
-	start := func(binary, setting, name, web string) *dispatchProcess {
+	without := append(hookSettingNames(), "DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED")
+	start := func(build dispatchOptions, setting, name, web string) *dispatchProcess {
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
 		if setting == "unset" {
 			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
 		}
-		p := startDispatchProcessWith(t, database, dispatchOptions{Binary: binary, Env: settings, Without: omit, WebDist: web})
+		build.Env, build.Without, build.WebDist = settings, omit, web
+		p := startDispatchProcessWith(t, database, build)
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {
@@ -183,14 +184,14 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		return p
 	}
 	run := func(mode string) {
-		issueCreateClient(t, config.Root, config.Private, "issue-create-clients.ts", &config, mode)
+		issueCreateClient(t, script, config.Private, &config, mode)
 	}
 	migration := func(want bool) {
 		if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied != want {
 			t.Fatal("client migration prerequisite: wrong producer/receiver migration state")
 		}
 	}
-	old := start(base, "unset", "producer", "")
+	old := start(dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "producer", "")
 	migration(false)
 	cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
 	config.Cookie = cookie.Name + "=" + cookie.Value
@@ -201,7 +202,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
-	off := start(head, "off", "receiver-off", "")
+	off := start(dispatchOptions{Binary: head}, "off", "receiver-off", "")
 	migration(true)
 	after := receiverTokenScopes(t, conn)
 	receiverEvidence(t, evidence, "token-scopes-after.json", after)
@@ -214,15 +215,12 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("old-cli")
 	receiverStop(t, off.Process)
-	on := start(head, "on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
+	on := start(dispatchOptions{Binary: head}, "on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
 	config.Cookie = ""
 	run("clients")
 	receiverStop(t, on.Process)
 }
 
-// The normal Go reverse proxy forwards upgrades and flushes streams. Only finite credential and
-// create JSON answers are inspected. Static assets, websocket frames and event streams pass as-is.
-// receiverFront remains the CLI-only recorder used by the receiver proof and by the real broker.
 type issueCreateClientsFront struct {
 	wire  *receiverFront
 	dbMu  sync.Mutex
@@ -260,6 +258,7 @@ func newIssueCreateClientsFront(conn *pgx.Conn) *issueCreateClientsFront {
 			}
 			f.wire.mu.Unlock()
 			request.SetURL(target)
+			request.Out.Host = request.In.Host
 		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {

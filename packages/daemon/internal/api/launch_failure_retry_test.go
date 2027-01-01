@@ -10,28 +10,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim whose launches failed launch_failure_limit times within the
-// hour is launched no more in that hour until a retry by a person or the controller resets its
-// count. The operator's retry of a failed phase worker starts the issue's phase again, and that
-// start reaches the claim as the workflow's own retry (supervise.RequestRetry, the outbox's
-// startRetry), which leaves the count of the hour. So the route empties the claim's window before
-// the restart (Machine.ForgetLaunchFailures), and the start launches the worker at once. A worker
-// whose launch the workflow's retry already holds out of the pacing for that hour is launching, not
-// failed, so the operator's retry reaches its machine (supervise.RequestAskedRetry) and launches it
-// at once there.
-//
-// failedPhaseWorker's runtime refuses the worker's three launches, the harness's
-// launch_failure_limit, all at one moment (stillClock), so the failed worker's window holds the
-// limit within the hour.
 func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *testing.T) {
+	t.Parallel()
 	retry := func(t *testing.T, h *harness, token claim.Token) {
 		t.Helper()
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil); recorder.Code != http.StatusAccepted {
 			t.Fatalf("the operator's retry = %d, want 202; body %s", recorder.Code, recorder.Body)
 		}
 	}
-	// workflowRetry is the start the phase's restart writes, as the outbox delivers it to a failed
-	// claim (internal/daemon's startRetry).
 	workflowRetry := func(t *testing.T, h *harness, token claim.Token) {
 		t.Helper()
 		m, ok := h.supervisor.Machine(token)
@@ -42,13 +28,25 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 			t.Fatalf("the workflow's retry of %s: %v", token, err)
 		}
 	}
-	failedWithinTheHour := func(t *testing.T) (*harness, *phaseRestarter, claim.Token) {
+	storedRow := func(t *testing.T, h *harness, token claim.Token) (state string, exhausted bool) {
+		t.Helper()
+		if err := h.store.Pool().QueryRow(h.ctx, `select state, exhausted_at is not null from claims where token = $1`, string(token)).
+			Scan(&state, &exhausted); err != nil {
+			t.Fatalf("read the row of %s: %v", token, err)
+		}
+		return state, exhausted
+	}
+	exhaustedWithinTheHour := func(t *testing.T) (*harness, *phaseRestarter, claim.Token) {
 		t.Helper()
 		facts := &phaseRestarter{}
-		h, token := failedPhaseWorker(t, facts, claim.RoleImplementer)
+		h, token := exhaustedPhaseWorker(t, facts, claim.RoleImplementer)
 		workingIssue(t, h, phase.Implementing)
-		if failed := h.stored(token); failed.State != supervise.StateFailed || len(failed.LaunchFailureTimes) != 3 {
-			t.Fatalf("the worker is %s counting the failed launches %v, want failed with the harness's limit of three", failed.State, failed.LaunchFailureTimes)
+		if exhausted := h.stored(token); exhausted.State != supervise.StateExhausted || len(exhausted.LaunchFailureTimes) != 3 {
+			t.Fatalf("the worker is %s counting the failed launches %v, want exhausted at the harness's limit of three", exhausted.State, exhausted.LaunchFailureTimes)
+		}
+		if state, exhausted := storedRow(t, h, token); state != string(supervise.StateFailed) || !exhausted {
+			t.Fatalf("the exhausted worker's row is %q with exhausted_at set %v, want failed, the state a daemon of the previous release reads, with exhausted_at set",
+				state, exhausted)
 		}
 		return h, facts, token
 	}
@@ -63,14 +61,17 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 			t.Fatalf("the retried worker is %s over %+v counting the failed launches %v, want it launching a process with none counted",
 				after.State, after.Locator, after.LaunchFailureTimes)
 		}
+		if state, exhausted := storedRow(t, h, token); state != string(supervise.StateLaunching) || exhausted {
+			t.Fatalf("the retried worker's row is %q with exhausted_at set %v, want launching with exhausted_at cleared", state, exhausted)
+		}
 		m, _ := h.supervisor.Machine(token)
 		if wake := m.View().WakeWaiting; wake != nil && wake.Kind == supervise.WakeLaunchHeld {
 			t.Fatalf("the retried worker's view names the wake %+v, want no launch held", wake)
 		}
 	}
 
-	t.Run("a failed worker's restarted phase launches it", func(t *testing.T) {
-		h, facts, token := failedWithinTheHour(t)
+	t.Run("an exhausted worker's restarted phase launches it", func(t *testing.T) {
+		h, facts, token := exhaustedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))
 
 		retry(t, h, token)
@@ -81,8 +82,8 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
 			t.Fatalf("the retry applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
 		}
-		if after := h.stored(token); after.State != supervise.StateFailed || len(after.LaunchFailureTimes) != 0 {
-			t.Fatalf("after the retry the worker is %s counting the failed launches %v, want it failed until the phase's start runs, counting none",
+		if after := h.stored(token); after.State != supervise.StateExhausted || len(after.LaunchFailureTimes) != 0 {
+			t.Fatalf("after the retry the worker is %s counting the failed launches %v, want it exhausted until the phase's start runs, counting none",
 				after.State, after.LaunchFailureTimes)
 		}
 
@@ -90,8 +91,19 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		wantLaunchedAtOnce(t, h, token, spawns)
 	})
 
+	t.Run("a later failure a daemon of the previous release writes over the mark reads failed", func(t *testing.T) {
+		h, _, token := exhaustedWithinTheHour(t)
+		if _, err := h.store.Pool().Exec(h.ctx, `update claims set failed_at = failed_at + interval '1 minute', failure_cause = 'provider_error'
+			where token = $1`, string(token)); err != nil {
+			t.Fatal(err)
+		}
+		if read := h.stored(token); read.State != supervise.StateFailed {
+			t.Fatalf("a failure written after the exhausted one, with exhausted_at left as it was, reads %s, want failed", read.State)
+		}
+	})
+
 	t.Run("a worker the workflow's retry holds out of the pacing launches", func(t *testing.T) {
-		h, facts, token := failedWithinTheHour(t)
+		h, facts, token := exhaustedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))
 		workflowRetry(t, h, token)
 		m, _ := h.supervisor.Machine(token)
@@ -112,11 +124,8 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		wantLaunchedAtOnce(t, h, token, spawns)
 	})
 
-	// The fresh session of a held worker is that retry in a new session: the route admits the one
-	// launching claim held for its failed launches over no process, which it would answer as
-	// unsettled, and the retry's own ask leaves the session behind and spawns a new agent.
 	t.Run("a worker the workflow's retry holds, retried in a fresh session, launches in a new session", func(t *testing.T) {
-		h, facts, token := failedWithinTheHour(t)
+		h, facts, token := exhaustedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))
 		workflowRetry(t, h, token)
 		resumes := len(h.runtime.CallsOf("Resume"))

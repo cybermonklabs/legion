@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,30 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// A run gives its advisory key back after each migration, so another boot can record any version
-// of the set between two migrations of the run, after the run's prepare read the table. Before
-// each migration the runner judges the table again under the key (pgmigrate.RecheckRecorded): the
-// version's own row where there is one, and else every row against the whole set, selecting the
-// identity columns the prepare added rather than reading the table's columns again. Here a run
-// applies 0001, 0002 and 0003 through migrate, and once 0001's statement has run
-// (afterNonTransactionalStatement: 0001 is a concurrent build) another session records version 3.
-// Under another file's identity, the run refuses before it applies 0002, and leaves 0002 and 0003
-// unapplied. Under the set's own identity, with 0003's insert made as the boot that applied it
-// made it, the run applies 0002 and does not apply 0003 a second time: one row of step 3, and
-// version 3 keeps the other session's row.
-//
-// Each case runs with 0002 in either apply mode (applyMigrationOnce and
-// applyNonTransactionalMigration), and over either version table: the one the runner creates, and
-// one an earlier runner created before the versions became timestamps, whose version column is an
-// integer and which has no identity column until the prepare adds them. The set holds no
-// timestamped version, so the run leaves that column an integer (prepareVersionTable), and the
-// recheck's statements and the record's insert, sent with pgx.QueryExecModeExec, compare and store
-// the version in an integer column too.
-//
-// Control: make RecheckRecorded answer "not applied" without reading every row where the version
-// has no row, and the refusal rows fail: 0002 is applied beside a version 3 the set refuses. Make
-// it answer "not applied" without reading the version's own row, and the own-identity rows fail:
-// the run applies 0003 again, and its record collides with the other session's.
 func TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -82,16 +60,10 @@ func TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations(t *tes
 						t.Fatalf("load the set: %v", err)
 					}
 					third := migrations[2]
-					// What the other session records of version 3, and what the run leaves: a refusal
-					// that leaves 0002 and 0003 unapplied, or 0002 applied beside the other session's
-					// 0003.
 					recorded, wantVersions, wantThirdSteps := otherFile, []int{1, 3}, 0
 					if ownIdentity {
 						recorded, wantVersions, wantThirdSteps = third.RecordedIdentity(), []int{1, 2, 3}, 1
 					}
-					// The hook runs after each concurrent build's statement: 0001's, and 0002's where
-					// it is one. The other session writes once, after 0001's, on another pooled
-					// connection than the runner's own.
 					builds := 0
 					store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
 						builds++
@@ -149,6 +121,75 @@ func TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations(t *tes
 					}
 				})
 			}
+		}
+	}
+}
+
+// TestARunJudgesEveryRowAgainWhenAnotherSessionChangesTheVersionTableBetweenTwoOfItsMigrations is
+// the guarantee of pgmigrate.RecheckRecordedSince through a walk of the store's runner: right after
+// the step's build of 0002 (afterNonTransactionalStatement) another session renames version 1 in
+// place, which leaves as many rows up to the same version, or records version 4 under another
+// file. The walk refuses before 0003, transactional or not, applies.
+func TestARunJudgesEveryRowAgainWhenAnotherSessionChangesTheVersionTableBetweenTwoOfItsMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, third := range []struct {
+		mode, text, applied string
+	}{
+		{"transactional", "create table rw_third (id integer)", "select to_regclass('rw_third') is not null"},
+		{"non-transactional", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists rw_first_third on rw_first (id);",
+			"select to_regclass('rw_first_third') is not null"},
+	} {
+		for _, change := range []struct {
+			name, statement, refusal string
+			versions                 []int
+		}{
+			{name: "control: no other session", versions: []int{1, 2, 3, 4}},
+			{name: "another session renames version 1 in place", statement: "update schema_migrations set name = '0001_other.up.sql' where version = 1",
+				refusal: "version 1 is recorded as 0001_other.up.sql", versions: []int{1, 2}},
+			{name: "another session records version 4 under another file", statement: "insert into schema_migrations (version, name, checksum) values (4, '0004_other.up.sql', repeat('0', 64))",
+				refusal: "version 4 is recorded as 0004_other.up.sql", versions: []int{1, 2, 4}},
+		} {
+			t.Run(third.mode+" 0003, "+change.name, func(t *testing.T) {
+				t.Parallel()
+				store := openEmptyTestStore(t)
+				set := fstest.MapFS{
+					"migrations/0001_first.up.sql":  {Data: []byte("create table rw_first (id integer)")},
+					"migrations/0002_second.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists rw_first_second on rw_first (id);")},
+					"migrations/0003_third.up.sql":  {Data: []byte(third.text)},
+					"migrations/0004_fourth.up.sql": {Data: []byte("create table rw_fourth (id integer)")},
+				}
+				builds := 0
+				store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
+					builds++
+					if builds > 1 || change.statement == "" {
+						return nil
+					}
+					_, err := store.Pool.Exec(ctx, change.statement)
+					return err
+				}
+				err := store.migrate(ctx, set)
+				if builds == 0 {
+					t.Fatalf("migrate = %v, and no concurrent build's statement ran: the other session changed nothing, so the walk proves nothing", err)
+				}
+				if change.refusal == "" {
+					if err != nil {
+						t.Fatalf("migrate: %v", err)
+					}
+				} else if !pgmigrate.IsRefusal(err) || !strings.Contains(err.Error(), change.refusal) {
+					t.Errorf("migrate = %v; want a refusal that says %q", err, change.refusal)
+				}
+				if got := recordedVersions(t, store); !slices.Equal(got, change.versions) {
+					t.Errorf("schema_migrations records %v; want %v", got, change.versions)
+				}
+				var thirdApplied bool
+				if err := store.Pool.QueryRow(ctx, third.applied).Scan(&thirdApplied); err != nil {
+					t.Fatalf("look for what 0003 makes: %v", err)
+				}
+				if want := change.refusal == ""; thirdApplied != want {
+					t.Errorf("0003 applied %v; want %v", thirdApplied, want)
+				}
+			})
 		}
 	}
 }

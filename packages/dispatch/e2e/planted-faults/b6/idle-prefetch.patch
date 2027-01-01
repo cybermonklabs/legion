@@ -1,14 +1,14 @@
 diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
 --- a/packages/dispatch/web/src/main.tsx
 +++ b/packages/dispatch/web/src/main.tsx
-@@ -24,6 +24,7 @@ import { observeResourceReads } from "./lib/read-observation";
+@@ -23,6 +23,7 @@ import { observeResourceReads } from "./lib/read-observation";
  import { loadRum, readRumConfig } from "./lib/rum";
- import { preloadRoute, routeAt } from "./route-table";
+ import { routeAt } from "./route-loaders";
  import "./styles.css";
 +import "./planted-idle-prefetch";
  
- // TanStack Query tells each query's observers in a timer of its own, so each can force a React
- // commit; telling them in one later task lets React batch the updates (`api/notify-scheduler.ts`).
+ const notifications = oneTaskNotifications();
+ notifyManager.setScheduler(notifications);
 diff --git a/packages/dispatch/web/src/planted-idle-prefetch.ts b/packages/dispatch/web/src/planted-idle-prefetch.ts
 new file mode 100644
 --- /dev/null

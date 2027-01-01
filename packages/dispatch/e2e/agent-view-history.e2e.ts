@@ -8,12 +8,13 @@ import {
   type AgentStreamConversationFrame,
   type AgentStreamFrame,
 } from "@legion/contracts";
-
+import { FIRST_SCREEN_BOUND_MS } from "../web/src/lib/timing-contract";
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import {
   disconnectLiveSockets,
   publishAgentStreamFrame,
   publishAgentStreamHistory,
+  publishAgentStreamImagePiece,
   rebuildThroughResubscribe,
   rotateLiveSockets,
   setAgentStreamResponder,
@@ -93,7 +94,6 @@ function offsetInThread(turn: Locator): Promise<number> {
   });
 }
 
-// The phone case exercises the same prepend and scroll limit in a 390 px viewport.
 // SLOW(>=2s): two page reads, each with a pixel check of the kept turns, and two smaller replays.
 test("earlier turns load one page at a time and stay on screen after a smaller replay @phone", async ({
   browser,
@@ -136,7 +136,7 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     const load = thread.getByRole("button", { name: "Load earlier turns" });
     const line = thread.getByText("Earlier turns are available.");
     const jump = view.getByTestId("jump-to-latest");
-    const tool = thread.getByTestId("agent-tool-call").getByRole("button");
+    const tool = thread.getByTestId("agent-tool-call").getByTestId("agent-tool-header");
     await expect(line).toBeVisible();
     await expect(turns).toHaveCount(2);
     await tool.click();
@@ -154,8 +154,6 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     await expect(anchor).toHaveText("First replayed turn.");
     await expect(jump).toHaveText("Jump to latest");
 
-    // The next replay advertises a cursor at its newer boundary and omits the old tool result.
-    // The next press must still use the cursor from the page we already read.
     await rebuildThroughResubscribe(sessionId, {
       conversation: { id: "same chain", kind: "conversation", seq: 1, v: AGENT_STREAM_PROTOCOL },
       earlier: "before smaller replay",
@@ -231,7 +229,6 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
   await publishAgentStreamHistory(sessionId, initial, earlierPage(8, 12), top);
   await publishAgentStreamHistory(sessionId, top, earlierPage(4, 8));
   await publishAgentStreamHistory(sessionId, bridge, earlierPage(20, 24), retryCursor);
-  // The fake host has no page for retryCursor until the failure is visible.
 
   const context = await asUser(browser, "alice");
   const releaseFirstPage = Promise.withResolvers<void>();
@@ -261,7 +258,6 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
     await expect(turns).toHaveCount(8);
     await expect(turns.first()).toHaveAttribute("data-message-id", "turn-8");
 
-    // The bounded replay omits turns 16–23, written after the last turn the viewer retained.
     await rebuildThroughResubscribe(sessionId, {
       conversation,
       earlier: bridge,
@@ -303,7 +299,6 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
       .toBeLessThanOrEqual(1);
     await expect(load).toBeEnabled();
 
-    // The host restarted after the first refusal. Its new replay can supply a fresh cursor.
     const fresh = "before the disjoint replay after restart";
     await publishAgentStreamFrame(
       sessionId,
@@ -337,12 +332,10 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
   }
 });
 
-// At 390 px the top button must fit in the thread viewport when scrolled to the top.
 // SLOW(>=2s): a first turn live before any replay, a reconnect replay, a refused gap read and two page loads.
 test("earlier turns load after reconnect when the view saw its first live turn before any replay @phone", async ({
   browser,
 }, testInfo) => {
-  // Fresh for each run: a replay left by another project would skip the responder-only state.
   const id = crypto.randomUUID();
   await setLiveSessions([{ ...session, session_id: id }]);
   await setAgentStreamResponder(id, true);
@@ -367,12 +360,11 @@ test("earlier turns load after reconnect when the view saw its first live turn b
     const turns = thread.locator("[data-message-id]");
     await expect(view.getByTitle("Connection to the session's conversation: Live")).toBeVisible();
     await expect(thread.getByTestId("agent-thread-empty")).toHaveText(
-      "Nothing yet. This session's next turn appears here as it happens."
+      "Waiting for this session to answer. A busy session can be slow to answer. Its conversation appears here when it does."
     );
     await publishAgentStreamFrame(id, turn(3, t3));
     await expect(turns).toHaveText([t3]);
 
-    // Leave the bridge page unstaged until the ordinary automatic request fails.
     const [automatic] = await Promise.all([
       page.waitForResponse((response) => {
         const url = new URL(response.url());
@@ -458,7 +450,7 @@ test("a live branch notice replaces the transcript and its cursor without losing
     await expect(oldTurn).toBeVisible();
     await load.click();
     await expect(oldPage).toBeVisible();
-    const tool = thread.getByTestId("agent-tool-call").getByRole("button");
+    const tool = thread.getByTestId("agent-tool-call").getByTestId("agent-tool-header");
     await tool.click();
     await expect(thread.getByTestId("agent-tool-result")).toHaveText("The live tool result.");
 
@@ -500,7 +492,6 @@ test("a live branch notice replaces the transcript and its cursor without losing
       tiedTurn(24, "A"),
       tiedTurn(20, "B"),
     ]);
-    // No socket or relay drop: this live frame alone makes the mounted view get the new replay.
     await publishAgentStreamFrame(sessionId, notice);
     await expect(thread.getByText("Equal-time turn 22.")).toBeVisible();
     await expect(oldTurn).toHaveCount(0);
@@ -550,6 +541,48 @@ test("a session without earlier turns support still accepts Send @phone", async 
       .poll(async () => (await getSentMessages()).map((sent) => sent.message))
       .toContain("Read the current file.");
   } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a page load whose check for earlier turns is held, read for its place twice.
+test("the turns stay where they are when the check for earlier turns answers", async ({
+  browser,
+}) => {
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    sessionId,
+    { frames: [checked], session_id: sessionId, v: AGENT_STREAM_PROTOCOL },
+    "replay"
+  );
+  const answer = Promise.withResolvers<void>();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const historyPath = `/api/v1/agents/${sessionId}/stream/history`;
+    let checks = 0;
+    await page.route(
+      (url) => url.pathname === historyPath,
+      async (route) => {
+        checks += 1;
+        await answer.promise;
+        await route.continue();
+      }
+    );
+    await page.goto(`/agents/${sessionId}/live`);
+    const thread = frontLiveView(page).getByTestId("agent-thread");
+    const tool = thread.getByTestId("agent-tool-call");
+    await expect(thread.getByText("Waiting to check for earlier turns.")).toBeVisible();
+    await expect(tool).toBeVisible();
+    await expect.poll(() => checks).toBe(1);
+    const top = await offsetInThread(tool);
+
+    answer.resolve();
+    await expect(thread.getByText("This session cannot send earlier turns.")).toBeVisible();
+    await expect(thread.getByText("Waiting to check for earlier turns.")).toHaveCount(0);
+    expect(await offsetInThread(tool)).toBe(top);
+  } finally {
+    answer.resolve();
     await context.close();
   }
 });
@@ -645,7 +678,6 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
       session_id: sessionId,
       v: AGENT_STREAM_PROTOCOL,
     });
-    // This figure only comes from the reconnect replay, not a live frame.
     await expect(view.getByTestId("agent-context-ring")).toContainText("34%");
     await expect(turns).toHaveText(["First retained turn.", "Last retained turn."]);
 
@@ -673,7 +705,6 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
   }
 });
 
-// The top control must remain usable after both inline attempts fail, even on the phone.
 // SLOW(>=2s): two failed inline reads at the reconnect gap, then the top page that closes it.
 test("a top history page proves adjacency before the reconnect gap @phone", async ({
   browser,
@@ -726,7 +757,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
     await expect(turns).toHaveText(["Retained turn."]);
     await expect(load).toBeEnabled();
 
-    // The old cursor has no page on the restarted publisher. The refusal requests a replay.
     await publishAgentStreamFrame(id, replay(beforeThree, t3), "replay");
     const [expired, firstInline] = await Promise.all([
       page.waitForResponse((response) => cursorFrom(response.url()) === stale),
@@ -738,7 +768,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
     await expect(turns).toHaveText(["Retained turn.", "Turn replayed after restart."]);
     await expect(retry(3)).toBeEnabled();
 
-    // The fresh replay moves the failed gap's cursor to before turn 4, but not the top's.
     const [relocatedInline] = await Promise.all([
       page.waitForResponse((response) => cursorFrom(response.url()) === beforeFour),
       rebuildThroughResubscribe(id, replay(beforeFour, t4)),
@@ -752,8 +781,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
     await expect(retry(4)).toBeEnabled();
     await expect(load).toBeEnabled();
 
-    // Serve turn 2 only after the automatic attempts settle. That duplicate proves the edge
-    // before turn 3 without showing turn 1 or proving the separate edge before turn 4.
     await publishAgentStreamHistory(
       id,
       beforeThree,
@@ -775,9 +802,6 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
   }
 });
 
-/** The two rebuilds that go through the live socket itself, beside the drop hook's: the server
- *  closes every open live socket with 4001, as the socket's bounded age does, or cuts it, as a
- *  restart does. The page then opens a new socket, and the session's new replay rebuilds the view. */
 const socketRebuilds = [
   { close: 4001, cut: rotateLiveSockets, name: "a rotation of the live socket" },
   { close: 1012, cut: disconnectLiveSockets, name: "a reconnect after the live socket is cut" },
@@ -802,7 +826,6 @@ for (const rebuild of socketRebuilds) {
       range(from, to).map((index) => turn(index, text(index)));
     const idsOf = (from: number, to: number) => range(from, to).map((index) => `turn-${index}`);
     await setLiveSessions([{ ...session, session_id: id }]);
-    // The first replay holds the whole transcript, turns 0-4, so it names no earlier cursor.
     await publishAgentStreamFrame(
       id,
       { conversation, frames: turnsOf(0, 5), session_id: id, v: AGENT_STREAM_PROTOCOL },
@@ -829,8 +852,6 @@ for (const rebuild of socketRebuilds) {
       await publishAgentStreamFrame(id, turn(6, text(6)));
       await expect.poll(drawnIds).toEqual(idsOf(0, 7));
 
-      // While the socket is down the session writes turn 7, and its replay now keeps only its
-      // newest five turns: it starts at turn 3 and names a cursor before it.
       await publishAgentStreamFrame(
         id,
         {
@@ -852,3 +873,248 @@ for (const rebuild of socketRebuilds) {
     }
   });
 }
+
+test("a picture in a person's message shows from its pieces, read through the history route @phone", async ({
+  browser,
+}, testInfo) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([{ ...session, session_id: id }]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 180, width: 320 });
+    await page.setContent(
+      '<body style="margin:0;background:#1d4ed8;color:#fff;font:600 32px sans-serif;display:grid;place-items:center;height:100vh">Build 42 passed</body>'
+    );
+    const png = await page.screenshot({ scale: "css", type: "png" });
+    const data = png.toString("base64");
+    const cut = Math.floor(data.length / 8) * 4;
+    await page.setViewportSize(
+      testInfo.project.name === "iphone" ? phone : { height: 900, width: 1440 }
+    );
+    await publishAgentStreamImagePiece(id, "picture-1", data.slice(0, cut), "picture-2");
+    await publishAgentStreamImagePiece(id, "picture-2", data.slice(cut));
+    await publishAgentStreamFrame(
+      id,
+      {
+        earlier: null,
+        frames: [
+          {
+            kind: "message",
+            message: {
+              at: 1_000,
+              id: "turn-picture",
+              images: [{ bytes: png.length, cursor: "picture-1", mimeType: "image/png" }],
+              parts: [
+                { text: "The build page after the fix.", type: "text" },
+                { text: "[image]", type: "text" },
+              ],
+              role: "user",
+              streaming: false,
+            },
+            seq: 2,
+            v: 1,
+          },
+        ],
+        session_id: id,
+        v: AGENT_STREAM_PROTOCOL,
+      },
+      "replay"
+    );
+    const pieces: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === `/api/v1/agents/${id}/stream/history`) {
+        pieces.push(url.searchParams.get("before") ?? "");
+      }
+    });
+
+    await page.goto(`/agents/${id}/live`);
+    const message = frontLiveView(page)
+      .getByTestId("agent-thread")
+      .locator('[data-message-id="turn-picture"]');
+    const picture = message.getByRole("img", { name: /^PNG from the conversation, / });
+    await expect(message).toContainText("The build page after the fix.");
+    await expect(picture).toBeVisible();
+    await expect
+      .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBe(320);
+    await expect(message).not.toContainText("[image]");
+    expect(pieces).toEqual(["picture-1", "picture-2"]);
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(picture).toBeVisible();
+      await page.screenshot({
+        path: testInfo.outputPath(`agent-picture-${testInfo.project.name}-${colorScheme}.png`),
+      });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+  } finally {
+    await context.close();
+  }
+});
+
+const MEASURED_PICTURES = 20;
+const PICTURE_SIDE = 366;
+
+function noisePictures([count, side]: readonly [number, number]): string[] {
+  return Array.from({ length: count }, () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = side;
+    canvas.height = side;
+    const context = canvas.getContext("2d");
+    if (context === null) throw new Error("No 2D canvas");
+    const pixels = context.createImageData(side, side);
+    for (let at = 0; at < pixels.data.length; at += 65_536) {
+      crypto.getRandomValues(pixels.data.subarray(at, at + 65_536));
+    }
+    for (let at = 3; at < pixels.data.length; at += 4) pixels.data[at] = 255;
+    context.putImageData(pixels, 0, 0);
+    return canvas.toDataURL("image/png").slice("data:image/png;base64,".length);
+  });
+}
+
+function recordPictureScreen(): void {
+  const record: { textAt?: number; shownAt?: number } = {};
+  Object.assign(window, { __pictureScreen: record });
+  const observer = new MutationObserver(() => {
+    if (document.querySelector('[data-message-id="measured-19"]') === null) return;
+    record.textAt = performance.now();
+    observer.disconnect();
+  });
+  observer.observe(document, { childList: true, subtree: true });
+}
+
+function picturesInViewShown(): boolean {
+  const record = (window as unknown as { __pictureScreen: { shownAt?: number } }).__pictureScreen;
+  const roots = [...document.querySelectorAll('[data-testid="agent-image"]')].filter((root) => {
+    const box = root.getBoundingClientRect();
+    return box.bottom > 0 && box.top < window.innerHeight;
+  });
+  const shown =
+    roots.length > 0 &&
+    roots.every((root) => {
+      const image = root.querySelector("img");
+      return image?.complete === true && image.naturalWidth > 0;
+    });
+  if (shown) record.shownAt ??= performance.now();
+  return shown;
+}
+
+test("twenty pictures of about 400 KB show in the live view within its first-screen bound, fastest of three loads", async ({
+  browser,
+}, testInfo) => {
+  const pictured = crypto.randomUUID();
+  const plain = crypto.randomUUID();
+  await setLiveSessions([
+    { ...session, session_id: pictured },
+    { ...session, session_id: plain },
+  ]);
+  const maker = await asUser(browser, "alice");
+  const pictures = await (await maker.newPage()).evaluate(noisePictures, [
+    MEASURED_PICTURES,
+    PICTURE_SIDE,
+  ] as const);
+  await maker.close();
+  const sizes = pictures.map((data) => Buffer.from(data, "base64").length);
+  for (const [index, data] of pictures.entries()) {
+    const cut = Math.floor(data.length / 8) * 4;
+    await publishAgentStreamImagePiece(
+      pictured,
+      `measured-${index}-a`,
+      data.slice(0, cut),
+      `measured-${index}-b`
+    );
+    await publishAgentStreamImagePiece(pictured, `measured-${index}-b`, data.slice(cut));
+  }
+  const replay = (withPictures: boolean, id: string): Record<string, unknown> => ({
+    earlier: null,
+    frames: pictures.map((_, index) => ({
+      kind: "message",
+      message: {
+        at: 1_000 + index * 100,
+        id: `measured-${index}`,
+        ...(withPictures && {
+          images: [
+            { bytes: sizes[index] ?? 0, cursor: `measured-${index}-a`, mimeType: "image/png" },
+          ],
+        }),
+        parts: [
+          { text: `Picture ${index + 1} of the run.`, type: "text" },
+          { text: "[image]", type: "text" },
+        ],
+        role: "user",
+        streaming: false,
+      },
+      seq: index + 2,
+      v: 1,
+    })),
+    session_id: id,
+    v: AGENT_STREAM_PROTOCOL,
+  });
+  await publishAgentStreamFrame(pictured, replay(true, pictured), "replay");
+  await publishAgentStreamFrame(plain, replay(false, plain), "replay");
+
+  const load = async (id: string, withPictures: boolean) => {
+    const context = await asUser(browser, "alice");
+    try {
+      await context.addInitScript(recordPictureScreen);
+      const page = await context.newPage();
+      await page.setViewportSize({ height: 900, width: 1440 });
+      const reads: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === `/api/v1/agents/${id}/stream/history`) {
+          reads.push(url.searchParams.get("before") ?? "");
+        }
+      });
+      await page.goto(`/agents/${id}/live`, { waitUntil: "commit" });
+      await expect(
+        frontLiveView(page).getByTestId("agent-thread").locator('[data-message-id="measured-19"]')
+      ).toBeVisible();
+      if (withPictures) {
+        await page.waitForFunction(picturesInViewShown, undefined, { timeout: 15_000 });
+        await page.waitForFunction(
+          (count) =>
+            [...document.querySelectorAll('[data-testid="agent-image"] img')].filter(
+              (image) =>
+                image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0
+            ).length === count,
+          MEASURED_PICTURES,
+          { timeout: 30_000 }
+        );
+      }
+      const allAt = withPictures ? await page.evaluate(() => performance.now()) : undefined;
+      const record = await page.evaluate(
+        () =>
+          (window as unknown as { __pictureScreen: { textAt?: number; shownAt?: number } })
+            .__pictureScreen
+      );
+      if (withPictures) {
+        await page.screenshot({ path: testInfo.outputPath("agent-pictures-measured.png") });
+      }
+      return { ...record, allAt, reads: reads.length };
+    } finally {
+      await context.close();
+    }
+  };
+
+  type Sample = { textAt?: number; shownAt?: number; allAt?: number; reads: number };
+  const samples: { plain: Sample; pictured: Sample }[] = [];
+  for (let sample = 0; sample < 3; sample += 1) {
+    samples.push({ pictured: await load(pictured, true), plain: await load(plain, false) });
+  }
+  const measured = JSON.stringify({ samples, sizes });
+  console.log(`picture-screen ${measured}`);
+  await testInfo.attach("picture-screen.json", {
+    body: measured,
+    contentType: "application/json",
+  });
+  for (const { pictured: shown } of samples) {
+    expect(shown.reads).toBe(MEASURED_PICTURES * 2);
+  }
+  expect(
+    Math.min(...samples.map((sample) => sample.pictured.shownAt ?? Number.POSITIVE_INFINITY)),
+    measured
+  ).toBeLessThanOrEqual(FIRST_SCREEN_BOUND_MS);
+});

@@ -12,21 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stores `legion gh` keeps under a legion-gh directory, its call log (appendGhCallLog), the
-// file its guard's visibility reads hand their counts through (openGuardFile) and the journal of
-// its sessions' comments (ghKeyedWrites) in the role's state
-// home, $XDG_STATE_HOME where the pane holds an absolute one and $HOME/.local/state where it does
-// not (xdgstate.StateHome), its copies of gh's help (ghHelpKeep) in the role's own state volume (or
-// the state home where there is none), and its sealed REST answers and its record of the finished
-// objects its pod read (ghRelayCache) in the user's
-// cache directory, make their directories, open their files and write them through these helpers,
-// so all of them hold one rule: a directory that is no link, and a file that is no link, each owned
-// by this process's user with no permission for its group or for others (ghPrivate), and a file
-// written whole or not at all (ghReplaceFile). The REST cache also seals answers against readers
-// with the same user.
-
-// ghStateDir makes dir with mode 0700 where it is missing and says whether it is one this user may
-// write a store into: a directory, not a link to one, owned by uid, which it then sets to mode 0700.
 func ghStateDir(dir string, uid int) bool {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false
@@ -43,8 +28,6 @@ func ghStateDir(dir string, uid int) bool {
 	return true
 }
 
-// ghOpenDir and ghOpenAt are ghOpenPrivate's opens of its directory and of the file in it. A test
-// replaces them with opens that follow a link.
 var (
 	ghOpenDir = func(dir string) (*os.File, error) {
 		return os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
@@ -52,24 +35,6 @@ var (
 	ghOpenAt = openNoFollow
 )
 
-// ghOpenPrivate opens the file name in the directory dir for reading, where neither is a link and
-// both are uid's alone (ghPrivate), and answers it with its stat, read off its descriptor. The
-// directory is opened with O_NOFOLLOW and the file through openNoFollow, and each is checked by its
-// open descriptor, so nothing can be swapped in between the check and the read.
-//
-// Neither open is trusted to refuse a link. Under gVisor, the kernel every Legion pod runs, an
-// open of a link to a directory with O_DIRECTORY|O_NOFOLLOW opens the directory the link names,
-// where Linux answers ELOOP (measured on 2026-11-18 under gVisor 4.19.0). So after each open,
-// ghOpenedAs reads the path with Lstat, and the open is refused unless the path holds the same
-// file as the descriptor and that file is no link.
-//
-// Its error says why it opened nothing, so a caller never reads the path again to tell, by which
-// time another writer may have put a file there: an error os.IsNotExist reports where the
-// directory or the file is absent, at its open or at the Lstat after it; errGhReplaced where the
-// path names another one of the same type, uid's alone, as when another writer renamed one over
-// it after the open; and any other where it found one and refused it. Where it opened the file
-// and then refused it, it answers that file's stat too, so a caller can remove that file and none
-// put at its name since.
 func ghOpenPrivate(dir, name string, uid int) (*os.File, os.FileInfo, error) {
 	parent, err := ghOpenDir(dir)
 	if err != nil {
@@ -93,17 +58,8 @@ func ghOpenPrivate(dir, name string, uid int) (*os.File, os.FileInfo, error) {
 	return file, info, nil
 }
 
-// errGhReplaced is ghOpenedAs's answer where the path names another file than the one it opened,
-// of the type it accepts and uid's alone: another writer renamed one over it after the open.
 var errGhReplaced = errors.New("the path names another file than the one opened")
 
-// ghOpenedAs answers the stat of file, just opened from path, read off its descriptor, and nil
-// where that file is uid's alone (ghPrivate) and of the type kind (fs.ModeDir for a directory, 0
-// for a regular file), and Lstat of path finds the same file: of that type too, so not a link,
-// with the descriptor's device and inode (os.SameFile). Otherwise it answers the error of the
-// stat or of the Lstat that failed, which os.IsNotExist reports where path is gone;
-// errGhReplaced where path names another file of that type, uid's alone; or fs.ErrPermission
-// where a file is not one it accepts: a link, another type, or not uid's alone.
 func ghOpenedAs(file *os.File, path string, kind fs.FileMode, uid int) (os.FileInfo, error) {
 	opened, err := file.Stat()
 	if err != nil {
@@ -128,9 +84,6 @@ func ghOpenedAs(file *os.File, path string, kind fs.FileMode, uid int) (os.FileI
 	return opened, nil
 }
 
-// ghWithDirLock serializes a store on a stable, private lock inode. Check both descriptors
-// against their paths, including on kernels that follow links despite O_NOFOLLOW.
-// Work that must not start after cancellation checks ctx.Err inside work.
 func ghWithDirLock(ctx context.Context, dir string, uid int, work func() error) error {
 	if dir == "" || !ghStateDir(dir, uid) {
 		return fs.ErrPermission
@@ -159,9 +112,6 @@ func ghWithDirLock(ctx context.Context, dir string, uid int, work func() error) 
 	return work()
 }
 
-// ghFlockContext follows workspace.CloneLocker.LockContext's nonblocking flock and ticker
-// pattern. It takes an uncontended lock even after cancellation, so callers that must not start
-// canceled work check ctx.Err after taking the lock.
 func ghFlockContext(ctx context.Context, file *os.File) error {
 	var tick *time.Ticker
 	defer func() {
@@ -194,9 +144,6 @@ func ghFlockContext(ctx context.Context, file *os.File) error {
 	}
 }
 
-// ghReplaceFile writes data as the file at path: into a file of mode 0600 made beside it, whose
-// name starts with prefix, renamed over it, so a reader finds the old file or the new one whole.
-// A file that cannot be written leaves the old one.
 func ghReplaceFile(path, prefix string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), prefix)
 	if err != nil {
@@ -217,13 +164,10 @@ func ghReplaceFile(path, prefix string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// ghPrivate says whether info is uid's and no one else's: owned by that user, with no permission
-// for its group or for others.
 func ghPrivate(info os.FileInfo, uid int) bool {
 	return ghOwnedBy(info, uid) && info.Mode().Perm()&0o077 == 0
 }
 
-// ghOwnedBy says whether uid owns info.
 func ghOwnedBy(info os.FileInfo, uid int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int(stat.Uid) == uid

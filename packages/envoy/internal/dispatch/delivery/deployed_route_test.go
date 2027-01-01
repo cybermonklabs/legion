@@ -1,23 +1,13 @@
 package delivery
 
-// The issue.deployed event (deployed.go) of a pull request whose attributed deploy has no run.
-
 import (
 	"fmt"
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// TestIssueDeployedNamesOnlyADeployWithARun: the attribution step attributes one pull request of
-// the deploy repository to the deploy the timeline recorded of a production run, and a later one
-// to a deploy a route recorded, each the first deploy whose commit holds its merge. Both name one
-// issue. The first writes exactly one issue.deployed, naming the run, and the run ships it
-// (Deploys.ShippedBy, which a run's shipped pull requests and with_prs read); the second writes
-// none, since its deploy has no run for the event to name, and reads deployed by the route's
-// deploy, at that deploy's deployed_at, with no run.
 func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -51,34 +41,14 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 		t.Fatalf("the marker of acme/widgets#502, which the route's deploy shipped, is set at %v, want unset", at)
 	}
 
-	prs, err := ListPullRequestsInWindow(ctx, pool, time.Unix(0, 0), time.Now())
-	if err != nil {
-		t.Fatal(err)
+	var ofRun int64
+	if err := pool.QueryRow(ctx, `select id from deploys where run_id = 900`).Scan(&ofRun); err != nil {
+		t.Fatalf("read the deploy of run 900: %v", err)
 	}
-	deployOf := map[int]*PullRequestDeploy{}
-	for _, pr := range prs {
-		deployOf[pr.Number] = pr.Deploy
+	if got := rig.deployOf(t, "acme/widgets", 501); got != ofRun {
+		t.Fatalf("acme/widgets#501 is deployed by %d, want run 900's deploy %d", got, ofRun)
 	}
-	if deploy := deployOf[501]; deploy == nil || deploy.RunID == nil || *deploy.RunID != 900 || !deploy.DeployedAt.Equal(merged.Add(70*time.Minute)) {
-		t.Fatalf("acme/widgets#501 reads the deploy %v, want run 900's, deployed at %v", deploy, merged.Add(70*time.Minute))
-	}
-	if deploy := deployOf[502]; deploy == nil || deploy.DeployID != route || deploy.RunID != nil || !deploy.DeployedAt.Equal(routeAt) {
-		t.Fatalf("acme/widgets#502 reads the deploy %v, want the route's deploy %d, deployed at %v, with no run", deploy, route, routeAt)
-	}
-	if status := rig.statusOf(t, "acme/widgets", 502); status != DeployedStatusDeployed {
-		t.Fatalf("acme/widgets#502 is %q, want deployed", status)
-	}
-
-	from, to := merged, merged.Add(24*time.Hour)
-	deploys, err := ReadDeploys(ctx, pool, settings, from, to)
-	if err != nil {
-		t.Fatalf("ReadDeploys: %v", err)
-	}
-	window, err := ListPullRequestsInWindow(ctx, pool, from, to)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := shippedIDs(deploys.ShippedBy(window)), map[int64][]string{900: {"acme/widgets#501"}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the deploys ship %v, want %v: run 900 ships the pull request attributed to its deploy, and no run ships the route's", got, want)
+	if got := rig.deployOf(t, "acme/widgets", 502); got != route {
+		t.Fatalf("acme/widgets#502 is deployed by %d, want the route's deploy %d", got, route)
 	}
 }

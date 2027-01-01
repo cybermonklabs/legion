@@ -1,16 +1,20 @@
+import { Button, CLEARANCE_FOR_32, TextButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { architectureSourcesQuery } from "../../api/queries";
+import { projectArchitectureSourcesQuery } from "../../api/queries";
+import { readWithinBound } from "../../api/read-bound";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
 import { Chip } from "../../components/Chip";
+import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import {
@@ -21,6 +25,7 @@ import {
   useAddressFields,
   useAddressNavigate,
   useAddressParams,
+  useHistoryEntry,
   usePageAddress,
   withAddressFields,
 } from "../../lib/page-address";
@@ -45,6 +50,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearance,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -52,9 +58,9 @@ import {
 } from "../../theme/shell-classes";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, roveFocus } from "../shell/roving";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
 import { ComponentDetails, type ComponentLinkProps } from "./ComponentDetails";
@@ -80,42 +86,19 @@ type PaneView = AttachmentView | "no-work";
 
 const VIEWS: readonly PaneView[] = ["none", "no-work", "retired", "unassigned"];
 
-/** The pane's address: `?component=<id>` names the level and the details, `?view=` a side list
- *  or the no-tracked-work filter. Each is absent while it names nothing, and a view this build
- *  does not know reads as none. */
 const PANE_ADDRESS = {
   [ARCHITECTURE_COMPONENT_PARAM]: textParam(),
   view: choiceParam<PaneView | "">(["", ...VIEWS], ""),
 };
 
-/** The pane's address as the page reads it, and the ways the page changes it. */
 interface PaneState {
-  /** The component `?component=` names, or null while it names none. */
   readonly component: string | null;
-  /** The props of a link to `component`, "" for the roots (`usePaneState`). */
   readonly componentLink: (component: string) => ComponentLinkProps;
-  /** A key's move to the level of `component`, "" for the roots: every other parameter of the
-   *  address stays, and the view goes. */
   readonly moveTo: (component: string) => void;
-  /** Turns the view to `view`, or off with null, and leaves the component as it is. */
   readonly setView: (view: PaneView | null) => void;
-  /** The side list or the filter `?view=` names, or null while it names none. */
   readonly view: PaneView | null;
 }
 
-/**
- * The pane's address (`PANE_ADDRESS`), read and moved through `lib/page-address.ts`. A change of
- * the view alone is a filter, so `setView` replaces the history entry, as every write of that
- * module does. A move to another component is navigation: it pushes one entry
- * through `useAddressNavigate`, so Back goes up to the level the reader came from, as the
- * breadcrumb does. `go` decides it once for a key's move and a link's click alike: a move to the
- * component the address names already changes only the view, and replaces the entry.
- *
- * A key's move (`moveTo`) keeps every other parameter of the address. A link (`componentLink`)
- * goes to the address of its component alone, which is its `href`: a plain click moves the page
- * through `go`, and a click with a modifier key or another button is left to the browser (a new
- * tab, say).
- */
 function usePaneState(): PaneState {
   const [fields, setFields] = useAddressFields(PANE_ADDRESS);
   const params = useAddressParams();
@@ -157,16 +140,6 @@ function usePaneState(): PaneState {
   };
 }
 
-/**
- * The project's Architecture tab (LEGION-191 slice 1a): the component model as a tree of rows
- * with fill bars and `D/N issues done`, a chevron into a component's children with a breadcrumb
- * back, a component's details below the rows, and the Unassigned / Not architectural lists with
- * the component picker. Reads `GET /projects/{key}/architecture`; the live socket's event feed
- * refreshes it (`api/event-refresh.ts`) on an issue write that moves a status, a parent or a
- * component attachment (or does not say what it moved), on any other write of an issue the tree
- * lists (a work row shows its title, status, priority, links and `updated_at`; a side list its
- * title and status), and on every import event, so a bar moves in place when an issue closes.
- */
 export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
   const tree = useQuery({
@@ -174,18 +147,21 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     queryFn: () => api.getArchitecture(project),
     staleTime: 15_000,
   });
-  // A rejected model comes back 200 with the reason in last_error; either way the tree's source
-  // line settles from the refetch. A refusal of the request itself is the shell's to show, with
-  // every other write's (`PendingWritesIndicator`).
+  const readTree = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
+      queryClient.invalidateQueries({
+        queryKey: projectArchitectureSourcesQuery(project).queryKey,
+      }),
+    ]);
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,
     method: "POST",
     write: (repo, bounds) => api.syncArchitectureSource(project, repo, bounds),
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["architecture", project] });
-      // Its key prefixes the project's own list, so both refresh.
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
+    onError: (error) => {
+      if (!endedWithoutVerdict(error)) void readTree();
     },
+    reread: () => readWithinBound(readTree()),
   });
 
   if (tree.isPending) {
@@ -195,7 +171,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     return (
       <QueryError
         message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
+        onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
       />
     );
@@ -204,42 +180,24 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     <ArchitectureTreeView
       onRefresh={(repo) => refresh.mutate(repo)}
       project={project}
-      refresh={
-        refresh.isPending
-          ? {
-              error: null,
-              pending: true,
-              repo: refresh.variables,
-            }
-          : null
-      }
+      refreshingRepo={refresh.isPending ? refresh.variables : null}
       tree={tree.data}
     />
   );
 }
 
-/** The latest Refresh: which source it asked for, whether it is still out, and the error of the
- *  request itself if it failed. */
-interface RefreshState {
-  readonly error: string | null;
-  readonly pending: boolean;
-  readonly repo: string;
-}
-
 function ArchitectureTreeView({
   onRefresh,
   project,
-  refresh,
+  refreshingRepo,
   tree,
 }: {
   onRefresh: (repo: string) => void;
   project: string;
-  refresh: RefreshState | null;
+  refreshingRepo: string | null;
   tree: ArchitectureTree;
 }): ReactNode {
   const { component: selectedId, componentLink, moveTo, setView, view } = usePaneState();
-  // Go marshals an empty slice as `null`, so each of the tree's lists is read as the empty list
-  // it means.
   const components = useMemo(() => tree.components ?? [], [tree]);
   const sources = tree.sources ?? [];
   const { childCounts, index } = useMemo(() => {
@@ -253,8 +211,6 @@ function ArchitectureTreeView({
   }, [components]);
   const hasChildren = (id: string) => (childCounts.get(id) ?? 0) > 0;
   const selected = selectedId === null ? undefined : index.get(selectedId);
-  // The level is the selected component when it has children, else its parent (the roots when
-  // nothing is selected or the selection is a root leaf).
   const levelId =
     selected === undefined ? null : hasChildren(selected.id) ? selected.id : selected.parent;
   const level = levelId === null ? undefined : index.get(levelId);
@@ -264,12 +220,58 @@ function ArchitectureTreeView({
       : childComponents(components, levelId);
   const now = Date.now();
   const distrusted = distrustedSources(sources, now);
-  // The empty state belongs to a project none of whose sources has imported a model yet.
   const neverImported =
     components.length === 0 && sources.every((source) => source.last_commit === null);
 
-  // Focus follows a keyboard level change once the new rows have rendered: the effect runs
-  // after every render and acts only when a level change armed it.
+  const { key: entryKey, navigationType } = useHistoryEntry();
+  const detailsHeading = useRef<HTMLHeadingElement>(null);
+  const previousEntry = useRef(entryKey);
+  const keyboardDestination = useRef<string | null>(null);
+  const dependencyReturns = useRef(new Map<string, { entryKey: string; dependencyId: string }>());
+  const dependencyLink = (id: string): ComponentLinkProps => {
+    const link = componentLink(id);
+    return {
+      ...link,
+      onClick: (event) => {
+        if (
+          !event.defaultPrevented &&
+          isPlainClick(event.nativeEvent) &&
+          event.detail === 0 &&
+          id !== selectedId
+        ) {
+          keyboardDestination.current = id;
+        }
+        link.onClick(event);
+      },
+    };
+  };
+  useLayoutEffect(() => {
+    const departedEntry = previousEntry.current;
+    if (departedEntry === entryKey) return;
+    previousEntry.current = entryKey;
+    const destination = keyboardDestination.current;
+    keyboardDestination.current = null;
+    const heading = detailsHeading.current;
+    if (navigationType === "PUSH" && destination !== null && destination === selectedId) {
+      dependencyReturns.current.set(entryKey, {
+        entryKey: departedEntry,
+        dependencyId: destination,
+      });
+      heading?.focus();
+      return;
+    }
+    if (navigationType !== "POP" || document.activeElement !== document.body) return;
+    const origin = dependencyReturns.current.get(departedEntry);
+    if (origin?.entryKey !== entryKey) return;
+    const links = heading
+      ?.closest("section")
+      ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-target]");
+    const link = Array.from(links ?? []).find(
+      (anchor) => anchor.dataset.dependencyTarget === origin.dependencyId
+    );
+    (link ?? heading)?.focus();
+  }, [entryKey, navigationType, selectedId]);
+
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => {
     const target = pendingFocus.current;
@@ -308,8 +310,6 @@ function ArchitectureTreeView({
   };
   useKeymapScope("architecture");
   useKeymap("architecture", [
-    // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
-    // Every binding here moves the focus to a row, a level or a component's page.
     {
       effect: "moves the reader",
       id: "next",
@@ -335,7 +335,6 @@ function ArchitectureTreeView({
       when: () => rowAround(document.activeElement) !== null,
     },
     {
-      // Both keys do the same thing, so the palette offers it; a row presses Enter.
       effect: "moves the reader",
       id: "open",
       keys: ["Enter", "o"],
@@ -355,8 +354,6 @@ function ArchitectureTreeView({
       when: () => document.activeElement?.matches(ROW_SELECTOR) === true,
     },
     {
-      // Out of the palette: on a row with children `open` above already goes into them, and on
-      // a leaf this row would do nothing.
       effect: "moves the reader",
       id: "descend",
       keys: ["l", "ArrowRight"],
@@ -366,7 +363,6 @@ function ArchitectureTreeView({
       when: () => rowAround(document.activeElement) !== null,
     },
     {
-      // Both keys do the same thing, and its `when` needs no focused row, so it is a row.
       effect: "moves the reader",
       id: "ascend",
       keys: ["h", "ArrowLeft"],
@@ -397,17 +393,22 @@ function ArchitectureTreeView({
   const path = levelId === null ? [] : componentPath(index, levelId);
   return (
     <div className="space-y-4" data-testid="architecture-pane">
-      <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
+      <header
+        className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+      >
         {sources.map((source) => (
           <SourceLine
             key={source.repo}
             now={now}
             onRefresh={() => onRefresh(source.repo)}
-            refresh={refresh}
+            refreshingRepo={refreshingRepo}
             source={source}
           />
         ))}
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="architecture-scope">
+        <p
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${CLEARANCE_FOR_32}`}
+          data-testid="architecture-scope"
+        >
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
@@ -456,18 +457,16 @@ function ArchitectureTreeView({
 
       <nav
         aria-label="Component level"
-        className={`flex flex-wrap items-center gap-1 text-sm ${textSecondaryOnCanvas}`}
+        className={`flex flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
       >
         {view === "no-work" ? (
           <>
             <span className="font-medium">Components with no tracked work</span>
-            <button
-              className={`ml-2 min-h-11 text-xs font-medium md:min-h-0 ${linkText} ${linkHoverText}`}
-              onClick={() => setView(null)}
-              type="button"
-            >
-              Clear filter
-            </button>
+            <span className="ml-2 flex">
+              <Button onClick={() => setView(null)} variant="link">
+                Clear filter
+              </Button>
+            </span>
           </>
         ) : (
           <>
@@ -536,6 +535,8 @@ function ArchitectureTreeView({
         <ComponentDetails
           component={selected}
           componentLink={componentLink}
+          dependencyLink={dependencyLink}
+          headingRef={detailsHeading}
           key={selected.id}
           project={project}
           tree={tree}
@@ -545,26 +546,24 @@ function ArchitectureTreeView({
   );
 }
 
-/** One source's header line: `repo/branch · at <sha8> · checked <time>` (or `never synced`) with
- *  its own Refresh, which imports that source alone; under it, when the source's last import
- *  failed, the error and the commit its components still come from. */
 function SourceLine({
   now,
   onRefresh,
-  refresh,
+  refreshingRepo,
   source,
 }: {
   now: number;
   onRefresh: () => void;
-  refresh: RefreshState | null;
+  refreshingRepo: string | null;
   source: ArchitectureTreeSource;
 }): ReactNode {
   const state = sourceState(source, now);
-  const mine = refresh !== null && refresh.repo === source.repo;
-  const refreshing = mine && refresh.pending;
+  const refreshing = refreshingRepo === source.repo;
   return (
     <div data-testid="architecture-source">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <p
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+      >
         <span className={`font-medium ${textSecondaryOnCanvas}`}>
           {source.repo}/{source.branch}
         </span>
@@ -586,20 +585,20 @@ function SourceLine({
           </span>
         )}
         <span aria-hidden="true">·</span>
-        <button
+        <Button
           aria-label={refreshing ? `Refreshing ${source.repo}…` : `Refresh ${source.repo}`}
-          className={`min-h-11 font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 ${linkText} ${linkHoverText}`}
-          disabled={refresh?.pending === true}
-          onClick={onRefresh}
-          type="button"
+          onClick={(event) => {
+            armHeldClick(event);
+            onRefresh();
+          }}
+          pending={refreshing}
+          refused={
+            refreshingRepo === null || refreshing ? undefined : "Another source is refreshing."
+          }
+          variant="link"
         >
           {refreshing ? "Refreshing…" : "Refresh"}
-        </button>
-        {mine && refresh.error !== null ? (
-          <span className={`text-xs ${dangerText}`} role="alert">
-            {refresh.error}
-          </span>
-        ) : null}
+        </Button>
       </p>
       {source.last_error === null ? null : (
         <div
@@ -628,14 +627,13 @@ function ScopeLink({
   onToggle: () => void;
 }): ReactNode {
   return (
-    <button
-      aria-pressed={active}
-      className={`min-h-11 md:min-h-0 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
-      onClick={onToggle}
-      type="button"
+    <span
+      className={`inline-flex min-h-11 md:min-h-0 xl:any-pointer-coarse:min-h-11 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
     >
-      {count} {label}
-    </button>
+      <TextButton aria-pressed={active} onClick={onToggle} tone="inherit" wrap>
+        {count} {label}
+      </TextButton>
+    </span>
   );
 }
 
@@ -675,7 +673,7 @@ function ComponentRow({
       <article
         aria-current={selected ? "true" : undefined}
         aria-label={`${component.title}, ${tone === "external" ? "external" : tone === "no-work" ? "no tracked work" : `${component.done}/${component.total} issues done`}`}
-        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
+        className={`rounded-lg border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
           distrusted
             ? `border-dashed ${trustWarningBorder}`
             : selected
@@ -712,12 +710,7 @@ function ComponentRow({
                   {parents.map((parent) => parent.title).join(" / ")}
                 </p>
               )}
-              {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the
-                  link inline-flex. As an inline-level box a `block` link shrink-wraps to its
-                  nowrap title and widens the page. A nowrap title straight inside an inline-flex
-                  link is an anonymous flex item that cannot shrink. So the link is a flex item
-                  (its width comes from the flex algorithm) and the title a `min-w-0` item
-                  that truncates inside it. */}
+              {}
               <div className="flex min-w-0">
                 <Link
                   className={`flex min-h-11 min-w-0 flex-1 items-center py-2 font-medium md:min-h-0 md:py-0 ${textPrimaryOnSurface} ${linkHoverText}`}
@@ -731,14 +724,14 @@ function ComponentRow({
             </div>
             {tone === "external" ? (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
               >
                 external
               </span>
             ) : null}
             {tone === "done-with-gaps" ? (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
+                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
               >
                 contains components with no tracked work
               </span>

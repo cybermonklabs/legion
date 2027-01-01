@@ -44,7 +44,6 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 		selected, err := selectRun(ctx, dir, filters, packages, stderr)
 		if ctx.Err() != nil {
 			if selected == nil && !filters.All {
-				// The requested names are known even if there is no validated catalog.
 				for _, id := range args {
 					if !slices.ContainsFunc(selected, func(m selection.Model) bool { return m.ID == id }) {
 						selected = append(selected, selection.Model{Model: manifest.Model{ID: id}})
@@ -98,7 +97,7 @@ func selectRun(ctx context.Context, dir string, filters selection.Options, packa
 	if err := selection.CheckDepth("run", filters.Depth); err != nil {
 		return nil, err
 	}
-	root, catalog, err := loadCatalog(ctx, dir)
+	root, catalog, err := loadCatalog(ctx, dir, filters.Models...)
 	if err != nil {
 		return nil, err
 	}

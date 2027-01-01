@@ -1,0 +1,17 @@
+# nats-proof-takes-one-of-two-exports: an import that no export names exactly, of which nats-server may choose any that matches, is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_import_of_two_exports
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_stream_of_two_exports
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_import_of_a_wider_export
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_import_of_an_export_of_nats-server
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -145,7 +145,7 @@
+ 		o.keys(where, from, "account", "subject")
+ 		account, _ := from["account"].(string)
+ 		imported := crossing{account: account, kind: kind, subject: o.text(where, "a subject of another form", from["subject"], subjectForm)}
+-		if !exported[imported] {
++		if account == "" {
+ 			o.add(where + ": no export of exactly its subject")
+ 		}
+ 		if to, set := row["to"]; set {

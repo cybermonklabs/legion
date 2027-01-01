@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *lateCompletionLive) initialTwoTreeServer() twoTreeBuild {
@@ -47,8 +48,10 @@ func (r *lateCompletionLive) seedLateCompletionFixture() {
 		if _, err := r.st.Migrate(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+		r.seed()
+	} else {
+		r.seedTheReleaseBeforeLeft()
 	}
-	r.seed()
 	listed := r.dispatch.issue(r.unrelatedKey)
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: r.unrelatedKey, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
@@ -86,7 +89,7 @@ func (r *lateCompletionLive) seedWithRelease(build twoTreeBuild) {
 	if err := os.WriteFile(input, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(build.Seed, input)
+	cmd := exec.CommandContext(testwait.Context(t), build.Seed, input)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("release-owned-seed-prerequisite: %s (%s): %v\n%s", build.Ref, build.Commit, err, out)
 	}

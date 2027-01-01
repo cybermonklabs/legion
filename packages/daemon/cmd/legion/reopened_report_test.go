@@ -15,27 +15,22 @@ import (
 	"testing"
 	"time"
 
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// reportRequested is the moment of the controller's accepted todo in each issue the report test
-// reads.
 var reportRequested = time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 
-// reportIssue is one issue as the stand-in Dispatch serves it: its event log, each version of its
-// close-wait.md, what each version of its Verification document changed, and whether the second
-// page of its log answers 500, a page of events the report cannot read.
 type reportIssue struct {
 	events    []json.RawMessage
 	failPage  bool
 	closeWait map[int]string
-	changes   map[int]dispatch.ArtifactChanges
+	changes   map[int]documents.ArtifactChanges
 }
 
-// reportDispatch is Dispatch as `legion reopened-report` reads it, which takes only the
-// credential scheme names with token, and counts each request it was sent.
 type reportDispatch struct {
 	url    string
 	scheme string
@@ -45,7 +40,6 @@ type reportDispatch struct {
 	asked  []string
 }
 
-// newReportDispatch serves issues, taking each request whose Authorization is scheme and token.
 func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*reportIssue) *reportDispatch {
 	t.Helper()
 	d := &reportDispatch{scheme: scheme, token: token, issues: issues}
@@ -57,17 +51,17 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 		}
 		return issue
 	}
-	mux.HandleFunc("GET /api/v1/issues/{key}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/issues/{key}/artifacts", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		if issueOf(w, key) == nil {
 			return
 		}
-		writeReportJSON(w, []map[string]any{
-			{"id": "cw-" + key, "slug": record.CloseWaitDocumentSlug, "kind": "doc", "role": "", "versions": []map[string]int{{"number": 1}}},
-			{"id": "vr-" + key, "slug": dispatch.VerificationSlug, "kind": "doc", "role": dispatch.ArtifactRoleVerification, "versions": []map[string]int{{"number": 1}}},
-		})
+		writeReportPage(w, []map[string]any{
+			{"id": "cw-" + key, "slug": record.CloseWaitDocumentSlug, "kind": "doc", "role": "", "latest_version": 1, "version_count": 1},
+			{"id": "vr-" + key, "slug": dispatch.VerificationSlug, "kind": "doc", "role": dispatch.ArtifactRoleVerification, "latest_version": 1, "version_count": 1},
+		}, 2, 200)
 	})
-	mux.HandleFunc("GET /api/v1/issues/{key}/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/issues/{key}/events", func(w http.ResponseWriter, r *http.Request) {
 		issue := issueOf(w, r.PathValue("key"))
 		if issue == nil {
 			return
@@ -78,19 +72,23 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 			http.Error(w, `{"code":"INTERNAL","error":"the page could not be read"}`, http.StatusInternalServerError)
 			return
 		}
-		page := []json.RawMessage{}
+		page, total := []json.RawMessage{}, 0
 		for _, raw := range issue.events {
 			var event struct {
 				Seq int64 `json:"seq"`
 			}
 			_ = json.Unmarshal(raw, &event)
-			if event.Seq > after && len(page) < limit {
+			if event.Seq <= after {
+				continue
+			}
+			total++
+			if len(page) < limit {
 				page = append(page, raw)
 			}
 		}
-		writeReportJSON(w, page)
+		writeReportPage(w, page, total, limit)
 	})
-	mux.HandleFunc("GET /api/v1/artifacts/{id}/versions/{number}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/artifacts/{id}/versions/{number}", func(w http.ResponseWriter, r *http.Request) {
 		key, ok := strings.CutPrefix(r.PathValue("id"), "cw-")
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		var markdown string
@@ -105,11 +103,11 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 		}
 		writeReportJSON(w, map[string]any{"number": number, "markdown": markdown})
 	})
-	mux.HandleFunc("GET /api/v1/artifacts/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/artifacts/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
 		key, ok := strings.CutPrefix(r.PathValue("id"), "vr-")
-		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
-		to, _ := strconv.Atoi(r.URL.Query().Get("to"))
-		var changes dispatch.ArtifactChanges
+		from, _ := strconv.Atoi(r.URL.Query().Get("version_from"))
+		to, _ := strconv.Atoi(r.URL.Query().Get("version_to"))
+		var changes documents.ArtifactChanges
 		if issue := d.issues[key]; ok && issue != nil && from == to-1 {
 			changes, ok = issue.changes[to]
 		} else {
@@ -137,20 +135,21 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 	return d
 }
 
-// requests is each path the stand-in was asked, in order.
 func (d *reportDispatch) requests() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.asked...)
 }
 
-// writeReportJSON answers value as JSON.
 func writeReportJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// reportLog writes one issue's Dispatch log for the stand-in, each event at the next sequence.
+func writeReportPage(w http.ResponseWriter, items any, total, limit int) {
+	writeReportJSON(w, map[string]any{"items": items, "total": total, "limit": limit, "offset": 0})
+}
+
 type reportLog struct {
 	t     *testing.T
 	key   string
@@ -158,12 +157,10 @@ type reportLog struct {
 	waits int
 }
 
-// newReportLog is the log of key, empty.
 func newReportLog(t *testing.T, key string) *reportLog {
-	return &reportLog{t: t, key: key, issue: &reportIssue{closeWait: map[int]string{}, changes: map[int]dispatch.ArtifactChanges{}}}
+	return &reportLog{t: t, key: key, issue: &reportIssue{closeWait: map[int]string{}, changes: map[int]documents.ArtifactChanges{}}}
 }
 
-// event appends one event of typ by actor at at, carrying payload, as Dispatch's log serves it.
 func (l *reportLog) event(typ string, actor dispatch.Actor, at time.Time, payload map[string]any) {
 	l.t.Helper()
 	seq := int64(len(l.issue.events) + 1)
@@ -178,14 +175,11 @@ func (l *reportLog) event(typ string, actor dispatch.Actor, at time.Time, payloa
 	l.issue.events = append(l.issue.events, encoded)
 }
 
-// status appends an issue event of the daemon's that leaves the issue at status.
 func (l *reportLog) status(at time.Time, status string) {
 	l.event("issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(l.key)}, at,
 		map[string]any{"key": l.key, "status": status, "changed": []string{"status"}})
 }
 
-// wait appends the daemon's next version of close-wait.md, rendered from stored as the daemon
-// renders it (record.CloseWaitDocument).
 func (l *reportLog) wait(at time.Time, stored record.StoredWait) {
 	l.t.Helper()
 	encoded, err := json.Marshal(stored)
@@ -206,8 +200,6 @@ func (l *reportLog) wait(at time.Time, stored record.StoredWait) {
 	l.event("artifact.version", daemon, at, map[string]any{"artifact_id": "cw-" + l.key, "version": map[string]int{"number": l.waits}})
 }
 
-// reopenedLog is an issue whose first work merged and closed, then the controller's todo at
-// reportRequested, the change it started open, and that change's first phase started at once.
 func reopenedLog(t *testing.T, key string) *reportLog {
 	l := newReportLog(t, key)
 	l.event("issue.created", dispatch.Actor{Kind: "user", ID: "operator@example.com"}, reportRequested.Add(-96*time.Hour),
@@ -222,15 +214,11 @@ func reopenedLog(t *testing.T, key string) *reportLog {
 	return l
 }
 
-// ownerEdit appends version 4 of the Verification document by the owner, adding a check block.
 func (l *reportLog) ownerEdit(at time.Time) {
-	l.issue.changes[4] = dispatch.ArtifactChanges{Blocks: []dispatch.BlockChange{{ID: "c-export", Type: "check", Change: dispatch.ChangeAdded}}}
+	l.issue.changes[4] = documents.ArtifactChanges{Blocks: []documents.ArtifactBlockChange{{ID: "c-export", Type: "check", Change: documents.ChangeAdded}}}
 	l.event("artifact.version", dispatch.Actor{Kind: "session", ID: "ses-owner"}, at, map[string]any{"artifact_id": "vr-" + l.key, "version": map[string]int{"number": 4}})
 }
 
-// reportIssues is the three issues the report test reads: ACME-1, whose owner wrote a check during
-// the change's first phase and whose change merged as pull request #51; ACME-2, whose log's second
-// page cannot be read; and ACME-3, whose change is still open.
 func reportIssues(t *testing.T) map[string]*reportIssue {
 	written := reopenedLog(t, "ACME-1")
 	written.ownerEdit(reportRequested.Add(time.Hour))
@@ -246,8 +234,6 @@ func reportIssues(t *testing.T) map[string]*reportIssue {
 	return map[string]*reportIssue{"ACME-1": written.issue, "ACME-2": unreadable.issue, "ACME-3": open.issue}
 }
 
-// reportConfig writes a controller.yaml naming the project ACME, dispatchURL and the lines extra
-// (its Dispatch credential), and answers its path.
 func reportConfig(t *testing.T, dispatchURL string, extra ...string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -264,7 +250,6 @@ func reportConfig(t *testing.T, dispatchURL string, extra ...string) string {
 	return path
 }
 
-// reportLines is each line the report printed, its fields, by the line's first word.
 func reportLines(stdout string) map[string][][]string {
 	lines := map[string][][]string{}
 	for line := range strings.Lines(stdout) {
@@ -276,7 +261,6 @@ func reportLines(stdout string) map[string][][]string {
 	return lines
 }
 
-// fieldsOf is the lines of kind whose first field is key.
 func fieldsOf(lines map[string][][]string, kind, key string) [][]string {
 	var of [][]string
 	for _, fields := range lines[kind] {
@@ -287,11 +271,6 @@ func fieldsOf(lines map[string][][]string, kind, key string) [][]string {
 	return of
 }
 
-// `legion reopened-report` reads each issue through the controller's Dispatch credential and
-// prints its row by field: the category, the interval's start and end, the change, each version
-// in the interval with the check blocks it changed, what it could not read, and each category's
-// count with its keys. It exits 1 when a row could not be read, 0 otherwise. A call it cannot run
-// as written is a usage error, and a file that names no credential reads nothing and says so.
 func TestReopenedReportPrintsEachRowByField(t *testing.T) {
 	t.Parallel()
 	const token = "dispatch-token-7c1e"
@@ -384,22 +363,22 @@ func TestReopenedReportPrintsEachRowByField(t *testing.T) {
 	})
 	t.Run("the broker route", func(t *testing.T) {
 		t.Parallel()
-		broker := newStubBroker(t, "")
-		d := newReportDispatch(t, "DPoP", controllerBrokerToken, reportIssues(t))
+		broker := legiontest.NewStubBroker(t, "")
+		d := newReportDispatch(t, "DPoP", legiontest.ControllerBrokerToken, reportIssues(t))
 		config := reportConfig(t, d.url, "dispatch_token_broker: true")
 		projected := writeFile(t, "projected-token", "projected.service.account.token\n")
-		env := map[string]string{"AGENT_SECRETS_URL": broker.url, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": projected}
+		env := map[string]string{"AGENT_SECRETS_URL": broker.URL, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": projected}
 		var stdout, stderr bytes.Buffer
 		code := runReopenedReport(context.Background(), config, []string{"ACME-1"}, func(name string) string { return env[name] }, &stdout, &stderr)
 		lines := reportLines(stdout.String())
-		if code != 0 || !reflect.DeepEqual(lines["row"], [][]string{{"ACME-1", "checks_written"}}) || broker.trades.Load() == 0 {
+		if code != 0 || !reflect.DeepEqual(lines["row"], [][]string{{"ACME-1", "checks_written"}}) || broker.Trades.Load() == 0 {
 			t.Fatalf("legion reopened-report on the broker route = %d with rows %q after %d trades, want 0, ACME-1 checks_written and a trade; stdout %q, stderr %q",
-				code, lines["row"], broker.trades.Load(), stdout.String(), stderr.String())
+				code, lines["row"], broker.Trades.Load(), stdout.String(), stderr.String())
 		}
 		if asked := d.requests(); len(asked) == 0 {
 			t.Fatal("the broker route asked Dispatch nothing")
 		}
-		if sessions := broker.tradedSessions(); len(sessions) == 0 || !strings.HasPrefix(sessions[0], "legion-reopened-report-") {
+		if sessions := broker.TradedSessions(); len(sessions) == 0 || !strings.HasPrefix(sessions[0], "legion-reopened-report-") {
 			t.Fatalf("the report traded under the sessions %q, want one of its own", sessions)
 		}
 	})

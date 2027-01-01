@@ -6,70 +6,79 @@ import (
 	"sync"
 )
 
-// takesAtOnce is the most WouldTake calls one repository's pass has open at once: each reads the
-// pull request's issue results, a few queries of Dispatch's database.
 const takesAtOnce = 8
 
-// HeadRef is one pull request at one head.
 type HeadRef struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 }
 
-// BotView is what the window reads of a repository's merge bot, where the bot's mode is not off
-// (spec R12): Facts once with each snapshot, and WouldTake for each pull request that could hold
-// others by its rank. The bot implements it (mergebot.Bot); this package imports nothing of the
-// bot.
 type BotView interface {
-	// Facts is the bot's facts of s's repository that the verdict reads and GitHub's facts do not
-	// carry, nil where the bot's mode is off. An error reads as every such fact unknown.
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	// WouldTake is whether the bot would take pr, a pull request of s, at its
-	// head, leaving the window's own verdict of pr out: the window decides that verdict from the
-	// holders this answer makes. unread names the fact the bot could not read, where it answers
-	// neither way.
-	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) (take bool, unread string)
+	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) BotTake
 }
 
-// BotFacts is what the merge bot told the window of one repository with its snapshot
-// (Snapshot.Bot). Every field but Takes is part of the completed input (fingerprintOf), so a
-// change of any one makes the repository due though GitHub's facts did not move.
 type BotFacts struct {
-	// InFlight is each member of a group the bot tests or merges now, at the head it took: a
-	// staging not ended, and an entry its journal wrote that is still queued.
-	InFlight []HeadRef
-	// Excluded is each open pull request at whose current head the bot left a group for its own
-	// failure, a conflict or a stale stack (mergebotstore.ExcludedHeads).
-	Excluded []HeadRef
-	// Revisions is, by number, each open pull request's revision of the facts of R1 at its head
-	// that only Dispatch holds: its issue's results, its design gate, and the open heads the gate
-	// places for its issue by explicit claims.
+	InFlight  []HeadRef
+	Excluded  []HeadRef
 	Revisions map[int]string
-	// Unread names why the facts could not be read, "" where they were.
-	Unread string
-	// Takes is WouldTake's answer for each pull request that could hold others by its rank, by
-	// number, which the evaluator asks before the conflict questions of the pass that judges.
-	Takes map[int]BotTake `json:"-"`
+	Records   map[int]string
+	Unread    string
+	Takes     map[int]BotTake `json:"-"`
 }
 
-// BotTake is one WouldTake answer.
+// BotTake reports whether the bot would take the pull request or let it hold while its CI runs.
+// Unread names a fact it could not read. ResultsUnread marks a failed read of the issue's
+// results. The evaluator schedules a retry because recovery does not change a window input.
+// Other unread facts wait for a window input to change.
 type BotTake struct {
-	Take   bool
-	Unread string
+	Take, Running bool
+	Checks        []string
+	OwnCI         RunningCheck
+	Unread        string
+	ResultsUnread bool
 }
 
-// ApprovalSubject is whether p, of s, is a pull request the window judged before it judged every
-// one of a bot repository: not a draft, and queued or holding the approval evidence its
-// repository's mode reads (approvalEvidence). The merge bot records its groups of these alone, as
-// it did then, so an unapproved pull request, which the bot cannot take, adds no left-out entry to
-// each group it records.
+// BotRefusal is a refusal of the merge bot that rests on a pull request's own facts alone, which
+// no read of another fact can lift. The bot leaves a pull request it refuses out with the refusal
+// as its reason (mergebot.Ready), and while the bot decides, the window tries no outcome in which
+// the bot takes it, and names no pull request it refuses as one that may hold another, unless the
+// merge queue holds or may hold that pull request or the bot has it in flight, which lands it.
+type BotRefusal string
+
+// The merge bot's refusals, in the order BotRefuses tries them.
+const (
+	// BotRefusesFork is a pull request whose head branch is in a fork (PullRequest.CrossRepository):
+	// the bot stages only code from branches of the repository.
+	BotRefusesFork BotRefusal = "from_fork"
+	// BotRefusesUnknownIssue is a pull request whose body declares an issue key that names no issue
+	// of the repository (PullRequest.ClaimIssueMissing).
+	BotRefusesUnknownIssue BotRefusal = "dispatch_claim_unknown_issue"
+)
+
+var botRefusals = []struct {
+	refusal BotRefusal
+	holds   func(PullRequest) bool
+}{
+	{BotRefusesFork, func(p PullRequest) bool { return p.CrossRepository }},
+	{BotRefusesUnknownIssue, func(p PullRequest) bool { return p.ClaimIssueMissing }},
+}
+
+// BotRefuses is the first refusal of the merge bot that p's own facts give, or "" where they give
+// none. The bot's readiness and the window ask it, so a refusal added here reaches both.
+func BotRefuses(p PullRequest) BotRefusal {
+	for _, r := range botRefusals {
+		if r.holds(p) {
+			return r.refusal
+		}
+	}
+	return ""
+}
+
 func ApprovalSubject(s Snapshot, p PullRequest) bool {
 	return !p.Draft && (p.Queued || approvalEvidence(s.ApprovalCheck.CheckMode(s.RequiredChecks), p))
 }
 
-// approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
-// evidence was not read: in check mode (checkMode) checkEvidence, in review mode a standing
-// approval at any commit or its reviews not read.
 func approvalEvidence(checkMode bool, p PullRequest) bool {
 	if checkMode {
 		return checkEvidence(p)
@@ -77,8 +86,6 @@ func approvalEvidence(checkMode bool, p PullRequest) bool {
 	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
 }
 
-// botTakes asks the merge bot whether it would take each pull request that may lend a rank or
-// hold by rank (window.maySetRank), takesAtOnce at a time, by number.
 func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int]BotTake {
 	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
 		return nil
@@ -96,7 +103,7 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, w.prs[i])
+			answers[k] = e.Bot.WouldTake(ctx, s, w.prs[i])
 		})
 	}
 	wg.Wait()

@@ -1,0 +1,10 @@
+{
+  "run": "20261230T035524Z-55f886de1fd5-e8a9",
+  "head": "55f886de1fd5d8ef3ff2ed00f2dfdf52697c958b",
+  "version": "7.50.0-infra8591.3",
+  "goModules": {
+    "github.com/pulumi/pulumi-aws/sdk/v7": "v7.50.0",
+    "github.com/pulumi/pulumi/sdk/v3": "v3.268.0",
+    "github.com/pulumi/pulumi-go-provider": "v1.7.0"
+  }
+}

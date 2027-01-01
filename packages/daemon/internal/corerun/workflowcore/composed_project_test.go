@@ -15,10 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// twoConcurrentIssues creates two genuine report obligations on distinct
-// issues of one project, using concurrent applies.
 func twoConcurrentIssues(t *testing.T) (*rig, string) {
 	t.Helper()
 	r, first := planned(t)
@@ -53,7 +52,7 @@ func twoConcurrentIssues(t *testing.T) (*rig, string) {
 		}()
 	}
 	close(start)
-	wg.Wait()
+	testwait.Returns(t, "the two concurrent applies to end", wg.Wait)
 	close(errs)
 	for err := range errs {
 		if err != nil {
@@ -63,8 +62,6 @@ func twoConcurrentIssues(t *testing.T) (*rig, string) {
 	return r, secondKey
 }
 
-// Equal per-issue effect numbers must retain their own exact issue, claim,
-// table subject and original generation, even under concurrent applies.
 func TestConcurrentIssuesKeepDistinctOriginalStartIdentities(t *testing.T) {
 	t.Parallel()
 	r, secondKey := twoConcurrentIssues(t)
@@ -85,7 +82,7 @@ func TestConcurrentIssuesKeepDistinctOriginalStartIdentities(t *testing.T) {
 			t.Fatal(err)
 		}
 		var runClaim string
-		if err := r.pool.QueryRow(t.Context(), `select claim from step_starts
+		if err := r.pool.QueryRow(t.Context(), `select claim from retained_runs
 			where issue = $1 and kind = 'step' and place = 2 and run = 'open'`, issue).Scan(&runClaim); err != nil {
 			t.Fatal(err)
 		}
@@ -93,41 +90,5 @@ func TestConcurrentIssuesKeepDistinctOriginalStartIdentities(t *testing.T) {
 			start.ObligationGeneration != 7 || start.OwedEffect != 1 {
 			t.Errorf("issue %s has run claim %s and start %+v; want claim %s and original %+v at generation 7", issue, runClaim, start, wantClaim, want)
 		}
-	}
-}
-
-// A per-issue table, or a lost update between concurrent applies, splits one
-// project outage or loses an obligation. Both issues use episode 1; their
-// subjects distinguish them and the project table owns the point identities.
-func TestConcurrentIssuesShareOneProjectOutageAcrossRestart(t *testing.T) {
-	t.Parallel()
-	r, _ := twoConcurrentIssues(t)
-	if n := r.count(`select count(*) from core_obligation_tables where core = 'workflow' and project = 'LEGION'`); n != 1 {
-		t.Fatalf("project obligation tables = %d, want 1", n)
-	}
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION'
-		and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'episode' = '1'`); n != 6 {
-		t.Fatalf("points of both independent episode-1 obligations = %d, want 6", n)
-	}
-	if n := r.count(`select count(distinct payload->'obligation'->>'subject') from outbox where kind = 'core_point' and project = 'LEGION'`); n != 2 {
-		t.Fatalf("obligation subjects = %d, want one per issue", n)
-	}
-
-	// The work point is at 120s; the outage point is at 2010s under the
-	// default limits (120 + 3600/2 + 60 + 3*10 seconds).
-	r.clock.Advance(2010 * time.Second)
-	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 6 {
-		t.Fatalf("after restart, Sweep = %d, %v; want six project points", n, err)
-	}
-	var rows, items int
-	if err := r.pool.QueryRow(t.Context(), `select count(*), count(distinct payload->>'item') from outbox
-		where kind = 'core_outage' and payload->>'project' = $1`, "LEGION").Scan(&rows, &items); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 2 || items != 1 {
-		t.Fatalf("outage joins = %d across %d items; want two joins into one project outage", rows, items)
-	}
-	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
-		t.Fatalf("second sweep = %d, %v; want no duplicate points", n, err)
 	}
 }

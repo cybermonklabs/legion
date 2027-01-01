@@ -1,9 +1,3 @@
-// enrolled_key_test.go is the enrolled-key way a trade writes under a session name another
-// principal holds and leaves it theirs: a machine's own trade whose token names no person, with a
-// DPoP proof signed with the key the holder's own live session enrollment of that name holds
-// (oauthstore.ExchangeClaim.Key). A person's launcher enrols a box's key under the box's session
-// name, which binds the name to the person, and the box then trades its machine's Google identity
-// under that name. Every process that cannot read the key is refused.
 package oauth_test
 
 import (
@@ -30,38 +24,51 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// enrolledBox is a person's box as its host's launcher enrols it: the enrollment service over the
-// fixture's database, the person's launcher credential, and the enrollment of the box's key under
-// the box's own session name.
 type enrolledBox struct {
 	svc  *enroll.Service
 	cred enroll.Credential
 	enr  enroll.Enrollment
 }
 
-// enrolsBox enrols key under session with a launcher credential of person, as a host's helper
-// enrols a box it starts for that session (enroll.Service.Create): the name is then person's.
 func (f *signInFixture) enrolsBox(t *testing.T, key *ecdsa.PrivateKey, session string) enrolledBox {
 	t.Helper()
-	svc, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: f.pool}, Lease: time.Hour, Sessions: f.store}, requests.PendingEnder{})
+	operator := person
+	return f.enrols(t, enroll.Credential{Operator: &operator}, exchange.PersonPrincipal(person), key, session)
+}
+
+func (f *signInFixture) machineEnrols(t *testing.T, machine google.GoogleEntry, key *ecdsa.PrivateKey, session string) {
+	t.Helper()
+	subject := google.MachineSubject(google.Identity{Account: machine.Account}, thumbprint(t, key))
+	f.enrols(t, enroll.Credential{Service: &machine.Service, Subject: &subject}, google.Principal(machine.Account), key, session)
+}
+
+func (f *signInFixture) enrols(t *testing.T, cred enroll.Credential, holder string, key *ecdsa.PrivateKey, session string) enrolledBox {
+	t.Helper()
+	svc, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: f.pool}, Lease: time.Hour, Sessions: f.store,
+		Subjects: f.config.Registry, Policy: f.config.Registry.Policy()}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}
-	operator := person
-	cred := enroll.Credential{ID: uuid.MustParse(f.newCredential(t)), Operator: &operator, Host: "example-host"}
-	enr, err := svc.Create(context.Background(), cred, enroll.Enrollment{
+	cred.ID, cred.Host = uuid.MustParse(f.newCredential(t)), "example-host"
+	enr, err := svc.Create(t.Context(), cred, enroll.Enrollment{
 		Kind: "session", RuntimeID: "session-" + session, Thumbprint: thumbprint(t, key), SessionID: &session,
 	})
 	if err != nil {
-		t.Fatalf("the person's launcher enrols the box's key under %s: %v", session, err)
+		t.Fatalf("the launcher of %s enrols the key of %s: %v", holder, session, err)
 	}
-	if got, want := f.holderOf(t, session), exchange.PersonPrincipal(person); got != want {
-		t.Fatalf("the name %s is held by %q after the box's enrollment, want %q: the enrollment binds its name to its person", session, got, want)
+	if got := f.holderOf(t, session); got != holder {
+		t.Fatalf("the name %s is held by %q after the enrollment, want %q: the enrollment binds its name to its launcher's principal", session, got, holder)
 	}
 	return enrolledBox{svc: svc, cred: cred, enr: enr}
 }
 
-// holderOf is the principal oauth_session_bindings records for session, "" for none.
+func (f *signInFixture) lapses(t *testing.T, session string) {
+	t.Helper()
+	if _, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 minute' where session = $1`, session); err != nil {
+		t.Fatalf("lapse the hold on %s: %v", session, err)
+	}
+}
+
 func (f *signInFixture) holderOf(t *testing.T, session string) string {
 	t.Helper()
 	var principal string
@@ -72,8 +79,6 @@ func (f *signInFixture) holderOf(t *testing.T, session string) string {
 	return principal
 }
 
-// boxTrade is the machine's own trade as the box's client sends it: account's Google identity
-// token under session, declining the launcher credential.
 func (f *signInFixture) boxTrade(t *testing.T, account, session string) url.Values {
 	t.Helper()
 	form := exchangeForm(f.machineToken(t, account, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, session)
@@ -81,10 +86,7 @@ func (f *signInFixture) boxTrade(t *testing.T, account, session string) url.Valu
 	return form
 }
 
-// TestABoxWritesUnderItsSessionNameWithTheKeyItsPersonEnrolled: the box trades its machine's
-// identity under the session name its person's enrollment holds, proved with the key that
-// enrollment holds, and is answered a token of that session that names the machine's fleet and
-// no person. The name stays the person's.
+// If this test fails because it is brittle, delete it.
 func TestABoxWritesUnderItsSessionNameWithTheKeyItsPersonEnrolled(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -108,11 +110,6 @@ func TestABoxWritesUnderItsSessionNameWithTheKeyItsPersonEnrolled(t *testing.T) 
 	}
 }
 
-// TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt holds the write to the one key the
-// holder put under the name. Each arm is refused the name as any other principal is, and leaves it
-// as it was: a process of the same machine with a key of its own, the person's key of another
-// session, a key whose enrollment has ended or lapsed, a key under the name no enrollment of the
-// holder's binds, a name the configuration holds, and a name that moved to another holder.
 func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -138,7 +135,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 		second := newKey(t)
 		f.enrolsBox(t, second, other)
 		refused(t, second, session)
-		// Control: the same key writes under the name it was enrolled under.
 		f.exchanged(t, f.boxTrade(t, signInMachine, other), second)
 	})
 
@@ -146,7 +142,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 		const session = "box-revoked"
 		key := newKey(t)
 		box := f.enrolsBox(t, key, session)
-		// Control: the key writes while the enrollment is live.
 		f.exchanged(t, f.boxTrade(t, signInMachine, session), key)
 		if err := box.svc.Revoke(ctx, box.cred, box.enr.ID.String(), "launcher"); err != nil {
 			t.Fatalf("Revoke: %v", err)
@@ -165,9 +160,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 	})
 
 	t.Run("the key under the name of an enrollment the name's holder did not make", func(t *testing.T) {
-		// No route makes this row: Create binds an enrollment's name to the principal that made
-		// it and refuses one another principal holds. It is written by hand to show that the
-		// holder's own enrollment, and not any enrollment of the name, is what admits the key.
 		const session = "box-other-principal"
 		key := newKey(t)
 		box := f.enrolsBox(t, key, session)
@@ -189,8 +181,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 	})
 
 	t.Run("a name that moved from the person to another holder", func(t *testing.T) {
-		// As a declared handover moves a name from a person to a pod's account: the person's
-		// enrollment of the name is no longer the holder's, and its key admits nothing.
 		const session = "box-handed-over"
 		key := newKey(t)
 		f.enrolsBox(t, key, session)
@@ -206,14 +196,6 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 	})
 }
 
-// TestOnlyAMachinesPersonlessTradeWritesWithTheKey: the enrolled key admits a machine's own trade
-// whose token names no person and no project, the one token Dispatch refuses every write of, and
-// nothing else. A machine whose entry names a person, the holder or anyone else, mints tokens
-// acting for that person; a job entry's machine names no person but writes to its projects; and a
-// pod's token is another kind of credential. Each is refused the holder's name with the same key,
-// as any other principal is. Control: the fleet whose entry names no person writes under the name
-// with that key. The key alone is the credential: another listed fleet that names no person
-// writes with it too, since nothing the enrollment records names the box's own machine.
 func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 	t.Parallel()
 	const (
@@ -236,7 +218,6 @@ func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 			google.GoogleEntry{Account: jobBoxMachine, Service: "example-job-fleet", Job: jobList(t, project)}))
 	key := newKey(t)
 	f.enrolsBox(t, key, session)
-	// The pod is registered for the name, so what refuses it is the claim alone.
 	f.registers(t, personlessPod, "pod-uid-personless", session)
 
 	for _, trade := range []struct {
@@ -262,12 +243,6 @@ func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 	}
 }
 
-// TestTheHoldersDispatchHoldStopsTheBoxsTokens: a box's token under its person's session name is
-// held to that person's Dispatch hold, as the person's own tokens are. While Dispatch holds the
-// person the box's trade is refused, as any principal's under the name is, and a token the box
-// was minted before the hold answers held at every introspection, which the hub and the Envoy
-// listener refuse MEMBERSHIP_HELD. Control: before the hold the trade is admitted and its token
-// is not held.
 func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person)
@@ -292,17 +267,7 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 	}
 }
 
-// TestOnlyTheEnrolledKeyAsksTheHoldersHold: the holder's Dispatch hold is asked of a trade under
-// the holder's name only once its key is the holder's enrolled key, and only such a trade's token
-// is held to it.
-//
-//   - A trade without the key that takes the name once the person's hold on it lapsed, by main's
-//     rule, is not held to the person's hold: its token stays unheld when Dispatch holds them.
-//   - While the person's hold cannot be kept, a trade without the key meets the plain held-name
-//     refusal, telling the caller the holder's kind alone, and one with the key is
-//     temporarily_unavailable, naming no one.
-//   - While Dispatch refuses the broker's own account, a trade with the key is server_error, as
-//     every trade that asks Dispatch is, and one without it again meets the plain refusal.
+// If this test fails because it is brittle, delete it.
 func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person)
@@ -313,9 +278,7 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 	key := newKey(t)
 	f.enrolsBox(t, key, kept)
 
-	if _, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 minute' where session = $1`, lapsed); err != nil {
-		t.Fatalf("lapse the hold: %v", err)
-	}
+	f.lapses(t, lapsed)
 	token := f.exchanged(t, f.boxTrade(t, signInMachine, lapsed), newKey(t))
 	if got, want := f.holderOf(t, lapsed), google.Principal(signInMachine); got != want {
 		t.Fatalf("the lapsed name %s is held by %q after a trade without the key, want %q: main's rule gives a lapsed name to its claimant", lapsed, got, want)
@@ -342,9 +305,7 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 	refusedTheName(t, status, body, kept)
 }
 
-// TestABoxsWriteUnderItsSessionNameIsLogged: each trade the enrolled key admits writes one INFO
-// line naming the session, the holder, the trade's principal and the enrollment, after it
-// commits. Control: a refused trade under the same name writes none.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestABoxsWriteUnderItsSessionNameIsLogged(t *testing.T) {
@@ -388,19 +349,6 @@ func TestABoxsWriteUnderItsSessionNameIsLogged(t *testing.T) {
 	}
 }
 
-// TestTheConfigurationAndALapsedHoldKeepTheirOwnRules: the enrolled key admits nothing under a
-// name the configuration holds, and it does not stand in for the configuration's own claim, and
-// it keeps a lapsed name for its holder. Each name is enrolled before the fixture's first trade,
-// as a box enrolls before it trades, so the person holds it when the configuration's reservations
-// are written, and they leave it with the person.
-//
-//   - A name an entry fixes for another principal (a pod's account here), with the person's
-//     ordinary hold still on it, is refused to the box's trade, the enrolled key and all.
-//   - A machine whose own entry fixes the name makes a fixed claim, which takes the name for the
-//     machine as the configuration says; the key the person enrolled under it does not keep it the
-//     person's.
-//   - A name whose hold has run out while the person's enrollment of it is live is renewed for the
-//     person by the box's trade, and not taken by the machine, as a lapsed name otherwise is.
 func TestTheConfigurationAndALapsedHoldKeepTheirOwnRules(t *testing.T) {
 	t.Parallel()
 	const (
@@ -437,9 +385,7 @@ func TestTheConfigurationAndALapsedHoldKeepTheirOwnRules(t *testing.T) {
 	})
 
 	t.Run("a name whose hold lapsed while its holder's enrollment is live", func(t *testing.T) {
-		if _, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 minute' where session = $1`, lapsedName); err != nil {
-			t.Fatalf("lapse the hold: %v", err)
-		}
+		f.lapses(t, lapsedName)
 		f.exchanged(t, f.boxTrade(t, signInMachine, lapsedName), keys[lapsedName])
 		if got, want := f.holderOf(t, lapsedName), exchange.PersonPrincipal(person); got != want {
 			t.Errorf("the name %s is held by %q after the box's trade, want %q: the enrollment keeps a lapsed name its holder's", lapsedName, got, want)

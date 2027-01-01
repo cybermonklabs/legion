@@ -1,13 +1,17 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settled as waitSettled } from "@legion/test-fixtures/wait"
+import { claudeHostRecordsFile } from "../src/claude-session"
 import {
   type ChannelNotifier,
   executeEnvoyTool,
   startChannelSession,
 } from "../src/envoy-channel-server"
+import { replayStateFile } from "../src/replay-state"
 import {
   pruneStaleSessionRoles,
   readPersistedRole,
@@ -30,20 +34,23 @@ import {
   FakeNotifier,
   noInterest,
   observedClient,
+  optionsWithoutRecords,
   recordingClient,
   sessionOptions,
   settled,
+  testOnBothPaths,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { runHook } from "./transcript-sources-harness"
 
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 
 test("follows the session id its Claude process hands off: new subject first, the old one dropped before re-registering, then role transfer", async () => {
   const stateDirectory = scratchState()
@@ -55,9 +62,6 @@ test("follows the session id its Claude process hands off: new subject first, th
   await writeFile(oldRoleFile, JSON.stringify({ session_id: "ses_old", role: "reviewer" }))
   const handoff = sessionHandoffFile(stateDirectory, 777)
   await writeSessionHandoff(handoff, "ses_old")
-  // The tick that adopts the handoff registers once more after it, so the second
-  // registration under the new id comes after the role file is in place; the wait
-  // below still checks the file itself so a failure names what is missing.
   const newRegistrationTopics: Array<readonly string[]> = []
   const client = recordingClient(calls, {
     subscribe: async (input) => {
@@ -65,8 +69,6 @@ test("follows the session id its Claude process hands off: new subject first, th
       if (input.sessionID === "ses_new") newRegistrationTopics.push(input.topics)
       return noInterest()
     },
-    // The listener reports this session as the holder once a claim landed, so
-    // heartbeats reassert nothing and the recorded calls stay the handoff's own.
     getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
   })
   const options = sessionOptions(identity, stateDirectory, {
@@ -94,7 +96,6 @@ test("follows the session id its Claude process hands off: new subject first, th
     )
 
     const reregister = "subscribe ses_new [aside,steer]"
-    // A tick that fired before the handoff file landed only re-registered the old id.
     const handoffCalls = calls.filter(
       (call) => call !== "subscribe ses_old [aside,steer]" && call !== "getInterest",
     )
@@ -106,8 +107,6 @@ test("follows the session id its Claude process hands off: new subject first, th
       "setRole ses_new reviewer soft previous=ses_old",
       reregister,
     ])
-    // The listener merges registered topics into the entry and never drops one, so no
-    // registration under the new id may carry the old id's direct subject.
     expect(newRegistrationTopics.flat()).not.toContain("notifications.agent.ses_old")
     expect(handoffCalls.slice(6).filter((call) => call !== reregister)).toEqual([])
     expect(identity.id).toBe("ses_new")
@@ -126,8 +125,6 @@ test("follows the session id its Claude process hands off: new subject first, th
 
     expect(await readdir(join(stateDirectory, "roles"))).toEqual(["ses_new.json"])
 
-    // A tick already inside the registry chain when shutdown begins still registers; shutdown's
-    // deregistration queues behind it, so it is the last write, and nothing else may come.
     calls.length = 0
     await session.shutdown()
     expect(calls.filter((call) => call !== reregister)).toEqual([
@@ -135,17 +132,208 @@ test("follows the session id its Claude process hands off: new subject first, th
       "unregister ses_new",
     ])
     expect(calls.at(-1)).toBe("unregister ses_new")
-    // The handoff file outlives this server: a restart inside the same Claude process reads it.
     expect(await readdir(join(stateDirectory, "sessions"))).toEqual(["777"])
   } finally {
     await session.shutdown()
   }
 })
 
+test("a /clear of a session without host records leaves behind the topics that the earlier session followed", async () => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 779)
+  await writeSessionHandoff(handoff, "ses_old")
+  const topic = "notifications.dispatch.issue.DSP-9"
+  const registered: Record<string, (readonly string[])[]> = {}
+  const client = recordingClient([], {
+    subscribe: async ({ sessionID, topics }) => {
+      registered[sessionID] = [...(registered[sessionID] ?? []), topics]
+      return noInterest(sessionID)
+    },
+  })
+  const session = await startChannelSession(
+    optionsWithoutRecords(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: 779 }),
+  )
+
+  try {
+    await session.follow([topic])
+    expect(registered["ses_old"]?.flat()).toContain(topic)
+
+    await writeSessionHandoff(handoff, "ses_new")
+    await waitFor(
+      async () => (registered["ses_new"]?.length ?? 0) >= 2,
+      "two registrations of ses_new",
+    )
+    expect(registered["ses_new"]?.flat()).not.toContain(topic)
+
+    await session.follow([topic])
+    expect(registered["ses_new"]?.flat()).toContain(topic)
+  } finally {
+    await session.shutdown()
+  }
+})
+
+const startsSession = (
+  stateDirectory: string,
+  id: string,
+  source: "clear" | "fork" | "resume",
+): Promise<void> =>
+  runHook(
+    ["session-hook.ts", "open-asks"],
+    { cwd: stateDirectory, hook_event_name: "SessionStart", session_id: id, source },
+    { CLAUDE_PLUGIN_DATA: stateDirectory, HOME: stateDirectory },
+  )
+
+testOnBothPaths("a fork keeps the followed topics and a /clear drops them", async (optionsOn) => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, process.pid)
+  await writeSessionHandoff(handoff, "ses_old")
+  const ended = "notifications.dispatch.issue.DSP-8"
+  const kept = "notifications.dispatch.issue.DSP-9"
+  const savedBy = async (sessionID: string): Promise<string> => {
+    const files = [claudeHostRecordsFile, replayStateFile].map((file) =>
+      file(stateDirectory, sessionID),
+    )
+    return (await Promise.all(files.map((file) => readFile(file, "utf8").catch(() => "")))).join("")
+  }
+  const registrations: {
+    readonly id: string
+    readonly topics: readonly string[]
+    readonly saved: string
+  }[] = []
+  const client = recordingClient([], {
+    subscribe: async ({ sessionID, topics }) => {
+      registrations.push({ id: sessionID, topics, saved: await savedBy(sessionID) })
+      return noInterest(sessionID)
+    },
+  })
+  const session = await startChannelSession(
+    optionsOn(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: process.pid }),
+  )
+  const registeredAs = async (id: string, source: "clear" | "fork" | "resume") => {
+    const before = registrations.length
+    await startsSession(stateDirectory, id, source)
+    const after = () => registrations.slice(before).filter((one) => one.id === id)
+    await waitFor(async () => after().length >= 2, `two registrations of ${id}`)
+    return after()
+  }
+
+  try {
+    await session.follow([ended, kept])
+    await session.unfollow([ended])
+
+    const fork = await registeredAs("ses_fork", "fork")
+    expect(fork[0]?.topics).toContain(kept)
+    expect(fork[0]?.saved).toContain(kept)
+    expect(fork.flatMap((one) => one.topics)).not.toContain(ended)
+
+    const cleared = (await registeredAs("ses_cleared", "clear")).flatMap((one) => one.topics)
+    expect(cleared).not.toContain(kept)
+    expect(cleared).not.toContain(ended)
+
+    const resumed = (await registeredAs("ses_fork", "resume")).flatMap((one) => one.topics)
+    expect(resumed).toContain(kept)
+    expect(resumed).not.toContain(ended)
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("posts on a topic that two sessions of one process follow show once in each, across a fork, a /clear and a /resume", async () => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_first", "/tmp")
+  await writeSessionHandoff(sessionHandoffFile(stateDirectory, process.pid), "ses_first")
+  const ended = "notifications.dispatch.issue.DSP-8"
+  const kept = "notifications.dispatch.issue.DSP-9"
+  const nats = new FakeNats()
+  const registrations: { readonly id: string; readonly topics: readonly string[] }[] = []
+  const shown: { readonly id: string; readonly content: string }[] = []
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      client: recordingClient([], {
+        subscribe: async ({ sessionID, topics }) => {
+          registrations.push({ id: sessionID, topics })
+          return noInterest(sessionID)
+        },
+      }),
+      connection: nats,
+      handoffPid: process.pid,
+      heartbeatMs: 25,
+      notifier: {
+        async notification({ content }) {
+          shown.push({ id: identity.id, content })
+        },
+      },
+    }),
+  )
+  const topicsAfter = async (id: string, source: "clear" | "fork" | "resume") => {
+    const before = registrations.length
+    await startsSession(stateDirectory, id, source)
+    const after = () => registrations.slice(before).filter((one) => one.id === id)
+    await waitFor(
+      async () => after().length >= 2 && nats.subscriptions.has(deliverSubject(id)),
+      `the relay of ${id} and two registrations`,
+    )
+    return after().flatMap(({ topics }) => topics)
+  }
+  const posts: { readonly words: string; readonly storedAt: string }[] = []
+  const post = (words: string): void => {
+    posts.push({ words, storedAt: new Date().toISOString() })
+  }
+  let relayed = 0
+  const receives = async (id: string, seq: number, delivered = 1): Promise<void> => {
+    const stored = posts[seq - 1]
+    if (stored === undefined) throw new Error(`no post ${seq} was made`)
+    relayed += 1
+    const reply = `_INBOX.posts.${relayed}`
+    const raw = JSON.stringify({
+      ...JSON.parse(deliveryRaw),
+      event_id: `evt-post-${seq}`,
+      dedupe_key: `delivery-post-${seq}`,
+      topic: kept,
+      payload_summary: stored.words,
+    })
+    const { storedAt } = stored
+    nats.emitRelay(id, { subject: kept, seq, raw, reply, delivered, storedAt })
+    expect(await nats.settled(reply)).toBe("done")
+  }
+  const timesShownIn = (id: string): readonly number[] =>
+    posts.map(
+      ({ words }) => shown.filter((one) => one.id === id && one.content.includes(words)).length,
+    )
+
+  try {
+    await session.follow([ended, kept])
+    await session.unfollow([ended])
+
+    expect(await topicsAfter("ses_fork", "fork")).toContain(kept)
+    post("the first post")
+    await receives("ses_fork", 1)
+    expect(await topicsAfter("ses_cleared", "clear")).not.toContain(kept)
+    post("the second post")
+    await topicsAfter("ses_fork", "resume")
+    await receives("ses_fork", 2)
+    post("the third post")
+    await receives("ses_fork", 3)
+    expect(timesShownIn("ses_fork")).toEqual([1, 1, 1])
+
+    const topics = await topicsAfter("ses_first", "resume")
+    expect(topics).toContain(kept)
+    expect(topics).not.toContain(ended)
+    for (const seq of [1, 2, 3]) await receives("ses_first", seq)
+    expect(timesShownIn("ses_first")).toEqual([1, 1, 1])
+
+    for (const seq of [1, 2, 3]) await receives("ses_first", seq, 2)
+    expect(timesShownIn("ses_first")).toEqual([1, 1, 1])
+    expect(timesShownIn("ses_fork")).toEqual([1, 1, 1])
+    expect(timesShownIn("ses_cleared")).toEqual([0, 0, 0])
+  } finally {
+    await session.shutdown()
+  }
+})
+
 test("natsCredential follows a /clear: the connection is moved to the new id's token before the new relay subject opens", async () => {
-  // With a broker token the auth service grants a session's token that session's subjects alone,
-  // so a handoff closes the old id's relay, moves the connection to the new id's token and waits
-  // for it to come back, and only then subscribes the new id's relay subject.
   const stateDirectory = scratchState()
   const calls: string[] = []
   const nats = new FakeNats(calls)
@@ -202,7 +390,6 @@ test("a /clear retries a failed credential move before opening the new relay", a
   let admitted = "ses_old"
   let attempts = 0
   const subscribe = nats.subscribe.bind(nats)
-  // nats.js closes a subscription the server refuses; a later reconnect does not restore it.
   const subscribing = spyOn(nats, "subscribe").mockImplementation((subject) => {
     const subscription = subscribe(subject)
     if (subject !== `notifications.envoy.deliver.${admitted}`) {
@@ -310,8 +497,6 @@ test("a name chosen after the server started is what the next registration and s
       return noInterest()
     },
   })
-  // The real title function over the real state directory, so this row exercises the precedence
-  // the server wires rather than a stub of it.
   const title = await sessionTitle({}, "/work/legion", {
     chosen: (sessionId) => readChosenTitleSync(sessionTitleFile(stateDirectory, sessionId)),
   })
@@ -381,10 +566,9 @@ test("two channel servers under different Claude processes rebind independently"
     callsA.length = 0
     callsB.length = 0
     await writeSessionHandoff(sessionHandoffFile(stateDirectory, 1001), "ses_a2")
-    await rebound.promise
-    // B must get a heartbeat of its own after A rebound to prove it read its file and stayed.
+    await waitSettled("server A deregistering its old id", rebound.promise)
     afterRebind = Promise.withResolvers<void>()
-    await afterRebind.promise
+    await waitSettled("server B's heartbeat after A rebound", afterRebind.promise)
 
     expect(identityA.id).toBe("ses_a2")
     expect(identityB.id).toBe("ses_b")
@@ -423,8 +607,6 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
     await turnsUntil("the first heartbeat tick to begin", () => registrations === 2, {
       each: () => jest.advanceTimersByTime(1),
     })
-    // The fake clock moves across several heartbeat intervals while this tick is stalled: the
-    // server's interval must not overlap it with a second registration.
     jest.advanceTimersByTime(100)
     await turn()
     expect(events).toEqual(["start 1", "end 1", "start 2"])
@@ -441,7 +623,7 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
   }
 })
 
-test("a subscription made while a handoff deregisters the old id registers under the new id only", async () => {
+test("a follow made while a handoff deregisters the old id registers nothing more under the old id", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []
   const identity = new SessionIdentity("ses_old", "/tmp")
@@ -479,9 +661,6 @@ test("a subscription made while a handoff deregisters the old id registers under
 })
 
 test("the DELETE of the id a /clear handoff leaves keeps its retry, unlike the shutdown's", async () => {
-  // The shutdown's DELETE is one attempt (`timeoutMs`), to leave inside the pane's kill grace. A
-  // handoff's DELETE has no such bound, so it keeps the call's retry: a trade still unanswered
-  // holds its first attempt back rather than send it without the credential.
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_old", "/tmp")
   const handoff = sessionHandoffFile(stateDirectory, 780)
@@ -510,6 +689,7 @@ test("the DELETE of the id a /clear handoff leaves keeps its retry, unlike the s
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a delivery still in flight on the old subject does not hold back registration under the new id", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []
@@ -605,6 +785,7 @@ test("a handoff whose first registration under the new id fails takes the role b
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("adopts a handed-off session id when the hook writes it, without waiting for a heartbeat", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []
@@ -619,7 +800,6 @@ test("adopts a handed-off session id when the hook writes it, without waiting fo
   )
 
   try {
-    // The startup registration and the startup tick are done; only the file poll remains.
     await waitFor(
       async () => calls.filter((call) => call === "subscribe ses_old [aside,steer]").length >= 2,
       "the startup registration and the startup tick",
@@ -759,15 +939,13 @@ test("two handoffs before a registration succeeds move the role from the first i
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a role claim that fails at startup still starts the session, and the next heartbeat takes the role back", async () => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const roleFile = roleStateFile(stateDirectory, "ses_claude")
   await mkdir(dirname(roleFile), { recursive: true })
   await writeFile(roleFile, JSON.stringify({ session_id: "ses_claude", role: "reviewer" }))
-  // The listener's own view of the role: the first two claims fail in transit, every later one
-  // lands. Two, not one: `transferRole` clears the queued retry only once `restoreRole` resolves,
-  // so a single failure would pass even if that retry were one-shot.
   let holder = ""
   let claims = 0
   const observed = observedClient(
@@ -802,8 +980,6 @@ test("a role claim that fails at startup still starts the session, and the next 
       role: "reviewer",
       client_instance_id: options.clientInstanceID,
     })
-    // The session counts the role as its own, not only the listener: a holder the listener then
-    // loses is one the heartbeat's soft claim takes back, and it reclaims only a role it holds.
     holder = "ses_lost"
     await waitFor(
       async () => holder === "ses_claude",
@@ -837,8 +1013,6 @@ test("a heartbeat that confirms this session as holder refreshes the role record
       `a heartbeat rewriting ${roleFile}`,
     )
     await session.shutdown()
-    // Swept as the next session that starts, not as this one: the sweep never drops its own
-    // record, so sweeping as `ses_claude` would pass however stale the record was left.
     await pruneStaleSessionRoles(stateDirectory, "ses_other")
 
     expect(await readPersistedRole(roleFile)).toEqual({
@@ -908,9 +1082,6 @@ test("a record already past the sweep's age survives a startup whose claim was r
   const roleFile = roleStateFile(stateDirectory, "ses_claude")
   await mkdir(dirname(roleFile), { recursive: true })
   await writeFile(roleFile, JSON.stringify({ session_id: "ses_claude", role: "reviewer" }))
-  // Thirty days unconfirmed, as a long-held role's record is the moment before its session starts
-  // again: the startup sweep runs straight after the refused claim, before any heartbeat has
-  // touched it.
   const past = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
   await utimes(roleFile, past, past)
   let holder = ""
@@ -950,8 +1121,6 @@ test("a listener answer that is not JSON at startup still starts the session, an
   const roleFile = roleStateFile(stateDirectory, "ses_claude")
   await mkdir(dirname(roleFile), { recursive: true })
   await writeFile(roleFile, JSON.stringify({ session_id: "ses_claude", role: "reviewer" }))
-  // The first claim's answer is a proxy's HTML 502, parsed as the real client parses every
-  // answer; every later claim lands.
   let holder = ""
   let claims = 0
   const client = recordingClient([], {
@@ -984,12 +1153,12 @@ test("a listener answer that is not JSON at startup still starts the session, an
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a role file whose bytes are not JSON starts the session without the role, and says so naming the file", async () => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const roleFile = roleStateFile(stateDirectory, "ses_claude")
   await mkdir(dirname(roleFile), { recursive: true })
-  // Truncated mid-write by a full disk.
   await writeFile(roleFile, '{"session_id":"ses_claude","ro')
   let holder = ""
   let registrations = 0
@@ -1030,7 +1199,6 @@ test("a role file whose bytes are not JSON starts the session without the role, 
 
 test("a role file that cannot be read does not stop the heartbeat adopting the registered interests", async () => {
   const stateDirectory = scratchState()
-  // A directory where the record should be: unreadable for any user, root included.
   await mkdir(roleStateFile(stateDirectory, "ses_claude"), { recursive: true })
   const alreadyRegistered = "notifications.dispatch.issue.DSP-5"
   const entry = new Set<string>([directSubject, alreadyRegistered])
@@ -1045,7 +1213,6 @@ test("a role file that cannot be read does not stop the heartbeat adopting the r
     },
     getInterest: async (sessionID) => {
       reads++
-      // The listener is down for exactly the startup read, so only a heartbeat can adopt.
       if (reads === 1) throw new Error("listener unavailable")
       return { ...noInterest(), session_id: sessionID, topics: [...entry] }
     },

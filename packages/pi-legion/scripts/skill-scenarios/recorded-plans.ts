@@ -1,40 +1,34 @@
-/**
- * The readers of a recorded plans answer, whose shapes are scored-runs-contracts.ts's
- * (`PlansAnswerSource`, `RecordedPlans`, `RecordedPlan`): the answer and its source from their files
- * (`readRecordedPlans`), the answer held to its source (`readPlansAnswer`), and a text of it with
- * each recorded key replaced by the run's (`mapRecordedKeys`, `wholeKeys`). The proxy, the seed,
- * the world builder and the scorer read a recording only through these.
- */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { z } from "zod";
+import { parseInstant } from "./production-dispatch";
 import { PlansAnswerSource, type RecordedPlan, RecordedPlans } from "./scored-runs-contracts";
 
-/** A recorded plans answer held to its source (readPlansAnswer): the answer, and each of its
- * issues with its run key, in the order of those keys' numbers. */
 export interface HeldPlansAnswer {
   answer: RecordedPlans;
   plans: RecordedPlan[];
 }
 
-/** The source of a recorded plans answer: `plans-answer.source`, beside the answer. */
 export const PLANS_SOURCE = "plans-answer.source";
 
-/** A recorded plans answer as readRecordedPlans reads it: its raw bytes, its source, and the
- * answer held to that source. */
+export const plansRoute = (project: string) => `/api/v2/projects/${project}/plans`;
+export const oldPlansRoute = (project: string) => `/api/v1/projects/${project}/plans`;
+
+export function readsPlans(path: string, project: string): boolean {
+  const { pathname, searchParams } = new URL(path, "http://localhost");
+  if (pathname === oldPlansRoute(project)) return true;
+  const counts =
+    searchParams.get("limit") === "1" && searchParams.get("planned_or_rated") !== "true";
+  return pathname === plansRoute(project) && !counts;
+}
+
 export interface RecordedPlansFiles {
   raw: Buffer;
   source: PlansAnswerSource;
   held: HeldPlansAnswer;
 }
 
-/**
- * The recorded plans answer in `answerFile`, held to its source beside it (PLANS_SOURCE) by
- * readPlansAnswer for `project`: its raw bytes, its source and the held answer. A file it cannot
- * read, a source that does not parse and an answer its source does not hold all throw one error
- * that names both files. The proxy, the seed, the world builder and the scorer read a recording
- * only through this.
- */
 export function readRecordedPlans(answerFile: string, project: string): RecordedPlansFiles {
   const sourceFile = path.join(path.dirname(answerFile), PLANS_SOURCE);
   try {
@@ -48,12 +42,6 @@ export function readRecordedPlans(answerFile: string, project: string): Recorded
   }
 }
 
-/**
- * The recorded plans answer `raw`, held to its source: its sha256 is the source's, it is a plans
- * answer, and the source's key map takes its project to `project`, each of its issues to a key of
- * `project`, no two of them to one key, and nothing the answer does not hold. Anything else
- * throws, naming each fault. readRecordedPlans reads a recording from its files through this.
- */
 export function readPlansAnswer(
   raw: Uint8Array,
   source: PlansAnswerSource,
@@ -101,8 +89,39 @@ export function readPlansAnswer(
   return { answer, plans: plans.sort((a, b) => number(a.key) - number(b.key)) };
 }
 
-/** Every whole key of `keys` in a text, the longest tried first: a key no letter, digit, `-` or `_`
- * stands beside, so a key that begins another (`P-1` and `P-12`) is only itself. Global. */
+const integer = z
+  .string()
+  .regex(/^[+-]?\d+$/)
+  .transform(Number);
+const time = z.string().transform(parseInstant).pipe(z.bigint());
+const once = <T extends z.ZodType>(value: T) => z.tuple([value]).optional();
+
+const PlansQuery = z
+  .strictObject({
+    limit: once(integer.pipe(z.number().min(1).max(200))),
+    offset: once(integer.pipe(z.number().min(0))),
+    planned_or_rated: once(z.enum(["true", "false"])),
+    from: once(time),
+    to: once(time),
+  })
+  .refine(({ from, to }) => from === undefined || to === undefined || from[0] < to[0]);
+
+export function recordedPlansPage(answer: RecordedPlans, query: URLSearchParams) {
+  const asked = PlansQuery.safeParse(
+    Object.fromEntries([...query.keys()].map((name) => [name, query.getAll(name)]))
+  );
+  if (!asked.success) return undefined;
+  const total = answer.total ?? answer.issues.length;
+  const [limit] = asked.data.limit ?? [answer.issues.length];
+  const [offset] = asked.data.offset ?? [0];
+  return {
+    items: answer.issues.slice(offset, offset + limit),
+    total: asked.data.planned_or_rated?.[0] === "true" ? total : (answer.finished_total ?? total),
+    limit,
+    offset,
+  };
+}
+
 export function wholeKeys(keys: Iterable<string>): RegExp {
   const alternatives = [...keys]
     .sort((a, b) => b.length - a.length)
@@ -112,9 +131,6 @@ export function wholeKeys(keys: Iterable<string>): RegExp {
     : new RegExp(`(?<![A-Za-z0-9_-])(?:${alternatives.join("|")})(?![A-Za-z0-9_-])`, "g");
 }
 
-/** `text` with each whole key of `keyMap` (wholeKeys) replaced by its value, in one pass, so no
- * value is read again as a key: the text of the recorded plans answer as the proxy serves it, and
- * so as the run's agents read it. */
 export function mapRecordedKeys(text: string, keyMap: Readonly<Record<string, string>>): string {
   return text.replace(wholeKeys(Object.keys(keyMap)), (key) => keyMap[key] ?? key);
 }

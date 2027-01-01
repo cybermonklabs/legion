@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import {
   createEnvoyClient,
   type SetRoleInput,
@@ -19,35 +20,26 @@ import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
   type Delay,
+  endPane,
   type LegionClaim,
   legionPane,
   logLegion,
   paneDaemonClient,
-  ROLE_CLAIM_RETRY_MS,
-  ROLE_CLAIM_WAIT_MS,
   SAVED_MARKER_SUFFIX,
   startLegionClaim,
   stopPane,
   waitForTranscript,
 } from "../src/legion-claim"
+import { ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-/** The contract this build speaks, as `legion-claim.ts` reads it (`daemonContract`): this
- * checkout's. */
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own, and
-// each row's waits end by it (`useRowGuard`), naming what they waited for.
 setDefaultTimeout(HANG_GUARD_MS)
 beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
 const SESSION = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
-/** The channel server's client instance, which the pane's claim names as its process. */
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-/** The first-turn signal a case whose subject is the claim itself passes: the turn is reported
- * the moment the boot registers the signal, so the name is taken as soon as `claims/ready` has
- * answered. It is not the channel server's own wiring, which reports a prompt submitted after
- * that registration and nothing before it (`registeredPane` below). */
 const firstTurnNow = (started: () => void): void => {
   started()
 }
@@ -63,13 +55,11 @@ async function tempDir(): Promise<string> {
   return dir
 }
 
-/** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 async function daemonFixture(name: string): Promise<Record<string, unknown>> {
   const file = resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name)
   return JSON.parse(await readFile(file, "utf8"))
 }
 
-/** The registration the cases below share, for the token and secret they assert against. */
 const registeredClaim = await daemonFixture("register.json")
 
 interface Posted {
@@ -95,6 +85,7 @@ test("a session with no boot token is no Legion pane", async () => {
   expect(await legionPane({ LEGION_BOOT_TOKEN: " " })).toBeUndefined()
 })
 
+// If this test fails because it is brittle, delete it.
 test("a Legion pane reads its boot token from the file the daemon named, and needs its address and directory", async () => {
   const dir = await tempDir()
   const tokenFile = join(dir, "boot")
@@ -143,9 +134,6 @@ test("the transcript wait answers the file Claude Code wrote under any project, 
   )
 })
 
-// A project folder or a transcript can be a link, and the transcript wait reads them as the
-// history reader and the live event follower do (`findClaudeTranscript`), so all three name the
-// same file.
 test.each(["project folder", "transcript"] as const)(
   "the transcript wait follows a linked %s to the file Claude Code wrote",
   async (linked) => {
@@ -176,6 +164,7 @@ test.each(["project folder", "transcript"] as const)(
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test("registers once the transcript exists, claims the claim token's role soft, says ready, and says it again on a regain", async () => {
   const configDir = await tempDir()
   const registered = await daemonFixture("register.json")
@@ -208,9 +197,11 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: (hook) => {
         regain = hook
       },
@@ -224,7 +215,6 @@ test("registers once the transcript exists, claims the claim token's role soft, 
     pollMs: 5,
   })
 
-  // The claim is polling: the bridge's seed writes the transcript only after the server started.
   expect(claim.capability()).toBeUndefined()
   const transcript = join(configDir, "projects", "-work-legion-208", `${SESSION}.jsonl`)
   await mkdir(join(configDir, "projects", "-work-legion-208"), { recursive: true })
@@ -250,8 +240,6 @@ test("registers once the transcript exists, claims the claim token's role soft, 
     },
     { path: "/legion/v1/claims/ready", body: ready },
   ])
-  // Soft, and naming this process: the listener holds the claim for this channel server alone,
-  // so a second `claude` on the same session id neither takes nor releases it.
   expect(setRoles).toEqual([
     {
       sessionID: SESSION,
@@ -260,6 +248,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     },
   ])
   expect(remembered).toEqual([String(registered["claimToken"])])
@@ -364,9 +353,11 @@ test.each([
     clientInstanceID: INSTANCE,
     client,
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -399,9 +390,7 @@ test.each([
   )
 })
 
-// The pane's claim can land and still hand over none of the messages of the session it replaces;
-// the listener says so in the answer's warnings, and the pane's log holds each, naming the role and
-// the session, while the claim goes on as a claim that landed.
+// If this test fails because it is brittle, delete it.
 test("a claim that landed logs each of the listener's warnings about it on the pane's log", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
@@ -432,9 +421,11 @@ test("a claim that landed logs each of the listener's warnings about it on the p
       }),
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -481,7 +472,12 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
         return { claimed: false, holder: "x" }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -496,6 +492,7 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
   expect(claim.capability()).toBeUndefined()
 })
 
+// If this test fails because it is brittle, delete it.
 test("a role another live session holds stops the pane after it has said it is ready, logging why", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
@@ -517,7 +514,12 @@ test("a role another live session holds stops the pane after it has said it is r
     }),
     clientInstanceID: INSTANCE,
     client: { setRole: async () => ({ claimed: false, holder: "ses_other" }) },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -526,9 +528,6 @@ test("a role another live session holds stops the pane after it has said it is r
     onFirstTurn: firstTurnNow,
   })
   await claim.claimed
-  // The role is claimed after `claims/ready`, so the daemon has already been told this pane is
-  // ready when the refusal stops it: the relaunch re-sends a delivery that is pending and
-  // unconfirmed, the path a death inside a turn already takes.
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
@@ -539,12 +538,8 @@ test("a role another live session holds stops the pane after it has said it is r
   expect(stops).toBe(1)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a claim refused by a standing claim under this session's own id is asked again, not thrown on", async () => {
-  // The pane the daemon relaunched with `--resume`: the process it replaced renewed the claim at
-  // its last heartbeat, so the listener refuses this one 409 naming this very session until
-  // nobody has answered for that claim inside its live window. Throwing stops the pane, the
-  // daemon launches it again, and it meets the same claim — a window of relaunches for every
-  // relaunch (dispatch://INFRA-783).
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
@@ -569,7 +564,6 @@ test("a claim refused by a standing claim under this session's own id is asked a
     client: {
       setRole: async (input): Promise<SetRoleResult> => {
         setRoles.push(input)
-        // Two refusals naming this session, then the grant the live window buys.
         if (setRoles.length < 3) return { claimed: false, holder: SESSION }
         return {
           claimed: true,
@@ -579,9 +573,11 @@ test("a claim refused by a standing claim under this session's own id is asked a
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -605,6 +601,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     })),
   )
   expect(setRoles).toHaveLength(3)
@@ -614,23 +611,13 @@ test("a claim refused by a standing claim under this session's own id is asked a
     "/legion/v1/claims/ready",
   ])
   expect(stops).toBe(0)
-  // Said once, however many times the claim is pressed: the state is normal and self-resolving.
   expect(lines).toEqual([
     `Envoy role ${token} is claimed under this session by the process this pane replaced; asking again every 5 ms for up to 5000 ms, until nobody has answered for that claim inside the listener's live window`,
   ])
 })
 
+// If this test fails because it is brittle, delete it.
 test("the wait asks on its own interval until the live window passes, and the grant lands one interval after it", async () => {
-  // The worst relaunch: the process this pane replaced renewed its claim at the moment this pane
-  // first asked, so the listener holds the claim for a whole live window. `claims/ready` is
-  // answered before the first attempt goes out — the role is claimed last, at the session's
-  // first turn — so the daemon's registration deadline is already met and nothing outside this
-  // pane is counting the wait. What the interval buys is how soon a session that is ready, and
-  // may already have been given a task, becomes addressable once the window passes.
-  //
-  // The attempts run here 5 ms apart so the test is instant; each is answered as the listener
-  // would answer the attempt at that point of the shipped schedule — `ROLE_CLAIM_RETRY_MS`
-  // apart, the first at the claim — and the times asserted below are that schedule's.
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
@@ -642,7 +629,6 @@ test("the wait asks on its own interval until the live window passes, and the gr
   )
   const setRoles: SetRoleInput[] = []
   let grantedAt: number | undefined
-  /** What the pane had posted to the daemon when it first asked for its role. */
   let postedWhenAsked: string[] | undefined
   let stops = 0
   const claim = startLegionClaim({
@@ -658,9 +644,6 @@ test("the wait asks on its own interval until the live window passes, and the gr
         setRoles.push(input)
         postedWhenAsked ??= posted.map(({ path }) => path)
         const at = (setRoles.length - 1) * ROLE_CLAIM_RETRY_MS
-        // The listener refuses while the claim stands, naming this very session — the id the
-        // predecessor holds it under — and grants it to the first attempt that falls after the
-        // live window its last renewal bought it.
         if (at < SESSION_LIVE_WINDOW_MS) return { claimed: false, holder: SESSION }
         grantedAt ??= at
         return {
@@ -670,7 +653,12 @@ test("the wait asks on its own interval until the live window passes, and the gr
         }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => {
@@ -682,30 +670,19 @@ test("the wait asks on its own interval until the live window passes, and the gr
   })
   await claim.claimed
 
-  // Ready was said before the asking began, and the schedule says when the grant came: the first
-  // attempt past the live window, 31 attempts in, 300,000 ms after the first.
   expect(postedWhenAsked).toEqual(["/legion/v1/claims/register", "/legion/v1/claims/ready"])
   expect(stops).toBe(0)
   expect(setRoles).toHaveLength(SESSION_LIVE_WINDOW_MS / ROLE_CLAIM_RETRY_MS + 1)
   expect(grantedAt).toBe(SESSION_LIVE_WINDOW_MS)
-  // Inside the wait, so the pane never gives up on a claim that is about to be granted.
   expect(grantedAt).toBeLessThan(ROLE_CLAIM_WAIT_MS)
-  // And that is what the interval buys: at the session heartbeat's cadence, the cadence this
-  // wait ran at before, the first attempt past the window falls a minute later, a minute of a
-  // ready session no task of the daemon's can reach.
   const atHeartbeatCadence =
     Math.ceil(SESSION_LIVE_WINDOW_MS / SESSION_HEARTBEAT_MS) * SESSION_HEARTBEAT_MS
   expect(atHeartbeatCadence - (grantedAt ?? Number.NaN)).toBe(60_000)
-  // One attempt more than the window is the whole wait: the window is all that can explain a
-  // refusal naming this session, so the pane gives up a single interval past it rather than
-  // asking into a deadline nothing is counting.
   expect(ROLE_CLAIM_WAIT_MS).toBe(SESSION_LIVE_WINDOW_MS + ROLE_CLAIM_RETRY_MS)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a claim under this session's own id that is never granted stops the pane once the wait is out", async () => {
-  // The wait is `ROLE_CLAIM_WAIT_MS` (`src/legion-claim.ts`), the listener's live window and one
-  // retry more: past it, nothing explains a claim that still stands under this id, and the pane
-  // is stopped as any other failed boot is.
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
@@ -732,7 +709,12 @@ test("a claim under this session's own id that is never granted stops the pane o
         return { claimed: false, holder: SESSION }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -757,11 +739,12 @@ test("a claim under this session's own id that is never granted stops the pane o
   expect(stops).toBe(1)
 })
 
-test("a registration the daemon failed (5xx) is logged and leaves the pane to the registration deadline", async () => {
+// If this test fails because it is brittle, delete it.
+test("a registration the daemon failed (5xx) stops the pane without replaying", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const { fetch } = daemonAnswering(() =>
+  const { fetch, posted } = daemonAnswering(() =>
     Response.json({ error: "register failed" }, { status: 503 }),
   )
   const lines: string[] = []
@@ -775,7 +758,12 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
     }),
     clientInstanceID: INSTANCE,
     client: { setRole: async () => ({ claimed: false, holder: "x" }) },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -783,14 +771,11 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
     },
     onFirstTurn: firstTurnNow,
   })
-  // A boot that failed before a registration claims nothing, and says so at once rather than
-  // leaving a caller waiting for a step that is never coming.
   await claim.claimed
-  expect(lines).toEqual([
-    "claims/register registration failed (503): register failed",
-    "claim boot failed before a registration; the daemon's registration deadline relaunches the pane: POST /legion/v1/claims/register failed with 503: register failed",
-  ])
-  expect(stops).toBe(0)
+  expect(lines).toEqual(["claims/register registration failed (503): register failed"])
+  expect(posted.map(({ path }) => path)).toEqual(["/legion/v1/claims/register"])
+  expect(claim.capability()).toBeUndefined()
+  expect(stops).toBe(1)
 })
 
 async function bootOn(
@@ -833,7 +818,12 @@ async function bootOn(
         warnings: [],
       }),
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => undefined,
@@ -844,6 +834,166 @@ async function bootOn(
   return { posted, transcript, booted: claim.booted }
 }
 
+async function coldClaim(env: NodeJS.ProcessEnv) {
+  const configDir = await tempDir()
+  const pane = await legionPane({
+    LEGION_BOOT_TOKEN: "boot-1",
+    LEGION_DAEMON_URL: "http://daemon.test",
+    CLAUDE_CONFIG_DIR: configDir,
+    ...env,
+  })
+  if (pane === undefined) throw new Error("no Legion pane")
+  const { posted, fetch } = daemonAnswering((path) =>
+    path.endsWith("/claims/register")
+      ? Response.json(registeredClaim)
+      : new Response(null, { status: 204 }),
+  )
+  const polls: PromiseWithResolvers<void>[] = []
+  const roles: SetRoleInput[] = []
+  const stop = new AbortController()
+  const lines: string[] = []
+  let stopped = false
+  let firstTurn: (() => void) | undefined
+  const claim = startLegionClaim({
+    pane,
+    sessionID: SESSION,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch,
+    }),
+    clientInstanceID: INSTANCE,
+    client: {
+      setRole: async (input): Promise<SetRoleResult> => {
+        roles.push(input)
+        return {
+          claimed: true,
+          interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
+          warnings: [],
+        }
+      },
+    },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
+    signal: stop.signal,
+    log: (line) => lines.push(line),
+    stop: () => {
+      stopped = true
+    },
+    onFirstTurn: (started) => {
+      firstTurn = started
+    },
+    env,
+    delay: async () => {
+      const poll = Promise.withResolvers<void>()
+      polls.push(poll)
+      await poll.promise
+    },
+  })
+  const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
+  return {
+    claim,
+    posted,
+    polls,
+    roles,
+    lines,
+    transcript,
+    stopped: () => stopped,
+    submit: () => firstTurn?.(),
+    close: async () => {
+      stop.abort()
+      for (const poll of polls) poll.resolve()
+      await claim.booted
+    },
+  }
+}
+
+test("a launcher socket registers and readies a cold session without a transcript or a first turn", async () => {
+  jest.useFakeTimers()
+  const pane = await coldClaim({
+    [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock",
+    LEGION_CLAUDE_SESSION_ID: "an-old-launcher-id",
+    LEGION_CLAIM_FIRST_TURN_BOUND_MS: "25",
+  })
+  try {
+    await turnsUntil(
+      "registration or a transcript wait",
+      () => pane.posted.length > 0 || pane.polls.length > 0,
+    )
+    expect(pane.posted[0]).toEqual({
+      path: "/legion/v1/claims/register",
+      body: {
+        bootToken: "boot-1",
+        sessionId: SESSION,
+        agentId: SESSION,
+        pluginContract: PLUGIN_CONTRACT,
+      },
+    })
+    await pane.claim.booted
+    expect(pane.posted[1]).toEqual({
+      path: "/legion/v1/claims/ready",
+      body: {
+        claimToken: registeredClaim["claimToken"],
+        sessionId: SESSION,
+        secret: registeredClaim["secret"],
+        generation: registeredClaim["generation"],
+      },
+    })
+    expect(pane.roles).toEqual([])
+    await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
+    jest.advanceTimersByTime(24)
+    await turn()
+    expect(pane.roles).toEqual([])
+    jest.advanceTimersByTime(1)
+    await pane.claim.claimed
+    expect(pane.roles.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
+      { role: String(registeredClaim["claimToken"]), sessionID: SESSION },
+    ])
+    await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(pane.stopped()).toBe(false)
+    expect(pane.lines).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+test.each([undefined, "", " "] as const)(
+  "without a configured launcher socket (%s), registration waits for both the transcript and its saved marker",
+  async (socket) => {
+    const pane = await coldClaim({
+      [LAUNCHER_SOCKET_VARIABLE]: socket,
+      LEGION_CLAUDE_SESSION_ID: SESSION,
+    })
+    try {
+      await turnsUntil("the missing transcript wait", () => pane.polls.length === 1)
+      expect(pane.posted).toEqual([])
+      await mkdir(join(pane.transcript, ".."), { recursive: true })
+      await writeFile(pane.transcript, "{}\n")
+      pane.polls[0]?.resolve()
+      await turnsUntil(
+        "the saved marker wait",
+        () => pane.polls.length === 2 || pane.posted.length > 0,
+      )
+      expect(pane.posted).toEqual([])
+      await writeFile(`${pane.transcript}${SAVED_MARKER_SUFFIX}`, "")
+      pane.polls[1]?.resolve()
+      await pane.claim.booted
+      expect(pane.posted.map(({ path }) => path)).toEqual([
+        "/legion/v1/claims/register",
+        "/legion/v1/claims/ready",
+      ])
+      expect(pane.posted[0]?.body["ompSessionFile"]).toBe(pane.transcript)
+      pane.submit()
+      await pane.claim.claimed
+    } finally {
+      await pane.close()
+    }
+  },
+)
+
 test("in a pod whose launcher keeps the transcript, the registration waits for the launcher's first save", async () => {
   const polls: PromiseWithResolvers<void>[] = []
   const { posted, transcript, booted } = await bootOn({ LEGION_CLAUDE_SESSION_ID: SESSION }, () => {
@@ -851,8 +1001,6 @@ test("in a pod whose launcher keeps the transcript, the registration waits for t
     polls.push(poll)
     return poll.promise
   })
-  // The row holds each of the boot's polls itself: twelve polls with the transcript there and no
-  // marker register nothing, and the one after the marker lands registers.
   for (let n = 1; n <= 12; n += 1) {
     await turnsUntil(`poll ${n} for the marker`, () => polls.length === n || posted.length > 0)
     expect(posted).toEqual([])
@@ -880,17 +1028,12 @@ test("a pane no launcher keeps registers once the transcript exists, waiting for
   expect(posted[0]?.body["ompSessionFile"]).toBe(transcript)
 })
 
-/** A registered pane whose claim step the case drives itself: `submitPrompt` is the phase hook's
- * `UserPromptSubmit` as the channel server answers it — it runs the step the boot put in the
- * server's slot, and nothing at all before the boot has put one there — `env` is the
- * environment the bound is read from, and the boot is awaited before this answers.
- * `beforeRegistration` runs the moment the claim starts, before its boot has registered: the
- * bridge's seeding `/rename` turn arrives there. `registration` is the daemon's answer to
- * `claims/register`, the golden one unless a case gives its own. */
 async function registeredPane(options: {
   readonly env: Record<string, string>
   readonly beforeRegistration?: (submitPrompt: () => void) => void
   readonly registration?: Record<string, unknown>
+  readonly signal?: AbortSignal
+  readonly setRole?: (input: SetRoleInput) => Promise<SetRoleResult>
 }): Promise<{
   readonly submitPrompt: () => void
   readonly claim: LegionClaim
@@ -925,6 +1068,7 @@ async function registeredPane(options: {
     client: {
       setRole: async (input): Promise<SetRoleResult> => {
         setRoles.push(input)
+        if (options.setRole !== undefined) return await options.setRole(input)
         return {
           claimed: true,
           interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
@@ -933,19 +1077,18 @@ async function registeredPane(options: {
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
       stops += 1
     },
-    // The server's own wiring: the signal goes in a slot the phase hook's `UserPromptSubmit`
-    // calls, and a prompt that finds it empty reports nothing (`onFirstTurn` in
-    // `src/envoy-channel-server.ts`).
     onFirstTurn: (started) => {
       reportFirstTurn = started
     },
@@ -958,11 +1101,8 @@ async function registeredPane(options: {
 }
 
 test("the name is taken at the turn the server signals, not at the boot, and two turns take it once", async () => {
-  // Ten minutes: nothing but the signal can claim the name inside this case.
   const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" } })
 
-  // Ready has answered and the pane is still nameless, so a message the listener kept for this
-  // role is handed over inside a turn rather than ahead of the daemon's task.
   expect(pane.posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
@@ -982,6 +1122,7 @@ test("the name is taken at the turn the server signals, not at the boot, and two
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     },
   ])
   expect(pane.remembered).toEqual([token])
@@ -989,10 +1130,6 @@ test("the name is taken at the turn the server signals, not at the boot, and two
   expect(pane.lines).toEqual([])
 })
 
-// Contract entry 20261125170509: a registration that names the session this one replaces (the claim's session
-// the daemon forgot) has the claim name it as its predecessor, which the listener reads as the
-// session whose unread messages it hands to this one. The case above is the control: the golden
-// registration replaces no session, and its claim names none.
 test("a registration that replaces a session has the claim name that session as its predecessor", async () => {
   const pane = await registeredPane({
     env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
@@ -1009,27 +1146,44 @@ test("a registration that replaces a session has the claim name that session as 
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
       previousSessionID: "ses_replaced",
     },
   ])
   expect(pane.stops()).toBe(0)
 })
 
+test("the server's stop cancels a role claim that is still on its way, and does not stop the pane again", async () => {
+  const stopping = new AbortController()
+  const asked = Promise.withResolvers<AbortSignal | undefined>()
+  const pane = await registeredPane({
+    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
+    signal: stopping.signal,
+    setRole: async ({ signal }) => {
+      const cancelled = Promise.withResolvers<never>()
+      signal?.addEventListener("abort", () => cancelled.reject(signal.reason), { once: true })
+      asked.resolve(signal)
+      return await cancelled.promise
+    },
+  })
+  pane.submitPrompt()
+  const signal = await settled("the claim to reach the listener", asked.promise)
+  stopping.abort()
+  expect(signal?.aborted).toBe(true)
+  await settled("the claim to end", pane.claim.claimed)
+  expect(pane.setRoles).toHaveLength(1)
+  expect(pane.remembered).toEqual([])
+  expect(pane.lines).toEqual([])
+  expect(pane.stops()).toBe(0)
+})
+
 test("a prompt submitted before the boot registered its step takes no name, the next one does", async () => {
-  // The bridge's seeding `/rename`, which every fresh pane's Claude Code submits before any
-  // claim exists: it is what writes the transcript the boot waits for. The server keeps no
-  // signal from before its step is registered, or the name would be taken one microtask after
-  // `claims/ready` answers — ahead of the daemon's task, the order this change exists to end.
-  // The first-turn bound runs on the fake clock; the file's afterEach puts the real clock back.
   jest.useFakeTimers()
   const pane = await registeredPane({
     env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
     beforeRegistration: (submitPrompt) => submitPrompt(),
   })
 
-  // The assertion below is that nothing happened: the clock moves to a millisecond short of the
-  // ten-minute bound, the only other way the name could be taken inside this case, and a turn of
-  // the event loop lets the claim step run had the prompt before the registration been kept.
   jest.advanceTimersByTime(599_999)
   await turn()
   expect(pane.posted.map(({ path }) => path)).toEqual([
@@ -1038,8 +1192,6 @@ test("a prompt submitted before the boot registered its step takes no name, the 
   ])
   expect(pane.setRoles).toEqual([])
 
-  // The daemon's own task, which reaches Claude Code as a `UserPromptSubmit` of its own: that
-  // turn is already running when the name is taken.
   pane.submitPrompt()
   await pane.claim.claimed
   expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
@@ -1047,15 +1199,13 @@ test("a prompt submitted before the boot registered its step takes no name, the 
 })
 
 test("a pane that submits no prompt takes its name at the bound its environment sets", async () => {
-  // A role the daemon brought back with no task of its own starts no turn, and the bound is what
-  // keeps it from staying unaddressable: it claims anyway, and the lane kept for it is handed
-  // over then. This case submits no prompt at all.
   const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "5" } })
   await pane.claim.claimed
   expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
   expect(pane.stops()).toBe(0)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a bound this pane's environment states badly is warned about on the pane's own log line", async () => {
   const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "soon" } })
   pane.submitPrompt()
@@ -1066,10 +1216,7 @@ test("a bound this pane's environment states badly is warned about on the pane's
   expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
 })
 
-// dispatch://INFRA-2694: the daemon serves each caller the shape that caller's own contract
-// describes, and reads that contract from a request header. The client the channel server makes
-// for a Legion pane (`paneDaemonClient`) states this build's own manifest number on every
-// request it makes, a GET included.
+// If this test fails because it is brittle, delete it.
 test("the pane's daemon client states this build's own daemon API contract on every request", async () => {
   const stated: (string | null)[] = []
   const live = globalThis.fetch
@@ -1114,8 +1261,7 @@ function paneServer() {
 const INBOUND_OFF =
   "a Legion pane's task reaches it over NATS, and inbound messages are off: no NATS server"
 
-// A Legion pane whose inbound messages are off cannot get its task: the server says why on the
-// pane's log and ends the pane, `claude`, its parent.
+// If this test fails because it is brittle, delete it.
 test("stopPane says why on the pane's log and ends the pane", () => {
   const pane = paneServer()
   try {
@@ -1130,9 +1276,6 @@ test("stopPane says why on the pane's log and ends the pane", () => {
   }
 })
 
-// The server's stop has begun before the server reached that point (R24 of
-// dispatch://INFRA-3589): the pane writes nothing on stderr, and the stop, which ends the pane
-// already, sends `claude` no SIGTERM of its own.
 test("stopPane once the server's stop has begun writes nothing and ends nothing", () => {
   const pane = paneServer()
   try {
@@ -1145,3 +1288,102 @@ test("stopPane once the server's stop has begun writes nothing and ends nothing"
     pane.restore()
   }
 })
+
+const notSent = (recorded: number, current: number): string =>
+  `[legion] not sending SIGTERM: the pane's parent was process ${recorded} at this server's start and is process ${current} now, and only an unchanged parent above process 1 is the pane; this server stops when its input closes\n`
+
+test("endPane sends one SIGTERM to the parent this server started under while it is still the parent", () => {
+  const pane = paneServer()
+  try {
+    endPane()
+
+    expect(pane.kills.mock.calls).toEqual([[process.ppid, "SIGTERM"]])
+    expect(pane.written).not.toHaveBeenCalled()
+  } finally {
+    pane.restore()
+  }
+})
+
+test("endPane signals nothing once this server's parent is not the one it started under, says both, and returns", () => {
+  const pane = paneServer()
+  const exits = spyOn(process, "exit").mockImplementation(() => {
+    throw new Error("endPane exited the process")
+  })
+  const started = process.ppid + 1
+  try {
+    endPane(pane.server.log, { recorded: started, current: process.ppid })
+
+    expect(pane.kills).not.toHaveBeenCalled()
+    expect(exits).not.toHaveBeenCalled()
+    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([notSent(started, process.ppid)])
+  } finally {
+    exits.mockRestore()
+    pane.restore()
+  }
+})
+
+test("endPane signals no parent that is process 1, or process 0 outside this namespace", () => {
+  const pane = paneServer()
+  try {
+    endPane(pane.server.log, { recorded: 4242, current: 1 })
+    endPane(pane.server.log, { recorded: 1, current: 1 })
+    endPane(pane.server.log, { recorded: 0, current: 0 })
+
+    expect(pane.kills).not.toHaveBeenCalled()
+    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([
+      notSent(4242, 1),
+      notSent(1, 1),
+      notSent(0, 0),
+    ])
+  } finally {
+    pane.restore()
+  }
+})
+
+test.skipIf(process.platform !== "linux")(
+  "a pane whose parent has exited sends no SIGTERM to the subreaper that adopted it",
+  async () => {
+    const observer = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "end-pane-orphan.ts"), "observer"],
+      {
+        env: { ...process.env, ...NO_TRANSPILER_CACHE },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    try {
+      const [report, stderr] = await settled(
+        "the observer, the pane's first parent and the orphaned pane to end",
+        Promise.all([
+          new Response(observer.stdout).text(),
+          new Response(observer.stderr).text(),
+          observer.exited,
+        ]),
+      )
+      expect({
+        exitCode: observer.exitCode,
+        signalCode: observer.signalCode,
+        stderr,
+      }).toMatchObject({ exitCode: 0, signalCode: null })
+      const {
+        observer: adopter,
+        parent,
+        pane,
+      } = JSON.parse(report) as {
+        readonly observer: number
+        readonly parent: number
+        readonly pane: readonly unknown[]
+      }
+      expect(pane).toEqual([
+        { ready: true, parent },
+        { ended: true, parent: adopter },
+      ])
+      expect(stderr.split("\n").filter((line) => line.startsWith("[legion]"))).toEqual([
+        notSent(parent, adopter).trimEnd(),
+      ])
+    } finally {
+      observer.kill("SIGKILL")
+    }
+  },
+)

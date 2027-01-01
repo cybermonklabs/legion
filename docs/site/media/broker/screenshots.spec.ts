@@ -32,10 +32,6 @@ test("the pages a person approves broker requests on", async ({ browser }) => {
   await expect(dispatch.machineLoginApproved(page)).toBeVisible();
   expect((await login.done).code).toBe(0);
 
-  // A secret request from a session on that machine: its Inbox row, its page on the broker, its
-  // approval there. The operator signs in to the broker first, as one who approved anything that
-  // day has, so the row opens the page at once: the rig's issuer signs her in with no page to
-  // fill in and returns her to the page.
   const request = await startSecretRequest(rig.agentExec);
   await page.goto(request.approveUrl);
   await expect(broker.signedIn(page)).toBeVisible();
@@ -43,18 +39,16 @@ test("the pages a person approves broker requests on", async ({ browser }) => {
   const row = dispatch.inboxRequest(page);
   await expect(row).toHaveAttribute("href", request.approveUrl);
   await page.screenshot({ path: join(assets, "inbox-credential-request.png") });
-  await row.click();
-  await expect(page).toHaveURL(request.approveUrl);
-  await expect(broker.requestReason(page)).toBeVisible();
-  await expect(page.locator(`#record-${request.recordId}`)).toBeVisible();
-  await page.screenshot({ path: join(assets, "credential-request.png") });
-  await broker.approve(page).click();
-  await expect(broker.requestGranted(page)).toBeVisible();
+  const [brokerTab] = await Promise.all([context.waitForEvent("page"), row.click()]);
+  await expect(brokerTab).toHaveURL(request.approveUrl);
+  await expect(broker.requestReason(brokerTab)).toBeVisible();
+  await expect(brokerTab.locator(`#record-${request.recordId}`)).toBeVisible();
+  await brokerTab.screenshot({ path: join(assets, "credential-request.png") });
+  await broker.approve(brokerTab).click();
+  await expect(broker.requestGranted(brokerTab)).toBeVisible();
   await waitForOutput(request, printed.keyReached, "the command's output");
-  await page.screenshot({ path: join(assets, "credential-request-approved.png") });
+  await brokerTab.screenshot({ path: join(assets, "credential-request-approved.png") });
 
-  // The grant that approval made, approved by alice, under Settings' Live grants: live while the
-  // session that asked is open.
   await page.goto("/settings");
   const grants = dispatch.liveGrants(page);
   await expect(grants.getByText("DEMO_API_KEY")).toBeVisible();

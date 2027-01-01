@@ -20,20 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// failureSecret stands for a credential a person put where a setting expected a URL, a host or a
-// path. No output of Class or File may hold it.
 const failureSecret = "hunter2pwFAILURE"
 
-// TestClassPrintsTheFailuresKindAlone: every error a request to a server other than the broker
-// can end in prints as its class, in this package's fixed text, whatever its own text repeats of
-// the URL or the answer - the whole URL a parse error quotes, the user name and query net/http
-// leaves in a *url.Error, the body x/oauth2 keeps - and still unwraps to the error itself.
 func TestClassPrintsTheFailuresKindAlone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, parseErr := url.Parse("https://user:" + failureSecret + "@host.example/%zz")
-	// A port the test holds and nothing listens on: a closed listener's port is any process's to
-	// take, and one that takes it answers the request.
+	parseErr := &url.Error{Op: "parse", URL: "https://user:" + failureSecret + "@host.example/%zz", Err: url.EscapeError("%zz")}
 	closed := testport.Refused(t)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+failureSecret+"@"+closed+"/?token="+failureSecret, nil)
 	if err != nil {
@@ -76,11 +68,6 @@ func TestClassPrintsTheFailuresKindAlone(t *testing.T) {
 	}
 }
 
-// TestAnsweredNamesTheStatusAndARegisteredCodeAlone: a server's refusal prints its status and,
-// where the body names one, its error code - an OAuth `error` or Google's `error.status` - only
-// when that code is one of the registered ones this package spells itself. No other text of the
-// body prints: not a description, not a message, not a code of the server's own, which can be
-// anything, an echo of the request included.
 func TestAnsweredNamesTheStatusAndARegisteredCodeAlone(t *testing.T) {
 	for _, c := range []struct {
 		name, body, want string
@@ -90,6 +77,7 @@ func TestAnsweredNamesTheStatusAndARegisteredCodeAlone(t *testing.T) {
 		{"a code of the server's own", `{"error":"` + failureSecret + `"}`, "the server answered HTTP 400"},
 		{"a body that is not JSON", "echo of " + failureSecret, "the server answered HTTP 400"},
 		{"no body", "", "the server answered HTTP 400"},
+		{"a body that reached the read limit", `{"error":"invalid_grant"}` + strings.Repeat(" ", AnswerLimit), "the server answered HTTP 400"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := Answered(http.StatusBadRequest, []byte(c.body)); got != c.want {
@@ -99,10 +87,6 @@ func TestAnsweredNamesTheStatusAndARegisteredCodeAlone(t *testing.T) {
 	}
 }
 
-// TestFilePrintsTheOperationAndTheSystemsReasonAlone: a file call's error names its operation and
-// the system's reason for it, never the path it was handed - which, for a setting that names a
-// secret's file, is where a person who pasted the secret itself put it - and still unwraps to the
-// error itself, so errors.Is(err, fs.ErrNotExist) holds. Any other error is its class.
 func TestFilePrintsTheOperationAndTheSystemsReasonAlone(t *testing.T) {
 	_, missing := os.ReadFile(filepath.Join(t.TempDir(), failureSecret))
 	_, isDir := os.ReadFile(t.TempDir())
@@ -142,9 +126,6 @@ func TestFilePrintsTheOperationAndTheSystemsReasonAlone(t *testing.T) {
 	}
 }
 
-// TestMaskedPrintsItsTextAndUnwrapsToTheError: a failure a caller has put in words of its own - a
-// status the transport recorded, fixed text - prints those words alone and none of the error's
-// text, and still unwraps to the error, so errors.Is and errors.As classify it as before.
 func TestMaskedPrintsItsTextAndUnwrapsToTheError(t *testing.T) {
 	cause := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	err := fmt.Errorf("get https://%s@issuer.example: %w", failureSecret, cause)
@@ -161,5 +142,55 @@ func TestMaskedPrintsItsTextAndUnwrapsToTheError(t *testing.T) {
 	}
 	if Masked(nil, "the server answered HTTP 404") != nil {
 		t.Error("Masked(nil, text) is not nil")
+	}
+}
+
+type hiddenAnswer struct{ answer error }
+
+func (hiddenAnswer) Error() string   { return "the answer came too late" }
+func (hiddenAnswer) Timeout() bool   { return true }
+func (h hiddenAnswer) Unwrap() error { return h.answer }
+
+// Each code and description Refusal gives stands in the text the error prints, and it gives none
+// of an answer that the text withholds.
+func TestRefusalGivesWhatTheErrorsTextPrints(t *testing.T) {
+	const endpoint, words = "https://issuer.example/token", "the client is not registered"
+	refused := func(change func(*oauth2.RetrieveError)) error {
+		answer := &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_client", ErrorDescription: words}
+		if change != nil {
+			change(answer)
+		}
+		return answer
+	}
+	leaky := refused(func(answer *oauth2.RetrieveError) {
+		answer.ErrorDescription = "https://user:" + failureSecret + "@host.example"
+	})
+	cut := refused(func(answer *oauth2.RetrieveError) { answer.Body = make([]byte, AnswerLimit) })
+	own := refused(func(answer *oauth2.RetrieveError) { answer.ErrorCode = "own_code" })
+	for _, c := range []struct {
+		name              string
+		err               error
+		code, description string
+	}{
+		{"a printed answer", CauseAt(refused(nil), endpoint, endpoint), "invalid_client", words},
+		{"a printed answer under two causes", fmt.Errorf("exchange: %w: %w", errors.New("unavailable"), CauseAt(refused(nil), endpoint, endpoint)), "invalid_client", words},
+		{"a description that may hold a credential", CauseAt(leaky, endpoint, endpoint), "invalid_client", descriptionNotPrinted},
+		{"an endpoint that holds a credential", CauseAt(refused(nil), endpoint+"?key=k", endpoint+"?key=k"), "", ""},
+		{"an answer cut at the limit", CauseAt(cut, endpoint, endpoint), "", ""},
+		{"a registered code alone", Class(refused(nil)), "invalid_client", ""},
+		{"a code of the server's own", Class(own), "", ""},
+		{"a timeout that hides the answer it wraps", CauseAt(fmt.Errorf("%s: %w", failureSecret+"@host.example/a?b", hiddenAnswer{refused(nil)}), endpoint, endpoint), "", ""},
+		{"no answer", CauseAt(errors.New("no answer"), endpoint, endpoint), "", ""},
+		{"no error", nil, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, description := Refusal(c.err)
+			if code != c.code || description != c.description {
+				t.Errorf("Refusal(%v) = %q, %q, want %q, %q", c.err, code, description, c.code, c.description)
+			}
+			if c.err != nil && (!strings.Contains(c.err.Error(), code) || !strings.Contains(c.err.Error(), description)) {
+				t.Errorf("the error prints %q, which lacks the code %q or the description %q", c.err, code, description)
+			}
+		})
 	}
 }

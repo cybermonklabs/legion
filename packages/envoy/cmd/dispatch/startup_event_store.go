@@ -3,27 +3,25 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// projectVisibilitiesStatement reads each project's key, its visibility, the id of the newest of
-// its events that state its visibility (project.created, project.access_changed), 0 for none, and
-// its GitHub repositories as Dispatch counts them (api's projectsNameRepositoryQuery): its default
-// repository and each repository one of its issues names as its own, the two every issue of the
-// project resolves to (refs.IssueRepository), each once, in lower case and in order. Both columns
-// hold lower case already (projects_default_repo's check, parseIssueRepo); lower() keeps a row an
-// older write left from escaping a store that holds each repository in lower case. It reads no
-// repo_projects: no Dispatch code writes or reads that table now, and INFRA-8501 drops it. An event
-// is the project's where its owner, the expression the outbox orders an owner's events by
-// (events_outbox_owner), is the project's key: project.created and project.access_changed name no
-// issue and no document, so their owner is their project_key. It is one pass over the log's events
-// of those two types, read once per boot.
 const projectVisibilitiesStatement = `
-	select p.key, p.visibility, coalesce(stated.id, 0),
+	select p.key, p.visibility,
+		greatest(
+			coalesce((select max(e.id) from events e where e.project_key = p.key and e.type = 'project.created'), 0),
+			coalesce((select max(c.event_id) from project_access_changes c join events e on e.id = c.event_id where e.project_key = p.key), 0)
+		),
 		array(
 			select lower(p.default_repo) where p.default_repo is not null
 			union
@@ -31,26 +29,11 @@ const projectVisibilitiesStatement = `
 			order by 1
 		)
 	from projects p
-	left join (
-		select coalesce(e.issue_key, e.artifact_id::text, e.project_key) as owner, max(e.id) as id
-		from events e
-		where e.type in ('project.created', 'project.access_changed')
-		group by 1
-	) stated on stated.owner = p.key
 	order by p.key`
 
-// projectVisibilities is the boot snapshot the event store's runner stores (telemetry.Run): each
-// project's visibility with the id of the newest of its visibility events, and its repositories,
-// read in one REPEATABLE READ, READ ONLY transaction, so each visibility is the one its event id
-// left. The id is the project's own, not the log's newest: event ids are not commit order, so a
-// change of P's visibility in flight as the read runs can hold an id below one the read sees, and a
-// snapshot stamped with the log's newest id would outrank that change when it lands. Each write of
-// a project's visibility takes the project's lock (access.LockForAccessWrite) before it takes its
-// event's id, so P's visibility events commit in id order, and every change of P the read did not
-// see carries an id above P's.
 func projectVisibilities(pool *store.Pool) func(context.Context) ([]telemetry.Visibility, error) {
 	return func(ctx context.Context) ([]telemetry.Visibility, error) {
-		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		tx, err := pool.Snapshot(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("begin the read of each project's visibility: %w", err)
 		}
@@ -73,4 +56,111 @@ func projectVisibilities(pool *store.Pool) func(context.Context) ([]telemetry.Vi
 		}
 		return visibilities, tx.Commit(ctx)
 	}
+}
+
+const (
+	eventStoreProjectsGap         = 5 * time.Second
+	eventStoreProjectsInterval    = time.Minute
+	eventStoreProjectsPassTimeout = 15 * time.Second
+	eventStoreProjectsLateAfter   = 5 * time.Minute
+)
+
+const (
+	eventStoreProjectsBootLine   = "dispatch: the ClickHouse event store holds each project's visibility as of this boot"
+	eventStoreProjectsLine       = "dispatch: the ClickHouse event store holds each project's changed visibility and repositories"
+	eventStoreProjectsFailedLine = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories is behind; Dispatch tries again"
+	eventStoreProjectsLateLine   = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories has stayed behind for minutes; public readers can see the rows of a repository a private project has just named"
+	eventStoreProjectsCaughtUp   = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories is current again"
+)
+
+func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.Store, wake <-chan struct{}) {
+	refresh := &projectsRefresh{
+		read: projectVisibilities(database.Pool), store: telemetry.NewSnapshot(cfg),
+		timeout: eventStoreProjectsPassTimeout, current: time.Now(),
+	}
+	keepProjects(ctx, refresh, wake, func(ctx context.Context) bool {
+		return telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, clock.Real(), telemetry.RetryInterval)
+	})
+}
+
+func keepProjects(ctx context.Context, refresh *projectsRefresh, wake <-chan struct{}, migrate func(context.Context) bool) {
+	migrated := make(chan struct{}, 1)
+	var migrations sync.WaitGroup
+	defer migrations.Wait()
+	startMigrations := sync.OnceFunc(func() {
+		migrations.Go(func() {
+			if migrate(ctx) {
+				refresh.migrated.Store(true)
+				migrated <- struct{}{}
+			}
+		})
+	})
+	duty.RunWoken(ctx, duty.WokenLoop{
+		Wake:   duty.MergeWakes(ctx, wake, migrated),
+		MinGap: eventStoreProjectsGap,
+		Pass: func(ctx context.Context) time.Time {
+			next := time.Now().Add(eventStoreProjectsInterval)
+			stored, _ := refresh.pass(ctx)
+			startMigrations()
+			if stored > 0 {
+				return time.Now()
+			}
+			return next
+		},
+	})
+}
+
+type projectsStore interface {
+	Update(ctx context.Context, read func(context.Context) ([]telemetry.Visibility, error), open bool) (int, error)
+}
+
+type projectsRefresh struct {
+	read     func(context.Context) ([]telemetry.Visibility, error)
+	store    projectsStore
+	timeout  time.Duration
+	migrated atomic.Bool
+	current  time.Time
+	failed   error
+	late     bool
+	answered bool
+	booted   bool
+}
+
+func (r *projectsRefresh) pass(ctx context.Context) (int, error) {
+	passCtx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	migrated := r.migrated.Load()
+	stored, err := r.store.Update(passCtx, r.read, migrated)
+	if ctx.Err() != nil {
+		return stored, err
+	}
+	if !migrated && !r.answered && telemetry.IsUnmigrated(err) {
+		r.current = time.Now()
+		return stored, err
+	}
+	if err != nil {
+		if r.failed == nil {
+			slog.Error(eventStoreProjectsFailedLine, "timeout", r.timeout.String(), "error", err)
+		}
+		r.failed = err
+	}
+	if behind := time.Since(r.current); r.failed != nil && !r.late && behind >= eventStoreProjectsLateAfter {
+		slog.Error(eventStoreProjectsLateLine, "behind", behind.Round(time.Second).String(), "error", r.failed)
+		r.late = true
+	}
+	if err != nil {
+		return stored, err
+	}
+	if r.failed != nil {
+		slog.Info(eventStoreProjectsCaughtUp, "behind", time.Since(r.current).Round(time.Second).String())
+	}
+	r.current, r.failed, r.late, r.answered = time.Now(), nil, false, true
+	switch {
+	case migrated && !r.booted:
+		slog.Info(eventStoreProjectsBootLine, "stored", stored)
+		r.booted = true
+	case stored > 0:
+		slog.Info(eventStoreProjectsLine, "projects", stored)
+	}
+	return stored, nil
 }

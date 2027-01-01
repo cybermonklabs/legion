@@ -9,6 +9,8 @@ import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
+import { AskAvatar } from "../ask-body/ask-agent";
+import { Avatar } from "../conversation/Avatar";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {
   agentNode,
@@ -23,7 +25,6 @@ import {
   AGENT_REGISTRY_POLL_MS,
   type AgentRegistry,
   AgentRegistryPoller,
-  agentRegistryPollMs,
   namesValues,
   useAgentRegistry,
 } from "./agent-registry";
@@ -58,7 +59,6 @@ test("a session is named by its live title, else its stored title, else its shor
     expect(agentNode(view.container, "0123456789abcdef").textContent).toBe("session:01234567…");
     expect(agentNode(view.container, "9999999999999999").textContent).toBe("Stored");
     expect(agentNode(view.container, "8888888888888888").textContent).toBe("session:88888888…");
-    // Many names on a page, one read of the registry.
     expect(agents).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -80,16 +80,18 @@ test("a bare session id is named by its live title over the stored one", async (
   }
 });
 
-/** What a screen reader reads of `node`, in order: its text, an element with an `aria-label` as
- *  that name, and nothing marked `aria-hidden`. */
-function spokenText(node: Node): string {
+function spokenParts(node: Node): string {
   if (node.nodeType === node.TEXT_NODE) return node.textContent ?? "";
   if (node.nodeType !== node.ELEMENT_NODE) return "";
   const element = node as Element;
   if (element.getAttribute("aria-hidden") === "true") return "";
   const label = element.getAttribute("aria-label");
   if (label !== null) return ` ${label} `;
-  return Array.from(element.childNodes, spokenText).join("").replace(/\s+/g, " ").trim();
+  return Array.from(element.childNodes, spokenParts).join("");
+}
+
+function spokenText(node: Node): string {
+  return spokenParts(node).replace(/\s+/g, " ").trim();
 }
 
 test("the owner and service attribution follow the name, outside its link, read once", async () => {
@@ -110,8 +112,6 @@ test("the owner and service attribution follow the name, outside its link, read 
     </>
   );
   try {
-    // The link is named by the visible name; the attribution after it is text, so a screen
-    // reader hears the byline as it reads, never the attribution twice.
     const owned = await screen.findByRole("link", { name: "Planner" });
     expect(owned.getAttribute("aria-label")).toBeNull();
     await waitFor(() =>
@@ -145,7 +145,6 @@ test("a name in the short form carries the full session id as its tooltip", asyn
     await screen.findByRole("link", { name: "Planner" });
     expect(agentNode(view.container, LISTED_ID).getAttribute("title")).toBeNull();
     expect(agentNode(view.container, "fedcba9876543210").getAttribute("title")).toBeNull();
-    // Two sessions minted in the same minute read alike; their tooltips tell them apart.
     for (const id of ["0123456789abcdef", "01234567ffffffff"]) {
       expect(agentNode(view.container, id).textContent).toBe("session:01234567…");
       expect(agentNode(view.container, id).getAttribute("title")).toBe(id);
@@ -188,13 +187,16 @@ test("the control variant keeps the host control around a user or system actor's
   );
   const { view } = renderWith(
     <>
-      <AgentName actor={{ id: "alice", kind: "user" }} control={control} kind="control" />
+      <AgentName actor={{ id: "alice", kind: "user" }} kind="control">
+        {control}
+      </AgentName>
       <AgentName
         actor={{ id: "architecture-importer", kind: "system" }}
         className="host-class"
-        control={control}
         kind="control"
-      />
+      >
+        {control}
+      </AgentName>
     </>
   );
   try {
@@ -257,7 +259,6 @@ test("names that mount on a failed registry read cost one run of tries, not one 
   const client = new QueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
   });
-  // The tries of one read: the request and the two retries `queryRetry` allows a 503.
   const oneRun = 3;
   const name = (key: string) => <AgentName actor={{ id: "s-1", kind: "session" }} key={key} />;
   const { view } = renderWith(name("first"), client);
@@ -265,8 +266,6 @@ test("names that mount on a failed registry read cost one run of tries, not one 
     await waitFor(() => expect(statesState(client)?.status).toBe("error"));
     expect(agents).toHaveBeenCalledTimes(oneRun);
 
-    // A name that asks starts the read as it mounts, inside the render's own `act`, so the read
-    // stands idle after names that ask nothing.
     view.rerender(
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -316,8 +315,6 @@ test("a listed session is running, an unlisted one not running, and a failed ref
     expect(stopped.className).toContain("border-solid");
     expect(stopped.className).not.toContain("bg-");
 
-    // The next read fails: what the registry said before no longer holds, so neither session
-    // reads as running or not running, and the cached title still names the agent.
     agents.mockRejectedValue(new Error("down"));
     await act(async () => {
       await client.refetchQueries({ queryKey: ["agent-states"] });
@@ -366,15 +363,13 @@ test("the control variant keeps the host control and puts the live link beside i
     statesOf([listed(LISTED_ID, "Planner")])
   );
   const { view } = renderWith(
-    <AgentName
-      actor={{ id: LISTED_ID, kind: "session", owner: "alice" }}
-      control={(name) => (
+    <AgentName actor={{ id: LISTED_ID, kind: "session", owner: "alice" }} kind="control">
+      {(name) => (
         <button aria-expanded={false} type="button">
           {name}
         </button>
       )}
-      kind="control"
-    />
+    </AgentName>
   );
   try {
     const live = await screen.findByRole("link", {
@@ -385,7 +380,8 @@ test("the control variant keeps the host control and puts the live link beside i
     expect(live.parentElement).toBe(host.parentElement);
     expect(live.getAttribute("href")).toBe(`/agents/${LISTED_ID}/live`);
     expect(live.classList.contains("dispatch-inline-link")).toBe(false);
-    expect(live.textContent?.trim()).not.toBe("");
+    expect(live.textContent).toBe("");
+    expect(live.querySelector('svg[data-icon="arrow-up-right"]')).not.toBeNull();
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(agentNode(view.container, LISTED_ID).textContent).toContain("Planner (for alice)");
   } finally {
@@ -475,9 +471,6 @@ test("a withdrawal names the closer once, the Legion daemon by its whole id", as
   }
 });
 
-// The delete of an ask's document withdraws the ask apart from the close of its issue: its
-// document's restore opens it, and the issue's reopen does not. Its line says why it is shut and
-// names who deleted the document, once.
 test("an ask its document's delete withdrew says so and names who deleted the document", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const resolution = {
@@ -507,8 +500,6 @@ test("an ask its document's delete withdrew says so and names who deleted the do
 });
 
 test("a resolution's description parts name who resolved it and leave the reason out", () => {
-  // The reason is the resolver's own stored text: a builder adds it as a part the one reader
-  // draws (`askResolvedParts`), never as words of the sentence.
   const actor: Actor = { id: LISTED_ID, kind: "session" };
   const at = "2026-10-25T00:00:00Z";
   expect(
@@ -564,9 +555,9 @@ test("the text API names agents by the titles the client holds and fetches nothi
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Planner Bot (for alice)",
       "PB",
-      "🚀R",
-      "🇫🇷P",
-      "👍🏽G",
+      "🚀",
+      "🇫🇷",
+      "👍🏽",
       "session:01234567…",
       "Planner Bot",
     ]);
@@ -577,9 +568,64 @@ test("the text API names agents by the titles the client holds and fetches nothi
   }
 });
 
+const INITIALS: readonly (readonly [title: string, initials: string])[] = [
+  ["Planner Bot", "PB"],
+  ["mirror watcher", "MW"],
+  ["Release", "R"],
+  ["🚦 SIGNAL: relay watcher", "🚦"],
+  ["🚦SIGNAL relay", "🚦"],
+  ["👩‍💻 Pair coder", "👩‍💻"],
+  ["🇫🇷 Paris ops", "🇫🇷"],
+  ["👍🏽 Go team", "👍🏽"],
+  ["1️⃣ First responder", "1️⃣"],
+  ["❤️ Care desk", "❤️"],
+  ["☎ Switchboard", "☎"],
+  ["[bot] Planner", "BP"],
+  ["(SIGNAL) relay", "SR"],
+  ["— draft writer", "DW"],
+  ["#ops pager", "OP"],
+  ["ops 🚦 pager", "OP"],
+  ["山田 太郎", "山太"],
+  ["ßeta tester", "ßT"],
+  ["?!", "?"],
+];
+
+test("initials are the icon alone when a name starts with one, else the first letters of its first two words, in the 20 px and the 32 px badge", async () => {
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const client = newClient();
+  const ids = INITIALS.map((_, index) => `${index}`.padStart(16, "0"));
+  seedChunk(
+    client,
+    namesValues({ sessions: ids }),
+    INITIALS.map(([title], index) => listed(ids[index] ?? "", title))
+  );
+  function Initials(): ReactNode {
+    const text = useAgentText(ids);
+    return (
+      <ul>
+        {ids.map((id) => (
+          <li key={id}>
+            {text.initials({ id, kind: "session" })}|<AskAvatar actor={{ id, kind: "session" }} />|
+            <Avatar actor={{ id, kind: "session" }} />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  const { view } = renderWith(<Initials />, client);
+  try {
+    await act(async () => {});
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
+      INITIALS.map(([, initials]) => `${initials}|${initials}|${initials}`)
+    );
+    expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
 test("names mounted at staggered times plus a full-list reader fetch each read at most once per 15 s", async () => {
-  // The test preload imports TanStack before it registers happy-dom, so TanStack takes the run
-  // for a server and schedules no refetch interval at all; this test is about that interval.
   const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);
   jest.useFakeTimers();
@@ -625,8 +671,6 @@ test("names mounted at staggered times plus a full-list reader fetch each read a
   const view = render(tree(0));
   try {
     let elapsed = 0;
-    // The clock moves in steps (`tick`), so each poll's answer lands moments after it is asked,
-    // as a browser's would, and the poller's next poll is counted from it.
     for (const [index, mount] of mounts.entries()) {
       await tick(mount.at - elapsed);
       elapsed = mount.at;
@@ -646,7 +690,6 @@ test("names mounted at staggered times plus a full-list reader fetch each read a
     }
     expect(statesAt.every((at) => at < 41_000)).toBe(true);
 
-    // With nothing showing an agent, the poller stops.
     view.rerender(tree(0));
     const before = statesAt.length + fullAt.length;
     await act(async () => {
@@ -662,58 +705,6 @@ test("names mounted at staggered times plus a full-list reader fetch each read a
   }
 });
 
-// The production cadence is 15 s, and the browser suite's seam (`__dispatchAgentRegistryPollMs`,
-// set before the page loads) is what moves it: unset, or set to nothing a timer can hold, the
-// poller keeps 15 s; set, it polls at that cadence, never closer.
-test("the poller keeps its 15 s cadence unless the browser suite set one of its own", async () => {
-  expect(AGENT_REGISTRY_POLL_MS).toBe(15_000);
-  window.__dispatchAgentRegistryPollMs = undefined;
-  expect(agentRegistryPollMs()).toBe(15_000);
-  for (const unusable of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    window.__dispatchAgentRegistryPollMs = unusable;
-    expect(agentRegistryPollMs()).toBe(15_000);
-  }
-
-  const wasServer = environmentManager.isServer();
-  environmentManager.setIsServer(() => false);
-  jest.useFakeTimers();
-  const start = Date.now();
-  jest.setSystemTime(start);
-  window.__dispatchAgentRegistryPollMs = 1_000;
-  const fetchedAt: number[] = [];
-  const agents = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
-    fetchedAt.push(Date.now() - start);
-    return statesOf([listed(LISTED_ID, "Planner")])(sessions, roles);
-  });
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={newClient()}>
-        <AgentRegistryPoller />
-        <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await act(async () => {});
-    for (let second = 0; second < 10; second += 1) {
-      await act(async () => {
-        jest.advanceTimersByTime(1_000);
-      });
-    }
-    // A first load and a poll each second after it, none closer than the cadence set.
-    expect(fetchedAt.length).toBeGreaterThanOrEqual(10);
-    for (let index = 1; index < fetchedAt.length; index += 1) {
-      expect((fetchedAt[index] ?? 0) - (fetchedAt[index - 1] ?? 0)).toBeGreaterThanOrEqual(1_000);
-    }
-  } finally {
-    view.unmount();
-    window.__dispatchAgentRegistryPollMs = undefined;
-    jest.useRealTimers();
-    environmentManager.setIsServer(() => wasServer);
-    agents.mockRestore();
-  }
-});
-
 const REFILLING = new ApiError(503, {
   code: "ENVOY_REFILLING",
   error: "The agent list is refilling. Try again in a moment.",
@@ -721,7 +712,6 @@ const REFILLING = new ApiError(503, {
 
 const UNREACHABLE = new ApiError(503, { error: "Envoy listener unreachable" });
 
-/** Plain label for one client's agent registry state. */
 function registryLabel(registry: AgentRegistry): string {
   if (registry.refilling) return "refilling";
   if (registry.isError) return "unreachable";
@@ -734,7 +724,6 @@ function RegistryReading({ name }: { name: string }): ReactNode {
   return <p data-testid={name}>{registryLabel(registry)}</p>;
 }
 
-/** One `RegistryReading` per name, all on `client`. */
 function readings(client: QueryClient, names: readonly string[]): ReactNode {
   return (
     <MemoryRouter>
@@ -747,8 +736,6 @@ function readings(client: QueryClient, names: readonly string[]): ReactNode {
   );
 }
 
-// TanStack clears its own error during a later read. Retain the reason per client so one page's
-// refilling failure cannot replace another page's unreachable failure.
 test("the reason a failed agent list gave is its own client's", async () => {
   const listAgentStates = spyOn(api, "listAgentStates");
   const first = newClient();
@@ -766,14 +753,11 @@ test("the reason a failed agent list gave is its own client's", async () => {
       </MemoryRouter>
     );
     await waitFor(() => expect(screen.getByTestId("second").textContent).toBe("unreachable"));
-    // The first client's own list then fails as a refilling one.
     listAgentStates.mockRejectedValue(REFILLING);
     await act(async () => {
       await first.refetchQueries({ queryKey: ["agent-states"] });
     });
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("refilling"));
-    // The second client reads again, and while that read is out its query holds no error of its
-    // own: what it says is its own list's failure, which was never a refilling one.
     listAgentStates.mockReturnValue(new Promise(() => undefined));
     act(() => {
       void second.refetchQueries({ queryKey: ["agent-states"] });
@@ -786,9 +770,6 @@ test("the reason a failed agent list gave is its own client's", async () => {
   }
 });
 
-// Unobserved query entries can be collected after five minutes; a settled failure must outlive
-// that timer. The preload makes TanStack act as a server, which collects nothing, so use browser
-// mode and a fake clock here.
 test("a list that has only failed as refilling still says so while a read is out five minutes on", async () => {
   const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);
@@ -799,7 +780,6 @@ test("a list that has only failed as refilling still says so while a read is out
   try {
     await tick(1);
     expect(screen.getByTestId("first").textContent).toBe("refilling");
-    // A later read goes out and is not answered: the list's query holds no error of its own now.
     listAgentStates.mockReturnValue(new Promise<AgentStateRow[]>(() => undefined));
     act(() => {
       void client.refetchQueries({ queryKey: ["agent-states"] });
@@ -808,8 +788,6 @@ test("a list that has only failed as refilling still says so while a read is out
     expect(statesState(client)?.status).toBe("pending");
     expect(statesState(client)?.error).toBeNull();
     expect(screen.getByTestId("first").textContent).toBe("refilling");
-    // Five minutes and more pass with that read still out. The first view draws again and a
-    // second mounts beside it: each names the list refilling, not the listener unreachable.
     await jump(5 * 60_000 + 1_000);
     view.rerender(readings(client, ["first", "second"]));
     await tick(1);
@@ -825,9 +803,6 @@ test("a list that has only failed as refilling still says so while a read is out
   }
 });
 
-// A read that succeeds ends the reason the failures before it gave: a later failure for another
-// reason is said as that reason, by a view that draws while it stands and by one that mounts while
-// a read after it is out.
 test("once a read of the list succeeds, a later failure names its own reason, not refilling", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockRejectedValue(REFILLING);
   const client = newClient();
@@ -844,7 +819,6 @@ test("once a read of the list succeeds, a later failure names its own reason, no
       await client.refetchQueries({ queryKey: ["agent-states"] });
     });
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("unreachable"));
-    // A read after that failure goes out and is not answered, and a second view mounts meanwhile.
     listAgentStates.mockReturnValue(new Promise<AgentStateRow[]>(() => undefined));
     act(() => {
       void client.refetchQueries({ queryKey: ["agent-states"] });
@@ -877,15 +851,12 @@ test("a registry view that mounts while a read is out names the latest failure, 
   const view = render(page(["first"]));
   try {
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("unreachable"));
-    // The registry view goes, the poller and the session list stay, and the list fails again, as
-    // refilling this time, with no registry view to see it.
     view.rerender(page([]));
     listAgents.mockRejectedValue(REFILLING);
     await act(async () => {
       await client.refetchQueries({ exact: true, queryKey: ["agents"] });
     });
     expect(client.getQueryState(["agents"])?.error).toBe(REFILLING);
-    // A later read goes out and is not answered, and a registry view mounts meanwhile.
     listAgents.mockReturnValue(new Promise<Agent[]>(() => undefined));
     act(() => {
       void client.refetchQueries({ exact: true, queryKey: ["agents"] });

@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,14 +17,24 @@ const (
 	openDocsDayMemoryCadence = 60 * time.Second
 )
 
-// openDocsDayDeps lets tests inject stdout and zero logging pacing without altering production
-// defaults.
 type openDocsDayDeps struct {
 	stdout      io.Writer
 	loggingPace time.Duration
 }
 
-// openDocsDayRun is the main entrypoint for `loadgen open-docs-day`.
+const openDocsDayHelp = `series.json is described by loadgen open-docs-series --help. peak.json holds the peak of the day's
+open documents, read each 15 s from -from:
+  documents, at, sockets  the highest reading (the first on a tie), its time and its open sockets
+  by_process              count and at: the highest reading when a document counts once for each
+                          process that holds a socket to it
+  instant_max             documents and at: the highest count at any time, between readings too
+  quietest_hour           from and peak: the hour, counted from -from, whose highest reading is the
+                          lowest (the first on a tie), and that reading
+  open                    each document open at the peak: room (its id) and sockets, most first
+The reading file of -mix-out holds day, rule (when a document counts as open), source, readings_s
+(the seconds between the readings), peak, rows (bytes and sockets of each document open at the peak,
+the largest first), bands (the rows by size and by sockets) and reading (-reading-link).`
+
 func openDocsDayRun(args []string) error {
 	return openDocsDayRunWith(context.Background(), args, openDocsDayDeps{
 		stdout:      os.Stdout,
@@ -35,11 +43,7 @@ func openDocsDayRun(args []string) error {
 }
 
 func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps) error {
-	fs := flag.NewFlagSet("open-docs-day", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-day -from <t> -to <t> -out DIR [flags]")
-		fs.PrintDefaults()
-	}
+	fs := newCommandFlagSet("open-docs-day", flag.ExitOnError)
 
 	project := fs.String("project", "", "GCP project id (required when calling Cloud Logging without -view, or Cloud Monitoring)")
 	fromStr := fs.String("from", "", "day start timestamp (RFC 3339, required)")
@@ -59,7 +63,9 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	memoryOut := fs.String("memory-out", "", "write the memory extract read to this file")
 	outDir := fs.String("out", "", "output directory for series.json and peak.json (required)")
 
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	if *fromStr == "" || *toStr == "" {
 		return fmt.Errorf("-from and -to are required")
@@ -80,8 +86,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	if !to.After(from) {
 		return fmt.Errorf("-to (%s) must be after -from (%s)", to.Format(time.RFC3339), from.Format(time.RFC3339))
 	}
-	// The day's readings run each cadence from -from to one cadence before -to, so a span of whole
-	// cadences ends one cadence after the last reading, where the judge takes the day's end to be.
 	if span := to.Sub(from); span%openDocsDayDocCadence != 0 {
 		return fmt.Errorf("the span from -from (%s) to -to (%s) is %s, which is not a whole number of the %s cadence of the day's readings",
 			from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), span, openDocsDayDocCadence)
@@ -114,7 +118,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	}
 	keepLines := *linesOut != ""
 
-	// Read access lines.
 	var lineRes openDocsLineReadResult
 	var lineSource string
 	if *linesPath != "" {
@@ -144,7 +147,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 		}
 	}
 
-	// Read memory series.
 	var memExtract openDocsMemoryExtract
 	var memSource string
 	if *memoryPath != "" {
@@ -167,7 +169,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 		memSource = "cloud-monitoring:projects/" + *project
 	}
 
-	// Filter sockets to the day window and compute readings + peak.
 	daySockets := openDocsFilterDaySockets(lineRes.Sockets, from, to, *closeMargin)
 	docReadings, peak := openDocsAnalyzeDay(daySockets, from, to, openDocsDayDocCadence)
 	procs := openDocsBuildDayProcesses(memExtract, from, to, openDocsDayMemoryCadence)
@@ -222,9 +223,9 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 			return fmt.Errorf("parse peak.at %q: %w", peak.At, err)
 		}
 		rows := make([]openDocsMixRow, 0, len(peak.Open))
-		httpClient := &http.Client{Timeout: 30 * time.Second}
+		dispatch := newAPI(*dispatchURL, dispatchToken, 1)
 		for _, room := range peak.Open {
-			sz, err := openDocsFetchArtifactSizeAt(ctx, httpClient, *dispatchURL, dispatchToken, room.Room, peakAt)
+			sz, err := openDocsFetchArtifactSizeAt(ctx, dispatch, room.Room, peakAt)
 			if err != nil {
 				return err
 			}
@@ -258,55 +259,23 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	return nil
 }
 
-type openDocsArtifactResponse struct {
-	ID       string                    `json:"id"`
-	Versions []openDocsArtifactVersion `json:"versions"`
-}
-
 type openDocsArtifactVersion struct {
 	Number    int    `json:"number"`
 	CreatedAt string `json:"created_at"`
 	Size      int64  `json:"size"`
 }
 
-// openDocsFetchArtifactSizeAt fetches GET <baseURL>/api/v1/artifacts/{id} and returns the
-// size of the newest version whose created_at is at or before peakAt.
-func openDocsFetchArtifactSizeAt(
-	ctx context.Context,
-	httpClient *http.Client,
-	baseURL, bearerToken, id string,
-	peakAt time.Time,
-) (int64, error) {
-	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/artifacts/" + url.PathEscape(id)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return 0, fmt.Errorf("artifact %s request: %w", id, err)
-	}
-	if bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
-	resp, err := httpClient.Do(req)
+func openDocsFetchArtifactSizeAt(ctx context.Context, a *api, id string, peakAt time.Time) (int64, error) {
+	versions, err := readList[openDocsArtifactVersion](ctx, a, "/api/v2/artifacts/"+url.PathEscape(id)+"/versions", who{})
 	if err != nil {
 		return 0, fmt.Errorf("fetch artifact %s: %w", id, err)
-	}
-	body, readErr := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if readErr != nil {
-		return 0, fmt.Errorf("read artifact %s response: %w", id, readErr)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("fetch artifact %s: status %d: %s", id, resp.StatusCode, trunc(body))
-	}
-	var art openDocsArtifactResponse
-	if err := json.Unmarshal(body, &art); err != nil {
-		return 0, fmt.Errorf("decode artifact %s: %w", id, err)
 	}
 
 	found := false
 	var bestTime time.Time
 	var bestNumber int
 	var bestSize int64
-	for _, v := range art.Versions {
+	for _, v := range versions {
 		ct, err := time.Parse(time.RFC3339Nano, v.CreatedAt)
 		if err != nil {
 			return 0, fmt.Errorf("artifact %s version %d created_at %q: %w", id, v.Number, v.CreatedAt, err)

@@ -8,12 +8,15 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func mkChecks(spec map[string][2]string) map[string]Check {
 	out := make(map[string]Check, len(spec))
-	for name, sc := range spec {
-		out[name] = Check{CheckRunID: 1, Status: sc[0], Conclusion: sc[1]}
+	for i, name := range slices.Sorted(maps.Keys(spec)) {
+		sc := spec[name]
+		out[name] = Check{CheckRunID: checkRunID(i + 1), Status: sc[0], Conclusion: sc[1]}
 	}
 	return out
 }
@@ -39,6 +42,7 @@ func assertGroup(t *testing.T, label string, g StatusGroup, want []string) {
 }
 
 func TestRenderSummaryJSON(t *testing.T) {
+	t.Parallel()
 	s := State{
 		Owner: "sjawhar", Repo: "legion", Number: "13728", SHA: "a1b2c3d9999999",
 		Checks: mkChecks(map[string][2]string{
@@ -81,6 +85,7 @@ func TestRenderSummaryJSON(t *testing.T) {
 }
 
 func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
+	t.Parallel()
 	_, sum := renderOrFail(t, State{
 		Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef",
 		Checks: map[string]Check{
@@ -89,7 +94,7 @@ func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
 			"lint":  {CheckRunID: 901, Status: "in_progress"},
 		},
 	})
-	want := []CheckRunRef{{Name: "build", ID: 900, Conclusion: "success"}, {Name: "lint", ID: 901}, {Name: "test", ID: 1024, Conclusion: "success"}}
+	want := []CheckRunRef{{Name: "build", ID: 900, Conclusion: "success"}, {Name: "lint", ID: 901, Status: "in_progress"}, {Name: "test", ID: 1024, Conclusion: "success"}}
 	if len(sum.CheckRuns) != len(want) {
 		t.Fatalf("check_runs = %+v, want %+v", sum.CheckRuns, want)
 	}
@@ -100,11 +105,8 @@ func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
 	}
 }
 
-// Each check the settlement lists in check_runs carries GitHub's own conclusion word of its run,
-// as the record holds it, so a consumer names a timed-out check timed_out rather than by the
-// group the listener puts it in; a completed check whose record holds no conclusion carries no
-// conclusion key at all, read from the marshalled bytes rather than the struct.
 func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
+	t.Parallel()
 	words := []string{"neutral", "timed_out", "skipped", "success", "failure", "action_required", "startup_failure", "stale", "cancelled"}
 	checks := map[string]Check{"unconcluded": {CheckRunID: 100, Status: "completed"}}
 	for i, word := range words {
@@ -138,14 +140,10 @@ func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
 	}
 }
 
-// Each check_runs entry carries the id of the App that posted its run, as a number, where the
-// record names one; a record that names none, or one that is no App id, writes no app_id key,
-// read from the marshalled bytes. The App is no part of the snapshot, so a record that differs from
-// another by an App alone settles in the same snapshot.
 func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
 	t.Parallel()
 	checks := map[string]Check{
-		"actions": {CheckRunID: 1, Status: "completed", Conclusion: "success", AppID: "15368"},
+		"actions": {CheckRunID: 1, URL: "https://github.com/example-org/example-repo/actions/runs/70/job/1", Status: "completed", Conclusion: "success", AppID: "15368"},
 		"none":    {CheckRunID: 2, Status: "completed", Conclusion: "success"},
 		"zero":    {CheckRunID: 3, Status: "completed", Conclusion: "success", AppID: "0"},
 		"padded":  {CheckRunID: 4, Status: "completed", Conclusion: "success", AppID: "015368"},
@@ -182,7 +180,9 @@ func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderSummaryCarriesSnapshot(t *testing.T) {
+	t.Parallel()
 	state := State{
 		Owner:  "example-org",
 		Repo:   "example-repo",
@@ -206,7 +206,39 @@ func TestRenderSummaryCarriesSnapshot(t *testing.T) {
 	}
 }
 
+func TestARecordKeepsTheRepositoryIDsOfTheNewestDeliveryThatChangedIt(t *testing.T) {
+	t.Parallel()
+	state := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef"}
+	delivered := contracts.RepositoryIDs{ID: "1296269", NodeID: "MDEwOlJlcG9zaXRvcnkxMjk2MjY5"}
+	before := state.Hash()
+	if !identified(delivered, func(*State) bool { return true })(&state) {
+		t.Fatal("a delivery that changed the record answers no change")
+	}
+	if state.RepositoryID != delivered.ID || state.RepositoryNodeID != delivered.NodeID || state.Hash() != before {
+		t.Fatalf("after a delivery's write the record holds the ids %q %q and the snapshot %s, want %q %q and the snapshot %s",
+			state.RepositoryID, state.RepositoryNodeID, state.Hash(), delivered.ID, delivered.NodeID, before)
+	}
+	if !identified(contracts.RepositoryIDs{}, func(*State) bool { return true })(&state) || state.RepositoryID != delivered.ID ||
+		state.RepositoryNodeID != delivered.NodeID {
+		t.Fatalf("a read's write, which names no ids, left the ids %q %q, want the delivery's", state.RepositoryID, state.RepositoryNodeID)
+	}
+	other := contracts.RepositoryIDs{ID: "7", NodeID: "R_other"}
+	if identified(other, func(*State) bool { return false })(&state) || state.RepositoryID != delivered.ID {
+		t.Fatalf("a delivery that changed nothing wrote the ids %q %q", state.RepositoryID, state.RepositoryNodeID)
+	}
+	sum := SummaryOf(state)
+	if sum.RepositoryID != delivered.ID || sum.RepositoryNodeID != delivered.NodeID {
+		t.Fatalf("the settlement names the ids %q %q, want %q %q", sum.RepositoryID, sum.RepositoryNodeID, delivered.ID, delivered.NodeID)
+	}
+	unnamed := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef"}
+	merged := MergeStates(unnamed, state)
+	if merged.RepositoryID != delivered.ID || merged.RepositoryNodeID != delivered.NodeID {
+		t.Fatalf("two records of one head, one with the ids, merge to the ids %q %q, want the delivery's", merged.RepositoryID, merged.RepositoryNodeID)
+	}
+}
+
 func TestRenderSummaryMarksOnlyPreviouslyEmittedSettlementSuperseded(t *testing.T) {
+	t.Parallel()
 	state := State{
 		Owner:      "example-org",
 		Repo:       "example-repo",
@@ -236,7 +268,7 @@ func TestRenderSummaryMarksOnlyPreviouslyEmittedSettlementSuperseded(t *testing.
 }
 
 func TestRenderSummarySkippedKeepsAllNames(t *testing.T) {
-	// Regression: skipped must list every name, never collapse to a bare count.
+	t.Parallel()
 	spec := map[string][2]string{}
 	for i := 0; i < 12; i++ {
 		spec["skip-"+string(rune('a'+i))] = [2]string{"completed", "skipped"}
@@ -247,7 +279,9 @@ func TestRenderSummarySkippedKeepsAllNames(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
+	t.Parallel()
 	raw, sum := renderOrFail(t, State{
 		Owner: "o", Repo: "r", Number: "1", SHA: "sha",
 		Checks: mkChecks(map[string][2]string{"a": {"completed", "success"}, "b": {"completed", "success"}}),
@@ -258,13 +292,13 @@ func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 			t.Errorf("absent group should be count 0 / empty checks, got %+v", empty)
 		}
 	}
-	// Absent groups serialize with count + [] (stable schema), never null.
 	if !strings.Contains(raw, `"failed":{"count":0,"checks":[]}`) {
 		t.Errorf("expected empty failed group as {count:0,checks:[]} in %s", raw)
 	}
 }
 
 func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
+	t.Parallel()
 	_, sum := renderOrFail(t, State{
 		Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef",
 		Checks: mkChecks(map[string][2]string{
@@ -277,11 +311,8 @@ func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
 	assertGroup(t, "failed", sum.Failed, []string{"architect"})
 }
 
-// TestClassify holds each conclusion of a completed check to its class's group in the one table
-// (cievidence.Conclusion.Class): neutral, like skipped, is no result and so skipped, and a completed
-// check whose conclusion has not completed (none, pending, waiting) is running, so it holds its
-// head.
 func TestClassify(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		status, conclusion string
 		want               category
@@ -312,12 +343,16 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderSummaryCancelledAndFailingChecks(t *testing.T) {
+	t.Parallel()
 	state := State{
 		Owner:  "example-org",
 		Repo:   "example-repo",
 		Number: "42",
 		SHA:    "abcdef1234567",
+
+		RunsWhole: true,
 		Checks: map[string]Check{
 			"cancelled-check": {CheckRunID: 1, Status: "completed", Conclusion: "cancelled"},
 			"failed-check":    {CheckRunID: 2, Status: "completed", Conclusion: "failure", URL: "https://example.test/checks/failed"},

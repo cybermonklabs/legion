@@ -2,20 +2,8 @@ package pmdoc
 
 import "slices"
 
-// SettleDerived gives changed lists their read-back spreads and changed table cells
-// their column's alignment before an edit's stored text is judged. It also clears the checkbox
-// of each task item the edit changed that holds another block after its empty first paragraph
-// (emptiedTask): the renderer writes that item as the plain item, the same list with its box
-// removed (renderer.list), so the tree returned holds the item its stored text reads back as.
-// The items under that item and beside it keep their boxes. A task item emptied of its only
-// paragraph keeps its box, and the stored text's judgement (RefuseMisreadStored) still refuses it.
-// An unchanged identified block keeps a derived value its prior text already misread, and so does
-// an unchanged item (heldDerived.unchanged): an emptied task item the edit left as it was keeps its
-// box, whose plain read-back its prior text already had, so an ask holding that item keeps the
-// fingerprint it had before the edit (docs' refuseChangedAsks).
-// Both input trees remain unchanged. readBack is the read-back of a document-level block
-// that the batch's checks already made (docs' blockReadBacks), taken rather than rendering
-// and parsing the block again; nil reads each block back here (ReadBackBlock).
+// SettleDerived asks readBack, which nil makes ReadBackBlock, for blocks of before and of doc. A
+// readBack may answer from the changed rows of a table only for the tables of TablePairs.
 func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
 	if readBack == nil {
 		readBack = ReadBackBlock
@@ -69,8 +57,65 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 	return out
 }
 
-// emptiedTask reports whether node is a task item that holds another block after its empty first
-// paragraph (opensWithUnwrittenParagraph), which the renderer writes as the plain item.
+// TablePair is one top-level table before and after an edit.
+type TablePair struct{ Before, After *Node }
+
+// TablePairs is the changed top-level tables for which SettleDerived may be given the answers of
+// ReadBackBlockPair. SettleDerived finds what a cell was by the id of the cell, over the whole
+// document, and the last cell of that id counts. An answer from the changed rows says nothing of the
+// other rows, so a table is left out where a cell of it had no id before the edit, or shares its id
+// with another block of its document. A table is left out too where another one has its id.
+func TablePairs(before, after *Node) []TablePair {
+	was, now := tablesByID(before), tablesByID(after)
+	var pairs []TablePair
+	for _, block := range after.Children {
+		if previous := was[block.ID()]; previous != nil && previous != block && now[block.ID()] == block {
+			pairs = append(pairs, TablePair{Before: previous, After: block})
+		}
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	ambiguousBefore, ambiguousAfter := repeatedIDs(before), repeatedIDs(after)
+	ambiguousBefore[""] = true
+	return slices.DeleteFunc(pairs, func(pair TablePair) bool {
+		return holdsCellNamed(pair.Before, ambiguousBefore) || holdsCellNamed(pair.After, ambiguousAfter)
+	})
+}
+
+func tablesByID(doc *Node) map[string]*Node {
+	tables := map[string]*Node{}
+	for _, block := range doc.Children {
+		id := block.ID()
+		if block.Type != "table" || id == "" {
+			continue
+		}
+		if _, repeated := tables[id]; repeated {
+			block = nil
+		}
+		tables[id] = block
+	}
+	return tables
+}
+
+func repeatedIDs(doc *Node) map[string]bool {
+	repeated := map[string]bool{}
+	Walk(doc, func(node *Node) bool {
+		if id := node.ID(); id != "" {
+			_, seen := repeated[id]
+			repeated[id] = seen
+		}
+		return true
+	})
+	return repeated
+}
+
+func holdsCellNamed(table *Node, ids map[string]bool) bool {
+	return slices.ContainsFunc(table.Children, func(row *Node) bool {
+		return slices.ContainsFunc(row.Children, func(cell *Node) bool { return ids[cell.ID()] })
+	})
+}
+
 func emptiedTask(node *Node) bool {
 	if node.Type != "list_item" || !opensWithUnwrittenParagraph(node) {
 		return false
@@ -112,7 +157,6 @@ func holdsDerived(block *Node) bool {
 	return found
 }
 
-// blocksByID is blocks by block id, those with none left out.
 func blocksByID(blocks []*Node) map[string]*Node {
 	byID := make(map[string]*Node, len(blocks))
 	for _, block := range blocks {
@@ -123,8 +167,6 @@ func blocksByID(blocks []*Node) map[string]*Node {
 	return byID
 }
 
-// withDerived is a copy of node whose nodes in settled take their read-back's derived attribute and
-// whose task items in emptied lose their box.
 func withDerived(node *Node, settled map[*Node]*Node, emptied map[*Node]bool) *Node {
 	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
 	if read, ok := settled[node]; ok {
@@ -180,8 +222,6 @@ func (held *heldDerived) kept(node *Node) bool {
 	return stale == nil || stale[id]
 }
 
-// unchanged reports whether before holds a list, list item or table header or body cell of node's
-// id Equal to node (derivedByID); it reports false for any other node.
 func (held *heldDerived) unchanged(node *Node) bool {
 	previous, ok := held.derived[node.ID()]
 	return ok && previous.Equal(node)
@@ -210,7 +250,6 @@ func derivedByID(tree *Node) map[string]*Node {
 	return derived
 }
 
-// blockDerivedDifferences pairs blocks with derived attributes left aside.
 func blockDerivedDifferences(node, back *Node, visit func(node, read *Node, name string)) {
 	if node.Type != back.Type || isTextblock(node.Type) {
 		return

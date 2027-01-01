@@ -6,20 +6,23 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerInboxReads, answerInboxReadsByType } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
+  myInboxKey,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
+import { ControlRow } from "../../components/list/ControlRow";
 import { dangerText } from "../../theme/shell-classes";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -33,8 +36,6 @@ import {
   useMarkAllRead,
 } from "./mark-all";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -47,9 +48,6 @@ function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
 }
 
-/** What `GET /api/v1/me/replies` answers while Dispatch holds `rows`: the Inbox's list, or for
- *  the one-row page the shared count reads (`limit: 1`, `myRepliesCountQuery`) the number of
- *  them still unread. */
 function repliesAnswer(
   page: { readonly limit?: number },
   rows: readonly MyReplyRow[]
@@ -58,15 +56,6 @@ function repliesAnswer(
   return { ...threadsRead([]), limit: 1, total: rows.filter((row) => row.unread).length };
 }
 
-/**
- * The bar the Inbox draws **Mark all read** in (`Inbox.tsx`): an action of its **More**, kept
- * there at every width, with what a refused or stopped press says under the bar, and the one
- * unread-thread count beside it (`myRepliesCountQuery`), which is one part of the production
- * Inbox number (`useInboxCount`). The list is the reader's Reply and Agent rows, which the
- * Inbox draws from `inboxThreadsQuery`. The bar is the surface the action, its refusal and
- * the word of a press the reader stopped live on; the press itself is the Inbox's own hook,
- * which is what this file is about.
- */
 function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
   const read = useQuery(inboxThreadsQuery());
   const rows: readonly InboxListRow[] = (read.data?.rows ?? []).map((thread) => ({
@@ -74,7 +63,7 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
     thread,
   }));
   const markAll = useMarkAllRead({ asOf: AS_OF, filters, rows });
-  const count = useQuery(myRepliesCountQuery()).data;
+  const count = useQuery(myInboxCountQuery()).data?.threads_unread;
   return (
     <>
       <output data-testid="inbox-count">{count}</output>
@@ -82,9 +71,7 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
       <output data-testid="unread">{(read.data?.rows ?? []).filter((t) => t.unread).length}</output>
       <ControlRow
         actions={
-          markAll.offered
-            ? [{ icon: null, label: "Mark all read", more: true, onPress: markAll.markAll }]
-            : []
+          markAll.offered ? [{ label: "Mark all read", more: true, onPress: markAll.markAll }] : []
         }
       />
       {markAll.failure === "refused" ? (
@@ -100,8 +87,6 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
   );
 }
 
-/** What every client of this file is made with: a read the row seeds is never stale, so nothing
- *  reads the server but what the row asks for. */
 const CLIENT_OPTIONS = {
   defaultOptions: {
     mutations: { retry: false },
@@ -109,8 +94,6 @@ const CLIENT_OPTIONS = {
   },
 };
 
-/** The bar over `rows`, the shared count at `count`, under `filters`; `narrow` draws it again
- *  under other filters, over the same client, as the reader's Filter does. */
 function renderBar(
   rows: readonly MyReplyRow[],
   count: number,
@@ -119,11 +102,18 @@ function renderBar(
 ) {
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
-  client.setQueryData(myRepliesCountQuery().queryKey, count);
+  client.setQueryData(myInboxCountQuery().queryKey, {
+    asks_waiting: 0,
+    by_type: {},
+    needs_you: count,
+    threads_unread: count,
+  });
   const tree = (narrowed: InboxFilters | undefined): ReactNode => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <Bar filters={narrowed} />
+        <main>
+          <Bar filters={narrowed} />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -144,20 +134,17 @@ function unread(): string {
 }
 
 test("the body carries the list's read mark and the filters the list is under", () => {
-  // Nothing narrowed: both kinds, and no list for the three fields, which the route reads as
-  // every value.
   expect(markAllReadBody({}, AS_OF)).toEqual({ kind: ["reply", "agent"], read_through: AS_OF });
-  // A Type filter that narrows the threads is named by type, for the route by type.
   expect(
     markAllReadBody(
-      { priority: ["P0", "none"], project: ["CORE"], type: ["comment"], urgency: ["none"] },
+      { priority: ["P0", "none"], project: ["CORE"], type: ["reply"], urgency: ["none"] },
       AS_OF
     )
   ).toEqual({
     priority: ["P0", "none"],
     project: ["CORE"],
     read_through: AS_OF,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
     urgency: ["none"],
   });
 });
@@ -170,8 +157,6 @@ test("a thread written in since the read mark, or already read, is not one this 
     marksThread({ ...row, reply: { ...row.reply, created_at: "2026-10-12T03:00:00Z" } }, body)
   ).toBe(false);
   expect(marksThread({ ...row, unread: false }, body)).toBe(false);
-  // An Agent row carries no project, no priority and no urgency, so a filter naming a value for
-  // one of them leaves it out and a filter naming `none` keeps it.
   expect(marksThread(plannerAgentRow(), markAllReadBody({ project: ["CORE"] }, AS_OF))).toBe(false);
   expect(marksThread(plannerAgentRow(), markAllReadBody({ project: ["none"] }, AS_OF))).toBe(true);
 });
@@ -204,9 +189,6 @@ test("one press zeroes the count and draws the rows read, without taking one out
   expect(inboxCount()).toBe("2");
   await markAllFromMore(user);
 
-  // At once, with the request still out: every badge reading the shared count is at zero and no
-  // row is unread any more - and both rows are still in the list, where a thread stays until it
-  // is dismissed.
   await waitFor(() => expect(unread()).toBe("0"));
   expect(listed()).toBe("2");
   expect(inboxCount()).toBe("0");
@@ -222,10 +204,39 @@ test("one press zeroes the count and draws the rows read, without taking one out
   await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
 });
 
+test("Mark all read hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ marked: number }>();
+  const mark = answerInboxReads().mockReturnValue(answer.promise);
+  const row = replyRow("c1");
+  const replies = spyOn(api, "listMyReplies").mockResolvedValue(
+    threadsRead([{ ...row, unread: false }])
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  renderBar([row], 1);
+  try {
+    const more = screen.getByRole("button", { name: "More" });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    const item = screen.getByRole("menuitem", { name: "Mark all read" });
+    await afterFrameAndTasks();
+    act(() => item.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(more).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("main"));
+  } finally {
+    await act(async () => answer.resolve({ marked: 1 }));
+    cleanup();
+    stopFixup();
+    replies.mockRestore();
+  }
+});
+
 test("a refused press brings the rows and the counts back and says nothing was marked", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
-  // An old server mid-deploy has no such route, which is a failed request like any other.
   marked.mockRejectedValue(new ApiError(404, { error: "not found" }));
   renderBar([replyRow("c1"), replyRow("c2")], 2);
 
@@ -234,19 +245,12 @@ test("a refused press brings the rows and the counts back and says nothing was m
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(MARK_ALL_REFUSED_TEXT);
   expect(MARK_ALL_REFUSED_TEXT).toBe("Nothing was marked read.");
-  // The sidebar's Inbox count and the compact header's Inbox link hold their pre-click number
-  // again, and the rows are back in the list with the button over them.
   expect(inboxCount()).toBe("2");
   expect(unread()).toBe("2");
   expect(listed()).toBe("2");
 });
 
-// Under a Type filter that narrows the threads, the press goes to the route by type with the
-// types the list shows, so a list of Comment and Message marks no ask's thread: the answered
-// question's thread beside them stays unread. An old server, which serves no route by type,
-// answers 404, and the press is refused rather than sent to the route by kind, which would mark
-// every thread.
-test("a press under Comment and Message marks by type, and an old server's 404 refuses it", async () => {
+test("a press under Threads marks by type, and an old server's 404 refuses it", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxReads();
   const byType = answerInboxReadsByType();
@@ -257,13 +261,15 @@ test("a press under Comment and Message marks by type, and an old server's 404 r
     replyRow("m1", { kind: "message" }),
     replyRow("q1", { ask_type: "question", kind: "ask" }),
   ];
-  const { client } = renderBar(rows, 3, { type: ["comment", "message"] });
+  const { client } = renderBar(rows, 3, { type: ["reply"] });
 
   await markAllFromMore(user);
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
-  expect(byType.mock.calls[0]?.[0]).toEqual({ read_through: AS_OF, type: ["comment", "message"] });
+  expect(byType.mock.calls[0]?.[0]).toEqual({
+    read_through: AS_OF,
+    type: ["comment", "message", "agent"],
+  });
   expect(byKind).not.toHaveBeenCalled();
-  // At once: the comment and the message thread are read, the question's thread is not.
   await waitFor(() => expect(unread()).toBe("1"));
   expect(inboxCount()).toBe("1");
   settle.resolve({ marked: 2 });
@@ -284,10 +290,6 @@ test("a press under Comment and Message marks by type, and an old server's 404 r
   expect(unread()).toBe("3");
 });
 
-// A read of the list asked before the press - an event's refresh, say - answers the rows as they
-// stood, unread. Landing after the press, it would draw both rows unread again under an Inbox
-// count of zero while the press is still going through. The press gives it up and asks for the
-// list again, and on Dispatch's own client (`main.tsx`) that read waits for the press's answer.
 test("a read of the list asked before Mark all read does not put back the rows the press drew read", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
@@ -299,33 +301,30 @@ test("a read of the list asked before Mark all read does not put back the rows t
   const listMyReplies = spyOn(api, "listMyReplies")
     .mockImplementationOnce(() => asked.promise)
     .mockImplementation(async (page) => repliesAnswer(page, after));
+  const listReads = () =>
+    listMyReplies.mock.calls.filter(([page]) => page.state === "inbox").length;
   try {
     const { client } = renderBar(before, 2, undefined, new DispatchQueryClient(CLIENT_OPTIONS));
     let read = Promise.resolve();
     await act(async () => {
       read = client.refetchQueries({ queryKey: inboxThreadsQuery().queryKey });
     });
-    expect(listMyReplies).toHaveBeenCalledTimes(1);
+    expect(listReads()).toBe(1);
 
     await markAllFromMore(user);
     await waitFor(() => expect(unread()).toBe("0"));
-    // The read answers as Dispatch held the rows when it was asked: both unread.
     await act(async () => {
       asked.resolve(threadsRead(before));
     });
     expect(unread()).toBe("0");
     expect(listed()).toBe("2");
-    // The list the press asked for again waits for its answer, and has asked Dispatch nothing.
-    expect(listMyReplies).toHaveBeenCalledTimes(1);
+    expect(listReads()).toBe(1);
 
-    // The refresh asked before the press, whose read the press gave up, answers once the list
-    // asked again has (`DispatchQueryClient`).
     await act(async () => {
       settle.resolve({ marked: 2 });
       await read;
     });
-    // That read and the press's own refresh of the list and the count each ask after the mark.
-    await waitFor(() => expect(listMyReplies).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(listReads()).toBe(3));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(unread()).toBe("0");
     expect(inboxCount()).toBe("0");
@@ -334,10 +333,6 @@ test("a read of the list asked before Mark all read does not put back the rows t
   }
 });
 
-// A read of the shared count asked before the press answers the count as it stood. Landing after
-// the press, it would put the sidebar's Inbox count and the compact header's Inbox link back at
-// two over rows the press drew read. The press gives it up and asks for the count again, and on
-// Dispatch's own client (`main.tsx`) that read waits for the press's answer.
 test("a read of the unread count asked before Mark all read does not put back the count the press zeroed", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
@@ -353,27 +348,22 @@ test("a read of the unread count asked before Mark all read does not put back th
     const { client } = renderBar(before, 2, undefined, new DispatchQueryClient(CLIENT_OPTIONS));
     let read = Promise.resolve();
     await act(async () => {
-      read = client.refetchQueries({ queryKey: myRepliesCountQuery().queryKey });
+      read = client.refetchQueries({ queryKey: myInboxCountQuery().queryKey });
     });
     expect(listMyReplies).toHaveBeenCalledTimes(1);
 
     await markAllFromMore(user);
     await waitFor(() => expect(inboxCount()).toBe("0"));
-    // The read answers as Dispatch held the count when it was asked: two unread.
     await act(async () => {
       asked.resolve(repliesAnswer({ limit: 1 }, before));
     });
     expect(inboxCount()).toBe("0");
-    // The count the press asked for again waits for its answer, and has asked Dispatch nothing.
     expect(listMyReplies).toHaveBeenCalledTimes(1);
 
-    // The refresh asked before the press, whose read the press gave up, answers once the count
-    // asked again has (`DispatchQueryClient`).
     await act(async () => {
       settle.resolve({ marked: 2 });
       await read;
     });
-    // That read and the press's own refresh of the list and the count each ask after the mark.
     await waitFor(() => expect(listMyReplies).toHaveBeenCalledTimes(4));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(inboxCount()).toBe("0");
@@ -383,17 +373,12 @@ test("a read of the unread count asked before Mark all read does not put back th
   }
 });
 
-// A read asked while the press is out - an event's refresh of the Inbox's threads, say - would
-// reach Dispatch before the press marks anything, and draw the rows unread and the count back at
-// two while the press is still going through. It waits for the press's answer, and then reads
-// what Dispatch holds after it.
 test("a read of the list or the count asked while Mark all read is out waits for its answer", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
   const settle = Promise.withResolvers<{ marked: number }>();
   marked.mockReturnValue(settle.promise);
   const before = [replyRow("c1"), replyRow("c2")];
-  // What Dispatch holds once the press is in: both rows read, and a reply written since.
   const after = [
     replyRow("c1", { unread: false }),
     replyRow("c2", { unread: false }),
@@ -411,11 +396,11 @@ test("a read of the list or the count asked while Mark all read is out waits for
 
     await act(async () => {
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
     });
-    // Neither read has asked Dispatch anything, though both have started.
     expect(listMyReplies).not.toHaveBeenCalled();
     expect(client.getQueryState(inboxThreadsQuery().queryKey)?.fetchStatus).toBe("fetching");
-    expect(client.getQueryState(myRepliesCountQuery().queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(myInboxCountQuery().queryKey)?.fetchStatus).toBe("fetching");
     expect(unread()).toBe("0");
     expect(inboxCount()).toBe("0");
 
@@ -433,9 +418,6 @@ test("a read of the list or the count asked while Mark all read is out waits for
   }
 });
 
-/** A `user_thread_state.updated` the live feed delivers: `payload.login`'s read of the Inbox's
- *  threads moved, of `payload.thread_id` alone or, with none, of every thread a Mark all read
- *  marked. */
 function threadStateEvent(payload: { login: string; thread_id?: string }): DispatchEvent {
   return {
     actor: { id: payload.login, kind: "user" },
@@ -449,8 +431,6 @@ function threadStateEvent(payload: { login: string; thread_id?: string }): Dispa
   } as DispatchEvent;
 }
 
-/** A `user_agent_state.updated` the live feed delivers: `payload.login`'s Clear, read mark or pin
- *  of session `payload.session_id` moved. */
 function agentStateEvent(payload: { login: string; session_id: string }): DispatchEvent {
   return {
     actor: { id: payload.login, kind: "user" },
@@ -464,12 +444,6 @@ function agentStateEvent(payload: { login: string; session_id: string }): Dispat
   } as DispatchEvent;
 }
 
-// Dispatch publishes a Mark all read's thread-state event, which names no thread, once it has
-// marked the rows, so a read asked after it answers the press. The hold ends on that event though
-// the press's answer is still out, and a reply thread somebody else started meanwhile shows then
-// rather than wait for an answer that may be late. The viewer's read of one thread in another tab,
-// another login's Mark all read, and the viewer's pin of an agent (an agent-state event, which a
-// press publishes too, but so does that pin) are not this press's and leave the hold.
 test("a reply thread somebody else starts while Mark all read is out shows once the press's thread-state event has come", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
@@ -486,7 +460,6 @@ test("a reply thread somebody else starts while Mark all read is out shows once 
     await waitFor(() => expect(unread()).toBe("0"));
     expect(inboxCount()).toBe("0");
 
-    // Dispatch has marked both rows, and bob has started a reply thread to alice since.
     const started = replyRow("c3");
     served = [
       replyRow("c1", { unread: false }),
@@ -498,21 +471,19 @@ test("a reply thread somebody else starts while Mark all read is out shows once 
       hearLiveEvent(client, threadStateEvent({ login: "bob" }), "alice");
       hearLiveEvent(client, agentStateEvent({ login: "alice", session_id: "planner" }), "alice");
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
       await settle();
     });
-    // None of those events is the press's: both reads have started, and neither has asked
-    // Dispatch.
     expect(listMyReplies).not.toHaveBeenCalled();
     expect(client.getQueryState(inboxThreadsQuery().queryKey)?.fetchStatus).toBe("fetching");
-    expect(client.getQueryState(myRepliesCountQuery().queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(myInboxCountQuery().queryKey)?.fetchStatus).toBe("fetching");
     expect(listed()).toBe("2");
 
     await act(async () => {
       hearLiveEvent(client, threadStateEvent({ login: "alice" }), "alice");
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
     });
-    // The press's answer is still out, and the list and the count are what Dispatch holds: the
-    // press's two rows read, and bob's thread unread.
     await waitFor(() => expect(listed()).toBe("3"));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(listMyReplies).toHaveBeenCalled();
@@ -530,9 +501,6 @@ test("a reply thread somebody else starts while Mark all read is out shows once 
   }
 });
 
-// A press is the list's under the narrowing it was made over. Its refusal is said beside that
-// list alone: once the reader narrows the list another way, the bar says nothing of a press they
-// did not make there, and the refusal does not come back when they return to the first list.
 test("a refused press's word goes once the reader narrows the list another way", async () => {
   const user = userEvent.setup();
   answerInboxReads().mockRejectedValue(new ApiError(404, { error: "not found" }));
@@ -549,9 +517,6 @@ test("a refused press's word goes once the reader narrows the list another way",
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-// A press the reader stopped is no refusal: it may have marked the rows, and here it had. So the
-// bar does not say nothing was marked, and the rows are not drawn unread again: the list and its
-// count are read again from Dispatch, which holds them read.
 test("a stopped press reads the list again rather than saying nothing was marked", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();

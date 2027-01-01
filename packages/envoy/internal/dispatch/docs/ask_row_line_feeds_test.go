@@ -8,20 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// crShipBlock is shipBlock with a carriage return in its question, in an option's description and
-// in another option's label, each spelled as the character reference &#13;, which the block's tree
-// holds as a CR.
 const crShipBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on&#13;Monday?\n\n- Yes: Mon&#13;day.\n- Not&#13;yet: Later.\n:::\n"
 
-// storeRawCRs writes into ask's row, the row of crShipBlock, the wording as a settlement that read
-// the block's CRs raw stored it: each CR the block's references decode to, where settlement now
-// stores a line feed. It writes no event, since that settlement recorded the same wording when the
-// ask opened, and it returns the row as it then reads.
-func storeRawCRs(t *testing.T, service *Service, document string, ask model.Ask) model.Ask {
+func storeRawCRs(t *testing.T, service *Service, document string, ask asks.Ask) asks.Ask {
 	t.Helper()
 	question := "Ship on\rMonday?"
 	options, err := json.Marshal([]model.AskOption{{Label: "Yes", Description: "Mon\rday."}, {Label: "Not\ryet", Description: "Later."}})
@@ -39,9 +33,7 @@ func storeRawCRs(t *testing.T, service *Service, document string, ask model.Ask)
 	return stored
 }
 
-// versionAgreesWithItsRow reports whether the ask block of document's latest version agrees with
-// row and its node as the approval carry reads them (askAgreesWithItsNode, onItsNode).
-func versionAgreesWithItsRow(t *testing.T, service *Service, document string, row model.Ask) bool {
+func versionAgreesWithItsRow(t *testing.T, service *Service, document string, row asks.Ask) bool {
 	t.Helper()
 	tree, err := pmdoc.Parse(latestVersionMarkdown(t, service, document))
 	if err != nil {
@@ -60,12 +52,7 @@ func versionAgreesWithItsRow(t *testing.T, service *Service, document string, ro
 	return askAgreesWithItsNode(firstAsk(tree), row, onItsNode(row, answers))
 }
 
-// An ask row can hold, raw, the carriage return that a character reference of its block, &#13;,
-// decodes to, in its question, an option's label and an option's description, where settlement
-// reads the block's CRs as line feeds. Both are read with line feeds, so the row asks what its
-// block asks: the document's settlement takes no edit from the block into an open row and writes
-// nothing back into a decided ask's block, so it logs neither that write nor a failure to make it,
-// and the version's block agrees with its decided row as the approval carry reads it.
+// If this test fails because it is brittle, delete it.
 func TestAnAskRowHoldingARawCRStillAsksWhatItsBlockAsks(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)

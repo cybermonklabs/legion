@@ -11,8 +11,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { RelatedItems } from "./RelatedItems";
 import { RELATED_DEBOUNCE_MS } from "./related-timing";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -113,8 +111,6 @@ test("lists each related item as a link named by its owner, with where an ask st
   }
 });
 
-// A check that never ran must not read as one that found nothing, so the two sentences differ
-// and the one for a check that never ran names the words to search by hand.
 test("a search that found nothing and a check that was never made read differently", async () => {
   const searched = renderRelated(async () => ({
     outcome: "none",
@@ -164,7 +160,6 @@ test("a title below the floor and a dialog with no project ask nothing", async (
   try {
     const short = renderRelated(async () => ({ outcome: "none", related: [] }), "CORE", "a");
     try {
-      // Past the debounce: the component waits that long before it asks at all.
       await tick(RELATED_DEBOUNCE_MS + 200);
       expect(short.relatedItems).toHaveBeenCalledTimes(0);
     } finally {
@@ -173,7 +168,6 @@ test("a title below the floor and a dialog with no project ask nothing", async (
 
     const noProject = renderRelated(async () => ({ outcome: "none", related: [] }), "");
     try {
-      // Past the debounce: the component waits that long before it asks at all.
       await tick(RELATED_DEBOUNCE_MS + 200);
       expect(noProject.relatedItems).toHaveBeenCalledTimes(0);
     } finally {

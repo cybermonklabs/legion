@@ -2,16 +2,21 @@ package webhook
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 )
 
 func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
 	long := strings.Repeat("x", 255) + "é" + strings.Repeat("y", 20)
-	want := strings.Repeat("x", 255) + "\xc3"
+	want := strings.Repeat("x", 255)
 	for _, event := range []string{"check_run", "pull_request_review"} {
 		t.Run(event, func(t *testing.T) {
 			logged := captureLog(t)
@@ -72,20 +77,26 @@ func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
 	}
 }
 
-func TestGitHubLogBodyFieldLengthBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		name, input, want string
-	}{
-		{"empty", "", ""},
-		{"short", "hello", "hello"},
-		{"255 bytes", strings.Repeat("a", 255), strings.Repeat("a", 255)},
-		{"256 bytes", strings.Repeat("a", 256), strings.Repeat("a", 256)},
-		{"257 bytes", strings.Repeat("a", 256) + "b", strings.Repeat("a", 256)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := githubLogBodyField(tc.input); got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
-			}
-		})
+func TestALineBeforeTheSignatureIsReadHoldsABoundedMaskedTextOfItsSender(t *testing.T) {
+	logged := captureLog(t)
+	const reads = 16 << 10
+	token := "sk-ant-" + strings.Repeat("a", reads-100)
+	planted := credentialformtest.Planteds(t)[0].Text
+	request := httptest.NewRequest(http.MethodPost, "/webhook/github", iotest.ErrReader(iotest.ErrTimeout))
+	request.Header.Set("X-GitHub-Delivery", strings.Repeat("d", 250)+" "+planted)
+	request.Header.Set("X-GitHub-Event", token+" "+strings.Repeat("b", 1<<20))
+	GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).
+		ServeHTTP(httptest.NewRecorder(), request)
+	want := "github body read failed delivery=" + strings.Repeat("d", 250) + " " + credentialform.Mark[:5] +
+		" event=" + credentialform.Mark + " " + strings.Repeat("b", reads-len(token)-1) + " content_length="
+	if line := logged.String(); !strings.Contains(line, want) {
+		t.Errorf("the line of a body that did not arrive holds %d bytes, %.700q; want %q in it", len(line), line, want)
 	}
+}
+
+func setIdentityTestField(body map[string]any, path []string, value any) {
+	for _, key := range path[:len(path)-1] {
+		body = body[key].(map[string]any)
+	}
+	body[path[len(path)-1]] = value
 }

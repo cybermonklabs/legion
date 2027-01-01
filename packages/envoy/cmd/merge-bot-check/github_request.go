@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,35 +11,115 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
-// request is respond, and reads the response body whole, at most inputLimit bytes.
+var errGitHubRedirectOrigin = errors.New("refusing GitHub's redirect to another origin")
+
+const (
+	rateLimitResends  = 3
+	rateLimitDeadline = 30 * time.Minute
+)
+
+type rateLimits struct {
+	mu    sync.Mutex
+	since time.Time
+	stop  context.CancelCauseFunc
+}
+
+func (l *rateLimits) refused(now time.Time) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.since.IsZero() {
+		l.since = now
+	}
+	return l.since
+}
+
+func (l *rateLimits) answered() {
+	l.mu.Lock()
+	l.since = time.Time{}
+	l.mu.Unlock()
+}
+
+func (l *rateLimits) open() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.since
+}
+
+func (l *rateLimits) end(refusal *rateLimitError) error {
+	if l.stop != nil {
+		l.stop(refusal)
+	}
+	return refusal
+}
+
+type rateLimitError struct {
+	method, path string
+	status, sent int
+	since, next  time.Time
+}
+
+func (e *rateLimitError) Error() string {
+	refusal := fmt.Sprintf("GitHub %s %s: HTTP %d, refused for a rate limit", e.method, e.path, e.status)
+	if e.next.IsZero() {
+		return fmt.Sprintf("%s %d times; merge-bot-check sends a read that GitHub refuses for a rate limit again at most %d times, so run it again once the limit lifts", refusal, e.sent, rateLimitResends)
+	}
+	return fmt.Sprintf("%s; GitHub has refused merge-bot-check's reads since %s with none answered between, and a try at %s would pass merge-bot-check's %.0f-minute deadline after that first refusal, so run it again once the limit lifts",
+		refusal, e.since.UTC().Format(time.RFC3339), e.next.UTC().Format(time.RFC3339), rateLimitDeadline.Minutes())
+}
+
 func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	resp, sent, err := c.respond(ctx, method, path, body)
+	b, headers, _, err := c.requestWithStatus(ctx, method, path, body)
+	return b, headers, err
+}
+
+func (c *apiClient) requestWithStatus(ctx context.Context, method, path string, body any) ([]byte, http.Header, int, error) {
+	client := *c.http
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		first := via[0].URL
+		if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+			return errGitHubRedirectOrigin
+		}
+		if c.http.CheckRedirect != nil {
+			return c.http.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	resp, sent, err := c.respond(ctx, &client, method, path, body)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", sent, inputLimit)
+		return nil, nil, resp.StatusCode, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", sent, inputLimit)
 	}
-	return b, resp.Header, nil
+	return b, resp.Header, resp.StatusCode, nil
 }
 
-// respond paces each request and retries after a spent rate budget resets. With a token command it
-// renews the token before sending if it is due for renewal or the request waited for a rate-limit
-// reset. On a first 401 it renews the token and sends the request once more. It gives GitHub's 2xx
-// response, whose body the caller reads and closes, with the path of the request it sent.
-func (c *apiClient) respond(ctx context.Context, method, path string, body any) (*http.Response, string, error) {
+func (c *apiClient) respond(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, string, error) {
 	canRenew := true
+	var secondary time.Duration
+	limits := cmp.Or(c.rateLimits, &rateLimits{})
+	resends := 0
+	var refusal *rateLimitError
 	for {
-		held, err := c.budget.pace(ctx, path)
+		if err := c.verdictBudget.wait(ctx); err != nil {
+			return nil, "", fmt.Errorf("GitHub %s %s: rate-limit wait: %w", method, path, err)
+		}
+		held, err := c.budget.pace(ctx, strings.TrimPrefix(path, c.github))
 		if err != nil {
 			return nil, "", err
 		}
-		if c.tokenCommand != "" && (held || !time.Now().Before(c.tokenRenewAt)) {
+		if c.tokenCommand != "" && (held || !cmp.Or(c.clock, clock.Real()).Now().Before(c.tokenRenewAt)) {
 			if err := c.renewToken(ctx); err != nil {
 				return nil, "", err
 			}
@@ -47,13 +128,22 @@ func (c *apiClient) respond(ctx context.Context, method, path string, body any) 
 		if err != nil {
 			return nil, "", err
 		}
-		resp, err := c.http.Do(req)
+		if refusal != nil {
+			if err := c.withinDeadline(limits, refusal); err != nil {
+				return nil, "", err
+			}
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, "", requestFailed(method, req.URL.Path, err)
 		}
 		c.budget.note(resp.Header)
 		if c.budget.refused(resp) {
 			_ = resp.Body.Close()
+			refusal = &rateLimitError{method: method, path: req.URL.RequestURI(), status: resp.StatusCode}
+			if err := c.resend(limits, &resends, path, refusal); err != nil {
+				return nil, "", err
+			}
 			continue
 		}
 		if resp.StatusCode == http.StatusUnauthorized && c.tokenCommand != "" {
@@ -71,44 +161,73 @@ func (c *apiClient) respond(ctx context.Context, method, path string, body any) 
 			var answer struct {
 				Message string `json:"message"`
 			}
-			_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
+			const errorBodyLimit = 1 << 16
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+1))
+			if readErr != nil || len(raw) > errorBodyLimit {
+				raw = nil
+			}
+			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
-			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
+			if c.verdictBudget.retry(resp.StatusCode, resp.Header, answer.Message, &secondary) {
+				refusal = &rateLimitError{method: method, path: req.URL.RequestURI(), status: resp.StatusCode}
+				if err := c.resend(limits, &resends, path, refusal); err != nil {
+					return nil, "", err
+				}
+				continue
+			}
+			if resp.StatusCode != http.StatusUnauthorized {
+				limits.answered()
+			}
+			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}
 		}
+		limits.answered()
+		c.verdictBudget.observe(resp.Header)
 		return resp, req.URL.Path, nil
 	}
 }
 
-// goalBudgetFloor is the part of the GitHub App installation's hourly core budget, which every
-// session shares, that goal's GitHub reads leave to the others: once a core response's
-// X-RateLimit-Remaining says this many calls or fewer remain, the next core read waits for the core
-// budget's reset, so the run never takes the budget below it.
+func (c *apiClient) resend(limits *rateLimits, resends *int, path string, refusal *rateLimitError) error {
+	now := cmp.Or(c.clock, clock.Real()).Now()
+	refusal.since = limits.refused(now)
+	next := c.verdictBudget.heldUntil()
+	if reset, held := c.budget.hold(strings.TrimPrefix(path, c.github)); held {
+		if at := goalSendAt(reset, now); at.After(next) {
+			next = at
+		}
+	}
+	switch {
+	case *resends == rateLimitResends:
+		refusal.sent = rateLimitResends + 1
+	case next.After(refusal.since.Add(rateLimitDeadline)):
+		refusal.next = next
+	default:
+		*resends++
+		return nil
+	}
+	return limits.end(refusal)
+}
+
+func (c *apiClient) withinDeadline(limits *rateLimits, refusal *rateLimitError) error {
+	now := cmp.Or(c.clock, clock.Real()).Now()
+	since := limits.open()
+	if since.IsZero() || !now.After(since.Add(rateLimitDeadline)) {
+		return nil
+	}
+	refusal.since, refusal.next = since, now
+	return limits.end(refusal)
+}
+
 const goalBudgetFloor = 5000
 
-// goalSearchPath is the path of goal's GitHub searches, which spend the search budget: 30 calls a
-// minute that every session on the identity shares, apart from the core budget.
 const goalSearchPath = "/search/issues"
 
-// goalBudget is the shared rate budget the GitHub responses name. remaining, limit and coreReset
-// are the core budget's calls left, hourly limit and reset as the latest core response named them;
-// remaining is -1 and limit 0 until one names them. collectGoal sets one on its client
-// (apiClient.budget), which notes each GitHub response and holds each core read while the core
-// budget is at goalBudgetFloor or under it: each commit's commits/pulls answer, the pull-request
-// facts, the run slices, the main records' publications, and each landed commit's tree, evidence
-// run, jobs, artifacts and downloads. GraphQL's stack reads spend GitHub's separate GraphQL budget,
-// which goal does not note. searchReset, when set, is the reset of the search budget the latest
-// search response said was spent: the next search waits for it rather than being refused. A nil
-// budget never holds.
 type goalBudget struct {
 	remaining, limit int
 	coreReset        time.Time
 	searchReset      time.Time
+	clock            clock.Clock
 }
 
-// note keeps the calls left, the limit and the reset that a response of the core budget names, one
-// whose X-RateLimit-Resource is core or that names no resource, and the reset of a search budget a
-// search response says is spent. Another resource's calls left are not the core budget's: a search
-// response names the search budget's, 30 at most.
 func (b *goalBudget) note(headers http.Header) {
 	if b == nil {
 		return
@@ -119,32 +238,35 @@ func (b *goalBudget) note(headers http.Header) {
 		if err != nil {
 			return
 		}
-		b.remaining, b.coreReset = remaining, goalReset(headers, time.Hour)
+		b.remaining, b.coreReset = remaining, goalReset(headers, time.Hour, cmp.Or(b.clock, clock.Real()))
 		if limit, err := strconv.Atoi(headers.Get("X-RateLimit-Limit")); err == nil {
 			b.limit = limit
 		}
 	case "search":
 		if headers.Get("X-RateLimit-Remaining") == "0" {
-			b.searchReset = goalReset(headers, time.Minute)
+			b.searchReset = goalReset(headers, time.Minute, cmp.Or(b.clock, clock.Real()))
 		}
 	}
 }
 
-// goalReset is the reset a response names, or window from now, the budget's own window, where it
-// names none that can be read.
-func goalReset(headers http.Header, window time.Duration) time.Time {
+func goalReset(headers http.Header, window time.Duration, c clock.Clock) time.Time {
 	reset, err := strconv.ParseInt(headers.Get("X-RateLimit-Reset"), 10, 64)
 	if err != nil {
-		return time.Now().Add(window)
+		return c.Now().Add(window)
 	}
 	return time.Unix(reset, 0)
 }
 
-// pace holds a request to path while a budget it spends is spent: a core read while the core budget
-// is at goalBudgetFloor or under it, and a search while the search budget is spent, each until a
-// second after that budget's reset (goalWait); held reports a hold. A token whose core limit is the
-// floor or less never has calls above the floor, so its next request is refused rather than held for
-// ever.
+func (b *goalBudget) hold(path string) (reset time.Time, held bool) {
+	if b == nil {
+		return time.Time{}, false
+	}
+	if !strings.HasPrefix(path, goalSearchPath) {
+		return b.coreReset, b.remaining >= 0 && b.remaining <= goalBudgetFloor
+	}
+	return b.searchReset, !b.searchReset.IsZero()
+}
+
 func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err error) {
 	if b == nil {
 		return false, nil
@@ -152,40 +274,31 @@ func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err erro
 	if b.limit > 0 && b.limit <= goalBudgetFloor {
 		return false, fmt.Errorf("GitHub's core budget for this token is %d calls an hour, not more than the %d kept for other sessions", b.limit, goalBudgetFloor)
 	}
-	if !strings.HasPrefix(path, goalSearchPath) {
-		if b.remaining >= 0 && b.remaining <= goalBudgetFloor {
-			return true, goalWait(ctx, b.coreReset)
-		}
+	reset, held := b.hold(path)
+	if !held {
 		return false, nil
 	}
-	if b.searchReset.IsZero() {
-		return false, nil
-	}
-	if err := goalWait(ctx, b.searchReset); err != nil {
+	if err := goalWait(ctx, cmp.Or(b.clock, clock.Real()), reset); err != nil {
 		return true, err
 	}
-	b.searchReset = time.Time{}
+	if strings.HasPrefix(path, goalSearchPath) {
+		b.searchReset = time.Time{}
+	}
 	return true, nil
 }
 
-// goalWait waits until a second after reset, and a second at least: GitHub names a reset in whole
-// seconds of its own clock, and a reset already past by this clock has not always passed by
-// GitHub's.
-func goalWait(ctx context.Context, reset time.Time) error {
-	timer := time.NewTimer(max(time.Until(reset), 0) + time.Second)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+func goalSendAt(reset, now time.Time) time.Time {
+	if reset.Before(now) {
+		reset = now
 	}
+	return reset.Add(time.Second)
 }
 
-// refused reports whether GitHub refused a request because a budget was spent: a 403 or 429 with no
-// call left, of the search budget or of the core budget (core, or no resource named). Other
-// sessions on the identity spend the same budgets, so a request can find one spent with no
-// response of goal's saying so; it is sent again once pace has waited for the reset.
+func goalWait(ctx context.Context, c clock.Clock, reset time.Time) error {
+	now := c.Now()
+	return c.Sleep(ctx, goalSendAt(reset, now).Sub(now))
+}
+
 func (b *goalBudget) refused(resp *http.Response) bool {
 	if b == nil || (resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests) || resp.Header.Get("X-RateLimit-Remaining") != "0" {
 		return false
@@ -197,15 +310,8 @@ func (b *goalBudget) refused(resp *http.Response) bool {
 	return false
 }
 
-// goalTokenRenewal is how long goal uses a token from --github-token-command before it takes a new
-// one: ten minutes short of the hour a GitHub App installation token lasts
-// (https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app).
 const goalTokenRenewal = 50 * time.Minute
 
-// renewToken runs the token command (apiClient.tokenCommand, goal's --github-token-command) and
-// takes what it prints, trimmed, as the GitHub token of the next requests, until goalTokenRenewal
-// later. What it prints is never logged, recorded or shown: a command that fails, or prints no
-// single token, is an error naming its exit alone, and the token stays as it was.
 func (c *apiClient) renewToken(ctx context.Context) error {
 	out, err := exec.CommandContext(ctx, "sh", "-c", c.tokenCommand).Output()
 	if err != nil {
@@ -222,6 +328,6 @@ func (c *apiClient) renewToken(ctx context.Context) error {
 	if token == "" || strings.ContainsAny(token, " \t\r\n") {
 		return errors.New("--github-token-command printed no token")
 	}
-	c.githubToken, c.tokenRenewAt = token, time.Now().Add(goalTokenRenewal)
+	c.githubToken, c.tokenRenewAt = token, cmp.Or(c.clock, clock.Real()).Now().Add(goalTokenRenewal)
 	return nil
 }

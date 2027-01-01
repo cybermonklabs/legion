@@ -17,14 +17,18 @@ create takes you, and an agent's `dispatch project --default-assignee <email>` n
 it is for.
 A key that is already taken is refused, whoever asks.
 
-A project page has up to three tabs:
+A limited member can work in a project they can see but cannot change its settings, even
+through a personal agent token.
 
-- **Issues**: the project's issues, as a List or a Board.
-- **Documents**: the project's documents that belong to no single issue. Pick or drop a file here to
-  upload it.
-- **Architecture**: the project's components and how much tracked work each has. This tab appears
-  only when the project has an architecture source, which you add in **Settings → Architecture
-  sources**.
+The project page has these tabs.
+
+- **Issues** shows the project's issues as a List or a Board.
+- **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
+- **Finished** lists closed, completed issues with their recorded plan selections, elapsed time,
+  attempts, failures, fixes and ratings.
+- **Architecture** shows the project's components and how much tracked work each has. The tab
+  appears when you add an architecture source in **Settings → Architecture sources**.
+- **Access** shows who can see the project.
 
 Opening a project from the sidebar takes you to Architecture when the project has a source, and to
 Issues otherwise. When an ask in the project is waiting on you — its next move a person's, and
@@ -56,6 +60,28 @@ Triage → Icebox → Backlog → Todo → In progress → Testing → Needs rev
 An open issue's **Status** menu offers every status except Done. **Close issue** is the way into
 Done, and a closed issue offers **Reopen**, which puts it back in Backlog.
 
+If an issue has a merged pull request, Dispatch closes it only when every check in its Verification
+document passes, including checks that run after the merge. Dispatch reads each check at the same
+head as `dispatch results --issue <KEY>`. An issue with no merged pull request or no Verification
+document closes as before.
+
+A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
+the first ten checks that do not pass and the number of any others. If every non-passing check
+is one Dispatch could not read, it returns `503 ISSUE_CHECKS_UNREADABLE` with the same list and
+asks you to retry. Both refusals give the results command, which shows every check. Close the
+issue when all checks pass, or edit the Verification document to remove a check that no longer
+applies.
+
+Dispatch checks every issue in a close that includes children before changing any status.
+If saving pending document edits changes a check, Dispatch checks it again. Those versions
+stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which
+means the inputs changed while Dispatch read them. If a close would also change the set of
+pull requests it checks, save the links, repository, or parent separately, then close the issue.
+
+A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
+Dispatch uses them to check the basis for the close without saving them or anything it discovers.
+Those fields are valid only on a status-change request to Done with `dry_run: true`.
+
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,
 and a mentioned agent is still told and can answer. Everything else waits for **Reopen**: a new
@@ -64,7 +90,7 @@ approval request, a claim, and resolving, reopening, editing, accepting or rejec
 already there. Its priority, labels and other fields wait for it too, except its place on the
 Board and its components; a linked GitHub issue or pull request can be taken off it, not added.
 
-Legion, when it works an issue, moves that issue's status itself.
+Dispatch records Legion's workflow and verifies its close.
 
 In a project where Dispatch keeps the parent-status rule, a closed issue has no open issue below
 it, at any depth and in any project. The deployment lists those projects
@@ -77,18 +103,26 @@ it, at any depth and in any project. The deployment lists those projects
 - A person or the child's project controller can request new work by reopening a closed child in or below a listed project.
   The controller's broker credential must prove its registered session; it does not need `controller_p0` for this write.
   Reopening it also moves each closed ancestor in a listed project to In progress.
-  If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
-In a listed project, a child runs in Legion if it or a same-project ancestor carries the `legion` label.
-The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
-Repeating Todo on a child already in Todo does not start another run.
-Dispatch refuses other agent moves, whether they target one child or include children in a cascade.
-Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
-The controller can do this without permission to set priority P0.
-The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
-Removing the `legion` label from any issue also needs a person or the project's controller.
+Legion admits a child only when the child carries the `legion` label itself: the label of its parent or another ancestor does not carry to it, so a child in Todo without the label waits.
+In a listed project, the managing architect can use the broker credential for its current session to move an unstarted, unpaused child from Triage to Todo.
+Only a person or the project's proven controller can move a Legion root to Backlog there.
+The controller does not need permission to set priority P0 for that move.
+The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog in a listed project.
+
+In a listed project or a project with proven sessions enabled, the managing architect can move its child in In progress, Testing, Needs review or Retro to Backlog.
+A child still waiting in Todo holds no admission, so its managing architect cannot park it; a person or the project's proven controller moves that child.
+The same proven session can move the child back to Todo when its parent is unchanged and the child can run.
+Repeating the request does not launch the child again.
+A person or the project's proven controller can stop the child while it is already in Backlog.
+Only a person or the controller can resume a child after that stop or when Dispatch cannot verify the managing architect's earlier park.
+
+Removing the `legion` label needs a person or the project's proven controller.
+With proven sessions enabled, that authority also applies to moving Legion work to Triage, Icebox, Backlog or Done, or changing its parent, including through **Unlink them**.
+The managing architect can still park its active child and move work under another issue of its own tree.
+A person or the current managing parent's proven architect can request cancellation with a recorded reason when close verification finds unfinished work and no direct child is open.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
@@ -115,9 +149,7 @@ toggle. Dispatch remembers your choice.
 The **List** is a sortable table, initially ordered by **Queue**, with Done excluded.
 Queue numbers are the waiting order of Todo issues labelled `legion`, using the Board's rank order.
 Click a column heading to sort; hold Shift to add another sort column.
-Use **Group by** for status, priority, epic, assignee, created by, claimed by, or an age band.
-An epic is an open root issue labelled `epic`.
-It is an ordinary row of the table — searchable, filterable, selectable, editable — except while you group by epic, where it is its group's linked heading rather than a row inside it.
+Use **Group by** for status, priority, assignee, created by, claimed by, or an age band.
 
 The table scrolls vertically and horizontally inside its own box.
 Its header stays visible. On phones Select, Key and Title stay pinned within 85% of the box, so a title reads as words; Priority and the other columns scroll sideways.
@@ -134,7 +166,7 @@ Open issues load first; Done loads when the Status filter includes it or is clea
 The open rows and filters stay usable while Done loads, or if that read fails; **Retry** asks again.
 Until Done has loaded, its filter option says so instead of claiming there are no closed issues.
 **Clear filters** also clears Needs you and Unread.
-Tick rows to open a floating action bar: **Start next**, **Move to epic…**, **Take out of epic**, or **New epic from these**.
+Tick rows to open a floating action bar with **Start next** and **Clear selection**.
 Press `x` to select or deselect the row your keys are on; the search bar then acts on what you have selected, and leaving the table clears it.
 An issue the table stops listing drops out of the selection, so a row listed again comes back unselected.
 On phones the bar stays in one horizontally scrollable row above the project content, so it cannot cover the table or pager.
@@ -142,20 +174,8 @@ On phones the bar stays in one horizontally scrollable row above the project con
 Start next moves queued selections ahead of the rest of Legion's waiting line, keeping their queue order.
 Each rank change waits for the previous one. A refusal stops the later changes, and the notice identifies every issue that did not move up.
 Selecting every queued row says they already start next rather than doing nothing.
-An epic group's **Epic actions** can rename it, merge its open work into another epic and close it with a reason, or start all its queued issues next, including those hidden by filters.
-Merge moves open direct children and open descendants reached through only closed intermediates. It posts the reason and closes the source only after every move succeeds; otherwise the source stays open and the notice identifies the failed moves.
-Closed issues keep their original parent and history.
-Move, Take out and New epic skip selected closed issues and report how many were skipped; New epic requires at least one open selection.
-Move and Merge put no open issue under a closed epic.
-When the epic is done, the table asks first. **Reopen it too** moves the epic to In progress, and Dispatch moves each closed issue above it in a listed project to In progress too; then the table makes the move.
-The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
-The table does not ask to reopen an open epic or an epic it has just created.
-**Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
-Naming and renaming an epic happen in a dialog in the page, like creating an issue.
-If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
-If Dispatch created the epic but lost its answer, the table says so and leaves the selected issues in place rather than guessing the new epic's key.
-Independent bulk changes register together and finish independently, at most eight requests at a time. Each refused request stays in the shell's pending-writes indicator and has its own **Retry**; it does not hold the others.
-Reload restores requests already registered. New epic registers its parent changes only after the create answers; merge registers its reason and close only after its moves succeed.
+A refused change stays in the shell's pending-writes indicator and has its own **Retry**.
+When Start next stops before its end, by a refusal or a reload, the table names its issues and offers **Finish**, which sends the changes that are left, and **Dismiss**.
 
 Changes made in another tab or by another person appear live without reloading.
 Selection and the row being read stay in place when a live update inserts rows above it.
@@ -181,8 +201,12 @@ The Board has a column per status. Drag a card to reorder it or to change its st
 
 Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 
-Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
-opens them in full, and Dispatch remembers that choice.
+Icebox and Done start folded, with their issue counts visible. They still take drops.
+**Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
+
+The Board loads the first 50 cards of every open column at once, whether or not the column is in
+view. Scroll to the end of a column or use **Load more** to see its next cards. When priority
+lanes are shown, each cell loads its own cards. A folded column loads only its count.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
 issue blocks the close, the Board asks the same question as the issue page (see
@@ -212,7 +236,11 @@ lane sets the issue's own priority. A card that inherits its priority does not m
 
 Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
-Inbox row. Choose it and pick a value. Closed issues cannot change priority.
+Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
+
+The list opens on the issue's own priority, and each row shows its key: `0` to `3` pick P0 to P3 at
+once. [Priority and status lists](/legion/dispatch/keyboard/#priority-and-status-lists) has the
+other keys.
 
 An issue with no priority of its own takes the priority of the nearest issue above it that has
 one, in any project. Its badge shows that priority and the issue it comes from, such as
@@ -251,8 +279,12 @@ A move or a clear that makes no issue P0 needs no scope. A move to no parent nev
 An ask waits on its explicitly named recipient, if it has one. Otherwise it waits on the issue's
 assignee, or on the project's default assignee while nobody holds the issue. Every project names a
 default, so every ask reaches somebody.
-Change the issue's assignee from its header. The choices are **Unassigned** and every login allowed
-to sign in. An issue created without an assignee takes the person its token acts for, else its
+Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
+who has signed in. For a limited member, the API accepts themselves, the project owner, or
+someone who wrote, acted, or was named on an item the member can read in that project.
+The web picker does not list people for limited members. An invitation alone does not make
+someone assignable.
+An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in
 **Settings → Projects**.
@@ -270,7 +302,7 @@ Title instead takes a typed, case-insensitive text filter.
 Values selected in one column match any of them, except Labels, which uses all-of matching: an issue must carry every picked label, compared case-insensitively in both List and Board.
 Different columns narrow one another.
 Each option count applies the search and every other column's filter, not its own column's picks.
-The **Search issues** box matches every word across keys, titles, epics, assignees, creators, claim holders and labels.
+The **Search issues** box matches every word across keys, titles, assignees, creators, claim holders and labels.
 A word of five or more characters can be one edit away.
 
 The Board keeps the **Filter** strip: Labels requires every selected label, and Search matches keys and titles.
@@ -292,7 +324,8 @@ lapsed** value (the Board's **Unclaimed** chip) lists the issue, while the sessi
 as unresponsive, because it has not ended and
 may yet answer. A session that reads `gone` is unclaimed at once: its
 [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent) is a hollow ring and the chip
-reads **not running**.
+reads **not running**. Of an agent in a private project that you may not see, Dispatch says
+only whether the claim can be taken now.
 
 ## Creating an issue
 
@@ -306,7 +339,7 @@ shows that issue and offers **Create anyway**. A new issue opens as soon as it i
 
 ## The issue page
 
-![An issue page: the header, the Spec tab with its document, and the margin](/legion/media/dispatch/issue-spec.png)
+![An issue page: the header, the Spec view of its Conversation with the document, and the margin](/legion/media/dispatch/issue-spec.png)
 
 ### The header
 
@@ -324,6 +357,16 @@ too narrow, a whole group moves to the next line:
 Choose the title, or press `e`, to edit it. A title shows in full, wrapped at any width, rather
 than cut off after two lines. A list that still clamps a title shows the whole of it on hover.
 
+On the new issue page (**New issue page**, under **Preview** in Settings), the header's first line
+holds the path to the issue (its project, its parent with the parent's title, and its key),
+**Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent**, **Agents following**
+and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
+priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
+Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
+above the title. When you scroll past the title, the first line shows the key and the title in
+place of the path. Except on a phone, the **Details** panel opens below the first line, so its
+controls stay in reach.
+
 **Details** opens the issue's other properties, each a name and a value with the control that
 changes it. It stays open or closed as you left it, on every issue, in this browser:
 
@@ -331,9 +374,16 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.
-- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** stops delivery
-  to one and tells it so.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here.
+- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** asks one agent's
+  program to end its subscription, after you confirm, and the program tells the agent. The agent
+  moves to the front of the list and reads **Unsubscribe requested** until its program reports that
+  it ended the subscription, or until Envoy no longer knows the agent. You cannot take a request
+  back, and it also ends a subscription that the agent makes later, before its program acts. No
+  released agent program can confirm a request yet, so it stays even after the agent has stopped
+  listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the agent
+  never comes back, you need do nothing. A project document lists its subscribers the same way.
+- **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
+  button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
 - **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
@@ -355,8 +405,19 @@ is down, and again at once when Dispatch is reachable again; while Dispatch keep
 change with an error, or the change keeps failing on its way while the rest of Dispatch answers,
 the tries spread out, up to 30 seconds apart; when Dispatch answers that it is too busy and says
 how long to leave it, the page waits exactly that, for a change and for what the page reads alike.
-A change Dispatch is slow to finish is waited
-for and made once, and an upload still going up is never cut off, however long a slow link takes.
+A change Dispatch is slow to finish is waited for and made once. A try that gets no answer and
+shows no progress for 15 seconds is given up and made again under the same name. For an upload,
+progress is the browser sending more of the file, or Dispatch saying it has received more of it:
+the browser counts a piece as sent once your computer holds it ready to go, megabytes ahead of a
+slow link, so Dispatch's count is what keeps a slow upload going. While an upload shows no other
+progress, the page asks Dispatch for that count every 3.75 seconds, and each time the count has
+grown, the 15 seconds start again from the moment the page asked the time before. So an upload is
+not given up while Dispatch receives more of it at least every 7.5 seconds, and one that stops
+reaching Dispatch is given up within 15 seconds of the last of it Dispatch received. Each Dispatch
+process keeps that count for the uploads it receives itself, so where more than one Dispatch
+process serves the page, a slow upload can still be given up and tried again while it is going
+up. An upload through the `dispatch` command is kept going by Dispatch's count the same way, on a
+bound of 20 seconds, and must still finish within the command's 60-second limit on every call.
 
 A corner of the screen accounts for the ones still out: **Saving 2 changes…**, and once one has
 gone 30 seconds unconfirmed, **Dispatch has not confirmed 2 changes — still trying**, with **Stop
@@ -374,7 +435,14 @@ is picked up again when the page comes back, in the order you made them, for the
 it and for nobody else: a change pending when someone else signs in at that browser, in this tab
 or another, is dropped unsent. If your sign-in lapses, your changes wait, and go out once you sign
 in again: the sign-in page lists them under **Kept until you sign in again as …**, a refused one
-with **Discard**, and its sign-in link leaves the page without asking. Signing out asks you first,
+with **Discard**, and its sign-in link leaves the page without asking. Two kinds of change are only
+in the open page, so a reload or that sign-in link drops them: one your browser could not store, such
+as an upload whose file it could not save, or had not saved yet when your sign-in lapsed, and the
+lookup, approval or denial of a machine login
+code, because Dispatch does not write the code to the browser's storage. The sign-in page lists
+these apart, under **Leaving this page drops this. Check it after you sign in as …, and do it again
+if needed**. A stopped change that a later one replaced is listed there too, because Dispatch no
+longer keeps it. Signing out asks you first,
 listing each change it would discard, in this tab and in your other Dispatch tabs (when a tab does
 not answer at once, it says it would also discard **any unsent changes in your other Dispatch
 tabs**), and discards nothing until Dispatch has signed you out: meanwhile none of your changes
@@ -389,7 +457,28 @@ corner lists it as it lists a change you stopped, **Not confirmed: … — it ma
 … — this page was closed before it went out.** Either comes with **Retry** and **Discard**. A
 Retry of a stopped or interrupted change asks again under its first name, so it is saved at most
 once if you retry within 24 hours of the first try; after that Dispatch no longer knows the name,
-and the change may be made twice. The corner says so.
+and the change may be made twice. The corner says so. A change whose answer was lost can also be
+refused on its next try before Dispatch has looked for the first one, for example because you may no
+longer see the issue. The first try may have been saved then, so the corner lists the change as
+**Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
+some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
+refusal shown after a lost answer reads that way.
+
+The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
+**Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
+is refused, both keep the reason until you choose **Discard** or a **Retry** succeeds. A new answer,
+approval, hand-on or snooze takes the place of a refused one too. A refused change of an answer that
+was saved before, or a refused request for changes on a document, stays, since its line alone still
+has its words.
+
+Both offer **Retry** after a refusal as long as Dispatch can take the same change later. For example,
+a refusal because the issue is closed keeps it, since the issue can be reopened. They offer none where
+only a different change can succeed: the question is already answered or was edited since, the time of
+a snooze has passed, the text is too large, or a spec does not have the form it needs. A change that
+replaces a version, such as an edit of a comment or an upload whose page you have left, can also be
+refused because that version is no longer the current one. Its line in the corner then has only
+**Discard**: read what is there now, then make the change again. If Dispatch could not read the
+document that an upload would replace, nothing was uploaded, and **Retry** reads the document again.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
@@ -407,6 +496,46 @@ stop working at once.
 
 ### The tabs
 
+- **Conversation** holds the issue's whole conversation. The buttons **All**, **Spec**,
+  **Verification**, **Plan** and **Decisions** above it each show one part of it
+  ([The views of the Conversation](#the-views-of-the-conversation)).
+- **Children** lists the issue's child issues, each with its status, how much of its own tree is
+  done, and its latest activity.
+- **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
+  tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
+  new version. **References** and **Referenced by** show their totals when closed. Open either list
+  to see its first page, then choose **Show more references** for the next page.
+- **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
+  message as it was posted, and everything else that happened to the issue — status moves,
+  claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
+  older** at the bottom, a divider for each day, and a mark where your last read ends.
+- **Collaborators** lists everyone who has worked the issue: Legion's agents by role, each role's
+  newest session first and a superseded session naming the one that replaced it; then every other
+  agent session, the most recently active first; then the people, with why each is a collaborator
+  and when they last worked it. Every agent is one click from its conversation and shows whether
+  it is running. When Legion's record of this issue's agents cannot be read, the tab says so
+  instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
+  yet.**
+
+Press `t` and then `c`, `h`, `a`, `v`, or `o` to switch to Conversation, Children, Artifacts,
+Activity, or Collaborators.
+
+### The views of the Conversation
+
+Each button above the Conversation opens a view with an address of its own: **All** opens
+`/issues/<key>/conversation`, and **Spec**, **Verification**, **Plan** and **Decisions** open
+`/issues/<key>/spec`, `/issues/<key>/verification`, `/issues/<key>/plan` and
+`/issues/<key>/decisions`. The Conversation tab stays selected in every view. Choose the open view
+again, or the Conversation tab, to return to **All**.
+
+- **All** is the issue's conversations, one card each: every ask with its replies and its answer,
+  every comment thread with its replies, every message thread with its replies. The conversation
+  with the newest reply is at the top, so a thread rises when someone answers it, and the whole
+  list is there however old a conversation is. **All**, **Open** and **Closed** filter it: an ask
+  is Closed once it is answered, resolved or retracted, a comment thread once it is resolved or its
+  suggestion is accepted or rejected, and a message thread is never closed. The filter opens on
+  **All** every visit. A conversation holding something you have not read is marked **New**, and
+  **Jump to latest** counts those and takes you to the top.
 - **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Each
   requirement block of the spec shows what it lacks: a requirement no check serves reads
   `has no check`, and one no plan task serves reads `has no plan task` once the issue has a plan
@@ -422,10 +551,36 @@ stop working at once.
   where the check names branches or the issue has other pull requests (a check that names a
   repository in `ci_repo` gives this reason only where the issue has a pull request in that
   repository, and one of the others where it has none); Dispatch could not read the repository; a
-  read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no merge of the
-  issue's work yet. Each result carries the whole commit, the reading its role recorded, whether
-  that commit is one of the compared commits, and whether the check's words moved after the result
-  was recorded. A retracted result shows as retracted with its reason, and counts as no evidence.
+  read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
+  reached a repository's default branch through a merge. After-merge and default-branch checks
+  keep the newest default-branch landing in each repository when a later merge goes to a side
+  branch. They use that later work once a pull request lands it on the default branch.
+  If a complete read finds no landing, an after-merge result can be current at the newest
+  recorded merge or a descendant on its base or the default branch. After a verified landing,
+  the original merges and their descendants on the recorded bases of the landing's proven
+  sources can still read current. The exact recorded merge can also stay current when its base
+  has been deleted, including after a squash. An after-merge pass still needs the issue's work
+  to land on the default branch.
+  Each result carries the whole commit, the reading its role recorded, where the commit stands,
+  and whether the check's words moved after the result was recorded. Adding, changing or
+  removing only the check's `branches` does not move its words.
+  A retracted result shows as retracted with its reason, and counts as no evidence.
+  A result can name the request its attempt answered (`dispatch result --request-id step/<id>` or
+  `delivery/<id>`); Dispatch then numbers the attempt under that request and check
+  (`attempt_id`, `<request id>/<check issue>/<check block id>/<n>`). A result recorded with
+  `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
+  `result.recorded` carries each of these where the result has it.
+  If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
+  The check verdict helps decide whether an issue with merged work can [close](#statuses).
+
+  The results routes and the check-state settler compare the check's words in the same way. If
+  neither the result's digest nor its version matches and Dispatch has no record of the earlier
+  words, the result cannot supply a standing pass. A database error fails the results request.
+  The settler keeps its published states until it can retry.
+
+  For a check that names no branch, `no_pull_request_on_branches` means no pull request of the
+  issue is on a branch the check applies to. It is a comparison reason, not a separate check
+  state.
 
   The results route, the check-state settler and the merge bot's gate decide which `before_merge`
   checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
@@ -454,62 +609,31 @@ stop working at once.
     fixed.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
-- **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's
-  order, then each other task that ran, in the order each first ran. Where the records of the
-  issue's newest run name an experiment, the tab shows `Experiment <experiment>: variant <variant>`
-  once above its tasks. A task of the plan shows the tasks it needs, or **Needs not recorded**
-  where the plan Dispatch holds does not record them. It shows each step the plan gives it, with
-  where that step stands: **not started**, **running**, **passed**, **failed**, **stopped**, or
-  Dispatch's own word for a state this page does not know. Under that, each task has one table of
-  its runs: each run of a step with its role, type, agent, model, attempt, start, end and result.
-  A task none of whose steps has run says so in place of the table, for example **No step of task
-  b has run yet.** A step that ran twice, after a review sent its task back, has a row for each
-  run, and the second reads attempt 2; a run that failed or stopped and sent its task back says
-  which step it returned to. A run that has not ended reads **running**, and a field Legion did
-  not record reads `—`. Legion's daemon writes these records, and the tab only reads them. An
-  issue with no plan and no run reads **No step of this issue has run in Legion.**
-- **Conversation** is the issue's conversations, one card each: every ask with its replies and
-  its answer, every comment thread with its replies, every message thread with its replies. The
-  conversation with the newest reply is at the top, so a thread rises when someone answers it,
-  and the whole list is there however old a conversation is. **All**, **Open** and **Closed**
-  filter it: an ask is Closed once it is answered, resolved or retracted, a comment thread once
-  it is resolved or its suggestion is accepted or rejected, and a message thread is never
-  closed. The filter opens on **All** every visit. A conversation holding something you have
-  not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
-- **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity. Above the list, a map draws the issue's children and
-  grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
-  joins two cards wherever a blocked-by link joins any issues under them, and each card names the
-  cards it waits on and the cards that wait on it. Cards that wait on each other in a loop stand in
-  one column and name the loop. Below 1024 px the map is a list with no arrows. A tree of more than
-  200 cards in two levels, or more than 10,000 issues, draws a line that says so in the map's
-  place.
-- **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
-  tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
-  new version.
-- **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
-  message as it was posted, and everything else that happened to the issue — status moves,
-  claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
-  older** at the bottom, a divider for each day, and a mark where your last read ends.
+  Open **Steps and runs** inside a task to see its planned steps, their current states, and one
+  table row for every run. The table shows the role, agent, model, attempt, start, end, and
+  result. A task with no runs says so. Open **Other task runs** to see records that do not match
+  a card in the current plan. A saved Steps address opens Plan at the task it names or at the
+  task of the newest run.
 - **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open questions
   its spec asks, the agent decisions waiting for your review, each with **Keep** and **Change**,
   your own decisions, and the ones since replaced. An agent's decision is a `decision` block in a
   document of the issue, and yours is a question you answered. Each decision links the spec
   blocks it shaped.
-- **Collaborators** lists everyone who has worked the issue: Legion's agents by role, each role's
-  newest session first and a superseded session naming the one that replaced it; then every other
-  agent session, the most recently active first; then the people, with why each is a collaborator
-  and when they last worked it. Every agent is one click from its conversation and shows whether
-  it is running. When Legion's record of this issue's agents cannot be read, the tab says so
-  instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
-  yet.**
 
-Press `t` and then `s`, `k`, `p`, `e`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Steps, Conversation, Children, Artifacts, Activity, Decisions, or
-Collaborators.
+Press `t` and then `s`, `k`, `p`, or `d` to open Spec, Verification, Plan, or Decisions from any
+tab. `t e` opens Plan too, and `t c` opens All.
 
-An issue with no Verification document, or no plan document, shows on that tab the
-`dispatch artifact` command that makes one.
+The issue's own address, `/issues/<key>`, opens the Spec view. Where the Conversation draws the
+issue's conversation tree and neither the spec nor the Verification document holds words yet, it
+opens All instead. A link to a comment, an ask or a block of the spec still opens the Spec view.
+
+Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
+list the requirements, checks and answered questions of the tree first. A written document stands
+below them, and the open questions stand below the answered ones.
+
+An issue with no Verification document, or no plan document, shows in that view the
+`dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
+Verification view shows the tree instead: the checks are written there, under their requirements.
 
 ### Writing in the Conversation
 
@@ -524,12 +648,28 @@ mention picked there is addressed to the role, and the comment is posted on the 
 delivery fails while nobody holds that role, since there is no session to take it. The thread
 shows that failed attempt with **Retry** beside it, which sends to whoever holds the role at the
 time; that Retry is offered for three days, after which a fresh comment is the way to reach the
-role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agent receives it.
+role. Start the comment with `/btw` or `/aside` followed by a space to choose how a mentioned agent
+receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
+
+A failed delivery says to whom it went, why it failed, when Dispatch first tried it, and after how long and when Dispatch gave up, in your own time zone.
+If Dispatch gave up within a minute, it gives one time.
+If Dispatch never tried to send it, the delivery says so, and when Dispatch gave up.
+A comment's mention, a message to an agent and each recipient of a broadcast all read this way.
+A delivery that Dispatch had recorded as sent or kept before it failed shows its reason alone.
+A failed mention offers no **Retry** once a later attempt was sent.
 
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+In a document, select text and choose **Quote reply**.
+Press `q` when reading, or `Ctrl+Alt+Q` (`⌘+Option+Q` on a Mac) when editing.
+On an issue, the conversation composer gets the quote and a link back to the document.
+On a live project document, a selection within one block can start an anchored comment in the margin.
+A selection across blocks starts a document comment with a link to the first selected block.
+In a document that you can edit or comment on, a drag from one table cell to another selects the cells, and selected cells offer no **Quote reply**.
+A saved project version starts a document comment with a link to the saved block.
 
 Paste or drop a picture into the box to show it inline, or any other file to attach it.
 

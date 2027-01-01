@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// decidedHeldOrder is the order the workflow core decided the held starts of key's tasks in: each
-// task whose step waits for its agent now, by the newest await_agent the core held its start on,
-// in the core's order of its waiters (Since, then task, then episode: core/workflow's waitAgent),
-// read from the effects of the applies that held them (core_events), not from the record's wait
-// rows, which a reload reads.
 func decidedHeldOrder(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) []string {
 	t.Helper()
 	type held struct {

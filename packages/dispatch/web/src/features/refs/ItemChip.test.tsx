@@ -7,14 +7,9 @@ import type { IssueReferenceSummary } from "../../api/types";
 import { pageStatusProgressText } from "../../theme/classes";
 import { ItemChip } from "./ItemChip";
 
-// An issue the command bar names (design v3, state 4) is a chip: its key, a dot in its status's
-// colour and its title on one line, read from the issue's summary; the key alone until that read
-// answers, and for an issue the reader cannot read. `MarkdownBody.test.tsx` draws one in an
-// answer's body.
-
 afterEach(cleanup);
 
-test("a chip reads its key, a dot in its status's colour, and its title from the issue's summary", async () => {
+test("a chip reads its key, a ring in its status's colour, and its title from the issue's summary", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "DEMO-7",
@@ -27,19 +22,17 @@ test("a chip reads its key, a dot in its status's colour, and its title from the
     const chip = screen.getByTestId("item-chip");
     expect(chip.textContent).toBe("DEMO-7");
     await waitFor(() => expect(chip.textContent).toBe("DEMO-7In progressMap the lunar craters"));
-    const dot = within(chip).getByTestId("item-chip-status");
-    expect(dot.className).toContain(pageStatusProgressText);
-    expect(dot).toHaveAttribute("title", "In progress");
-    expect(dot).toHaveAttribute("aria-hidden", "true");
+    expect(chip.querySelectorAll('svg[data-status-glyph="in_progress"]')).toHaveLength(1);
+    const mark = within(chip).getByTestId("item-chip-status");
+    expect(mark.className).toContain(pageStatusProgressText);
+    expect(mark).toHaveAttribute("title", "In progress");
+    expect(mark).toHaveAttribute("aria-hidden", "true");
     expect(summary).toHaveBeenCalledWith("DEMO-7");
   } finally {
     summary.mockRestore();
   }
 });
 
-// A chip is one box on one line (design v3, state 4): it never breaks inside itself, so it goes to
-// the next line whole, and a title longer than the line is cut with "…", the whole title on hover.
-// As its own box it takes no underline from the link it sits in.
 test("a chip is one box that never wraps: a long title is cut, and shows whole on hover", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
@@ -66,9 +59,6 @@ test("a chip is one box that never wraps: a long title is cut, and shows whole o
   }
 });
 
-// A chip drawn for a time link's words (`MarkdownBody`, `TimedWords`) shows the time on hover
-// after its whole title, which the chip cuts with "…" where the line is narrower than it; until
-// the issue's summary answers, the time alone.
 test("a chip given what it shows on hover shows that after its whole title, and alone until the title is read", async () => {
   const read = Promise.withResolvers<IssueReferenceSummary>();
   const summary = spyOn(api, "getIssueSummary").mockReturnValue(read.promise);

@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases reads the shared answer cases
-// (packages/envoy/internal/dispatch/model/testdata/cases/ask-answer-lines.json) through
-// payloadSummary: an ask.answered event whose answer holds each row's labels and text, as the
-// answer route writes the payload (model.AskAnsweredEventPayload) and the outbox decodes it from
-// the log, is summed up as its issue, its type and the row's line, the line cut to 120 runes and
-// the whole flattened to one line and cut to 160, and as its issue and type alone where the line
-// is empty. A row's null selected rides the payload as null, as an answer written before answers
-// stored an empty list does.
 func TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases(t *testing.T) {
 	t.Parallel()
 	for _, c := range answercases.Read(t, "../model/testdata/cases/ask-answer-lines.json") {
@@ -30,8 +22,8 @@ func TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: encode the payload: %v", c.Name, err)
 		}
-		var payload any
-		if err := json.Unmarshal(logged, &payload); err != nil {
+		payload, err := model.DecodeEventPayload("ask.answered", logged)
+		if err != nil {
 			t.Fatalf("%s: decode the payload %s: %v", c.Name, logged, err)
 		}
 		event := model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "bob"}, Payload: payload}

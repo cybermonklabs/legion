@@ -1,17 +1,3 @@
-// Registers GitHub Apps from manifests (docs/site/src/content/docs/legion/running-legion.md, "The
-// GitHub Apps"). It serves a loopback page with one Create button per manifest; GitHub sends the
-// browser back with a one-time code, and the code's conversion returns the App's id, private key,
-// client secret and webhook secret. That whole answer is written owner-only to <out>/<label>.json,
-// the label being the manifest file's name without `.json`, before anything else reads it.
-//
-// Usage is USAGE below. --org registers the Apps under that organization, which takes one of its
-// owners or App managers to click Create; without it they are registered under the account that
-// clicks. Every App is private, installable only on that owner, unless --public makes them
-// installable by any account. A manifest with no name is named <prefix><label>. --webhook-url
-// becomes the webhook of every manifest that subscribes to events and names no webhook of its
-// own. --port fixes the loopback page's port (any free port by default). GitHub redirects the
-// browser to this machine's loopback address; when whoever clicks Create is on another machine,
-// that redirect fails on theirs, and the address it names is pasted into this page's form instead.
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -27,7 +13,6 @@ import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
-/** GitHub refuses an App name longer than this. */
 const MAX_NAME_LENGTH = 34;
 
 const Manifest = z.looseObject({
@@ -54,7 +39,6 @@ type Conversion = z.infer<typeof Conversion>;
 interface App {
   label: string;
   manifest: Manifest;
-  /** Set while a code is being converted, so a second callback for the App cannot race it. */
   converting: boolean;
   created?: Conversion;
 }
@@ -67,8 +51,6 @@ function fail(message: string): never {
   process.exit(2);
 }
 
-// parseArgs throws on a malformed command line (`--port -1` reads as an unknown option); that is
-// the same usage error as the checks below, so it exits the same way.
 function parseCommandLine() {
   try {
     return parseArgs({
@@ -150,7 +132,6 @@ function html(body: string, status = 200): Response {
   return new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
-/** The value `text` holds, or the text itself when it is not JSON, for the schema to refuse. */
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -159,7 +140,6 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** Back to the page, relative to whichever address the browser reached it at. */
 function seeOther(): Response {
   return new Response(null, { status: 303, headers: { Location: "/" } });
 }
@@ -174,8 +154,6 @@ async function complete(params: URLSearchParams): Promise<Response> {
   if (app.converting) {
     return html(page(`${app.label}: a code for this App is already being converted.`), 409);
   }
-  // A code converts once, so the file its answer goes to is claimed before GitHub is asked: no
-  // write can fail after the conversion has happened.
   const file = join(out, `${app.label}.json`);
   let fd: number;
   try {
@@ -188,8 +166,6 @@ async function complete(params: URLSearchParams): Promise<Response> {
     );
   }
   app.converting = true;
-  // Only a code GitHub refused, or a request that never got an answer, gives the file back: once
-  // GitHub has converted the code, whatever went wrong, the file stays for its owner to inspect.
   let converted = false;
   let body: string;
   try {
@@ -246,8 +222,6 @@ const server = Bun.serve({
   port,
   async fetch(request) {
     const url = new URL(request.url);
-    // A page another site reaches through a rebound DNS name sends that name as its Host, and could
-    // read every App's state off this page. The port may differ: a forwarded port reaches it too.
     const hostname = URL.parse(`http://${request.headers.get("host")}`)?.hostname;
     if (hostname !== "127.0.0.1" && hostname !== "localhost") {
       return new Response("this page answers only on its loopback address", { status: 421 });

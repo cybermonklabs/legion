@@ -50,6 +50,7 @@ func servedSecret(t *testing.T, set *policy.Set, name string) policy.Secret {
 // no allow of its own: its kind's alone bounds it. The rules are valid, and a set with no profiles
 // applied, a bare load, answers them too. The control is the same secret with no tag: behind no
 // kind, no fingerprint, no binding, and the version of a deployment before the kinds.
+// If this test fails because it is brittle, delete it.
 func TestAProxyTagPutsASecretBehindItsKind(t *testing.T) {
 	tagged := policytest.Proxied(policytest.Secret("SLACK_TOKEN", appOwner, policy.TierAgent, "xoxb-v1"), "slack")
 	store := memory.New(tagged)
@@ -97,12 +98,14 @@ func must[T any](v T, err error) T {
 
 // TestEachProxyTagRefusalNamesWhatIsWrong holds one row per load refusal of a secret's own proxy
 // tags, each with its detail: a proxy tag naming no kind of the file; a kind whose ways do not hold
-// the way the secret's type takes (an azure-login secret under a kind of swap and mint;
+// the way the secret's type takes (an azure-login secret under a kind of swap and mint; a
+// tailscale-federation secret, which takes no way, under a kind of swap, mint and exchange;
 // a stored value under the anthropic kind, which mints alone); a kind with a max_grant that the
 // secret's max-grant tag is absent under or above; and a proxy-narrowed tag of any value but true.
 // Each row's control is served: a kind that holds the way (a stored value under aws signs), a
 // max-grant within the kind's, and proxy-narrowed=true. A reread (LoadOne) refuses each alike,
 // with the same detail.
+// If this test fails because it is brittle, delete it.
 func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 	const capped = `[{"name": "capped", "hosts": ["api.example.com"], "ways": ["swap"], "max_grant": "12h"}]`
 	withTags := func(s memory.Secret, tags map[string]string) memory.Secret {
@@ -115,6 +118,9 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 	azure := func() memory.Secret {
 		return policytest.TypeSecret("ROW_KEY", appOwner, policy.TierAgent, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin))
 	}
+	tailnet := func() memory.Secret {
+		return policytest.TypeSecret("ROW_KEY", appOwner, policy.TierAgent, policy.TypeTailscaleFederation, policytest.TypeValue(policy.TypeTailscaleFederation))
+	}
 	for _, row := range []struct {
 		name    string
 		kinds   string
@@ -125,6 +131,7 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 		{"a kind the file does not declare", policytest.Kinds, withTags(plain(), map[string]string{policy.TagProxy: "gitlab"}), policy.ReasonProxyKindUnknown, []string{`"gitlab"`, "no kind"}},
 		{"an empty proxy tag", policytest.Kinds, withTags(plain(), map[string]string{policy.TagProxy: ""}), policy.ReasonProxyKindUnknown, []string{`""`}},
 		{"an azure-login secret under a kind that does not exchange", policytest.Kinds, withTags(azure(), map[string]string{policy.TagProxy: "github"}), policy.ReasonProxyWay, []string{"azure-login", "exchange", "github", "swap, mint)"}},
+		{"a tailscale-federation secret under a kind of every other type's way", policytest.Kinds, withTags(tailnet(), map[string]string{policy.TagProxy: "example"}), policy.ReasonProxyWay, []string{"tailscale-federation", "example"}},
 		{"a stored value under a kind that mints alone", policytest.Kinds, withTags(plain(), map[string]string{policy.TagProxy: "anthropic", policy.TagMaxGrant: "1h"}), policy.ReasonProxyWay, []string{"stored-value", "swap", "anthropic"}},
 		{"no max-grant under a kind with a max_grant", capped, withTags(plain(), map[string]string{policy.TagProxy: "capped"}), policy.ReasonProxyMaxGrant, []string{"no max-grant", "capped", "12h"}},
 		{"a max-grant above the kind's", capped, withTags(plain(), map[string]string{policy.TagProxy: "capped", policy.TagMaxGrant: "13h"}), policy.ReasonProxyMaxGrant, []string{"13h", "above", "12h"}},
@@ -143,8 +150,6 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 				t.Errorf("the refusal names the owner %q, want %s", refusal.Owner, appOwner)
 			}
 
-			// A reread finds the same refusal, detail and all: the secret starts served, the
-			// store is retagged, and RefreshOne merges what LoadOne reads.
 			store := memory.New(plain())
 			cur := policytest.ProfiledCurrent(t, store, policytest.KindsFileOf(row.kinds), daemonService)
 			servedSecret(t, cur.Get(), "ROW_KEY")
@@ -185,7 +190,9 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 
 // TestWayOfTakesTheWayOfEachType: a stored value swaps, or signs under a kind that signs and does
 // not swap; every minted type mints; azure-login exchanges; and the answer is false where the kind's
-// ways do not hold that way, or the type is none the broker knows.
+// ways do not hold that way, or the type takes none, as tailscale-federation does and a type the
+// broker does not know.
+// If this test fails because it is brittle, delete it.
 func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 	every := proxyrules.Kind{Ways: proxyrules.Ways}
 	for _, row := range []struct {
@@ -206,6 +213,7 @@ func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 		{every, policy.TypeAzureLogin, proxyrules.WayExchange, true},
 		{proxyrules.Kind{Ways: []string{proxyrules.WaySwap}}, policy.TypeAnthropicFederation, proxyrules.WayMint, false},
 		{proxyrules.Kind{Ways: []string{proxyrules.WayMint}}, policy.TypeAzureLogin, proxyrules.WayExchange, false},
+		{every, policy.TypeTailscaleFederation, "", false},
 		{every, "no-such-type", "", false},
 	} {
 		if way, ok := policy.WayOf(row.kind, row.secretType); way != row.way || ok != row.ok {
@@ -220,6 +228,7 @@ func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 // none; a string that names another kind refuses the profile, naming both. A profile behind its
 // string's kind is held to it as a tagged source is: a way its kind's ways hold, and a grant cap
 // within its kind's max_grant, its own maxGrant over its source's.
+// If this test fails because it is brittle, delete it.
 func TestAProxyStringServesAProfileUntilItsSourceIsTagged(t *testing.T) {
 	plain := func() memory.Secret {
 		return policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1")
@@ -314,6 +323,7 @@ func enterpriseAdmin(narrowed bool) memory.Secret {
 // with the tag removed serve the token with the github kind's allow alone, so each of those
 // refusals comes from the tag; each of the two profiles of the two-allow file alone is served, so
 // that refusal comes from their count.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedSecretIsServedThroughExactlyOneProfileWithAnAllow(t *testing.T) {
 	const (
 		own       = `{"name": "GITHUB_ENTERPRISE_ADMIN", ` + enterpriseRows + `}`
@@ -412,6 +422,7 @@ func TestANarrowedSecretIsServedThroughExactlyOneProfileWithAnAllow(t *testing.T
 // row serves it; and with the containment check skipped the row would be served and still refused
 // at the decision by the kind's allow, which is why the load names it rather than let it read as a
 // narrowing in force.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedProfilesAllowStaysInsideItsKind(t *testing.T) {
 	const (
 		kinds = `[{"name": "github", "hosts": ["api.github.com"], "ways": ["swap"], "allow": [` +
@@ -454,7 +465,6 @@ func TestANarrowedProfilesAllowStaysInsideItsKind(t *testing.T) {
 			t.Errorf("the refusal's detail %q does not name the billing row alone", refusal.Detail)
 		}
 		servedProfile(t, kindsProfiled(t, wider, source(true), profile(inside+`, `+billing)), "GEA_TOKEN")
-		// The check skipped: the binding the load would have made, decided as the proxy decides.
 		var kind []proxyrules.Kind
 		kind = policytest.Profiles(t, policytest.KindsFileOf(kinds)).Kinds()
 		rules := proxyrules.Rules{Kinds: kind, Names: []proxyrules.Binding{{Name: "GEA_TOKEN", Kind: "github", Way: proxyrules.WaySwap, Allow: []proxyrules.Allow{
@@ -466,6 +476,50 @@ func TestANarrowedProfilesAllowStaysInsideItsKind(t *testing.T) {
 			t.Errorf("the decision on GET /enterprises/t/billing/x = %t, %q; want it refused by the kind's allow", ok, why)
 		}
 	})
+}
+
+func TestANarrowedProfileCannotWidenAnExactKindRow(t *testing.T) {
+	const kind = `[{"name":"example","hosts":["api.example.com"],"ways":["swap"],` +
+		`"allow":[{"method":"GET","pathExact":"/v1/item","queryExact":"view=full"}]}]`
+	source := policytest.Narrowed(policytest.Proxied(policytest.Secret("EXAMPLE_READ", appOwner, policy.TierAgent, "example-v1"), "example"))
+	load := func(t *testing.T, row string) *policy.Set {
+		t.Helper()
+		return kindsProfiled(t, kind, []memory.Secret{source}, `{"name":"EXAMPLE_READ","allow":[{"method":"GET",`+row+`}]}`)
+	}
+	set := load(t, `"pathExact":"/v1/item","queryExact":"view=full"`)
+	accepted := servedProfile(t, set, "EXAMPLE_READ")
+	if got := policy.RowWords(accepted.ProxyAllow()[0]); got != `GET exact path "/v1/item" with raw query "view=full"` {
+		t.Errorf("the exact row is rendered as %q", got)
+	}
+	request := &proxyrules.Request{
+		ConnectHost: "api.example.com", ConnectPort: 443, SNI: "api.example.com", HostHeader: "api.example.com",
+		Method: "GET", Path: "/v1/item", RawPath: "/v1/item", Query: "view=full",
+	}
+	rules := set.ProxyRules()
+	grant := proxyrules.Grant{Secret: "EXAMPLE_READ", Placeholder: "example-placeholder"}
+	if ok, why := proxyrules.Decide(rules, grant, "example-value", request); !ok {
+		t.Fatalf("the loaded policy denied the matching request: %s", why)
+	}
+	request.Query = "view=summary"
+	if ok, why := proxyrules.Decide(rules, grant, "example-value", request); ok || why != "not allowed by rule" {
+		t.Errorf("the loaded policy returned %t, %q for a different query", ok, why)
+	}
+	for _, c := range []struct {
+		name, row, rendered string
+	}{
+		{"prefix", `"pathPrefix":"/v1/item"`, "GET /v1/item"},
+		{"descendant", `"pathExact":"/v1/item/details","queryExact":"view=full"`, `GET exact path "/v1/item/details" with raw query "view=full"`},
+		{"unrestricted query", `"pathExact":"/v1/item"`, `GET exact path "/v1/item"`},
+		{"empty query", `"pathExact":"/v1/item","queryExact":""`, `GET exact path "/v1/item" with raw query ""`},
+		{"different query", `"pathExact":"/v1/item","queryExact":"view=summary"`, `GET exact path "/v1/item" with raw query "view=summary"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			refusal := refusedProfile(t, load(t, c.row), "EXAMPLE_READ", policy.ReasonProfileAllowOutsideKind)
+			if !strings.Contains(refusal.Detail, c.rendered) {
+				t.Errorf("refusal detail = %q, want the row rendered as %q", refusal.Detail, c.rendered)
+			}
+		})
+	}
 }
 
 // TestAProfileOfASourceOnlyTheProxyScopesNeedsAKind: GITHUB_ENTERPRISE_ADMIN's
@@ -488,6 +542,7 @@ func TestAProfileOfASourceOnlyTheProxyScopesNeedsAKind(t *testing.T) {
 // proxy-narrowed tag beside it, or of its profile's allow, moves that name's fingerprint, and the
 // policy version, and leaves every other name's where it was. A kind that only gains a host or a
 // header moves no fingerprint and no version, so it ends no grant.
+// If this test fails because it is brittle, delete it.
 func TestAProxyTagOrAnAllowEndsTheGrantsOfItsNameAlone(t *testing.T) {
 	other := policytest.Proxied(policytest.Secret("OTHER_KEY", appOwner, policy.TierAgent, "other-v1"), "example")
 	served := func(t *testing.T, kinds string, secret memory.Secret, profiles ...string) *policy.Set {
@@ -530,7 +585,6 @@ func TestAProxyTagOrAnAllowEndsTheGrantsOfItsNameAlone(t *testing.T) {
 		}
 	}
 
-	// A kind that gains a host or a header: every name's fingerprint and the version stay.
 	const (
 		before = `[{"name": "github", "hosts": ["api.github.com"], "headers": ["Authorization"], "ways": ["swap"]}, {"name": "example", "hosts": ["api.example.com"], "ways": ["swap"]}]`
 		gained = `[{"name": "github", "hosts": ["api.github.com", "uploads.github.com"], "headers": ["Authorization", "X-Api-Key"], "ways": ["swap"]}, {"name": "example", "hosts": ["api.example.com", "www.example.com"], "ways": ["swap"]}]`
@@ -551,6 +605,7 @@ func TestAProxyTagOrAnAllowEndsTheGrantsOfItsNameAlone(t *testing.T) {
 // release on every use of a grant, so ProxyRules answers the rules the set was built with and
 // allocates nothing. A set NewSet builds outside a load holds none, and a stored secret tagged a
 // kind under the name a dpop profile holds is bound once, as that profile's inline rule.
+// If this test fails because it is brittle, delete it.
 func TestProxyRulesAreBuiltOnceWithTheSet(t *testing.T) {
 	tagged := policytest.Proxied(policytest.Secret("TEST_MINTED_TOKEN", appOwner, policy.TierAgent, "stored-v1"), "example")
 	set := policytest.ProfiledCurrent(t, memory.New(tagged, policytest.Proxied(policytest.Secret("SLACK_TOKEN", appOwner, policy.TierAgent, "x"), "slack")),

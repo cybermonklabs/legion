@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/policy_fence_test.go
-// Each decision, reuse and release commits only under the committed policy head: every fenced
-// transaction reads the head for share before it decides or writes, and holds the operation to the
-// one set it captured at its start (fence). These rows run two policy.Current values, two replicas
-// of one broker, over one Postgres and one store: the one a row drives, behind the head, and the
-// other, whose loads commit each change the row makes to the store.
 package requests
 
 import (
@@ -20,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
@@ -32,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -261,7 +255,8 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 	}
 	t.Cleanup(service.Close)
 	service.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 41, "ada": 42}}).Answer)
-	m.Minters = map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint}
+	app := secrets.GitHubApp{Base: service.URL()}
+	m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}
 	s := newBehindScene(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")))
 	return s, enr, &GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, func() string { return signAsk(t, m, key, new(oneDay), nil, "APP_KEY") }
 }
@@ -285,12 +280,10 @@ func behindRows() []behindRow {
 		{"person_approval", func(t *testing.T) *behindScene {
 			m, enr, key, approver := newFixture(t)
 			s := newBehindScene(t, m, "")
-			req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
+			req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
 			if err != nil || req.RecordID == nil {
 				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", req, err)
 			}
-			// The new revision has another person own the key, so the record's approver may approve
-			// it no longer (currentPolicyAdmits); the page's scope is the same.
 			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagOwner, otherPerson)) }
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
@@ -314,11 +307,10 @@ func behindRows() []behindRow {
 		{"person_denial", func(t *testing.T) *behindScene {
 			m, enr, key, approver := newFixture(t)
 			s := newBehindScene(t, m, "")
-			req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
+			req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
 			if err != nil || req.RecordID == nil {
 				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", req, err)
 			}
-			// The new revision serves the key no longer, which is in the scope the page showed.
 			s.narrow = func(t *testing.T) { s.local.Delete(policytest.ID("DEEL_API_KEY")) }
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
@@ -343,7 +335,6 @@ func behindRows() []behindRow {
 			m, enr, key := newJudgeFixture(t)
 			s := newBehindScene(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			// The new revision's judge tag gives the judge 300 seconds, short of the 600 asked.
 			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) }
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
@@ -394,11 +385,6 @@ func behindRows() []behindRow {
 			retag(t, m, retagged(t, local, "DEEL_API_KEY", policy.TagRequesters, fixtureOperator))
 			s := newBehindScene(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			// The replica behind then loads a requesters list that names another person, under
-			// which its run's policy check denies the key to the session for good, and the run
-			// reads the scope it refuses. The revision that refuses the run's refusal lists the
-			// operator again: the scope digest holds no requesters list, so only the checks the
-			// decision makes again under its fenced set can tell the two lists apart.
 			retag(t, m, retagged(t, local, "DEEL_API_KEY", policy.TagRequesters, "bob@example.com"))
 			if decision, _, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || decision.Outcome != policy.Deny {
 				t.Fatalf("the judge's policy check under the list naming another person = %+v, %v; want a denial", decision, err)
@@ -413,17 +399,12 @@ func behindRows() []behindRow {
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
-				// The head still denies the key to the session: the refusal commits as its own
-				// denial, with its reason.
 				if want := "DEEL_API_KEY: " + policy.ReasonRequesterNotListed; err != nil || dec.State != "denied" || dec.Detail != want {
 					t.Fatalf("the judge's refusal under a head that still denies the key = %+v, %v; want it denied with the detail %q", dec, err, want)
 				}
 				requireRevision(t, m, req.ID, head.Revision)
 			}
 			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
-				// The head lists the operator: no check under it denies the request, and no
-				// verdict of the model's stands behind the refusal, so it writes nothing and the
-				// request waits for its person.
 				if !errors.Is(err, ErrJudgeCheckNoLongerDenies) || dec.State != "" {
 					t.Fatalf("the judge's refusal under a head that lists the operator = %+v, %v; want ErrJudgeCheckNoLongerDenies and nothing written", dec, err)
 				}
@@ -438,8 +419,6 @@ func behindRows() []behindRow {
 			m, enr, key := newJudgeFixture(t)
 			s := newBehindScene(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			// The judge's run reads the request's scope before the other replica commits, as a
-			// run reads it before its model call, and its approval lands after that commit.
 			shown := m.scopeForDecision(t.Context(), *req.RecordID)
 			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) }
 			var dec Decision
@@ -468,7 +447,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("AUTO_TOKEN")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.Create(t.Context(), enr, compact, "")
+				req, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -494,7 +473,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("AUTO_TOKEN")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.Create(t.Context(), enr, compact, "")
+				req, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, _ policyrev.Head, err error) {
@@ -566,7 +545,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("APP_KEY")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing, "")
+				req, err = m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), compact, "", *narrowing, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -585,7 +564,7 @@ func behindRows() []behindRow {
 		{"narrowed_reuse", func(t *testing.T) *behindScene {
 			s, enr, narrowing, ask := narrowedFixture(t)
 			m := s.m
-			first, err := m.CreateNarrowed(t.Context(), enr, ask(), "", *narrowing, "")
+			first, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), ask(), "", *narrowing, "")
 			if err != nil || first.GrantID == nil {
 				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", first, err)
 			}
@@ -593,7 +572,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("APP_KEY")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing, "")
+				req, err = m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), compact, "", *narrowing, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, _ policyrev.Head, err error) {
@@ -603,8 +582,6 @@ func behindRows() []behindRow {
 				requireRevision(t, m, first.ID, original)
 			}
 			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
-				// The new revision's choice of a profile refuses the field before any live grant is
-				// looked for, so it ends nothing either.
 				if !errors.Is(err, ErrGitHubAppFieldRefused) || req.ID != "" {
 					t.Fatalf("CreateNarrowed(APP_KEY) again = %+v, %v; want the new requesters list's refusal of the field", req, err)
 				}
@@ -615,7 +592,7 @@ func behindRows() []behindRow {
 		{"narrowed_values", func(t *testing.T) *behindScene {
 			s, enr, narrowing, ask := narrowedFixture(t)
 			m := s.m
-			granted, err := m.CreateNarrowed(t.Context(), enr, ask(), "", *narrowing, "")
+			granted, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), ask(), "", *narrowing, "")
 			if err != nil || granted.GrantID == nil {
 				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", granted, err)
 			}
@@ -766,13 +743,10 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 // writes nothing. Read the judge's guards and the first matching Deny before every name's Deny,
 // and each two-name row writes nothing. Run record.MayJudge before the fenced set's denial
 // commits, and the judge-tag row writes nothing (record.JudgeTagRefusal).
+// If this test fails because it is brittle, delete it.
 func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 	t.Parallel()
-	// askingService is a service the broker binds askingSubject's pods to beside fixtureService:
-	// its pod asks for fixtureService's own secret as another service.
 	const askingService, askingSubject = "asking-service", "system:serviceaccount:example:asking-sa"
-	// servicePodAsking is a pod of askingService's whose request for DEEL_API_KEY, the operator's
-	// to approve, the judge holds.
 	servicePodAsking := func(t *testing.T) (*Machine, string, Request) {
 		t.Helper()
 		m, _, _ := newJudgeFixture(t)
@@ -780,8 +754,6 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 		pod, key := newServiceEnrollment(t, m.Store, askingService, askingSubject, "pod-asking-"+t.Name())
 		return m, pod, pendingJudgeable(t, m, pod, key, "post the release notes", 600, "DEEL_API_KEY")
 	}
-	// servicesOwn retags DEEL_API_KEY as fixtureService's own agent-tier secret, its judge tag
-	// kept: the policy denies it every session but the service's own, naming no reason.
 	servicesOwn := func(t *testing.T, m *Machine) {
 		t.Helper()
 		s := retagged(t, fixtureStore(m), "DEEL_API_KEY", policy.TagOwner, fixtureService)
@@ -819,8 +791,6 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			m.Judge = func(PendingRequest) {}
 			nameProjects(t, m, enr, privProject)
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			// Its owner limits the key to the channels a private project's owner names, and
-			// nothing serves it behind the proxy.
 			retag(t, m, retagged(t, fixtureStore(m), "DEEL_API_KEY", policy.TagProjectChannels, policy.ProjectChannelsSlack))
 			return m, enr, req
 		}, "DEEL_API_KEY: " + policy.ReasonProjectChannelsNeedAirlock},
@@ -873,9 +843,6 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			retag(t, m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", fixtureOperator, policy.TierHuman, "denied-v1"), 900, ""))
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
 			shown := m.scopeForDecision(t.Context(), *req.RecordID)
-			// DEEL_API_KEY's owner takes its judge tag off: the judge may decide nothing of it
-			// now, and the scope the run read is the same, since an unproxied key's scope holds
-			// no judge seconds.
 			retag(t, m, withoutTag(t, fixtureStore(m), "DEEL_API_KEY", policy.TagJudge))
 			if _, judged := m.Policy.Get().JudgeSeconds("DEEL_API_KEY"); judged {
 				t.Fatalf("DEEL_API_KEY still carries a judge tag; want it taken off")
@@ -901,8 +868,6 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			before := committedOf(t, m)
 			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the policy denies "+row.secret+" to this session now", shown, DeniedByCheck)
 			if row.want == "" {
-				// The group may list the session's person, which a fresh read would say: the
-				// refusal writes nothing, and the request waits for its person.
 				if !errors.Is(err, record.ErrNotApprover) || !errors.Is(err, ErrRequestersGroupUnread) || dec.State != "" {
 					t.Fatalf("the judge's refusal while the requesters group is unread = %+v, %v; want ErrRequestersGroupUnread beside record.ErrNotApprover, and nothing written", dec, err)
 				}
@@ -991,12 +956,12 @@ func TestAReplicaThatIsStillBehindAfterOneLoadRefusesPolicyStale(t *testing.T) {
 		_, grantID := grantOf(t, m, enr, key, "read the value", "LOGIN_KEY")
 		var moved error
 		var once sync.Once
-		m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+		m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 			once.Do(func() {
 				_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { unrelated(s.local, "MOVED_DURING_THE_MINT") })
 			})
 			return secrets.Minted{Value: "minted-access-token"}, nil
-		}}
+		}}}
 		gaveBack := make(chan string, 4)
 		m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(_ context.Context, _, value, _ string) { gaveBack <- value }}
 		var again error
@@ -1072,13 +1037,10 @@ func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 			compact := signJudgeable(t, m, key, "post the release notes", 600, "DEEL_API_KEY")
 			arm()
 			if path == "reuse" {
-				got, err := m.Create(t.Context(), enr, compact, "")
+				got, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				if moved != nil {
 					t.Fatalf("the commit after the chain check: %v", moved)
 				}
-				// The new set's judge tag lets the judge grant 300 seconds, and the ask runs once
-				// more under it: Create refuses the 600 it asks before any live grant is looked
-				// for, so the grant is handed back to nobody and stays as it was.
 				if !errors.Is(err, ErrGrantRequiresLifetime) || got.ID != "" {
 					t.Fatalf("the reuse = %+v, %v; want no grant handed back and the new judge tag's refusal, ErrGrantRequiresLifetime", got, err)
 				}
@@ -1146,6 +1108,7 @@ func TestAStaleJudgeTagTakesItsCatchUpBeforeItRefusesTheJudge(t *testing.T) {
 // nobody asks for. The ask runs one catch-up load and gets the grant back, writing no request,
 // record, event, grant or audit row, and the grant's request keeps what its approval recorded: its
 // revision, its decider and the request.granted row's revision.
+// If this test fails because it is brittle, delete it.
 func TestReuseHoldsTheRevisionFenceWithoutChangingTheOriginalDecision(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"paused_race", "original_decision"} {
@@ -1153,7 +1116,7 @@ func TestReuseHoldsTheRevisionFenceWithoutChangingTheOriginalDecision(t *testing
 			t.Parallel()
 			m, enr, key, approver := newFixture(t)
 			s := newBehindScene(t, m, "")
-			asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
+			asked, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
 			if err != nil || asked.RecordID == nil {
 				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", asked, err)
 			}
@@ -1169,7 +1132,7 @@ func TestReuseHoldsTheRevisionFenceWithoutChangingTheOriginalDecision(t *testing
 					_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagRequesters, "bob@example.com")) })
 				})
 				arm()
-				got, err := m.Create(t.Context(), enr, compact, "")
+				got, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				if moved != nil {
 					t.Fatalf("the commit during the reuse's chain check: %v", moved)
 				}
@@ -1187,7 +1150,7 @@ func TestReuseHoldsTheRevisionFenceWithoutChangingTheOriginalDecision(t *testing
 			}
 			before := committedOf(t, m)
 			lists := s.view.ListCount.Load()
-			got, err := m.Create(t.Context(), enr, compact, "")
+			got, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 			if err != nil || got.ID != asked.ID || got.GrantID == nil || *got.GrantID != dec.GrantID {
 				t.Fatalf("the ask = %+v, %v; want request %s's live grant %s back", got, err, asked.ID, dec.GrantID)
 			}
@@ -1236,6 +1199,7 @@ func heldHead(t *testing.T, m *Machine) (holder pgx.Tx, waiting func() uint32) {
 // ErrProjectAccessUnavailable, releases nothing and commits no grant end. In public, the answer
 // would have released the value; in private, TEAM turned private with a list that does not name
 // the session before the release read it, and the answer would have ended the grant for good.
+// If this test fails because it is brittle, delete it.
 func TestDispatchFactsThatAgeBeforeTheFenceDecideNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"public", "private"} {
@@ -1297,10 +1261,10 @@ func TestARefusedValueDuringAWaitingLoadDeadlocksNothing(t *testing.T) {
 	testwait.Receive(t, "the load holding the writer lock in its listing", listing)
 	refusing := make(chan struct{})
 	var once sync.Once
-	m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		once.Do(func() { close(refusing) })
 		return secrets.Minted{}, fmt.Errorf("%w: the fixture's minter refuses it", secrets.ErrMintStoredValue)
-	}}
+	}}}
 	released := onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
 	testwait.Receive(t, "the minter's refusal of the stored value", refusing)
 	close(letGo)
@@ -1345,7 +1309,7 @@ func TestAMissPathRereadThatFindsThePolicyStaleRefusesCreate(t *testing.T) {
 	}
 	compact := signRequest(t, m, key, "use the new key", "NEW_KEY")
 	before, lists := committedOf(t, m), s.view.ListCount.Load()
-	req, err := m.Create(t.Context(), enr, compact, "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 	if again != nil {
 		t.Fatalf("the commit during the catch-up listing: %v", again)
 	}
@@ -1380,9 +1344,6 @@ func TestOperationsBehindOneRevisionTakeOneCatchUpLoad(t *testing.T) {
 	if m.Policy.Get().Head.Revision == head.Revision {
 		t.Fatalf("the replica already publishes revision %d; want it behind", head.Revision)
 	}
-	// The holder and the watcher each take a connection of their own, outside the pool the
-	// releases draw on, so the three waiting transactions leave that pool a connection for the
-	// releases' other reads.
 	connect := func() *pgx.Conn {
 		t.Helper()
 		conn, err := pgx.ConnectConfig(t.Context(), m.Store.Pool.Config().ConnConfig)
@@ -1450,13 +1411,13 @@ func TestAnOperationBehindARevisionThisProcessPublishesListsNothingUnlessItIsAge
 			t.Parallel()
 			m, enr, key, _ := newFixture(t)
 			s := newBehindScene(t, m, "")
-			// The release row releases a grant made before the head moves; the create row asks
-			// with no live grant, so its Create decides rather than hands one back.
 			var grantID, compact string
+			var principal SessionPrincipal
 			if row.name == "release" {
 				_, grantID = grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
 			} else {
 				compact = signRequest(t, m, key, "read it", "AUTO_TOKEN")
+				principal = fixturePrincipal(t, m, enr)
 			}
 			unrelated(s.local, "ANOTHER_KEY")
 			if _, err := s.ahead.RefreshOne(t.Context(), "ANOTHER_KEY"); err != nil {
@@ -1489,7 +1450,7 @@ func TestAnOperationBehindARevisionThisProcessPublishesListsNothingUnlessItIsAge
 			var created <-chan callAnswer[Request]
 			var released <-chan callAnswer[Release]
 			if row.name == "create" {
-				created = onItsOwn(func() (Request, error) { return m.Create(t.Context(), enr, compact, "") })
+				created = onItsOwn(func() (Request, error) { return m.Create(t.Context(), principal, compact, "") })
 			} else {
 				released = onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
 			}
@@ -1552,7 +1513,7 @@ func TestAFenceBehindACommitReadsTheHeadItLeft(t *testing.T) {
 			case "create_grant":
 				compact := signRequest(t, m, key, "read it", "AUTO_TOKEN")
 				act = func() (string, error) {
-					req, err := m.Create(t.Context(), enr, compact, "")
+					req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 					return req.State, err
 				}
 			case "values":

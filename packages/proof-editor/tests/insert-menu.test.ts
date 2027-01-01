@@ -8,7 +8,7 @@ import type { FileInsertion } from "../src/lib";
 import { blockIdOf } from "../src/lib-headless";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { keyEvent, type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
-import { control, emptyLine, HOST, INSERT_ITEMS, key, LINE, labels, menu } from "./menu-dom";
+import { control, emptyLine, HOST, INSERT_ITEMS, items, key, LINE, labels, menu } from "./menu-dom";
 import { placeCaret } from "./paste";
 import { placeInCell } from "./table-actions";
 import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
@@ -16,7 +16,7 @@ import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 const CELL = "Before\n\n| H |\n| --- |\n| Blank |\n| Other |";
 
 function active(view: EditorView): string | null | undefined {
-  return menu(view)?.querySelector('[role="menuitem"][data-active]')?.textContent;
+  return menu(view)?.querySelector('[role="menuitem"][data-highlighted]')?.textContent;
 }
 
 function inEmptyLine(run: (editor: MarksEditor) => void | Promise<void>): Promise<void> {
@@ -128,7 +128,6 @@ for (const access of ["comment", "read"] as const) {
       handle.setAccess(access);
       expect(control(view, "Insert")).toBeNull();
       expect(menu(view)).toBeNull();
-      // The browser refuses typing at this root; custom DOM handlers must refuse edits too.
       expect(view.dom.getAttribute("contenteditable")).toBe("false");
       const before = view.state.doc;
       const input = new window.InputEvent("beforeinput", {
@@ -209,6 +208,32 @@ test("A5: pressing Insert opens every item without moving focus or selection", a
     expect(labels(view)).toEqual(INSERT_ITEMS);
     expect(view.hasFocus()).toBe(true);
     expect(view.state.selection.eq(before)).toBe(true);
+  });
+});
+
+test("the menu closes when something outside the editor takes the focus, and not before", async () => {
+  await inEmptyLine(({ view }) => {
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      control(view, "Insert")?.click();
+      for (const pressed of [menu(view), items(view)[0]]) {
+        for (const type of ["pointerdown", "mousedown"]) {
+          const down = new window.MouseEvent(type, { bubbles: true, cancelable: true });
+          expect(pressed?.dispatchEvent(down)).toBe(false);
+        }
+      }
+      items(view)[2]?.focus();
+      expect(document.activeElement).toBe(items(view)[2] ?? null);
+      expect(labels(view)).toEqual(INSERT_ITEMS);
+      view.focus();
+      view.dom.blur();
+      expect(view.hasFocus()).toBe(false);
+      expect(labels(view)).toEqual(INSERT_ITEMS);
+      outside.focus();
+      expect(labels(view)).toEqual([]);
+    } finally {
+      outside.remove();
+    }
   });
 });
 
@@ -363,6 +388,8 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
             src: insertions[0].picture.address,
             alt: file.name,
             title: "",
+            link: null,
+            linkTitle: null,
           });
           calls.push(insertions);
         },

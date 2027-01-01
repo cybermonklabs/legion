@@ -7,26 +7,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// clickHouseMigrationLockKey is the session-level advisory key Dispatch's ClickHouse migration
-// runner (internal/dispatch/telemetry) holds while it reads the store's applied versions and
-// applies the rest: "CHSCHEMA" as a 64-bit key, which no hashtext key reaches, for the reason
-// processes.registryLock gives. It is a key of its own, not migrationLockKey, so a ClickHouse
-// that is slow or down never holds Dispatch's Postgres migrations, nor the auto-deployer's read
-// of them, behind it.
 const clickHouseMigrationLockKey int64 = 0x4348534348454D41
 
-// clickHouseKeyName is how the log lines and errors name clickHouseMigrationLockKey.
 const clickHouseKeyName = "the ClickHouse migration advisory lock"
 
-// WithClickHouseMigrationKey runs fn while this process holds clickHouseMigrationLockKey, so two
-// replicas that boot at once never apply ClickHouse's migrations together. It takes the key as
-// the Postgres runner takes its own (withSessionKey). fn holds no transaction: what it does is
-// ClickHouse's, over HTTP.
-func (s *Store) WithClickHouseMigrationKey(ctx context.Context, fn func(context.Context) error) error {
+// WithClickHouseMigrationKey runs fn while a Postgres session holds the key of the event store's
+// migrations (telemetry.Lock). held asks that session, whose end frees the key.
+func (s *Store) WithClickHouseMigrationKey(ctx context.Context, fn func(ctx context.Context, held func(context.Context) error) error) error {
 	if s == nil || s.Pool == nil {
 		return errors.New("take " + clickHouseKeyName + ": store pool required")
 	}
-	return s.withSessionKey(ctx, clickHouseMigrationLockKey, clickHouseKeyName, func(ctx context.Context, _ *pgxpool.Conn) error {
-		return fn(ctx)
+	return s.withSessionKey(ctx, clickHouseMigrationLockKey, clickHouseKeyName, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return fn(ctx, func(ctx context.Context) error {
+			check, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
+			defer cancel()
+			return conn.Ping(check)
+		})
 	})
 }

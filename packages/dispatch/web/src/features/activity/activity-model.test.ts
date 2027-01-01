@@ -7,10 +7,9 @@ import {
 
 import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { activityDescription, buildActivityItems, dateKey } from "./activity-model";
+import type * as ActivityModel from "./activity-model";
+import { activityDescription, buildActivityItems, dateKey, dayLabel } from "./activity-model";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -40,8 +39,6 @@ function message(seq: number, at: string): DispatchEvent {
   };
 }
 
-// The day a line falls on is its local calendar day, so the fixtures are built from local
-// components rather than from UTC instants that could land on either side of midnight.
 test("day dividers name Today and Yesterday and spell an older day in full", () => {
   const today = new Date(2026, 8, 10, 12, 0, 0);
   const yesterday = new Date(2026, 8, 9, 12, 0, 0);
@@ -59,7 +56,6 @@ test("day dividers name Today and Yesterday and spell an older day in full", () 
   expect(items.flatMap((item) => (item.kind === "day-divider" ? [item.label] : []))).toEqual([
     "Today",
     "Yesterday",
-    // A day in another year carries that year; the two days above carry none.
     new Intl.DateTimeFormat(undefined, {
       day: "numeric",
       month: "long",
@@ -67,6 +63,46 @@ test("day dividers name Today and Yesterday and spell an older day in full", () 
       year: "numeric",
     }).format(older),
   ]);
+});
+
+test.each(["Pago_Pago", "Auckland"])(
+  "day labels keep their calendar date in each time zone after the page opened in %s",
+  async (opened) => {
+    const previousZone = process.env.TZ;
+    try {
+      process.env.TZ = `Pacific/${opened}`;
+      const model: typeof ActivityModel = await import(`./activity-model.ts?opened-in-${opened}`);
+      for (const zone of ["Pacific/Pago_Pago", "Pacific/Auckland"]) {
+        process.env.TZ = zone;
+        for (const date of ["2026-12-28", "2025-12-28"]) {
+          const [year, month, day] = date.split("-").map(Number);
+          const local = new Date(year ?? 0, (month ?? 1) - 1, day);
+          const expected = new Intl.DateTimeFormat(undefined, {
+            day: "numeric",
+            month: "long",
+            weekday: "long",
+            ...(year === 2026 ? {} : { year: "numeric" }),
+          }).format(local);
+          expect(model.dayLabel(date, "2026-12-31")).toBe(expected);
+        }
+      }
+    } finally {
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
+  }
+);
+
+test("a day in a year before 100 is named with its own year", () => {
+  expect(dayLabel("13-06-01", "2026-12-31")).toBe(
+    new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      month: "long",
+      timeZone: "UTC",
+      weekday: "long",
+      year: "numeric",
+    }).format(new Date("0013-06-01"))
+  );
 });
 
 const projectEvent = {
@@ -116,8 +152,6 @@ test("a project's default assignee names the person it moved to; a retained clea
       type: "settings.project_default_assignee.updated",
     })
   ).toEqual(["set the default assignee of CORE to bob"]);
-  // Written before every project named a default: the stored row of a clear, and no
-  // `thread_logins`.
   expect(
     activityDescription({
       ...projectEvent,
@@ -127,8 +161,6 @@ test("a project's default assignee names the person it moved to; a retained clea
   ).toEqual(["cleared the default assignee of CORE"]);
 });
 
-// A comment written on the issue itself, on a document with no words of it chosen, or on a
-// document's words. An issue comment's payload names no document: `artifact_name` is "".
 function commented(document?: { name: string; quote?: string }): DispatchEvent {
   const author = { id: "alice", kind: "user" } as const;
   return {
@@ -169,13 +201,10 @@ function commented(document?: { name: string; quote?: string }): DispatchEvent {
   };
 }
 
-// A comment on the issue names no document and quotes nothing.
 test("a comment on the issue says it commented, naming no document", () => {
   expect(activityDescription(commented())).toEqual(["commented"]);
 });
 
-// A comment on a document that chose none of its words names the document and draws no empty
-// quote marks.
 test("a comment on a document with no quote names the document alone", () => {
   expect(activityDescription(commented({ name: "Spec" }))).toEqual(["commented on Spec"]);
 });
@@ -214,56 +243,71 @@ function commentDelivery(receipt: {
   };
 }
 
-test("a mention receipt says whether the mention reached its target", () => {
+const PLANNER = { sessionId: "planner", storedTitle: undefined };
+
+const QUEUED = ", which is stopped; it gets the message if it runs again within 72 hours";
+
+const KEPT = "; the role's next session gets it if one takes the role within one hour";
+
+test("a mention receipt says whether the mention was sent to its target, and names the target's agent", () => {
   expect(activityDescription(commentDelivery({ state: "sent" }))).toEqual([
-    "delivered a comment mention to session:planner",
+    "sent a comment mention to ",
+    PLANNER,
   ]);
   expect(activityDescription(commentDelivery({ state: "failed" }))).toEqual([
-    "could not deliver a comment mention to session:planner",
+    "could not deliver a comment mention to ",
+    PLANNER,
   ]);
-  // INFRA-626: the listener holds a queued mention for a session that is not running, which is
-  // neither a delivery nor a refusal, and the line says so as every queued attempt does.
   expect(activityDescription(commentDelivery({ state: "queued" }))).toEqual([
-    "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a comment mention for ",
+    PLANNER,
+    QUEUED,
   ]);
-  // A repeat the stream already held reached nobody new, which the line says rather than
-  // counting it as a second delivery.
   expect(activityDescription(commentDelivery({ duplicate: true, state: "sent" }))).toEqual([
-    "already delivered a comment mention to session:planner",
+    "already sent a comment mention to ",
+    PLANNER,
   ]);
-  // A queued repeat still waits for a session that is not running, so it reads as queued rather
-  // than as delivered.
   expect(activityDescription(commentDelivery({ duplicate: true, state: "queued" }))).toEqual([
-    "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a comment mention for ",
+    PLANNER,
+    QUEUED,
   ]);
+  expect(
+    activityDescription(commentDelivery({ session_id: "tester-7", state: "sent" })),
+    "the mention does not name the session that took it"
+  ).toEqual(["sent a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }]);
 });
 
-// A mention whose publish for its role the listener kept for the role's first holder - its 202 to
-// publishForRole - waits for the role's next session, so the line says it was kept for the role and
-// who gets it within the keep window rather than calling the role a stopped session. A role's
-// holder whose session stopped is still a session the message was stored for.
 test("a mention receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(commentDelivery({ state: "queued", target: role }))).toEqual([
-    `kept a comment mention for ${role}; the role's next session gets it if one takes the role within one hour`,
+    "kept a comment mention for ",
+    role,
+    KEPT,
   ]);
   expect(
     activityDescription(commentDelivery({ session_id: "planner", state: "queued", target: role }))
-  ).toEqual([
-    `queued a comment mention for ${role}, which is stopped; it gets the message if it runs again within 72 hours`,
+  ).toEqual(["queued a comment mention for ", PLANNER, QUEUED]);
+});
+
+test("a mention and a message that reached no session of a role name the role", () => {
+  const nobody = { error: "no session holds the role", session_id: "", target: "role:reviewer" };
+  expect(activityDescription(commentDelivery({ ...nobody, state: "failed" }))).toEqual([
+    "could not deliver a comment mention to ",
+    "role:reviewer",
+  ]);
+  expect(activityDescription(messageDelivery("failed", nobody))).toEqual([
+    "could not deliver a message to role:reviewer",
   ]);
 });
 
-// A delete appends one failed receipt per send of its post it ended, with its own words. That
-// receipt is no failure to deliver: the line says the post's delete ended the mention, while any
-// other failure still says the mention could not be delivered.
 test("a mention receipt the post's delete appended says the delete ended the mention", () => {
   expect(
     activityDescription(commentDelivery({ error: DELETED_POST_DELIVERY_ERROR, state: "failed" }))
-  ).toEqual(["the post's delete ended a comment mention to session:planner"]);
+  ).toEqual(["the post's delete ended a comment mention to ", PLANNER]);
   expect(
     activityDescription(commentDelivery({ error: "no live session planner", state: "failed" }))
-  ).toEqual(["could not deliver a comment mention to session:planner"]);
+  ).toEqual(["could not deliver a comment mention to ", PLANNER]);
 });
 
 function messageDelivery(
@@ -291,25 +335,25 @@ function messageDelivery(
   };
 }
 
-// A message the listener holds for a session that is not running has not reached that session.
-test("a message receipt says a queued message waits for the stopped session", () => {
-  expect(activityDescription(messageDelivery("sent"))).toEqual(["delivered a message"]);
+test("a message receipt says a sent message was sent, and a queued one waits for the stopped session, naming its agent", () => {
+  const planner = { sessionId: "planner", storedTitle: "planner" };
+  expect(activityDescription(messageDelivery("sent"))).toEqual(["sent a message to ", planner]);
   expect(activityDescription(messageDelivery("queued"))).toEqual([
-    "queued a message for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a message for ",
+    planner,
+    QUEUED,
   ]);
 });
 
-// A role-routed message whose publish the listener kept for the role's first holder - its 202 to
-// publishForRole - names no session.
 test("a message receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([
-    `kept a message for ${role}; the role's next session gets it if one takes the role within one hour`,
+    "kept a message for ",
+    role,
+    KEPT,
   ]);
 });
 
-// A failed message receipt is no delivery: it reads as a mention's failure does, naming the
-// target, and the one a delete appended for a send it ended says the delete ended it.
 test("a failed message receipt says it was not delivered, or that the post's delete ended it", () => {
   expect(
     activityDescription(messageDelivery("failed", { error: "no live session planner" }))
@@ -377,9 +421,6 @@ test("a check's state at a head, and a head's set of checks, say what Dispatch r
   ).toEqual([`reported that head ${head} of acme/widgets#70 has the checks k1, k2`]);
 });
 
-// A result's role is the one the recording session holds on the issue it recorded on, and empty
-// where it holds none there: the line ends by naming that issue in place of a role named "", and
-// a person, who holds no role, reads as a person.
 test("a recorded result of a session or a person with no role says it was recorded with no role of the issue", () => {
   const commit = "1".repeat(40);
   const recorded = (role: string, actor: DispatchEvent["actor"]): DispatchEvent => ({
@@ -413,10 +454,14 @@ test("a recorded result of a session or a person with no role says it was record
   expect(activityDescription(recorded("", { id: "alice", kind: "user" }))).toEqual([
     `recorded pass for check k1 at ${commit} as a person with no role of CORE-9`,
   ]);
+  const hidden = recorded("", session);
+  if (hidden.type !== "result.recorded") throw new Error("expected a recorded result");
+  const { issue: _issue, ...visible } = hidden.payload;
+  expect(activityDescription({ ...hidden, payload: visible })).toEqual([
+    `recorded pass for check k1 at ${commit} as a session with no role`,
+  ]);
 });
 
-// A session's own follow or leave of a comment thread reads as its act; one another writer made
-// names the session it added or removed, for `AgentName` to name by its title.
 test("a thread follower change says who followed or left the thread", () => {
   const follower = (
     type: "thread.follower_added" | "thread.follower_removed",
@@ -453,9 +498,6 @@ test("a thread follower change says who followed or left the thread", () => {
   ]);
 });
 
-// The Activity tab reads the issue's events with no check of the type, so an event a later build
-// of Dispatch added reaches its list too. It reads as its type, as the server wrote it, and the
-// list holds its line beside every other.
 test("an event of a type this build does not know reads as its type", () => {
   const event = {
     ...projectEvent,
@@ -467,5 +509,30 @@ test("an event of a type this build does not know reads as its type", () => {
   const items = buildActivityItems({ events: [event], lastReadSeq: 1, today: "2026-10-25" });
   expect(items.flatMap((item) => (item.kind === "event" ? [item.description] : []))).toEqual([
     ["recorded event artifact.archived"],
+  ]);
+});
+
+test("a row that stands for an event its reader may not see draws no line", () => {
+  const rows = [
+    message(1, "2026-10-25T09:00:00Z"),
+    { ...message(2, "2026-10-26T09:00:00Z"), payload: {}, type: "event.withheld" },
+    message(3, "2026-10-25T10:00:00Z"),
+  ] as DispatchEvent[];
+  const items = buildActivityItems({ events: rows, lastReadSeq: 3, today: "2026-10-27" });
+  expect(items.map((item) => (item.kind === "event" ? item.seq : item.kind))).toEqual([
+    "day-divider",
+    3,
+    1,
+  ]);
+});
+
+test("a result that its reader may not see reads as a result of the check alone", () => {
+  const check = { result_id: "res-1", check_issue: "CORE-1", check_block_id: "k1" };
+  const cut = (type: string, payload: object = check) =>
+    activityDescription({ ...projectEvent, issue_key: "CORE-1", payload, type } as DispatchEvent);
+  expect(cut("result.recorded")).toEqual(["recorded a result for check k1"]);
+  expect(cut("result.retracted")).toEqual(["retracted a result of check k1"]);
+  expect(cut("result.superseded", { ...check, supersedes: "res-0" })).toEqual([
+    "replaced the result for check k1",
   ]);
 });

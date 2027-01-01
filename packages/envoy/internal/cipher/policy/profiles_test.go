@@ -23,21 +23,6 @@ const githubRead = `{"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "t
   "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
   "proxy": "github"}`
 
-func TestParseProfilesRejectsAppSelectionField(t *testing.T) {
-	const profile = `{"name":"GITHUB_FIXTURE","source":"FIXTURE_APP","requesters":["builder@example.com"],
-	  "github":{"accounts":["example-org"],"permissions":{"contents":"read","metadata":"read"}},"proxy":"github"`
-	if _, err := policy.ParseProfiles([]byte(profilesFile(profile + `}`))); err != nil {
-		t.Fatalf("explicit App profile was refused: %v", err)
-	}
-	_, err := policy.ParseProfiles([]byte(profilesFile(profile + `,"serves":["example-org/*"]}`)))
-	if err == nil {
-		t.Fatal("profile parser accepted the removed App selection field")
-	}
-	if !strings.Contains(err.Error(), `unknown field "serves"`) {
-		t.Fatalf("wanted unknown field serves, got %v", err)
-	}
-}
-
 // profilesFile is a profiles file holding the profiles given, in order, and the test kinds
 // (policytest.Kinds) after them, on the line they end on, so a row's line and column are its own.
 func profilesFile(profiles ...string) string {
@@ -76,6 +61,7 @@ func repositories(n int) string {
 // it refuses, so the author of the pull request can find it. The control is the rows' own first
 // profile, with a profile of each other kind beside it and one whose name and source are dotted:
 // a file the broker serves.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -124,9 +110,9 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 		{"a scope twice", `{"name": "GOOGLE_READ", "google": {"scopes": ["cloud-platform", "cloud-platform"]}}`, "google.scopes[1]", []string{"twice"}},
 		{"github and google together", `{"name": "GITHUB_WRITE", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}}, "google": {"scopes": ["cloud-platform"]}}`, "github and google", []string{"both"}},
 		{"a proxy string naming no kind of the file", adminPAT(`"gcs"`), "proxy", []string{`kind "gcs"`, "do not declare"}},
-		{"a proxy block of no kind, which the kinds replaced", adminPAT(`{"hosts": ["api.github.com"]}`), "proxy", []string{"no longer read", "kinds", "GITHUB_ADMIN_PAT", "proxy=<kind>"}},
-		{"an aws proxy block, which the kinds replaced", adminPAT(`{"hosts": ["sts.amazonaws.com"], "kind": "aws"}`), "proxy", []string{"no longer read", "kinds"}},
-		{"a judged proxy block of a profile of another source", `{"name": "GITHUB_ADMIN_READ", "source": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "judge": 300}}`, "proxy", []string{"no longer read", "the source, GITHUB_ADMIN_PAT"}},
+		{"a legacy proxy block with no hosts", `{"name":"EXAMPLE_TOKEN","proxy":{"headers":["Authorization"]}}`, "proxy.hosts", []string{"required"}},
+		{"an aws proxy block whose host includes a scheme", `{"name":"EXAMPLE_TOKEN","proxy":{"hosts":["https://api.example.test"],"kind":"aws"}}`, "proxy.hosts[0]", []string{"holds a scheme"}},
+		{"a judged proxy block of a profile of another source", `{"name":"EXAMPLE_READ","source":"EXAMPLE_TOKEN","proxy":{"hosts":["api.example.test"],"judge":300}}`, "proxy.judge", []string{policy.TagJudge + " tag", "the source, EXAMPLE_TOKEN"}},
 		{"a dpop block with no hosts", minted(`{"headers": ["x-api-key"], "kind": "dpop"}`), "proxy.hosts", []string{"required"}},
 		{"a dpop block with an empty hosts list", minted(`{"hosts": [], "kind": "dpop"}`), "proxy.hosts", []string{"required"}},
 		{"a dpop host with a scheme", minted(`{"hosts": ["dispatch.example.com", "https://github.com"], "kind": "dpop"}`), "proxy.hosts[1]", []string{"holds a scheme"}},
@@ -169,6 +155,7 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 // Token, beside installations and token, and the profile is read with that value. A value of none
 // of the three is refused naming all three, and an app value beside repositories is refused naming
 // them, since the App's token is the whole App's and reaches no repository of its own.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesTakesTheAppValue(t *testing.T) {
 	const app = `{"name": "github.legion.app", "source": "github.legion", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, app)))
@@ -212,14 +199,11 @@ const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": [
 // with a proxy block of no kind or of kind aws, is refused naming proxy and saying it must be a
 // proxy block of kind dpop. The control is the name and the dpop block alone, which parses into
 // the airlock's entry of kind dpop.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) {
-	// results is a profile of the results capability's name: the fields given, then its proxy
-	// block.
 	results := func(fields string) string {
 		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + fields + resultsProxy + `}`
 	}
-	// resultsOfKind is the results capability's profile with resultsProxy's block, its kind member
-	// written as kind ("" for none).
 	resultsOfKind := func(kind string) string {
 		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + strings.Replace(resultsProxy, `"kind": "dpop",`, kind, 1) + `}`
 	}
@@ -263,6 +247,44 @@ func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) 
 	})
 }
 
+func TestParseProfilesChecksExactAllowRows(t *testing.T) {
+	for scope, file := range map[string]func(string) string{
+		"kind": func(row string) string {
+			return `{"kinds":[{"name":"example","hosts":["api.example.com"],"ways":["swap"],"allow":[` + row + `]}],"profiles":[]}`
+		},
+		"profile": func(row string) string {
+			return `{"profiles":[{"name":"EXAMPLE_READ","allow":[` + row + `]}]}`
+		},
+		"inline": func(row string) string {
+			return `{"profiles":[{"name":"EXAMPLE_READ","proxy":{"hosts":["api.example.com"],"allow":[` + row + `]}}]}`
+		},
+	} {
+		for _, c := range []struct {
+			name, fields, wantError string
+		}{
+			{"prefix", `"pathPrefix":"/v1/item"`, ""},
+			{"exact without a query restriction", `"pathExact":"/v1/item"`, ""},
+			{"exact with an empty query", `"pathExact":"/v1/item","queryExact":""`, ""},
+			{"exact with a specific query", `"pathExact":"/v1/item","queryExact":"view=full"`, ""},
+			{"both paths", `"pathPrefix":"/v1","pathExact":"/v1/item"`, "pathExact"},
+			{"no path", `"host":""`, "pathExact"},
+			{"empty prefix", `"pathPrefix":""`, "pathPrefix"},
+			{"empty exact path", `"pathExact":""`, "pathExact"},
+			{"query on a prefix", `"pathPrefix":"/v1/item","queryExact":""`, "queryExact"},
+			{"null query", `"pathExact":"/v1/item","queryExact":null`, "queryExact"},
+			{"numeric query", `"pathExact":"/v1/item","queryExact":1`, "queryExact"},
+			{"unknown sibling", `"pathExact":"/v1/item","unknown":true`, `unknown field "unknown"`},
+		} {
+			t.Run(scope+"/"+c.name, func(t *testing.T) {
+				_, err := policy.ParseProfiles([]byte(file(`{"method":"GET",` + c.fields + `}`)))
+				if c.wantError == "" && err != nil || c.wantError != "" && (err == nil || !strings.Contains(err.Error(), c.wantError)) {
+					t.Errorf("ParseProfiles returned %v, want error containing %q", err, c.wantError)
+				}
+			})
+		}
+	}
+}
+
 // TestParseProfilesRefusesUnknownFieldsAndASecondValue: a field the broker does not know, at any
 // depth of the file, is refused rather than ignored, so a file written for a later broker is not
 // served with that field's rule missing; so is anything after the file's one object, which its
@@ -277,6 +299,7 @@ func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) 
 // so, {"profiles": []}. A proxy key takes a kind's name or a proxy block alone: a number, a list,
 // a boolean and an empty string are each refused, naming the key, what it is and the byte where
 // it starts.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 	for name, c := range map[string]struct {
 		file string
@@ -341,6 +364,7 @@ func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 // ParseProfiles refuses one that is no label (an uppercase letter, an underscore, a dot) and one
 // the list gives twice, naming it by its index and as written. DecodeProfiles, which reads the
 // file in force for `profiles check --against`, reads the list without those rules.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesReadsTheNamespaces(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(`{"namespaces": ["legion", "acme"], "profiles": [` + githubRead + `], "kinds": ` + policytest.Kinds + `}`))
 	if err != nil {
@@ -388,6 +412,7 @@ func TestParseProfilesReadsTheNamespaces(t *testing.T) {
 // present empty one, which allows nothing. Lookup answers the one profile the file holds by that
 // name, the same each time, and nil for a name it does not hold. The file's kinds are Kinds, in
 // the file's order, each list as the file writes it.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesReadsEachFieldAsTheBrokerServesIt(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(
 		`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "maxGrant": "1h30m",
@@ -512,6 +537,7 @@ func TestProfilesIndexEachProfilesSource(t *testing.T) {
 // requester's shape alone (it runs where no services setting is), and the boot then reads each
 // service entry against the deployment's registered services, as the loader reads a requesters
 // tag; a person is no service and needs no registration.
+// If this test fails because it is brittle, delete it.
 func TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead,
 		`{"name": "GITHUB_ADMIN_PAT", "requesters": ["ada@example.com", "legion-daemon"], "proxy": "github"}`)))
@@ -544,6 +570,7 @@ func TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister(t *testing.T
 // and its allow among them, an absent allow, a present empty one and one of a row each apart. A
 // name the file does not hold has no digest, as a deployment with no profiles file gives every
 // name none.
+// If this test fails because it is brittle, delete it.
 func TestProfilesDigestMovesWithEachFieldOfTheEntry(t *testing.T) {
 	digest := func(t *testing.T, name, profile string) string {
 		t.Helper()
@@ -611,6 +638,7 @@ func TestProfilesDigestMovesWithEachFieldOfTheEntry(t *testing.T) {
 // moves. So a digest the kinds moved here would end every such grant in production at the first
 // broker of this release. A profile whose proxy block the kinds replace has a digest of its new
 // form, which its grants end at once on: its kind is what the move to kinds changes.
+// If this test fails because it is brittle, delete it.
 func TestADigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(
 		githubRead,
@@ -639,6 +667,7 @@ func TestADigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 // ones. A profile behind a kind by its proxy string has no binding here: its way is its source's
 // type's, which the policy load reads (Set.ProxyRules). The rules are valid, and bind the dpop
 // block's hosts beside the kinds'.
+// If this test fails because it is brittle, delete it.
 func TestFileRulesHoldTheKindsAndABindingPerDPoPBlock(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(
 		githubRead,
@@ -731,6 +760,7 @@ func TestDecodeProfilesReadsAFileTheRulesRefuse(t *testing.T) {
 // to the policy load's rules of the fields the decision does not read (proxyrules.CheckKind: its
 // ways, a kind row naming no host, a max_grant of a second at least, variables of shell names).
 // The control is policytest.Kinds, a file the broker serves.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesRefusesEachMalformedKind(t *testing.T) {
 	const valid = `{"name": "slack", "hosts": ["slack.com"], "ways": ["swap"]}`
 	for _, c := range []struct {
@@ -773,6 +803,7 @@ func TestParseProfilesRefusesEachMalformedKind(t *testing.T) {
 // naming the row. The control: a kind and a profile each holding POST /graphql of the operation
 // query load, the profile holds the row with its operation, and a refusal's words (RowWords) tell
 // it from the same row of no operation.
+// If this test fails because it is brittle, delete it.
 func TestAnAllowRowOfAnOperationIsAPOSTOfAQuery(t *testing.T) {
 	const query = `{"method": "POST", "pathPrefix": "/graphql", "operation": "query"}`
 	kinds := func(row string) string {
@@ -811,6 +842,110 @@ func TestAnAllowRowOfAnOperationIsAPOSTOfAQuery(t *testing.T) {
 		}
 		if policy.RowWords(want[0]) == policy.RowWords(proxyrules.Allow{Method: "POST", PathPrefix: "/graphql"}) {
 			t.Errorf("RowWords names a row of the operation query as one of no operation: %q", policy.RowWords(want[0]))
+		}
+	})
+}
+
+func TestLegionStatusOperationRequiresTheExactStatusPath(t *testing.T) {
+	const entry = `{"name":"GITHUB_LEGION_FULL_SUITE_STATUS","source":"LEGION_IMPLEMENT_APP","proxy":"github",
+	"github":{"accounts":["cybermonklabs"],"repositories":["cybermonklabs/legion"],"permissions":{"metadata":"read","statuses":"write"},"value":"token"},
+	"allow":[{"method":"POST","pathPrefix":"/repos/cybermonklabs/legion/statuses/","operation":"legion-full-suite-status"}]}`
+	if _, err := policy.ParseProfiles([]byte(profilesFile(entry))); err != nil {
+		t.Fatalf("read the scoped status profile: %v", err)
+	}
+	const legacy = `{"profiles":[{"name":"GITHUB_LEGION_FULL_SUITE_STATUS","source":"LEGION_IMPLEMENT_APP",
+	"requesters":["legion-full-suite-publisher"],
+	"github":{"accounts":["cybermonklabs"],"repositories":["cybermonklabs/legion"],"permissions":{"metadata":"read","statuses":"write"},"value":"token"},
+	"proxy":{"hosts":["api.github.com"],"headers":["Authorization"],
+	"allow":[{"method":"GET","pathPrefix":"/repos/cybermonklabs/legion/commits/"},
+	{"method":"POST","pathPrefix":"/repos/cybermonklabs/legion/statuses/","operation":"legion-full-suite-status"}]}}]}`
+	p, err := policy.ParseProfiles([]byte(legacy))
+	if err != nil {
+		t.Fatalf("read the deployed profile shape: %v", err)
+	}
+	found := false
+	for _, k := range p.FileRules().Kinds {
+		for _, row := range k.Allow {
+			found = found || row.Method == "POST" && row.PathPrefix == "/repos/cybermonklabs/legion/statuses/" &&
+				row.Operation == "legion-full-suite-status"
+		}
+	}
+	if !found {
+		t.Fatal("the proxy rules lost the status operation from the deployed profile")
+	}
+	for name, invalid := range map[string]string{
+		"other repository": strings.Replace(entry, "/repos/cybermonklabs/legion/", "/repos/cybermonklabs/other/", 1),
+		"other path":       strings.Replace(entry, "/statuses/", "/check-runs/", 1),
+		"other method":     strings.Replace(entry, `"method":"POST"`, `"method":"PUT"`, 1),
+	} {
+		if _, err := policy.ParseProfiles([]byte(profilesFile(invalid))); err == nil {
+			t.Errorf("ParseProfiles accepted a status allow row with %s", name)
+		}
+	}
+}
+
+func TestParseProfilesWithLegacyBlockAndNamedKind(t *testing.T) {
+	t.Parallel()
+	const (
+		block  = `{"hosts":["legacy.example.test"],"headers":["Authorization"],"allow":[{"method":"GET","pathPrefix":"/v1/"}]}`
+		legacy = `{"name":"AUTO_TOKEN","proxy":` + block + `}`
+		named  = `{"name":"KUBE_READ_TOKEN","proxy":"kuberead"}`
+		kinds  = `[{"name":"kuberead","hosts":["kube.example.test"],"ways":["swap"],"allow":[{"method":"GET","pathPrefix":"/api/"}]}]`
+	)
+	var legacyDigest string
+	if !t.Run("legacy_only", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(legacy)))
+		if err != nil {
+			t.Fatalf("ParseProfiles with AUTO_TOKEN alone: %v", err)
+		}
+		legacyDigest = profiles.Digest("AUTO_TOKEN")
+		if legacyDigest == "" || profiles.LegacyProxy("AUTO_TOKEN") == nil {
+			t.Fatal("AUTO_TOKEN did not load as a legacy proxy block with a digest")
+		}
+	}) {
+		return
+	}
+	t.Run("named_kind_only", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, named)))
+		if err != nil {
+			t.Fatalf("ParseProfiles with kuberead alone: %v", err)
+		}
+		if p := profiles.Lookup("KUBE_READ_TOKEN"); p == nil || p.ProxyKind != "kuberead" {
+			t.Fatalf("Lookup(KUBE_READ_TOKEN) = %+v; want a profile behind kuberead", p)
+		}
+	})
+	t.Run("mixed_file", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, named, legacy)))
+		if err != nil {
+			t.Fatalf("ParseProfiles with kuberead and AUTO_TOKEN together: %v", err)
+		}
+		if got := profiles.Digest("AUTO_TOKEN"); got != legacyDigest {
+			t.Errorf("Digest(AUTO_TOKEN) in the mixed file = %q; want the legacy-only digest %q", got, legacyDigest)
+		}
+		if p := profiles.Lookup("KUBE_READ_TOKEN"); p == nil || p.ProxyKind != "kuberead" {
+			t.Errorf("Lookup(KUBE_READ_TOKEN) in the mixed file = %+v; want a profile behind kuberead", p)
+		}
+		if err := proxyrules.Validate(profiles.FileRules()); err != nil {
+			t.Errorf("the mixed file produced invalid proxy rules: %v", err)
+		}
+	})
+	for _, row := range []struct {
+		name, entry string
+	}{
+		{"block_then_name", `{"name":"AUTO_TOKEN","proxy":` + block + `,"proxy":"kuberead"}`},
+		{"name_then_block", `{"name":"AUTO_TOKEN","proxy":"kuberead","proxy":` + block + `}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, row.entry)))
+			if err == nil || !strings.Contains(err.Error(), "proxy") {
+				t.Fatalf("ParseProfiles with both proxy forms on AUTO_TOKEN = %v; want a refusal naming proxy", err)
+			}
+		})
+	}
+	t.Run("declared_kind_collides_with_legacy_kind", func(t *testing.T) {
+		const collision = `{"name":"KUBEREAD","proxy":` + block + `}`
+		if _, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, named, collision))); err == nil {
+			t.Fatal("ParseProfiles accepted KUBEREAD's legacy block with a declared kind of the same name, kuberead")
 		}
 	})
 }

@@ -2,20 +2,30 @@ package access
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheMadePrivateTriggerIsTheBodyGoRenders: record_project_made_private, the function of the
-// projects table's trigger, is projectMadePrivateFunctionBody as it renders now, word for word
-// (whitespace aside), so what it records at a switch is written once, in Go; it sets nothing for
-// its calls; and its trigger, projects_made_private_reached, is a constraint trigger deferred to
-// commit, so it reads the listener record as the switch's transaction leaves it.
-//
-// Control: a word of the rendered body changed (the listed sessions' insert dropped), and the test
-// names the difference.
+func projectMadePrivateFunctionBody() string {
+	return `
+begin
+	insert into public.session_reached_projects (session_id, project_key)
+	select distinct held.session, new.key
+	from public.route_roster_session_projects listener
+	cross join lateral jsonb_each(listener.projects) as held (session, projects)
+	where listener.id = true and held.session <> ''
+		and jsonb_typeof(held.projects) = 'array' and held.projects ? new.key
+		and not exists (
+			select 1 from public.session_reached_projects recorded
+			where recorded.session_id = held.session and recorded.project_key = new.key);
+	return null;
+end
+`
+}
+
 func TestTheMadePrivateTriggerIsTheBodyGoRenders(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -29,9 +39,10 @@ func TestTheMadePrivateTriggerIsTheBodyGoRenders(t *testing.T) {
 	if held, rendered := words(source), words(projectMadePrivateFunctionBody()); held != rendered {
 		t.Errorf("record_project_made_private's body differs from projectMadePrivateFunctionBody: a migration must replace the function\nheld:     %s\nrendered: %s", held, rendered)
 	}
-	if len(settings) > 0 {
-		t.Errorf("record_project_made_private sets %v on each of its calls, want none", settings)
+	if want := []string{"search_path=pg_catalog, public, pg_temp"}; !slices.Equal(settings, want) {
+		t.Errorf("record_project_made_private runs with the settings %q, want %q alone, since it runs as its owner", settings, want)
 	}
+
 	var deferrable, deferred bool
 	if err := database.Pool.QueryRow(ctx, `
 		select tgdeferrable, tginitdeferred from pg_trigger

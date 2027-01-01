@@ -11,10 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Two records of one commit past their bounds each refuse a held run, and the one error RecordHeld
-// answers beside the heads it wrote names both, so the route's one counted `github ci record
-// refused` line names every record that refused.
 func TestRecordHeldNamesEachRecordPastItsBounds(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()

@@ -1,23 +1,9 @@
 import type { ReactNode } from "react";
 
 import { useTooltips } from "../../components/tooltips";
-import { REF_PICKER_KIND_NAMES, type RefPickerKind } from "./ref-picker";
+import { REF_PICKER_KIND_NAMES, type RefPickerRow } from "./ref-picker";
 
-/**
- * The glyph each kind of node wears: the search palette's hit icons, now the one set the
- * reference picker's rows carry too, so a comment is drawn the same wherever a reader meets
- * it. The four block kinds share one glyph, each under its own name: a block is a part of the
- * node above it, and a second glyph for a part of an ask would say it is a different sort of
- * thing.
- *
- * The icon is hidden from assistive technology: the row that wears it says in words what kind
- * of thing it is (the picker's heading over its kind's rows, the search palette's kind label).
- * Its `<title>`, the kind's name, is the tooltip a browser shows over it, so a surface with no
- * tooltips (`useTooltips`) draws no `<title>`. The `svg` writes `aria-hidden` out rather than
- * spreading it, because that is what the accessibility rule reads of an `svg` that may draw no
- * `<title>` (`lint/a11y/noSvgWithoutTitle`).
- */
-export function RefKindIcon({ kind }: { kind: RefPickerKind }): ReactNode {
+export function RefKindIcon({ kind }: { kind: RefPickerRow["kind"] }): ReactNode {
   const tooltips = useTooltips();
   return (
     <svg
@@ -30,14 +16,21 @@ export function RefKindIcon({ kind }: { kind: RefPickerKind }): ReactNode {
       strokeWidth={1.75}
       viewBox="0 0 24 24"
     >
-      {tooltips ? <title>{REF_PICKER_KIND_NAMES[kind]}</title> : null}
+      {tooltips ? <title>{kind === "date" ? "Date" : REF_PICKER_KIND_NAMES[kind]}</title> : null}
       {kindShapes(kind)}
     </svg>
   );
 }
 
-/** The shapes of `kind`'s glyph, drawn inside the icon's `svg`. */
-function kindShapes(kind: RefPickerKind): ReactNode {
+function kindShapes(kind: RefPickerRow["kind"]): ReactNode {
+  if (kind === "date") {
+    return (
+      <>
+        <rect height="15" rx="2" width="17" x="3.5" y="5.5" />
+        <path d="M7.5 3.5v4M16.5 3.5v4M3.5 10h17" />
+      </>
+    );
+  }
   if (kind === "issue") {
     return (
       <>
@@ -109,6 +102,17 @@ function kindShapes(kind: RefPickerKind): ReactNode {
         <path d="M4.5 8 12 12.2 19.5 8M12 12.2v8.3" />
       </>
     );
+  }
+  if (kind === "requirement") {
+    return (
+      <>
+        <rect height="14" rx="2.5" width="14" x="5" y="5" />
+        <path d="M8.5 10h7M8.5 14h4" />
+      </>
+    );
+  }
+  if (kind === "check") {
+    return <path d="M4.5 12.5 9 17 19.5 6" />;
   }
   return <path d="M6 4v16M9 7.5h9M9 12h9M9 16.5h5" />;
 }

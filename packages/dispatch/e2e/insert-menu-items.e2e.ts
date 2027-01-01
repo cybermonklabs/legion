@@ -1,9 +1,4 @@
-/** These rows make each block of the insert menu in a document's editor, after each way of opening
- *  the menu, with the pointer and with the keyboard, and read the version Dispatch stores, what a
- *  second reader sees and what one undo leaves. A recording cannot answer a new write, compare it
- *  with the version stored for the same block typed as Markdown, or relay it to a peer.
- *
- *  @stack real each row saves what the menu makes, compares it with the version the server stores
+/** @stack real each row saves what the menu makes, compares it with the version the server stores
  *  for the block typed as Markdown, and relays it and its undo to a second reader */
 import { literal } from "./dashboard-support";
 import {
@@ -29,23 +24,17 @@ const after = "After the block.";
 const paragraphs = `${before}\n\n${after}\n`;
 const ADDRESS = "https://example.com/menu-link";
 
-/** The stored document whose line between the two paragraphs holds `text`; "" is an empty line. */
 const storedWithLine = (text: string) => `${before}\n\n${text}\n\n${after}\n`;
 
 const linkPattern = literal(ADDRESS);
-/** The stored document whose line holds the link, written as Markdown writes a link whose text
- *  is its address: an autolink, a written link, or the bare address, which reads as a link. */
 const STORED_LINK = new RegExp(
   `^${literal(before)}\\n\\n(?:<${linkPattern}>|\\[${linkPattern}\\]\\(${linkPattern}\\)|${linkPattern})\\n\\n${literal(after)}\\n$`
 );
 
 interface MenuBlock {
   label: string;
-  /** What a person types at the start of an empty line to make the block. */
   typed: string;
-  /** The block in the editor, by a selector from the editor's root. */
   block: string;
-  /** Where the caret goes: the new block's text, or the line after a divider. */
   caret: string;
 }
 
@@ -79,11 +68,8 @@ type Pick = "pointer" | "keyboard";
 const PICKS: readonly Pick[] = ["pointer", "keyboard"];
 
 const linkBox = (page: Page) => page.getByRole("dialog", { name: "Link address", exact: true });
-/** The line between the two paragraphs while it is a paragraph. */
 const line = (page: Page) => documentEditor(page).locator(":scope > p").nth(1);
 
-/** Whether the caret is collapsed inside an element that `selector`, read from the editor's root,
- *  names. */
 async function expectCaretInside(page: Page, selector: string) {
   await expect
     .poll(() =>
@@ -108,7 +94,6 @@ async function openOnTheLine(page: Page, opening: Opening) {
   await expect(insertMenu(page).getByRole("menuitem")).toHaveText(MENU_ITEMS);
 }
 
-/** Picks `label`, and answers the text the line held as the menu's query. */
 async function pickItem(page: Page, opening: Opening, how: Pick, label: string): Promise<string> {
   if (how === "pointer") {
     await item(insertMenu(page), label).click();
@@ -116,7 +101,6 @@ async function pickItem(page: Page, opening: Opening, how: Pick, label: string):
     return opening === "slash" ? "/" : "";
   }
   const query = label.toLowerCase();
-  // After the plus or the key, the first letter starts the query after a slash, as `/` would.
   await page.keyboard.type(query);
   await expect(insertMenu(page).getByRole("menuitem")).toHaveText([label]);
   await expect(line(page)).toHaveText(`/${query}`);
@@ -125,11 +109,8 @@ async function pickItem(page: Page, opening: Opening, how: Pick, label: string):
   return `/${query}`;
 }
 
-/** The typed document's stored text, once a poll has matched it: it no longer changes. */
 const typedTexts = new Map<string, string>();
 
-/** Waits until `made` is stored as `typed` is, and as neither the empty line nor `query`, so two
- *  documents that both still hold the empty line are not taken for the same block. */
 async function expectStoredAsTyped(
   page: Page,
   made: SeededDocument,
@@ -153,7 +134,6 @@ async function expectStoredAsTyped(
     .toBe(true);
 }
 
-/** Takes the menu's query out of the line again, so the next pick starts from the empty line. */
 async function clearQuery(page: Page, document: SeededDocument, query: string) {
   if (query === "") return;
   await placeCaret(page, "after", query);
@@ -162,23 +142,18 @@ async function clearQuery(page: Page, document: SeededDocument, query: string) {
   await expectSaved(page, document, storedWithLine(""));
 }
 
-/** Opens `document` in `page`, and makes and saves the empty line between its two paragraphs. */
 async function openWithEmptyLine(page: Page, document: SeededDocument) {
   await openDocument(page, document);
   await emptyLineAfter(page, before);
   await expectSaved(page, document, storedWithLine(""));
 }
 
-/** A spec with the empty line, saved and open in `page`. */
 async function specWithEmptyLine(page: Page) {
   const document = await spec.seed(paragraphs);
   await openWithEmptyLine(page, document);
   return document;
 }
 
-/** Opens `beside` in `page` with its empty line, and meanwhile types `block.typed` on the empty
- *  line of a document of the same issue, in a page of its own that stays open, and so connected,
- *  until `run` ends. */
 async function withTypedBlock(
   page: Page,
   beside: SeededDocument & { owner: { issue: string } },
@@ -215,20 +190,16 @@ for (const block of BLOCKS) {
         await openDocument(peer, document);
         const editor = documentEditor(page);
         const peerEditor = documentEditor(peer);
-        // The selector finds no such block before the first pick, in either reader.
         await expect(editor.locator(block.block)).toHaveCount(0);
         await expect(peerEditor.locator(block.block)).toHaveCount(0);
         for (const opening of OPENINGS) {
           for (const how of PICKS) {
             await openOnTheLine(page, opening);
             const query = await pickItem(page, opening, how, block.label);
-            // (1) The empty line became the block, with the caret in its text.
             await expect(editor.locator(block.block)).toHaveCount(1);
             await expectCaretInside(page, block.caret);
-            // (2) Stored as typing the block's Markdown stores it, (3) and the peer shows it.
             await expectStoredAsTyped(page, document, typed, query);
             await expect(peerEditor.locator(block.block)).toHaveCount(1, withinFive);
-            // (4) One undo takes the block away, for both readers and in the stored version.
             await page.keyboard.press("ControlOrMeta+z");
             await expect(editor.locator(block.block)).toHaveCount(0);
             await expect(peerEditor.locator(block.block)).toHaveCount(0, withinFive);
@@ -258,7 +229,6 @@ test("insert menu: Link by the pointer and the keyboard after the plus, a slash 
       for (const how of PICKS) {
         await openOnTheLine(page, opening);
         await pickItem(page, opening, how, "Link");
-        // The box opens on the line, which no longer holds the menu's query.
         await expect(linkBox(page)).toBeVisible();
         const address = linkBox(page).getByRole("textbox", { name: "Address", exact: true });
         await expect(address).toBeFocused();
@@ -312,4 +282,98 @@ test("insert menu: Escape closes the menu and the address box, and a slash typed
   await expect(insertMenu(page)).toHaveCount(0);
   await expect(line(page)).toHaveText("and/or");
   await expectSaved(page, document, storedWithLine("and/or"));
+});
+
+// SLOW(>=2s): The row opens the address box twice and saves one link.
+test("link box: Tab stays in the box, Apply by the keyboard writes the link and Cancel by the keyboard writes none", async ({
+  page,
+}) => {
+  await page.setViewportSize(documentViewport);
+  const document = await specWithEmptyLine(page);
+  const link = documentEditor(page).locator(`a[href="${ADDRESS}"]`);
+  const address = linkBox(page).getByRole("textbox", { name: "Address", exact: true });
+  const apply = linkBox(page).getByRole("button", { name: "Apply", exact: true });
+  const cancel = linkBox(page).getByRole("button", { name: "Cancel", exact: true });
+
+  await openOnTheLine(page, "key");
+  await pickItem(page, "key", "keyboard", "Link");
+  await expect(address).toBeFocused();
+  await page.keyboard.type(ADDRESS);
+  for (const [key, focused] of [
+    ["Tab", apply],
+    ["Tab", cancel],
+    ["Tab", address],
+    ["Shift+Tab", cancel],
+    ["Shift+Tab", apply],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(focused).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect(linkBox(page)).toHaveCount(0);
+  await expect(documentEditor(page)).toBeFocused();
+  await expect(link).toHaveText(ADDRESS);
+  await expectSaved(page, document, STORED_LINK);
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(link).toHaveCount(0);
+  await expectSaved(page, document, storedWithLine(""));
+  await openOnTheLine(page, "plus");
+  await pickItem(page, "plus", "pointer", "Link");
+  await expect(address).toBeFocused();
+  await page.keyboard.type(ADDRESS);
+  await page.keyboard.press("Shift+Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(linkBox(page)).toHaveCount(0);
+  await expect(documentEditor(page)).toBeFocused();
+  await expect(link).toHaveCount(0);
+  await expect(line(page)).toHaveText("");
+  await expectSaved(page, document, storedWithLine(""));
+});
+
+// SLOW(>=2s): Touch opens the menu over the Review bar and picks the row that stands there.
+test("insert menu: a row over a phone's Review bar takes the touch @phone @phone-only", async ({
+  page,
+}) => {
+  const lines = Array.from({ length: 12 }, (_, at) => `Line ${at + 1}.`);
+  await openDocument(page, await spec.seed(`${lines.join("\n\n")}\n\n${after}\n`));
+  await emptyLineAfter(page, "Line 12.");
+  const bar = await page.getByTestId("margin-sheet").boundingBox();
+  if (bar === null) throw new Error("the Review bar has no layout");
+  await insertButton(page).evaluate((button, top) => {
+    window.scrollBy(0, button.getBoundingClientRect().top - top);
+  }, bar.y - 250);
+  await insertButton(page).tap();
+  await expect(insertMenu(page)).toBeVisible();
+  const rows = await insertMenu(page)
+    .getByRole("menuitem")
+    .evaluateAll((items) =>
+      items.map((row) => {
+        const { height, width, x, y } = row.getBoundingClientRect();
+        return { label: row.textContent, x: x + width / 2, y: y + height / 2 };
+      })
+    );
+  const over = rows.find(({ y }) => y > bar.y && y < bar.y + bar.height);
+  const made = BLOCKS.find(({ label }) => label === over?.label);
+  if (over === undefined || made === undefined) throw new Error("no block's row is over the bar");
+  await page.touchscreen.tap(over.x, over.y);
+  await expect(insertMenu(page)).toHaveCount(0);
+  await expect(documentEditor(page).locator(made.block)).toHaveCount(1);
+});
+
+test("insert menu: a touch beside its rows keeps it, and the review that opens closes it @phone @phone-only", async ({
+  page,
+}) => {
+  await openDocument(page, await spec.seed(paragraphs));
+  await emptyLineAfter(page, before);
+  await insertButton(page).tap();
+  await expect(insertMenu(page)).toBeVisible();
+  await insertMenu(page).tap({ position: { x: 2, y: 20 } });
+  await expect(insertMenu(page)).toBeVisible();
+  await expect(documentEditor(page)).toBeFocused();
+  const review = page.getByTestId("margin-sheet").getByRole("button").first();
+  await review.tap();
+  await expect(review).toHaveAttribute("aria-expanded", "true");
+  await expect(insertMenu(page)).toHaveCount(0);
 });

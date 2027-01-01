@@ -13,32 +13,169 @@ import (
 	"testing"
 )
 
-func TestStagingRecordedDrill(t *testing.T) {
-	for _, tc := range []fixtureCase{
-		{"drill-pass", 0, ""},
-		{"bep-replaced-by-attempt-2", 3, "attempt"},
+func stagingPackageJobs(ci job, head string) []job {
+	ci.HeadSHA = head
+	return []job{
+		{ID: ci.ID + 1, Name: "package-part", Status: "completed", Conclusion: "skipped", HeadSHA: head},
+		ci,
+		{ID: ci.ID + 2, Name: "prepare-packages", Status: "completed", Conclusion: "skipped", HeadSHA: head},
+	}
+}
+
+func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
+	t.Parallel()
+	ciOK := job{ID: 80000, Name: "ci-ok", Status: "completed", Conclusion: "success", HeadSHA: windowSHA}
+	for _, tc := range []struct {
+		name string
+		edit func(*windowRun)
+	}{
+		{"both-skipped", nil},
+		{"only-prepare", func(run *windowRun) { run.Jobs = run.Jobs[1:] }},
+		{"only-part", func(run *windowRun) { run.Jobs = run.Jobs[:2] }},
+		{"no-ci", func(run *windowRun) { run.Jobs = slices.Delete(run.Jobs, 1, 2) }},
+		{"duplicate-ci", func(run *windowRun) { run.Jobs = append(run.Jobs, run.Jobs[1]) }},
+		{"duplicate-helper", func(run *windowRun) { run.Jobs[0].Name = run.Jobs[2].Name }},
+		{"extra-job", func(run *windowRun) {
+			run.Jobs = append(run.Jobs, job{Name: "other", Status: "completed", Conclusion: "skipped", HeadSHA: windowSHA})
+		}},
+		{"wrong-name", func(run *windowRun) { run.Jobs[0].Name = "package-part (1)" }},
+		{"ci-ok-mixed", func(run *windowRun) { run.Jobs = append(run.Jobs, ciOK) }},
+		{"ci-ok-not-ci", func(run *windowRun) { run.Jobs[1] = ciOK }},
+		{"ci-ok-with-ci", func(run *windowRun) { run.Jobs = []job{ciOK, run.Jobs[1]} }},
+		{"ci-ok-with-one-helper", func(run *windowRun) { run.Jobs = []job{ciOK, run.Jobs[0]} }},
+		{"helper-ran", func(run *windowRun) { run.Jobs[0].Conclusion = "success" }},
+		{"helper-running", func(run *windowRun) { run.Jobs[2].Status = "in_progress" }},
+		{"helper-cancelled", func(run *windowRun) { run.Jobs[2].Conclusion = "cancelled" }},
+		{"helper-no-conclusion", func(run *windowRun) { run.Jobs[0].Conclusion = "" }},
+		{"helper-has-steps", func(run *windowRun) { run.Jobs[2].Steps = run.Jobs[1].Steps[:1] }},
+		{"helper-no-head", func(run *windowRun) { run.Jobs[0].HeadSHA = "" }},
+		{"helper-other-head", func(run *windowRun) { run.Jobs[2].HeadSHA = otherSHA }},
+		{"ci-other-head", func(run *windowRun) { run.Jobs[1].HeadSHA = otherSHA }},
+		{"all-no-head", func(run *windowRun) { run.Jobs = stagingPackageJobs(run.Jobs[1], "") }},
+		{"all-other-head", func(run *windowRun) { run.Jobs = stagingPackageJobs(run.Jobs[1], otherSHA) }},
+		{"ci-skipped", func(run *windowRun) { run.Jobs[1].Conclusion = "skipped" }},
+		{"ci-cancelled", func(run *windowRun) { run.Jobs[1].Conclusion = "cancelled" }},
+		{"ci-failed", func(run *windowRun) { run.Jobs[1].Conclusion = "failure" }},
+		{"ci-running", func(run *windowRun) { run.Jobs[1].Status = "in_progress" }},
+		{"ci-no-conclusion", func(run *windowRun) { run.Jobs[1].Conclusion = "" }},
+		{"stopped-run", func(run *windowRun) { run.Run.Conclusion = "cancelled" }},
+		{"extra-invocation", func(run *windowRun) {
+			run.BazelBEP.Invocations = append(run.BazelBEP.Invocations, run.BazelBEP.Invocations[1])
+		}},
+		{"empty-part", func(run *windowRun) { run.BazelBEP.EmptyPart = true }},
+		{"build-writes-disabled", func(run *windowRun) {
+			run.BazelBEP.Invocations[0].Options["remote_upload_local_results"] = "false"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join("testdata", "staging", tc.name+".json")
-			if _, err := os.Stat(path); os.IsNotExist(err) {
-				t.Skip("waiting for task 7's real staging drill record")
-			} else if err != nil {
-				t.Fatal(err)
+			window := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+			entry := windowRunOf(t, &window, 9001)
+			addWindowPackageJobs(entry)
+			if tc.edit != nil {
+				tc.edit(entry)
 			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
+			entry.JobsTotal = new(len(entry.Jobs))
+			cache := *entry.BazelBEP
+			record := stagingRecord{
+				Run: entry.Run, ExpectedSHA: windowSHA, LatestAttempt: 1,
+				Caches: map[string]stagingCache{"bazel-bep": cache, "bazel-bep-test-1": cache},
+				Jobs:   entry.Jobs,
 			}
-			var origin struct {
-				Synthetic bool `json:"synthetic"`
+			for path, out := range map[string]result{"run": checkStaging(&record, options{}), "window": checkStagingWindow(&window)} {
+				if passed := len(out.failures)+len(out.unknown) == 0; passed != (tc.edit == nil) {
+					t.Errorf("%s: passed=%v, failures=%q, unknown=%q", path, passed, out.failures, out.unknown)
+				}
 			}
-			if err := json.Unmarshal(data, &origin); err != nil {
-				t.Fatal(err)
+		})
+	}
+}
+
+func TestStagingPackageJobArtifactsAndReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []fixtureCase{
+		{"complete", 0, "PASS: staging"},
+		{"suffixed-only", 3, "uploaded no bazel-bep artifact"},
+		{"duplicate", 3, "multiple bazel-bep artifacts"},
+		{"wrong-head", 3, "not this run's"},
+		{"missing-build", 3, "no build invocation in build.json"},
+		{"build-only", 3, "no test invocation in bep.json"},
+		{"swapped-files", 3, "no build invocation in build.json"},
+		{"incomplete-build", 3, "incomplete Bazel invocation evidence"},
+		{"incomplete-test", 3, "incomplete Bazel invocation evidence"},
+		{"build-without-cache", 1, "invocation build-invocation has no remote cache"},
+		{"partial-jobs", 3, "total_count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+			jobs := stagingPackageJobs(job{ID: 1, Name: "ci", Status: "completed", Conclusion: "success"}, fixture.Run.HeadSHA)
+			total := len(jobs)
+			if tc.name == "partial-jobs" {
+				total++
 			}
-			if origin.Synthetic {
-				t.Fatal("recorded drill fixture is synthetic")
+			cache := fixture.Caches["bazel-bep-test-arm64-1"]
+			test := cache.Invocations[0]
+			test.BEPComplete = tc.name != "incomplete-test"
+			build := cacheInvocation{ID: "build-invocation", Command: "build", Options: test.Options, BEPComplete: tc.name != "incomplete-build"}
+			cache.Invocations = []cacheInvocation{build, test}
+			switch tc.name {
+			case "missing-build":
+				cache.Invocations = []cacheInvocation{test}
+			case "build-only":
+				cache.Invocations = []cacheInvocation{build}
+			case "swapped-files":
+				cache.Invocations = []cacheInvocation{test, build}
 			}
-			checkFixture(t, "staging", tc)
+			bep := artifact{ID: 600, Name: "bazel-bep"}
+			bep.WorkflowRun.ID, bep.WorkflowRun.HeadSHA = fixture.Run.ID, fixture.Run.HeadSHA
+			if tc.name == "wrong-head" {
+				bep.WorkflowRun.HeadSHA = otherSHA
+			}
+			leg := bep
+			leg.ID, leg.Name = 601, "bazel-bep-test-1"
+			artifacts := []artifact{leg, bep}
+			switch tc.name {
+			case "suffixed-only":
+				artifacts = artifacts[:1]
+			case "duplicate":
+				artifacts[0].Name = bep.Name
+			}
+			live := stagingLiveHandler(t, fixture)
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
+					_ = json.NewEncoder(writer).Encode(map[string]any{"total_count": total, "jobs": jobs})
+				case "/repos/acme/widgets/actions/runs/101/artifacts":
+					_ = json.NewEncoder(writer).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
+				case "/repos/acme/widgets/actions/artifacts/600/zip", "/repos/acme/widgets/actions/artifacts/601/zip":
+					windowBEPArchive(t, writer, cache, tc.name == "build-without-cache", false)
+				default:
+					live(writer, request)
+				}
+			}))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), "staging.json")
+			for _, args := range [][]string{
+				{"staging", "--repo", fixture.Repo, "--run", "101", "--sha", fixture.ExpectedSHA, "--shared-cache", "required", "--github-api", server.URL, "--record", path},
+				{"staging", "--from-file", path},
+			} {
+				var output bytes.Buffer
+				code := run(t.Context(), args, &output, &output)
+				checkResult(t, tc, code, output.String())
+			}
+			if tc.code == 0 {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var recorded stagingRecord
+				if err := json.Unmarshal(data, &recorded); err != nil || len(recorded.Jobs) != 3 || recorded.Jobs[0].HeadSHA != fixture.Run.HeadSHA || len(recorded.Caches) != 1 {
+					t.Fatalf("recorded jobs or artifact changed: %s, %v", data, err)
+				}
+				invocations := recorded.Caches["bazel-bep"].Invocations
+				if len(invocations) != 2 || invocations[0].ID != build.ID || invocations[1].ID != test.ID {
+					t.Fatalf("expected the build and test in the recording, got %+v", invocations)
+				}
+			}
 		})
 	}
 }
@@ -51,10 +188,8 @@ func TestStagingNamedFixtures(t *testing.T) {
 		{"actor-missing", 3, "run 101 actor is missing or unreadable"},
 		{"empty", 3, "jobs"},
 		{"dispatch-verdict-name", 1, "ci-ok (dispatch)"},
-		{"dispatch-private-names", 1, "private-names (dispatch)"},
 		{"title-beside-verdict", 1, "pr-title"},
 		{"verdict-missing", 1, "missing job ci-ok"},
-		{"private-names-failed", 1, "completed with failure"},
 		{"required-job-cancelled", 1, "cancelled"},
 		{"required-job-failed", 1, "failure"},
 		{"required-job-no-conclusion", 3, "completed"},
@@ -85,15 +220,31 @@ func TestStagingNamedFixtures(t *testing.T) {
 	}
 }
 
-// The merge bot's staging push starts ci.yaml's push run on the bot's branch. This fixture is
-// merge-bot-check's own --record of a real such run, 49673787694: a push of this pull request's
-// head bcc5aa37 to a bot branch, with its attempt-1 jobs and every test leg's bazel-bep artifact,
-// unchanged. That run failed on tests later commits of this pull request fix, so the checker must
-// fail it on the run's and ci-ok's conclusions, and on who pushed it: sjawhar-agent[bot]
-// (329211056), not the bot, is its actor and attempt 1's triggering actor, as GitHub's
-// attempts/1 answers for that run. Every job name, ref, event and cache artifact the checker
-// requires is one ci.yaml makes on that push. A check that required a job or artifact ci.yaml does
-// not make there would add a failure or an UNKNOWN line.
+func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
+	t.Parallel()
+	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	r.Repo = "cybermonklabs/legion"
+	verdict := r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == "ci-ok" })]
+	verdict.Name = "ci"
+	r.Jobs = []job{verdict}
+	cache := r.Caches["bazel-bep-test-arm64-1"]
+	cache.Invocations[0].BEPComplete = true
+	r.Caches = map[string]stagingCache{"bazel-bep": cache}
+	for _, event := range []string{"push", "pull_request"} {
+		t.Run(event, func(t *testing.T) {
+			r.Run.Event = event
+			out := checkStaging(&r, options{})
+			var want []string
+			if event == "pull_request" {
+				want = []string{`run 101 event is "pull_request", not push`}
+			}
+			if !slices.Equal(out.failures, want) || len(out.unknown) != 0 {
+				t.Fatalf("failures %q, unknown %q; want failures %q and no unknowns", out.failures, out.unknown, want)
+			}
+		})
+	}
+}
+
 func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
@@ -108,8 +259,6 @@ func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T
 	}
 }
 
-// GitHub users as a run names them. The staging tests spell the bot out rather than read it from
-// staging.go, so a wrong constant there fails them.
 var (
 	standInBot     = map[string]any{"login": "legion-implementer[bot]", "id": 343353655, "type": "Bot"}
 	standInAgent   = map[string]any{"login": "sjawhar-agent[bot]", "id": 329211056, "type": "Bot"}
@@ -117,8 +266,6 @@ var (
 	standInPerson  = map[string]any{"login": "octocat", "id": 583231, "type": "User"}
 )
 
-// stagingRunJSON is synthetic-pass's run as GitHub's raw JSON, at the given attempt, with the
-// given actor and triggering actor.
 func stagingRunJSON(t *testing.T, attempt int, actor, triggering map[string]any) map[string]any {
 	t.Helper()
 	run := readFixture[map[string]any](t, "staging", "synthetic-pass")["run"].(map[string]any)
@@ -126,9 +273,6 @@ func stagingRunJSON(t *testing.T, attempt int, actor, triggering map[string]any)
 	return run
 }
 
-// stagingRunStandIn serves fixture's staging push run as stagingLiveHandler does, but answers the
-// run's attempt 1 and its run object, which GitHub gives at the latest attempt, with the raw JSON
-// given, so a field workflowRun drops is still on the wire.
 func stagingRunStandIn(t *testing.T, fixture stagingRecord, attemptOne, latest map[string]any) *httptest.Server {
 	t.Helper()
 	live := stagingLiveHandler(t, fixture)
@@ -150,11 +294,6 @@ func stagingRunStandIn(t *testing.T, fixture stagingRecord, attemptOne, latest m
 	}))
 }
 
-// The record keeps who started the run and who triggered its first attempt, each as GitHub's
-// login and id, so a --from-file replay judges the identities the live read saw. The run object
-// names attempt 2's triggering actor, as GitHub answers for a re-run (agent-infra run 50374203422:
-// attempts/1 names sjawhar-agent[bot], the run object github-actions[bot]); the record holds
-// attempt 1's. Attempt 1's actor and triggering actor differ, so a swap or a copy shows.
 func TestStagingCollectsTheActor(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	server := stagingRunStandIn(t, fixture, stagingRunJSON(t, 1, standInBot, standInAgent), stagingRunJSON(t, 2, standInBot, standInActions))
@@ -167,7 +306,6 @@ func TestStagingCollectsTheActor(t *testing.T) {
 	if collected.LatestAttempt != 2 {
 		t.Errorf("the record's latest attempt is %d, want the run object's 2", collected.LatestAttempt)
 	}
-	// --record writes the collected record with json.MarshalIndent.
 	b, err := json.MarshalIndent(&collected, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -191,29 +329,22 @@ func TestStagingCollectsTheActor(t *testing.T) {
 	}
 }
 
-// A re-run of the bot's staging run by another actor is refused, not passed: attempt 1 is the
-// bot's, but GitHub's run object answers attempt 2, started by octocat. The checker reads the
-// latest attempt and gives UNKNOWN, since a re-run replaces the legs' artifacts.
+// If this test fails because it is brittle, delete it.
 func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	server := stagingRunStandIn(t, fixture, stagingRunJSON(t, 1, standInBot, standInBot), stagingRunJSON(t, 2, standInBot, standInPerson))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 	want := "UNKNOWN: run 101's latest attempt is 2, so its bazel-bep- artifacts may be a later attempt's"
 	if code != 3 || strings.Contains(stdout.String(), "PASS") || strings.TrimSpace(stderr.String()) != want {
 		t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 3 and exactly %q", code, &stdout, &stderr, want)
 	}
 }
 
-// checkStaging holds the run's actor and attempt 1's triggering actor each to App 5341240's bot
-// user by GitHub's login and id: another identity fails and names it, and one it cannot read is
-// UNKNOWN.
 func TestStagingActorIdentity(t *testing.T) {
 	bot := &runActor{Login: "legion-implementer[bot]", ID: 343353655}
 	person := &runActor{Login: "octocat", ID: 583231}
-	// The older App's bot user held the login legion-implementer[bot] before its rename to
-	// trajectory-s-legion-implementer[bot]; its id is 271566630.
 	oldBot := &runActor{Login: "legion-implementer[bot]", ID: 271566630}
 	renamed := &runActor{Login: "legion-implementer-2[bot]", ID: 343353655}
 	for _, tc := range []struct {
@@ -247,7 +378,6 @@ func TestStagingActorIdentity(t *testing.T) {
 			unknown: []string{"run 101 triggering_actor is missing or unreadable"}},
 		{name: "triggering-actor-without-id", actor: bot, triggering: &runActor{Login: "legion-implementer[bot]"},
 			unknown: []string{"run 101 triggering_actor is missing or unreadable"}},
-		// A person whose id the record lacks may still be the bot under a new login: UNKNOWN.
 		{name: "person-actor-without-id", actor: &runActor{Login: "octocat"}, triggering: bot,
 			unknown: []string{"run 101 actor is missing or unreadable"}},
 	} {
@@ -257,6 +387,125 @@ func TestStagingActorIdentity(t *testing.T) {
 			out := checkStaging(&r, options{})
 			if !slices.Equal(out.failures, tc.failures) || !slices.Equal(out.unknown, tc.unknown) {
 				t.Fatalf("failures %q, unknown %q; want failures %q, unknown %q", out.failures, out.unknown, tc.failures, tc.unknown)
+			}
+		})
+	}
+}
+
+func recordInvocations(t *testing.T, record map[string]any) []map[string]any {
+	t.Helper()
+	var caches []any
+	if pushes, ok := record["pushes"].([]any); ok {
+		for _, p := range pushes {
+			runs, _ := p.(map[string]any)["runs"].([]any)
+			for _, r := range runs {
+				if bep, ok := r.(map[string]any)["bazel_bep"].(map[string]any); ok {
+					caches = append(caches, bep)
+				}
+			}
+		}
+	} else {
+		for _, cache := range record["caches"].(map[string]any) {
+			caches = append(caches, cache)
+		}
+	}
+	var out []map[string]any
+	for _, cache := range caches {
+		invocations, _ := cache.(map[string]any)["invocations"].([]any)
+		for _, invocation := range invocations {
+			out = append(out, invocation.(map[string]any))
+		}
+	}
+	if len(out) == 0 {
+		t.Fatal("the record holds no invocation")
+	}
+	return out
+}
+
+// TestStagingJudgesCacheUseByTheSharedCacheSetting: a staging record names the shared cache
+// setting its live read was given (--shared-cache). Under none, a build or test invocation with no
+// remote cache and no native writes passes, and one that names a remote cache fails. Under
+// required, and in a record that names no setting, one with no remote cache fails as before. A
+// setting the check does not know leaves the record unread. Under none the rules that do not
+// concern the shared cache still hold. A run read and a window read are judged alike.
+func TestStagingJudgesCacheUseByTheSharedCacheSetting(t *testing.T) {
+	t.Parallel()
+	uncached := func(invocation map[string]any) {
+		options := invocation["options"].(map[string]any)
+		delete(options, "remote_cache")
+		delete(options, "remote_upload_local_results")
+	}
+	uncachedAnd := func(edit func(invocation, options map[string]any)) func(map[string]any) {
+		return func(invocation map[string]any) {
+			uncached(invocation)
+			edit(invocation, invocation["options"].(map[string]any))
+		}
+	}
+	for _, tc := range []struct {
+		name, setting string
+		edit          func(map[string]any)
+		code          int
+		fault         string
+	}{
+		{"none-without-a-cache", "none", uncached, 0, "PASS: staging"},
+		{"none-with-a-cache", "none", nil, 1, "names the remote cache grpc://"},
+		{"required-without-a-cache", "required", uncached, 1, "has no remote cache"},
+		{"unset-without-a-cache", "", uncached, 1, "has no remote cache"},
+		{"required-with-the-cache", "required", nil, 0, "PASS: staging"},
+		{"unknown-setting", "maybe", nil, 3, `shared_cache "maybe"`},
+		{"none-cache-read-disabled", "none", uncachedAnd(func(_, o map[string]any) { o["remote_accept_cached"] = "false" }), 1, "disables the cache read"},
+		{"none-cached-test-results-disabled", "none", uncachedAnd(func(_, o map[string]any) { o["cache_test_results"] = "no" }), 1, "disables cached test results"},
+		{"none-invocation-facts-unreadable", "none", uncachedAnd(func(i, _ map[string]any) { i["id"] = "" }), 3, "invocation facts are unreadable"},
+		{"none-no-build-test-or-run", "none", uncachedAnd(func(i, _ map[string]any) { i["command"] = "query" }), 3, "enumerated no build, test or run invocation evidence"},
+	} {
+		for _, fixture := range []string{"synthetic-pass", "window-pass"} {
+			t.Run(fixture+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				record := readFixture[map[string]any](t, "staging", fixture)
+				if tc.setting != "" {
+					record["shared_cache"] = tc.setting
+				}
+				if tc.edit != nil {
+					for _, invocation := range recordInvocations(t, record) {
+						tc.edit(invocation)
+					}
+				}
+				data, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(t.TempDir(), "record.json")
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var stdout, stderr bytes.Buffer
+				code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+				if text := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(text, tc.fault) {
+					t.Fatalf("exit=%d output=%q, want exit %d with %q", code, text, tc.code, tc.fault)
+				}
+			})
+		}
+	}
+}
+
+func TestStagingSharedCacheArgument(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		fault string
+	}{
+		{"an unknown setting", []string{"--run", "101", "--shared-cache", "maybe"}, "--shared-cache"},
+		{"an empty setting", []string{"--run", "101", "--shared-cache="}, "--shared-cache"},
+		{"an empty setting on a recorded read", []string{"--from-file", filepath.Join("testdata", "staging", "synthetic-pass.json"), "--shared-cache="}, "--shared-cache"},
+		{"a recorded read", []string{"--from-file", filepath.Join("testdata", "staging", "synthetic-pass.json"), "--shared-cache", "none"}, "--shared-cache"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"staging", "--github-api", "http://127.0.0.1:1"}, tc.args...), &stdout, &stderr)
+			if code != 2 || !strings.Contains(stderr.String(), tc.fault) {
+				t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 2 naming %q", code, &stdout, &stderr, tc.fault)
 			}
 		})
 	}

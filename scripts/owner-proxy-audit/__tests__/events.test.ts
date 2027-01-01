@@ -11,11 +11,9 @@ import {
 
 const { run, writeRuns, writeSnapshot } = auditHarness({ repository: false });
 
-/** The operator's own session, which writes to Dispatch beside the wakes and no wake names. */
 const OPERATOR = "019a0000-0000-7000-8000-0000000000e9";
 const OPENED_ASK = "019a0000-0000-7000-8000-00000000a5e1";
 
-/** A comment and an issue made inside the window by the session `session`. */
 function writesBy(session: string): EventRow[] {
   const issue: EventRow = {
     id: 56,
@@ -35,7 +33,6 @@ function writesBy(session: string): EventRow[] {
 }
 
 test("check-shadow fails naming each write of a wake's Dispatch actor in the window", async () => {
-  // The same writes by another actor are no write of a wake's.
   const operator = await run(shadowArgs(writeRuns(), writeSnapshot()), {
     events: writesBy(OPERATOR),
     records: SHADOW,
@@ -55,7 +52,6 @@ test("check-shadow fails naming each write of a wake's Dispatch actor in the win
   expect(r.code).toBe(1);
 });
 
-/** A document event made inside the window by a wake's actor. */
 function documentEvent(type: string, project: string, name: string): EventRow {
   return {
     id: 57,
@@ -165,7 +161,6 @@ test("check-shadow is unknown on an opened ask whose question it cannot read", a
 });
 
 test("check-shadow reads an event of the window whose id is below that of an event made before the window", async () => {
-  // Event 26 was made two minutes before event 22, and before the window: it is read and left out.
   const inWindow = comment(22, "2026-12-10T00:01:00.000000Z", WAKE_SESSION);
   const before = comment(26, "2026-12-09T23:58:00.000000Z", WAKE_SESSION);
   const events = [...EVENTS, inWindow, before].sort((a, b) => a.id - b.id);
@@ -190,9 +185,6 @@ test("check-shadow reads on past a full page that ends just after the window", a
     created_at,
     payload: { status: "in_progress" },
   });
-  // The first page after event 20 holds events 30 to 70 and 100 to 1094; event 1094 was made a
-  // minute after the window, event 1095 a minute before its end, and event 1096, an hour after
-  // it, places the log's horizon past the window.
   const page = Array.from({ length: 995 }, (_, i) =>
     update(100 + i, i === 994 ? "2026-12-11T00:01:00.000000Z" : "2026-12-10T06:00:00.000000Z")
   );
@@ -207,7 +199,6 @@ test("check-shadow reads on past a full page that ends just after the window", a
   expect(r.code).toBe(1);
 });
 
-/** The fixture's events up to the window's end, then a person's edit made at `at` as event 80. */
 function horizonAt(at: string): EventRow[] {
   const last: EventRow = {
     id: 80,
@@ -244,8 +235,6 @@ test.each([
 );
 
 test("check-shadow is unknown when a full page of the window is followed by an empty one, never reading the window as whole", async () => {
-  // After event 20 the log holds events 30 to 60 and 996 operator comments of the window: one full
-  // page of 1,000, all before --until, and then nothing.
   const page = Array.from({ length: 996 }, (_, i) =>
     comment(100 + i, "2026-12-10T06:00:00.000000Z", OPERATOR)
   );

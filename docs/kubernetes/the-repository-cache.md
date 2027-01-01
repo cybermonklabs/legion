@@ -1,11 +1,11 @@
 # The repository cache
 
-Each repository a live record of the project names has a cache of its own, and so does a repository a launch works:
+Each repository the project uses has its own cache:
 one Sandbox, `legion-<project>-cache-<owner>-<repo>-<8 hex>` (`CacheSandboxName`, `names.go`;
 the hex is of the repository's name, so two repositories whose names slug alike get two caches), labelled `legion.dev/project` and `legion.dev/cache=true` and annotated `legion.dev/cache-repo: <owner>/<repo>`, which is the one place its repository is read from (`kubectl -n legion get sandbox -l legion.dev/cache`).
 It is no issue's and no claim's: no tree's cleanup lists it, and nothing of it registers on the worker stream (`internal/runtime/sandbox/repocache.go`).
 Its pod runs one container, `cache`, the image's `legion workspace-init cache --repo <owner>/<repo> --root /legion/cache --listen :8418 --refresh
-10m0s` (`refresh_minutes`, as a duration), under gVisor with the operator's ServiceAccount and scheduling, or with the cache's own ServiceAccount while its bucket is on ("The bucket", below), and nothing of an agent's:
+10m0s` (`refresh_minutes`, as a duration; the backstop, below, is the command's default `--backstop 1h0m0s`), under gVisor with the operator's ServiceAccount and scheduling, or with the cache's own ServiceAccount while its bucket is on ("The bucket", below), and nothing of an agent's:
 no model route, provider key or Dispatch variable.
 It owns one volume, `cache-<sandbox>`, of `runtime.kubernetes.repository_cache.volume` (20Gi by default), holding a bare clone of the repository at `/legion/cache/<owner>/<repo>.git`, and a headless Service of its own name, whose DNS name resolves to the pod only while it is Ready.
 Its Secret, `<sandbox>-token`, holds the implement App's reading lease on the repository's owner,
@@ -28,16 +28,44 @@ A cache pod of a release before the annotation runs another image, so the daemon
 
 The process first fills its bare clone with `git init --bare` and a `git fetch --no-tags` of GitHub's current default branch, never with `git clone`: a clone asks GitHub for every annotated tag that points into the branch it brings, even with `--no-tags`, and the cache would then stream those tag objects.
 Each refresh fetches GitHub's current default branch alone with `--no-tags`.
+The first fill's fetch runs under a bound of two hours (`CacheFetchTimeout`), into a clone beside the cache's (`<repo>.git.clone-*`) that becomes the cache's clone only once the fetch ends.
+Git receives the whole pack before it resolves the pack's deltas, and writes the pack's checksum only after that, so on a large repository at a small CPU limit the resolving alone can outlast the bound.
+A first fill that its bound cuts, or that ends with its process, keeps the one pack git was writing and the default branch's commit that GitHub named when the fill began, in `<repo>.git.download` beside the clone, and logs `kept the <n> bytes of pack that the fill in <clone> downloaded, at <dir>, …`; a fill that finds the clone of a killed fill keeps its pack the same way before it removes that clone.
+The next first fill indexes that pack with `git index-pack` under a bound of its own, 12 hours (`CacheIndexTimeout`), in place of a download: it appends the checksum where git had not written it, points the default branch at the kept commit, makes that clone the cache's, and then fetches only what GitHub added since, as a refresh does.
+An index that its bound cuts keeps the pack again.
+The fill drops the kept pack, logs `dropped the download kept at <dir>: <why>`, and downloads the whole branch where its kept tip cannot be read, where the pack is of another branch, where git cannot index it (a download cut before its last byte), where `git rev-list --objects` on the kept commit finds an object missing from it (a pack that lacks part of that commit's history), or where it does not hold the kept commit.
+That history check runs before the clone becomes the cache's, under a 12-hour bound of its own, so the index and the check together can take 24 hours; a check that its bound cuts, or that the pod's stop interrupts, keeps the pack again, and a check that a signal stops (an out-of-memory kill) drops the pack and logs that a signal stopped git, so the fill downloads the branch rather than indexing the same pack again.
+When the default branch no longer reaches the kept commit after that fetch (a force-push between the two fills), the cache narrows the clone with `git repack -a -d` before it serves it, as after a force-push on a refresh, so no pod receives objects of the history the force-push dropped.
+A release without this behaviour neither reads nor removes `<repo>.git.download`: before a rollback to one, remove that directory, since a repository-sized kept pack beside a full download can fill the volume.
 Before and after each fetch, the cache checks its clone under the write lock.
 An unmarked older volume, or a clone holding a ref outside the branch `HEAD` names, is narrowed:
 one `git update-ref --stdin` removes those refs, then `git repack -a -d` runs under
 `repackTimeout` and `repackMemory`, and the cache logs
 `workspace-init cache: narrowed <dir> <bytes before> <bytes after>`.
-A first fill, or a marked clone that already holds only that branch, needs no
+A first fill that downloads its pack, a first fill whose kept commit the default branch still reaches after its fetch, and a marked clone that already holds only that branch need no
 repack; the marker beside `.legion-last-repack` records the successful default-branch-only state.
 A cache without that marker is unready and serves no tar and no `/packs`.
 A narrowing that repacks a clone the cache already serves makes it unready until the repack ends, and a pod waits for it as for a cache not yet narrowed: after a force-push or a rename of the default branch, or after a fetch that failed once it had written its pack, whose objects no ref reaches.
 Such a narrowing, and a fresh fill, also drop the set of packs `/packs` lists ("The bucket", below), so `/packs` answers 503 until the sync after it lists the narrowed packs, and never answers a set made before the narrowing.
+
+**When the cache fetches.**
+The cache fetches when something says GitHub moved, not on a fixed timer (`fetchSchedule`, `internal/repocache/schedule.go`):
+
+- A push notice.
+  The daemon passes each `notifications.github.repository_cache` notice to the ready cache of its repository as `POST /fetch?branch=<branch>`, or with no branch for an edit, rename or transfer of the repository (`NoteRepositoryChange`, `internal/runtime/sandbox/repocache.go`).
+  The cache answers a push to a branch other than its default branch, as of its last fetch, with `204` and owes nothing for it; the daemon does not filter on a health read, which a rename could leave old.
+
+- A reader's tip.
+  An issue pod names the default branch's tip it listed from GitHub in `GET /healthz?tip=<commit>` (below).
+
+- The backstop.
+  With neither, the cache fetches one hour (`--backstop`) after the last fetch began, for a notice that was lost; a backstop below `refresh_minutes` is `refresh_minutes`.
+
+An owed fetch starts once `refresh_minutes` has passed since the last fetch began, so the cache never fetches more often than a fetch every `refresh_minutes` would.
+A fetch that fails stays owed, and is tried again `refresh_minutes` after it began.
+Between fetches, upkeep comes every `refresh_minutes`, as the fixed timer's turns did, and asks nothing of GitHub: it publishes the ready clone's packs to the bucket ("The bucket", below) and checks the history `/tar` streams, so a failure of either is tried again within `refresh_minutes`.
+An owed or failed fetch always takes the next turn before upkeep; an upkeep already running ends first, as the timer's turn did.
+The daily repack runs after a fetch, so when nothing moves it runs up to one backstop after its turn.
 
 It serves, on port 8418:
 
@@ -48,8 +76,14 @@ It serves, on port 8418:
   `200 {"ready":true,"defaultBranchOnly":true,…}`.
   `defaultBranchOnly` is absent on an earlier cache release, so an issue pod waits for that cache
   to be replaced rather than use a cache that still holds other branches.
-  The answer also carries the repository, the default branch head, last fetch time, bytes, active
+  The answer also carries the repository, the default branch's name (`branch`) and head, last fetch time, bytes, active
   tar streams and the cache volume's available space and last out-of-space failures.
+  With `?tip=<commit>`, a commit that `/tar` does not stream (the checked snapshot's tips, or the clone's `HEAD` where the cache keeps no snapshot, do not reach it) owes a fetch.
+  Where the last fetch that ended began more than `refresh_minutes` ago, the answer waits up to 20 seconds for that fetch and the history check after it to end (`tipWait`), and while it runs answers `503 {"ready":true,…,"fetching":"<commit>"}`;
+  the issue pod asks again after 10 seconds, for up to five minutes (`workspace.CacheFetchWait`), then takes the clone as it is and fetches the rest from GitHub.
+  Where it began within `refresh_minutes`, the clone is as fresh as a fetch every `refresh_minutes` would keep it, and the answer comes at once.
+
+- `POST /fetch[?branch=<branch>]`: owes a fetch and answers 202, or answers 204 and owes nothing when the branch is not the default branch the cache holds.
 
 - `GET /tar`: the clone's refs and packs as a tar stream
   — `HEAD`, `packed-refs`, `refs/`, `objects/pack/pack-<id>.pack` and the corresponding `.idx`
@@ -64,9 +98,10 @@ It serves, on port 8418:
 
 `/tar` and `/packs` answer only a request whose `Authorization: Bearer` is the cache's own token;
 any other is 401 and names nothing.
-`/healthz`, `/tar` and `/packs` name their repository in a `Legion-Repository` header on every
+`/healthz` and `/fetch` need no token: the daemon reaches the cache at its pod's IP, where it sends no credential, and neither request can make the cache fetch more often than `refresh_minutes`; `?tip=` tells the asker only whether `/tar` streams a commit it names, and runs at most four `git merge-base` checks at once (`maxTipChecks`).
+`/healthz`, `/fetch`, `/tar` and `/packs` name their repository in a `Legion-Repository` header on every
 answer.
-A fetch that fails is logged and tried at the next tick; a first clone or narrowing that fails
+A fetch that fails is logged and tried again `refresh_minutes` after it began; a first clone or narrowing that fails
 keeps the cache unready.
 
 `workspace-init` asks the cache's health without a credential and accepts it only when it names the
@@ -91,7 +126,7 @@ The daemon checks the cache's Service is the cache's own before it hands a pod t
 token.
 
 **The checked history.**
-After each refresh, once the cache serves, and holding the lock that keeps the next fetch and repack from starting, the cache checks that every object the refs `/tar` streams reach is in the packs `/tar` streams, once for each snapshot of the clone; a long check holds back no readiness.
+After each fetch and each upkeep, once the cache serves, and holding the lock that keeps the next fetch and repack from starting, the cache checks that every object the refs `/tar` streams reach is in the packs `/tar` streams, once for each snapshot of the clone; a long check holds back no readiness.
 A snapshot is the clone's refs, `HEAD` and `packed-refs`, each by the SHA-256 of its bytes, and its packs and indexes, each by the checksum git wrote at its end, all as `/tar` streams them; its digest is the SHA-256 of that listing (`workspace.HistoryDigest`).
 The check runs in a repository of exactly those files: the refs copied and the packs and indexes linked, in a directory `.legion-history-check-*` at the volume's root, which a check that fails removes, and which a new cache process removes where a killed one left it.
 So a loose object of the clone, or a ref `/tar` leaves out (a name of `tmp_*` or `incoming-*`), makes no history whole that a pod would receive broken.
@@ -152,6 +187,8 @@ each `live[]` repository carries `cache` (`repo`, `sandbox`, `state` — `starti
 — `ready`, `address`, the cache's Service, while Ready behind its own Service, and from the last health read of the pod it runs now `head`, `lastFetchAt` and `bytes`, or `healthError`) once the cache exists, and `caches` lists the caches of repositories no live record names any more, each with `retainedUntil`.
 
 An issue pod's launch makes its repository's cache when there is none yet.
+An update round can also request the cache its replacement pod will use.
+The request stays in memory until a cache pass tries to make or restart that cache, even if no live issue record names the repository.
 The daemon runs a separate cache pass when the background orphan sweep starts, after boot has reconciled claims, and after each periodic orphan reconciliation, once a minute.
 Each pass has one sweep interval to finish.
 It visits Sandbox names in order, starting where the previous pass left off.
@@ -172,16 +209,12 @@ It then confirms that the Sandbox's pod is gone.
 Both waits share the boot timeout.
 During a cache pass, the pass deadline can end them earlier.
 A launch whose cache cannot be made fails, naming why.
-The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
-named by a live record again before that, it loses the annotation and stays.
-While the project is paused ([Pausing a project](pausing-a-project.md#pausing-a-project)), the sweep keeps no cache: it makes none, and it deletes each cache it made with its volume and Secret, whatever its annotation and its retention, and logs `retired a repository cache while the project is paused` with the repository and the pause.
-An issue pod of the cache's repository that has not finished setting up keeps the cache: a pod whose launch passed the pause's gate just before the pause, still waiting to be scheduled, pulling its image, or in a `workspace-init` that waits for the cache or that the kubelet restarts inside its grace, since that `workspace-init` would otherwise wait out its whole cache wait for a cache that is gone.
-The cache is deleted at the first sweep that finds no such pod: once the pod's `workspace-init` has ended 0, its init has failed past the grace, the pod is gone or being deleted, or the pod is stuck before it starts, placed on a node that has not made it ready to start its containers for longer than a launch waits for it (`worker_boot_timeout_seconds`, and at least seven minutes where its Sandbox keeps the issue's volume), as `FailedMount` holds a pod.
-Until then each sweep logs `repository cache of a paused project is retired once no issue pod sets up from it` with the pod.
-Two pods that never start still keep the cache for the whole pause, since the daemon's reading of a stuck pod (`neverStarted`) judges neither: a pod the scheduler never places, and a pod whose init container the kubelet cannot start for its image (`ImagePullBackOff`) or its configuration (`CreateContainerConfigError`).
-A launch between its ensure of the cache and its pod's arrival in the daemon's pod store has no pod for the sweep to find, so a sweep in those seconds can still delete the cache that launch's `workspace-init` will wait for.
-A cache whose pod still sends a tar, to an issue pod whose fill began before the pause, is deleted at the first sweep that finds it serving no stream, and until then each sweep logs `repository cache of a paused project is retired once it serves no stream`.
-The first sweep after the resume makes the cache of each repository a live record names again, and an issue pod's launch that comes first makes its own repository's cache, as it does whenever there is none.
+A cache that no live record, recent launch, or pending replacement request keeps in the cache set is annotated `legion.dev/cache-unused-at` at the sweep that finds it so.
+The daemon keeps it for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), then deletes it with its volume and Secret.
+A cache that returns to the set before then loses the annotation and stays.
+When the repository cache sweep sees that the project is [paused](pausing-a-project.md#pausing-a-project), it leaves caches alone so a resume can reuse their clones.
+A cache operation that already passed its pause check can finish, as can a fetch in progress.
+After the resume, the sweep creates missing caches and applies the ordinary retention rule.
 A cache that an earlier release marked under the annotation's old name keeps the time of its first mark, the earlier of its marks that is a time:
 at the first sweep after the upgrade, one whose first mark is less than one retention old has that time written under `legion.dev/cache-unused-at` and the old annotation removed, so it retires one retention after its first mark, and one whose first mark is one retention old or more is deleted at that sweep;
 one none of whose marks is a time is annotated with that sweep's time and loses the old annotation, so it is kept one retention, and the sweep logs a warning naming the cache and each value (`repository cache carries no mark that is a time`).
@@ -192,9 +225,11 @@ If the entire pass times out, the daemon logs the pass error instead.
 The boot census refuses a Sandbox labelled `legion.dev/cache` that is not one this runtime builds (no repository annotation, or another container or claim template), by name.
 
 **The bucket.**
-`runtime.kubernetes.repository_cache.bucket` and `runtime.kubernetes.repository_cache.service_account` keep each cache's packs in a Cloud Storage bucket, from which an issue pod's `workspace-init provision` downloads them into its new clone's `.git`, so a burst of new issue pods reads the bucket rather than the cache pod.
+`runtime.kubernetes.repository_cache.bucket` and `runtime.kubernetes.repository_cache.service_account` let the cache store packs in a bucket.
+An issue pod's `workspace-init provision` downloads those packs into the new clone's `.git`, leaving the cache pod free to serve other requests.
 Both are optional, and they are set together: both absent is off, and the loader refuses one without the other.
-`bucket` names the Cloud Storage bucket, and `service_account` names the Kubernetes ServiceAccount that the cache pods alone run as.
+Set `bucket` to a Google Cloud Storage bucket name or to `s3://<bucket>` for Amazon S3.
+The Kubernetes ServiceAccount in `service_account` belongs to the cache pods.
 With both set, every cache pod runs as `service_account`, and its `cache` container alone is told the bucket, as `LEGION_REPOSITORY_CACHE_BUCKET` (`repocache.BucketEnv`).
 Its argv, its Secret and its mounts are what they are without the bucket, and it mounts no ServiceAccount token: on GKE its Google identity is the Google service account that `service_account` is bound to through Workload Identity (below), whose email and tokens the node's metadata server gives the pod.
 No issue pod and no controller pod runs as that account or is told the bucket.
@@ -214,14 +249,23 @@ The cache keeps one listed set, the refs and every pack with its index of one sn
 Until then, and when an upload fails, `/packs` answers the set before, whose refs are a refresh or more older; the provision's delta from GitHub brings what they lack.
 A refresh whose snapshot lists exactly the listed set's refs and objects keeps that set, so an answer being signed from it meanwhile is still served.
 A pack in the clone without its index, or an index without its pack, which a killed git can leave and git reads nothing of, is left out of the set and not uploaded, logged once by the process, while the rest of the snapshot is listed; no object of its name is deleted from the bucket while the clone holds it.
-Each publication is bounded by the shorter of `refresh_minutes` and 30 minutes, and a failure, a bucket the cache cannot open included, is logged as `publish the packs to bucket <bucket> failed; …` and tried again at the next refresh, while `/tar` and `/healthz` answer as they do with no bucket.
-An object of the repository's prefix that neither the clone nor the listed set holds is deleted, matching the generation the cache listed, no sooner than 30 minutes after the switch that first left it out, twice an address's life, so a download already under way keeps its object; a restarted cache counts those 30 minutes from its own first switch, never from an object's creation, and a delete that fails is tried again at the next refresh.
+Each publication is bounded by the shorter of `refresh_minutes` and 30 minutes, and a failure, a bucket the cache cannot open included, is logged as `publish the packs to bucket <bucket> failed; …` and tried again at the next fetch or upkeep, while `/tar` and `/healthz` answer as they do with no bucket.
+The cache leaves an object in place for at least 30 minutes after the first switch that leaves it outside both the clone and the listed set.
+A restarted cache starts that clock again at its first switch.
+At retirement, Google Cloud Storage deletes by generation.
+Amazon S3 deletes by version ID after checking that the current object still matches the listing.
+The cache leaves unversioned S3 objects in place.
+It retries failed deletions at the next fetch or upkeep.
 The cache deletes nothing outside its prefix, nor a name under it that is no pack or index, and a cache the daemon retires deletes nothing in the bucket, whose retention the deployment sets.
 Each publication lists the bucket once, before its uploads, and uploads again each object that the listed set already names, that the set it leaves listed keeps, and that the list does not hold, whether it switches to a new set or keeps the one listed: a lifecycle rule or another writer deleted that object, and the cache logs `bucket <bucket> no longer held <object>, which the listed set names: uploaded it again`.
-A list that fails is logged and tried again at the next refresh; that publication still switches to a new snapshot, but uploads nothing again and retires nothing.
+A list that fails is logged and tried again at the next fetch or upkeep; that publication still switches to a new snapshot, but uploads nothing again and retires nothing.
 One bucket serves the caches of one project's daemon alone: an object's name (`workspace.PackPrefix`) has no part for the project, so two daemons that cache one repository in one bucket delete each other's packs, each 30 minutes after it first finds them outside its own clone and set.
 A lifecycle rule of the bucket must not reach an object a set still lists: until a later publication puts the object back (one whose list of the bucket succeeds, or the first of a restarted cache), every provision of that repository fails its download of it and falls back to `/tar`.
-`/packs` answers 503 while the cache is not ready with its clone narrowed, until the first set is listed, from a narrowing that repacks the clone or a fresh fill until the sync after it lists the narrowed packs, and when an address cannot be signed; each answer signs a fresh address for every object, through IAM Credentials' `signBlob` as the cache's own account, a V4 `GET` of that object alone good for 15 minutes, and an answer whose cache went unready or whose set was switched while it signed is 503 too.
+`/packs` answers 503 while the cache is not ready with its clone narrowed, until the first set is listed, from a narrowing that repacks the clone or a fresh fill until the sync after it lists the narrowed packs, and when an address cannot be signed.
+Each answer signs a fresh `GET` for each object using the cache identity.
+The requested lifetime is 15 minutes.
+On Amazon S3, the signing credentials can expire sooner.
+An answer whose cache went unready or whose set was switched while it signed is 503 too.
 An answer makes that last check and writes itself under one lock, which the cache's going unready, a narrowing's or a fresh fill's drop of the set and a switch each take, so a narrowing waits for an answer that passed the check to be written, or for its write to fail at its deadline (below), and no answer is written after a change it did not see.
 The answer's write has a deadline of its own, 30 seconds (`packsWriteBound`), which bounds how long the answer holds that lock whatever its reader does: a reader that stops reading, or takes the answer slower than the deadline allows, has its write fail and its connection closed there, so it holds up a narrowing, which waits at that lock holding the lock `/tar`'s snapshots take, no longer than that.
 That reader loses its answer, and a provision then fills its clone from `/tar`.
@@ -235,14 +279,22 @@ That Google service account needs, on the bucket, `storage.objects.list`, `stora
 A ServiceAccount bound to no Google service account holds only the pool's federated principal, which has no email address, and GKE's metadata server then names the pool itself as the pod's account ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint) records what it answers).
 The cache signs as the account the metadata server names (`openBucketAt`, `repocache/bucket.go`), so IAM Credentials refuses every `signBlob` it asks, even where the bucket's own grants reach that principal: `/packs` answers 503 for good, every provision fills its clone from `/tar` (`unavailable manifest: …`), and the cache's one sign of it is the failure it logs, the signing's at each answer (`sign the packs' addresses for <address>: …`), or, where the principal holds no grant on the bucket either, the publication's at each refresh (`publish the packs to bucket <bucket> failed; …`).
 
+On Amazon EKS, associate the cache's ServiceAccount with a role scoped to the S3 bucket and its repository pack prefixes.
+Keep the bucket in the Pod Identity region.
+Enable S3 Versioning if the cache should retire unused packs, and allow `s3:DeleteObjectVersion` on the pack prefixes.
+See [Running Legion on Amazon](https://cybermonklabs.github.io/legion/legion/running-legion-on-amazon/#serve-repository-cache-packs-from-amazon-s3).
+
 An issue pod's `workspace-init provision` asks `/packs` once the cache is ready and `defaultBranchOnly`, presenting the cache's token, and reads the answer within one minute.
 It holds the whole answer to check before it asks for any object:
-the bucket is a bucket's name;
+the bucket is a Cloud Storage bucket name or `s3://<bucket>`;
 it lists at least one ref and at least one object, as every whole set does, so a provision never takes an empty answer and then brings the whole history from GitHub as its delta;
 each ref is a file a clone takes from a cache (`HEAD`, `packed-refs`, `refs/…`), outside `objects/pack/`, named once and no other ref's directory;
 each object is a pack or an index of the pod's own repository, `<owner>/<repo>/objects/pack/pack-<id>.pack` or `.idx`, named once, each pack with its index and each index with its pack, with a size and a SHA-256 of 64 lower-case hex digits;
-and each address is a `GET` of that object in that bucket at `https://storage.googleapis.com`, or, only while the cache's own address is a loopback one, as in a test or the burst Job beside a double of Cloud Storage, at a loopback `http://` address.
-It downloads each object from its address with a client of its own, which presents no bearer token and no Google credential, uses no proxy and follows no redirect: four at once, the packs first and the largest first, so a large pack never waits behind small indexes until its address expires.
+and each address is a `GET` for that object in that bucket at `https://storage.googleapis.com` or at a regional S3 endpoint.
+When the cache itself is at a loopback address, the reader also accepts loopback `http://` addresses for test fixtures.
+The download client carries only the signed address.
+It uses no proxy and follows no redirect.
+It downloads four objects at a time, with packs before indexes and larger objects first.
 It checks each object's size and SHA-256 as the bytes reach the disk, stops a download at its first byte past the size, and ends one that falls below the low-speed bound of the cache's own stream (1 MiB in 5 minutes).
 It then writes each ref's bytes into the clone's `.git` and checks the result as it does a tar that carried every index: each pack and its index against the checksums git wrote into them, and every object the refs reach.
 It indexes no pack: each index comes from the bucket, held to the SHA-256 the cache sent.
@@ -307,7 +359,7 @@ Kubernetes reports the bytes available on each claim through the kubelet's `kube
 The kube-prometheus alert on that metric is `KubePersistentVolumeFillingUp` ([its runbook](https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepersistentvolumefillingup/)).
 These standard signals see the cache's claim as they see any other claim.
 Legion's own signal is the `repository-cache-room` row of [The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report).
-While the row is open, the controller's `tick` notice names it in `openCapabilities`, and the project's controller names it in the day's report.
+While the row is open, the daemon's log and `legion state` name it.
 `legion state` shows the room in that row alone: a cache under `repositories` carries no room field.
 
 The remedy is to grow the cache's claim in place ([Expanding Persistent Volumes Claims](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims)).
@@ -317,6 +369,6 @@ Then raise `runtime.kubernetes.repository_cache.volume` in `legion.yaml`.
 That key sizes only the caches the daemon makes later: a cache that exists keeps its claim.
 The daemon does not grow a claim itself, since it has no PVC verb ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 
-After the claim grows, the next fetch that succeeds clears the fetch's failure, and a fetch runs every `refresh_minutes`.
+After the claim grows, the next fetch that succeeds clears the fetch's failure, and fetches run as "When the cache fetches" (above) says.
 A kept repack failure stays for up to 24 hours after the claim grows, until the next repack runs and succeeds.
 Until then the row stays open, unless `capabilities.decided.repository-cache-room` names a reason.

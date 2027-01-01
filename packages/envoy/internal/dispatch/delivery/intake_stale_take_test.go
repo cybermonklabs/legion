@@ -7,33 +7,16 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// A standby takes its durable's hold in two statements: a read of the hold's token, which finds
-// the hold free, and then the take (heldDurable.takeHold). Between them another process can take
-// the hold, record its take-over's start as the token, delete the durable and stop before any
-// create succeeds, which lapses its hold with that start still recorded (heldDurable.stop). The
-// standby's take then finds the row lapsed. It must not replace the start with the older token
-// its read found: with no start recorded, its take-over creates the durable after the stream's
-// last message, and every message from the recorded start to the stream's end is never
-// delivered. The take keeps the start, and the standby creates the durable there and is handed
-// each unacknowledged message once.
-//
-// The standby's take statement waits, once its read has found no row, until the other process
-// has stopped (heldTake): the gap between the two statements, stretched for as long as the row
-// needs. The standby's hold clock is a fake (holdTries) that stands still while the take waits,
-// so the take's own bound, intakeHoldRenew on that clock, never runs out. The other process is
-// its statements, in the order heldDurable.takeOver and heldDurable.stop send them: it takes the
-// hold, records the start its take-over would create the durable at (the stream sequence after
-// the floor, takeOverStart's), deletes the durable and lapses the hold. Its hold renews at no
-// moment of the test, so its row stays as its lapse left it until the standby's take. The row
-// then lets the take go and moves the standby through its tries until one delivers.
 func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -42,23 +25,32 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	publisher := intakeTestClient(t)
 	const acknowledged, unacknowledged = 5, 4
 	durablePartWayThrough(t, ctx, publisher, acknowledged, unacknowledged)
-	floor, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	floor, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable's ack floor: %v", err)
 	}
 	start := floor.AckFloor.Stream + 1
-	holdName := intakeHoldName(bus.DispatchDeliveryDurable)
+	holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)
 
-	gate := &heldTake{reached: make(chan struct{}), release: make(chan struct{})}
+	reached, resume := make(chan struct{}), make(chan struct{})
+	gate := storetest.NewStatementGate()
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.HasPrefix(data.SQL, holdTake) }, func(ctx context.Context, _ *pgx.Conn) {
+		close(reached)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	})
+	// Opened before the process, so that the process stops before these close.
+	leases := deliveryTestLeases(t, storetest.Traced(t, pool, gate, nil))
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
 		tries.on(intake)
-		gate.DurableLeases = intake.leases
-		intake.leases = gate
+		intake.leases = leases
 	})
-	release := sync.OnceFunc(func() { close(gate.release) })
+	release := sync.OnceFunc(func() { close(resume) })
 	t.Cleanup(release)
-	testwait.Receive(t, "the standby's take of the hold, sent once its read found the hold free", gate.reached)
+	testwait.Receive(t, "the standby's take of the hold, held back once its read found the hold free", reached)
 	var absent bool
 	if err := pool.QueryRow(ctx, "select not exists (select 1 from duty_holds where name = $1)", holdName).Scan(&absent); err != nil || !absent {
 		t.Fatalf("the hold's row as the standby's take was sent: absent %t, error %v; want none, as the read before the take found", absent, err)
@@ -70,13 +62,11 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if err != nil || other == nil {
 		t.Fatalf("the other process's take of the free hold = %v, %v; want its hold", other, err)
 	}
-	// Ends the other process's renewals when the row fails before the lapse; after the standby's
-	// take, the release finds no row of the other process's.
 	t.Cleanup(func() { _ = other.Release(context.Background()) })
 	if err := other.SetToken(ctx, intakeHoldToken{start: start}.String()); err != nil {
 		t.Fatalf("record the other process's take-over start: %v", err)
 	}
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+	if err := publisher.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
 		t.Fatalf("delete the durable as the other process's take-over does: %v", err)
 	}
 	if err := other.Lapse(ctx); err != nil {
@@ -91,40 +81,13 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if !tries.first(t, "the standby's try as its run started, whose take waited for the other process to stop") {
 		tries.untilDelivering(t, "the standby's tries after its first, until one delivers")
 	}
-	created, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	created, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the standby created: %v", err)
 	}
-	// Created after the stream's last message, as a durable with no start recorded is, it never
-	// delivers the messages from the recorded start to that end.
 	if created.Config.OptStartSeq != start {
 		t.Fatalf("the standby created the durable at stream sequence %d, want %d, the start the other process recorded; %s",
 			created.Config.OptStartSeq, start, consumerState(publisher))
 	}
 	requireDeliveredFromTheFloor(t, publisher, standby, acknowledged, unacknowledged)
-}
-
-// heldTake is one process's lease pool whose first take of a hold (duty.TryHold's statement) waits,
-// once the process sends it, until the row closes release: it closes reached as the take arrives.
-// Every other statement goes straight through.
-type heldTake struct {
-	DurableLeases
-	reached, release chan struct{}
-	once             sync.Once
-}
-
-func (h *heldTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	held := false
-	if strings.HasPrefix(sql, holdTake) {
-		h.once.Do(func() { held = true })
-	}
-	if held {
-		close(h.reached)
-		select {
-		case <-h.release:
-		case <-ctx.Done():
-			return pgconn.CommandTag{}, ctx.Err()
-		}
-	}
-	return h.DurableLeases.Exec(ctx, sql, arguments...)
 }

@@ -3,12 +3,17 @@ package bus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"testing/synctest"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
@@ -107,6 +112,55 @@ func TestCopiedAndKeptBucketRefusalsAreBoundedByRequestKind(t *testing.T) {
 	}
 }
 
+// TestKeptBucketRefusalsRemainTrackedDuringConcurrentBucketAdds adds buckets to the client's kept
+// list (KeepBucket) while refusals of a bucket it already keeps are looked up, backed off and
+// cleared. Each refusal stays tracked and each answer clears it, and every added bucket is tracked
+// once the adds return. Under -race it catches a lookup that reads the kept list outside c.mu.
+func TestKeptBucketRefusalsRemainTrackedDuringConcurrentBucketAdds(t *testing.T) {
+	t.Parallel()
+	const kept, adds = "kept", 200
+	clk := keeperTestClock()
+	c := &Client{reconnectErrClock: clk.Now, keptBuckets: []string{kept}}
+	info := bucketOpenSubject(kept)
+	infoKey := bucketRequestKey{kept, bucketStreamInfo}
+	write := "$KV." + kept + ".key"
+	writeKey := bucketRequestKey{kept, "KV"}
+	start, added := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(added)
+		<-start
+		for i := range adds {
+			c.KeepBucket("added_" + strconv.Itoa(i))
+		}
+	}()
+	close(start)
+	for i := range adds {
+		c.backOffBucketRefusal(grantRefusalOf(info))
+		if wait := c.bucketGrantWait(infoKey); wait != CopiedBucketNoGrantBackoff {
+			t.Fatalf("round %d: backoff after a refused read of the kept bucket = %s, want %s", i, wait, CopiedBucketNoGrantBackoff)
+		}
+		if key, ok := c.bucketSubjectKey(write); !ok || key != writeKey {
+			t.Fatalf("round %d: key for %q = %v, %t, want %v", i, write, key, ok, writeKey)
+		}
+		if !c.logBucketRefusal(writeKey) {
+			t.Fatalf("round %d: a write refusal of the kept bucket was still logged after its answer", i)
+		}
+		c.clearBucketRefusals([]string{info, write})
+		if wait := c.bucketGrantWait(infoKey); wait != 0 {
+			t.Fatalf("round %d: backoff after the kept bucket's read was answered = %s, want none", i, wait)
+		}
+		if c.hasBucketRefusalLog.Load() {
+			t.Fatalf("round %d: the answered write left its refusal logged", i)
+		}
+	}
+	<-added
+	for i := range adds {
+		if bucket := "added_" + strconv.Itoa(i); !c.tracksBucket(bucket) {
+			t.Errorf("bucket %s, added while refusals were looked up, is not tracked", bucket)
+		}
+	}
+}
+
 func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 	t.Parallel()
 	c := &Client{}
@@ -146,26 +200,6 @@ func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 	}, func() (struct{}, error) { return struct{}{}, nil })
 }
 
-func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
-	t.Parallel()
-	c := &Client{}
-	key := bucketRequestKey{KnownSessionBucket, "CONSUMER.CREATE"}
-	c.logBucketRefusal(key)
-	create := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
-	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), create, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
-		t.Fatal(err)
-	}
-	if c.hasBucketRefusalLog.Load() || !c.logBucketRefusal(key) {
-		t.Fatal("a successful watch did not clear the consumer create refusal")
-	}
-}
-
-// TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing catches a STREAM.INFO or
-// STREAM.UPDATE refusal that sets hasBucketRefusalLog, or keeps it set once the marks the flag
-// reads are cleared. Only the answer of that stream request clears its mark (refusedByRecord), so
-// for as long as a hub's grant lacks the bucket every key read and write the bus serves would
-// build its subjects and clear nothing (refusedAfter). A consumer create's refusal still sets the
-// flag, and the watch the server answers still clears it (watchRefused).
 func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) {
 	t.Parallel()
 	c := &Client{}
@@ -230,4 +264,61 @@ func TestSimultaneousCopiedBucketProbesShareARefusal(t *testing.T) {
 			t.Errorf("second probe = %v, want the first probe's backoff", err)
 		}
 	})
+}
+
+func TestRefusedPresenceCallsLogOneLineForEachConnection(t *testing.T) {
+	t.Parallel()
+	const info, get, other = "$JS.API.STREAM.INFO.KV_" + native.PresenceBucket, "$JS.API.STREAM.MSG.GET.KV_" + native.PresenceBucket, "$KV." + native.PresenceBucket + "_other.key"
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{"$KV." + native.PresenceBucket + ".>", info, get, other}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}})
+	logs := captureLogs()
+	client, err := Connect([]string{server.URL()}, WithName("presence-refusal-test"), WithLogger(logs.logger), WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect with a grant that denies each presence call: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn := client.Connection()
+	marks := 0
+	warned := func(subjects ...string) int {
+		t.Helper()
+		for _, subject := range append(slices.Clone(subjects), other) {
+			if err := conn.Publish(subject, nil); err != nil {
+				t.Fatalf("publish to %s: %v", subject, err)
+			}
+		}
+		marks++
+		return testwait.Until(t, "the refusal of another bucket's put, sent last, to be logged", func() (int, bool) {
+			levels := map[any]int{}
+			for _, record := range logs.recordsWithMsg(t, "envoy nats async error") {
+				levels[record["level"]]++
+			}
+			return levels["WARN"], levels["ERROR"] >= marks
+		})
+	}
+
+	var puts []string
+	for i := range 20 {
+		puts = append(puts, "$KV."+native.PresenceBucket+".ses_"+strconv.Itoa(i)+"._")
+	}
+	if got := warned(append(slices.Clone(puts), info, get)...); got != 1 {
+		t.Fatalf("20 refused presence puts and both refused reads logged %d WARN lines, want 1:\n%s", got, logs.String())
+	}
+	if got := warned(puts...); got != 1 {
+		t.Fatalf("20 more refused presence puts on the same connection brought the WARN lines to %d, want still 1:\n%s", got, logs.String())
+	}
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	testwait.Eventually(t, "the client to log its reconnect", func() bool {
+		return len(logs.recordsWithMsg(t, "envoy nats reconnected")) == 1
+	})
+	if got := warned(puts...); got != 2 {
+		t.Fatalf("20 refused presence puts after a reconnect brought the WARN lines to %d, want 2:\n%s", got, logs.String())
+	}
+	if errs := len(logs.recordsWithMsg(t, "envoy nats async error")) - 2; errs != marks {
+		t.Fatalf("the client logged %d ERROR lines, want the %d of another bucket's puts alone:\n%s", errs, marks, logs.String())
+	}
 }

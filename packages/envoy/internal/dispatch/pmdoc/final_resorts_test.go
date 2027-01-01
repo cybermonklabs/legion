@@ -2,9 +2,6 @@ package pmdoc
 
 import "testing"
 
-// Each tree needs a spelling no search before finalResorts tried: a fused run
-// between punctuation and a letter, a reordered mark run kept despite fusing,
-// references required on both sides, or a code fence sized to its own span.
 func TestTheWriterSpellsTreesNoEarlierSpellingReadsBack(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -29,7 +26,7 @@ func TestTheWriterSpellsTreesNoEarlierSpellingReadsBack(t *testing.T) {
 			t.Errorf("Render(Parse(%q)) = %v", markdown, err)
 			continue
 		}
-		if _, misread, refused, err := documentMisread(doc); misread.reason != "" || refused != nil || err != nil {
+		if _, misread, refused, err := documentMisread(doc, nil); misread.reason != "" || refused != nil || err != nil {
 			t.Errorf("%q rendered as %q, which reads back otherwise: %q, %v, %v", markdown, rendered, misread.reason, refused, err)
 			continue
 		}

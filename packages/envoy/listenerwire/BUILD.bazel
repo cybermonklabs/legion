@@ -1,79 +1,73 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "listenerwire",
     srcs = [
+        "delegation_only_token_generated.go",
+        "delivery_ready_generated.go",
+        "dispatch_endpoints.go",
+        "dispatch_endpoints_generated.go",
         "envelope_generated.go",
         "expects_reply.go",
+        "github_repository_cache.go",
         "legion_project_token_generated.go",
+        "legion_wake.go",
         "listenerwire.go",
+        "moveback_sender.go",
+        "role_lane_exception.go",
+        "session_access.go",
+        "sessions_query.go",
+        "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/httpoutage"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(
     name = "listenerwire_test",
+    size = "small",
     srcs = [
-        "clients_test.go",
-        "deps_test.go",
+        "delivery_ready_test.go",
+        "dispatch_endpoints_vectors_test.go",
+        "envelope_blank_fields_test.go",
+        "envelope_send_test.go",
+        "envelope_sources_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
+        "moveback_sender_test.go",
+        "moveback_sender_vectors_test.go",
         "outage_test.go",
+        "sessions_query_test.go",
+        "stored_header_block_test.go",
     ],
-    # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
-    # which compiles the clients' export data) in the tree of the files declared here (source_tree,
-    # testcheckout): this package, the six client packages' sources (commands_go_srcs), the load
-    # test's package, whose Go files go list reads with the files they embed, and the workspace and
-    # module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it
-    # runs in the sandbox and Bazel can reuse its result.
-    data = [
-        ":commands_go_srcs",  # keep
-        "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
-        "//packages/envoy/loadtest:all_files",  # keep
-    ],
-    deadline = 600,  # keep
-    embed = [":listenerwire"],
-    tags = ["x86_64"],  # keep
-    tools = [
-        "go",
-        "source_tree",
+    data = glob(["testdata/headerblocks/*.json"]) + [
+        "//packages/contracts:fixtures/envelope-blank-fields.json",
+        "//packages/contracts:fixtures/envoy-native/dispatch-endpoints.json",
+        "//packages/contracts:fixtures/legion-wake-report/delivery-ready.json",
+        "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",
     ],  # keep
+    embed = [":listenerwire"],
     deps = [
-        "//packages/envoy/internal/wirecheck",
-        "//packages/envoy/testcheckout",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
     ],
 )
 
-# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
-# read, named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "delegation_only_token_generated.go",
+        "delivery_ready_generated.go",
+        "dispatch_endpoints_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
-)
-
-# The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
-# (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
-# built, so a run of listenerwire_test compiles none of them with Bazel.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/daemon/internal/controller",
-        "//packages/daemon/internal/notify",
-        "//packages/daemon/internal/registrywrite",
-        "//packages/envoy/internal/cipher/wake",
-        "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/testnats/cmd/refillrig",
-        "//packages/envoy/loadtest/listenerclient",
-    ],
 )

@@ -18,35 +18,127 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// appLeaseTokens is leaseTokens with each write lease named for its App as well, so a test reads
-// which App a directory's lease was minted as.
 type appLeaseTokens struct{ leaseTokens }
 
 func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(app) + "-write-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-// A pane whose role names no App — the checker, which the deployment no longer defines — is passed
-// over by the refresher without a word, and its gh files keep what they hold until it expires:
-// the pane launched as the checker keeps the lease its launch wrote, and an adopted pane whose
-// stored role is checker gets no gh directory. In the same
-// tick the pane of the critic, a role the deployment defines as the review App's, is refreshed
-// with the review App's lease, its root made again. The runtime's one bundle source is built as the
-// daemon builds it (appauth.GitHubBundles), over a deployment that defines the critic alone. The
-// fault: the refusal logged for each checker pane at every tick for the pane's life.
+type renewingAppLeaseTokens struct {
+	leaseTokens
+	round      int
+	duringMint func()
+}
+
+func (a *renewingAppLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+	if a.duringMint != nil {
+		a.duringMint()
+	}
+	return appauth.Lease{Token: fmt.Sprintf("%s-write-%s-%d", app, owner, a.round), ExpiresAt: staticCredentialExpiry}, nil
+}
+
+func TestOutsideTaskRefreshKeepsTheOriginalRepositoryApp(t *testing.T) {
+	t.Parallel()
+	type selectedRepositoryRole struct{}
+	const outsideRole claim.Role = "source-builder"
+	repo := ghrepo.MustParse("acme/widgets")
+	tokens := &renewingAppLeaseTokens{}
+	var loc runtime.Locator
+	var revoked bool
+	apps := appauth.RoleApps{
+		Plan: func(ctx context.Context, _ string, role claim.Role) (appauth.Planned, error) {
+			if role != outsideRole {
+				return appauth.Planned{}, nil
+			}
+			if selected, _ := ctx.Value(selectedRepositoryRole{}).(bool); selected {
+				return appauth.Planned{Defines: true, Type: plan.TypeReview}, nil
+			}
+			return appauth.Planned{Defines: true, Type: plan.TypeImplementation}, nil
+		},
+		OutsideTask: func(_ context.Context, got runtime.Locator) (*appauth.OutsideTaskLease, error) {
+			if got.Claim != loc.Claim || got.Incarnation != loc.Incarnation || !got.OutsideTask {
+				return nil, fmt.Errorf("the original process was %s/%s", loc.Claim, loc.Incarnation)
+			}
+			if revoked {
+				return nil, errors.New("the original task grant was revoked")
+			}
+			return &appauth.OutsideTaskLease{
+				Repository: repo, Role: outsideRole, Planned: appauth.Planned{Defines: true, Type: plan.TypeReview},
+			}, nil
+		},
+	}
+	log := slog.New(slog.DiscardHandler)
+	f := newFakeServerRuntimeWith(t, nil, log, func(opts *Options) {
+		opts.GitHubBundles = appauth.GitHubBundles(tokens, servesOneOf(repo), ghrepo.Renames{}, nil, nil, apps, log)
+	})
+	spec := f.spec(t, outsideRole)
+	spec.TaskScope, spec.PlanRole = true, true
+	spec.RoleType = string(plan.TypeReview)
+	ctx := t.Context()
+	var err error
+	loc, err = f.Spawn(context.WithValue(ctx, selectedRepositoryRole{}, true), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ghconfig.Dir(runtime.GHConfigDir(f.stateDir, spec.Claim), "acme")
+	check := func(want string) {
+		t.Helper()
+		if got := readHostsToken(t, root); got != want {
+			t.Fatalf("the original task's credential = %q, want %q", got, want)
+		}
+	}
+	check("review-write-acme-0")
+	tokens.round = 1
+	f.refreshGitHubCredentials(ctx)
+	check("review-write-acme-1")
+
+	restarted := &Runtime{
+		stateDir: f.stateDir, newGitHubBundles: f.newGitHubBundles, tracked: map[string]*trackedProcess{},
+		claimRole: func(context.Context, claim.Token) (claim.Role, error) { return outsideRole, nil },
+		claimRepository: func(context.Context, claim.Token) (ghrepo.Repository, error) {
+			return ghrepo.MustParse("sjawhar/team"), nil
+		},
+		log: log, writeBundle: ghconfig.WriteBundle,
+	}
+	restarted.adoptExactly([]runtime.Locator{loc})
+	tokens.round = 2
+	restarted.refreshGitHubCredentials(ctx)
+	check("review-write-acme-2")
+	tokens.duringMint = func() {
+		revoked = true
+		tokens.duringMint = nil
+	}
+	tokens.round = 3
+	restarted.refreshGitHubCredentials(ctx)
+	check("review-write-acme-2")
+	if !revoked {
+		t.Fatal("the refresh did not reach the original App's mint")
+	}
+	tokens.round = 4
+	restarted.refreshGitHubCredentials(ctx)
+	check("review-write-acme-2")
+}
+
 func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const checker, critic claim.Role = "checker", "critic"
 	var logs strings.Builder
 	repo := ghrepo.MustParse("sjawhar/widgets")
+	planned := func(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+		if issue == "LEGION-52" && role == critic {
+			return appauth.Planned{Defines: true, Type: plan.TypeReview}, nil
+		}
+		return appauth.Planned{}, nil
+	}
 	r := &Runtime{
 		stateDir: t.TempDir(),
 		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(repo), ghrepo.Renames{}, nil, nil,
-			appauth.RoleApps{Deployed: appauth.DeploymentApps{critic: appauth.Review}}, slog.Default()),
+			appauth.RoleApps{Plan: planned}, slog.Default()),
 
 		controllerCredential: staticControllerCredential,
 		claimRepository:      func(context.Context, claim.Token) (ghrepo.Repository, error) { return repo, nil },
@@ -102,8 +194,6 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	}
 }
 
-// Panes whose roles share an App must still receive their own token-command leases. Changing
-// which repository selects the default must not change either owner's lease.
 func TestARefreshKeepsTokenCommandLeasesOfTheSameAppApartByRole(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

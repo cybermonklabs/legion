@@ -1,14 +1,17 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { jump } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { useDwell } from "./useDwell";
 
 afterEach(() => {
   jest.useRealTimers();
+  restorePageVisibility();
 });
 
 function Watched({
@@ -42,7 +45,6 @@ test("an element three-quarters on screen for a second dwells, once", () => {
     act(() => {
       jest.advanceTimersByTime(1);
     });
-    // onDwell runs from a resolved promise, after the timer fires.
     return Promise.resolve().then(() => {
       expectSameElements(dwelled, [element]);
     });
@@ -93,8 +95,6 @@ test("an element less than three-quarters on screen does not dwell", async () =>
   }
 });
 
-// A thread taller than the screen can never have three-quarters of itself on screen; it counts
-// once it fills three-quarters of the screen, and not while only a sliver of it shows.
 test("an element taller than the screen dwells once it fills three-quarters of the screen", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -120,10 +120,6 @@ test("an element taller than the screen dwells once it fills three-quarters of t
   }
 });
 
-// The Inbox's reading pane is an inner scroller shorter than the window, so a reply taller than
-// it fills the pane and still covers only part of the window. The rule reads the box the element
-// is in rather than the window, or such a reply could never be marked read however long it was
-// read (INFRA-450).
 test("an element taller than its own scroller dwells once it fills that scroller", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -137,8 +133,6 @@ test("an element taller than its own scroller dwells once it fills that scroller
     const element = view.getByTestId("watched");
     const scroller = view.getByTestId("scroller");
     Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 519 });
-    // What the pane can ever show of a 1,461 px reply at a 720 px window: less than the
-    // three-quarters of the window the rule used to ask for, and all of the pane.
     act(() => screen.show(element, { height: 1_461, screen: 720, visible: 519 }));
     act(() => {
       jest.advanceTimersByTime(1_000);
@@ -151,7 +145,6 @@ test("an element taller than its own scroller dwells once it fills that scroller
   }
 });
 
-// A sliver of a long reply at the top of the pane is not reading it.
 test("an element taller than its own scroller does not dwell on a sliver", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -171,6 +164,138 @@ test("an element taller than its own scroller does not dwell on a sliver", async
     });
     await Promise.resolve();
     expect(dwelled).toEqual([]);
+  } finally {
+    view.unmount();
+    screen.restore();
+  }
+});
+
+test.each([
+  {
+    dwells: true,
+    height: 3_256,
+    name: "82 %, between two steps of its own height",
+    pane: 717,
+    scroll: [40, 300, 460, 500, 560, 588],
+  },
+  {
+    dwells: true,
+    height: 3_256,
+    name: "80 %, between two steps of its own height",
+    pane: 500,
+    scroll: [40, 300, 340, 370, 400],
+  },
+  {
+    dwells: true,
+    height: 20_000,
+    name: "82 %, before the first step of its own height",
+    pane: 717,
+    scroll: [40, 300, 588],
+  },
+  {
+    dwells: false,
+    height: 3_256,
+    name: "just under 75 %",
+    pane: 500,
+    scroll: [40, 300, 340, 374],
+  },
+  {
+    dwells: false,
+    height: 3_256,
+    name: "70 %, after it filled more",
+    pane: 717,
+    scroll: [40, 300, 500, 588, 660, 640, 600, 560, 502],
+  },
+])(
+  "an element of $height px that a scroll leaves in a pane of $pane px at $name",
+  async ({ dwells, height, pane, scroll }) => {
+    jest.useFakeTimers();
+    const screen = installIntersectionObserver();
+    const dwelled: Element[] = [];
+    const view = render(
+      <div data-testid="scroller" style={{ overflowY: "auto" }}>
+        <Watched onDwell={(element) => dwelled.push(element)} />
+      </div>
+    );
+    try {
+      const element = view.getByTestId("watched");
+      Object.defineProperty(view.getByTestId("scroller"), "clientHeight", {
+        configurable: true,
+        value: pane,
+      });
+      for (const visible of scroll) {
+        act(() => screen.frame(element, { height, screen: 900, visible }));
+        await jump(16);
+      }
+      const visible = scroll.at(-1);
+      act(() => screen.frame(element, { height, screen: 900, visible }));
+      await jump(1_000);
+      expectSameElements(dwelled, dwells ? [element] : []);
+    } finally {
+      view.unmount();
+      screen.restore();
+    }
+    expect(screen.observed().length).toBe(0);
+  }
+);
+
+test("a second that the tab is hidden in ends, and a whole one begins when the tab is shown", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const dwelled: Element[] = [];
+  const view = render(<Watched onDwell={(element) => dwelled.push(element)} />);
+  try {
+    const element = view.getByTestId("watched");
+    act(() => screen.show(element));
+    await jump(400);
+    setPageHidden(true);
+    await jump(3_000);
+    expectSameElements(dwelled, []);
+    setPageHidden(false);
+    await jump(900);
+    expectSameElements(dwelled, []);
+    await jump(100);
+    expectSameElements(dwelled, [element]);
+  } finally {
+    view.unmount();
+    screen.restore();
+  }
+});
+
+test("an element that comes on screen in a hidden tab begins its second when the tab is shown", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const dwelled: Element[] = [];
+  const view = render(<Watched onDwell={(element) => dwelled.push(element)} />);
+  try {
+    const element = view.getByTestId("watched");
+    setPageHidden(true);
+    act(() => screen.show(element));
+    await jump(3_000);
+    expectSameElements(dwelled, []);
+    setPageHidden(false);
+    await jump(1_000);
+    expectSameElements(dwelled, [element]);
+  } finally {
+    view.unmount();
+    screen.restore();
+  }
+});
+
+test("an element that left the screen in a hidden tab begins no second when the tab is shown", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const dwelled: Element[] = [];
+  const view = render(<Watched onDwell={(element) => dwelled.push(element)} />);
+  try {
+    const element = view.getByTestId("watched");
+    act(() => screen.show(element));
+    await jump(400);
+    setPageHidden(true);
+    act(() => screen.hide(element));
+    setPageHidden(false);
+    await jump(3_000);
+    expectSameElements(dwelled, []);
   } finally {
     view.unmount();
     screen.restore();
@@ -197,8 +322,6 @@ test("an element that needs no dwell starts no timer", async () => {
   }
 });
 
-// A write the server refuses is sent again while the element stays on screen, as the
-// Conversation's issue read mark always retried a failed write.
 test("a dwell whose write fails dwells again while the element stays on screen", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -245,8 +368,7 @@ function Pair({
   );
 }
 
-// Every thread on a page mounts a watch of its own; they share one IntersectionObserver, and one
-// watch ending leaves the others watched.
+// If this test fails because it is brittle, delete it.
 test("every watch on the page shares one observer, and one ending leaves the rest", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -274,4 +396,28 @@ test("every watch on the page shares one observer, and one ending leaves the res
     screen.restore();
   }
   expect(screen.observed().length).toBe(0);
+});
+
+test("an element that is out of the page as its watch begins again dwells once it is back", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const frame = document.body.appendChild(document.createElement("div"));
+  const dwelled: Element[] = [];
+  function Moved({ resetKey }: { resetKey: string }): ReactNode {
+    const ref = useDwell({ enabled: true, onDwell: (element) => dwelled.push(element), resetKey });
+    return createPortal(<p ref={ref}>Watched</p>, frame);
+  }
+  const view = render(<Moved resetKey="one" />);
+  try {
+    const element = frame.firstElementChild as Element;
+    frame.remove();
+    view.rerender(<Moved resetKey="two" />);
+    document.body.append(frame);
+    await dwellOn(screen, element);
+    expectSameElements(dwelled, [element]);
+  } finally {
+    view.unmount();
+    frame.remove();
+    screen.restore();
+  }
 });

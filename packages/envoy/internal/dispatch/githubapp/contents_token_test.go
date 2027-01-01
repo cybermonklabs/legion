@@ -33,8 +33,6 @@ func scopedMintRequest(t *testing.T, w http.ResponseWriter, r *http.Request) (ma
 	return request.Permissions, true
 }
 
-// Installation lookups and scoped mints share one cache in both directions. A refused mint
-// invalidates that entry, so the next lookup reads GitHub again without minting a token.
 func TestRepositoryInstallationSharesScopedTokenCache(t *testing.T) {
 	for _, lookupFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("lookup first %t", lookupFirst), func(t *testing.T) {
@@ -143,8 +141,6 @@ func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 	if sent := fake.last(t); sent.path != "/installation/repositories" {
 		t.Fatalf("the listed repository scope was not read: %+v", sent)
 	}
-	// The scoped token's first request is counted under its installation, with the rate-limit
-	// headers GitHub answered it with.
 	want := RequestAnswer{Method: http.MethodGet, PathTemplate: "/installation/repositories", Installation: 7, Answer: http.StatusOK, Rate: RateHeaders{
 		Resource: "core", Limit: 5000, Remaining: 4990, Used: 10, Reset: 1765000000,
 		HasResource: true, HasLimit: true, HasRemaining: true, HasUsed: true, HasReset: true,
@@ -200,18 +196,13 @@ func TestRepositoryChecksTokenDoesNotReturnAnUnusableGrant(t *testing.T) {
 	}
 }
 
-// A scoped mint that fails keeps its cause for errors.Is and errors.As and in its text, and one
-// whose installation lookup fails answers that failure.
 func TestAScopedMintFailureKeepsItsCause(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// lookup is the status of the installation lookup, mint that of the scoped mint (0 for
-		// none), and granted the installation's grant of checks and pull_requests.
+		name         string
 		lookup, mint int
 		granted      string
 		mintToken    func(*Client, context.Context, string, string) (string, time.Time, error)
-		// cause is what the error must be.
-		cause func(error) bool
+		cause        func(error) bool
 	}{
 		{"a refused mint", http.StatusOK, http.StatusBadGateway, "write", (*Client).RepositoryChecksToken, func(err error) bool {
 			var status *StatusError
@@ -293,6 +284,46 @@ func TestScopedMintRefusesAnotherRepository(t *testing.T) {
 			token, expires, err := row.mint(client, t.Context(), "acme", "web")
 			if err == nil || token != "" || !expires.IsZero() || client.TokenScope("ghs_wrong_repo") != "" {
 				t.Fatalf("another repository was returned or registered: token returned=%v, expires=%v, err=%v", token != "", expires, err)
+			}
+		})
+	}
+}
+
+func TestAScopedMintSendsItsExactSelectorAndPermission(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		permission, access string
+		mint               func(*Client, context.Context, string, string) (string, time.Time, error)
+		want               string
+	}{
+		{"checks", "write", (*Client).RepositoryChecksToken, `{"permissions":{"checks":"write"},"repository_ids":[11]}`},
+		{"contents", "read", (*Client).RepositoryContentsToken, `{"permissions":{"contents":"read"},"repository_ids":[11]}`},
+		{"pull_requests", "write", (*Client).RepositoryPullRequestsToken, `{"permissions":{"pull_requests":"write"},"repository_ids":[11]}`},
+	} {
+		t.Run(row.permission, func(t *testing.T) {
+			client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/web/installation":
+					_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"checks":"write","contents":"read","pull_requests":"write","metadata":"read"}}`)
+				case "/repos/acme/web":
+					_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
+				case "/app/installations/7/access_tokens":
+					if _, scoped := scopedMintRequest(t, w, r); !scoped {
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					_, _ = fmt.Fprintf(w, `{"token":"ghs_scoped","expires_at":%q,"permissions":{%q:%q},"repositories":[{"id":11,"full_name":"acme/web"}]}`,
+						time.Now().Add(time.Hour).Format(time.RFC3339), row.permission, row.access)
+				default:
+					t.Errorf("unexpected GitHub path: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			if token, _, err := row.mint(client, t.Context(), "acme", "web"); err != nil || token != "ghs_scoped" {
+				t.Fatalf("the scoped mint = %q, %v; want ghs_scoped", token, err)
+			}
+			if sent := fake.last(t); sent.path != "/app/installations/7/access_tokens" || sent.body != row.want {
+				t.Errorf("the scoped mint sent %s to %s, want exactly %s", sent.body, sent.path, row.want)
 			}
 		})
 	}

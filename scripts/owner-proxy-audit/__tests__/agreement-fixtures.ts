@@ -1,4 +1,3 @@
-// The records, stand-ins and judge answers the graph-agreement tests share.
 import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { CtxResult, RunCtx } from "../../owner-proxy/graph/ctx.ts";
 import type { RecordVersion } from "../../owner-proxy/graph/outcome.ts";
@@ -55,7 +54,6 @@ function resolved(text: string): CtxResult {
   );
 }
 
-/** A thread of three messages: two before the cut, the third after it. */
 const THREAD = [
   "[2026-11-10T01:00:00+00:00] Grace Hopper [top-level]",
   "Can Ada look at acme/graph#4?",
@@ -80,7 +78,6 @@ export const ctxStub: RunCtx = async (args) => {
       "[2026-11-11T00:00:00+00:00] Grace Hopper [top-level]\nMerged it myself, done."
     );
   }
-  // ctx prints its envelope and exits 1 for a pointer it cannot find.
   if (pointer === "slack:C1/9") return notFound(pointer);
   return { code: 1, stdout: "", stderr: `no such pointer ${pointer}`, timedOut: false };
 };
@@ -99,8 +96,8 @@ function notFound(pointer: string): CtxResult {
 }
 
 export const dispatchGetStub: DispatchGet = async (path) => {
-  if (path === "/api/v1/projects") {
-    return { status: 200, body: { projects: [{ key: "ACME", default_repo: null }] } };
+  if (path.startsWith("/api/v2/projects?")) {
+    return { status: 200, body: { items: [{ key: "ACME" }], total: 1, limit: 200, offset: 0 } };
   }
   if (path.startsWith("/api/v1/asks/open?")) {
     const asOf = new URLSearchParams(path.split("?")[1]).get("as_of");

@@ -25,8 +25,23 @@
     "prefix": {
       "type": "string"
     },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "revoked_at": {
       "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "revoked_by": {
       "type": [
         "null",
         "string"
@@ -50,9 +65,11 @@
     "name",
     "prefix",
     "scopes",
+    "projects",
     "created_at",
     "last_used_at",
     "revoked_at",
+    "revoked_by",
     "expires_at"
   ],
   "type": "object"

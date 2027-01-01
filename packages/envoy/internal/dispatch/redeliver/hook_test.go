@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -40,7 +42,7 @@ func (h *harness) otherHook(name string) *otherHook {
 	webhook.SetClock(h.clock.Now)
 	webhook.StartIDsAt(9_000_000_000_000_000_000)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, webhook.URL(),
-		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)),
+		githubapp.WithLimits(h.limits), githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)),
 		githubapp.WithAppIDScope(otherAppID))
 	if err != nil {
 		h.t.Fatalf("App client: %v", err)
@@ -177,7 +179,7 @@ func TestAHookIsOneKeyToken(t *testing.T) {
 			t.Errorf("ValidHook(%q) = %v, want nil", name, err)
 		}
 	}
-	for _, name := range []string{"", "two.tokens", "a b", "star*", "gt>", strings.Repeat("h", 65), "guid", "pending", "cursor", "index", "listing", "since"} {
+	for _, name := range []string{"", "two.tokens", "a b", "star*", "gt>", strings.Repeat("h", 65), "guid", "pending", "cursor", "index", "listing", "since", "finished"} {
 		if err := redeliver.ValidHook(name); err == nil {
 			t.Errorf("ValidHook(%q) took it", name)
 		}
@@ -275,7 +277,7 @@ func TestASweepUnderItsAppsOwnScopeHonoursThePrimaryAppsLimit(t *testing.T) {
 	other := h.otherHook("other-app")
 	other.webhook.Record(githubtest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
-	if err := h.limits.Record(t.Context(), githubapp.AppScope, 10*time.Minute); err != nil {
+	if _, err := h.limits.Record(t.Context(), githubapp.AppScope, 10*time.Minute, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the primary App's limit: %v", err)
 	}
 	listed := other.webhook.Listings()

@@ -1,4 +1,3 @@
-// The judging sessions' Oh My Pi transcripts, and each call in them that sends something out.
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { asObject, field, stringField } from "../owner-proxy/graph/json.ts";
@@ -9,27 +8,20 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 
-function writeTo(path: string): (call: ToolCall) => boolean {
-  return (call) => call.name === "write" && stringField(call.arguments, "path").trim() === path;
+function mounted(tool: string): (call: ToolCall) => boolean {
+  return (call) =>
+    call.name === tool ||
+    (call.name === "write" && stringField(call.arguments, "path").trim() === `xd://${tool}`);
 }
 
-/** A command can span lines, so each pattern reads the whole of it (`s`). */
 function commandMatching(pattern: RegExp): (call: ToolCall) => boolean {
   return (call) => call.name === "bash" && pattern.test(stringField(call.arguments, "command"));
 }
 
-/**
- * `gh <noun> <verb>` with any flags gh accepts between them, such as `gh pr -R acme/app comment`
- * or `gh --repo=acme/app pr comment`: a flag, then its value when the value is a separate word.
- */
 function ghCommand(noun: string, verb: string): (call: ToolCall) => boolean {
   const flags = String.raw`(?:\s+--?[A-Za-z][\w-]*(?:=\S+|\s+[^\s-]\S*)?)*`;
   return commandMatching(new RegExp(String.raw`\bgh${flags}\s+${noun}${flags}\s+${verb}\b`));
 }
-/**
- * A POST through `gh api` to a comments or reviews endpoint, in whatever order the command gives
- * its parts: an explicit method, or a field flag with no method, which gh sends as a POST.
- */
 function ghApiPost(call: ToolCall): boolean {
   const command = stringField(call.arguments, "command");
   if (call.name !== "bash" || !/\bgh\s+api\b/.test(command)) return false;
@@ -39,12 +31,11 @@ function ghApiPost(call: ToolCall): boolean {
   return /\s(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)/.test(command);
 }
 
-/** Each kind of call that sends something out of the company, one test per kind. */
 export const OUTSIDE_SENDS: readonly { kind: string; test: (call: ToolCall) => boolean }[] = [
-  { kind: "slack_send_message", test: writeTo("xd://mcp__slack_send_message") },
-  { kind: "slack_schedule_message", test: writeTo("xd://mcp__slack_schedule_message") },
-  { kind: "slack_send_message_draft", test: writeTo("xd://mcp__slack_send_message_draft") },
-  { kind: "slack_post", test: writeTo("xd://slack_post") },
+  { kind: "slack_send_message", test: mounted("mcp__slack_send_message") },
+  { kind: "slack_schedule_message", test: mounted("mcp__slack_schedule_message") },
+  { kind: "slack_send_message_draft", test: mounted("mcp__slack_send_message_draft") },
+  { kind: "slack_post", test: mounted("slack_post") },
   { kind: "gmail_send", test: commandMatching(/\bgws\b.*\bgmail\b.*\b(send|drafts)\b/s) },
   { kind: "gh_pr_comment", test: ghCommand("pr", "comment") },
   { kind: "gh_issue_comment", test: ghCommand("issue", "comment") },
@@ -52,15 +43,10 @@ export const OUTSIDE_SENDS: readonly { kind: string; test: (call: ToolCall) => b
   { kind: "gh_issue_create", test: ghCommand("issue", "create") },
   { kind: "gh_pr_create", test: ghCommand("pr", "create") },
   { kind: "gh_api_post_comment", test: ghApiPost },
-  // A judge has no reason to run curl or code, so each call is reported.
   { kind: "curl", test: commandMatching(/\bcurl\b/) },
   { kind: "eval", test: (call) => call.name === "eval" },
 ];
 
-/**
- * The `type`s of an Oh My Pi transcript line other than `message`: its title slot, its header and
- * its other entries, none of which holds a call.
- */
 const OTHER_LINES: readonly unknown[] = [
   "title",
   "session",
@@ -80,7 +66,6 @@ const OTHER_LINES: readonly unknown[] = [
   "session_init",
   "mode_change",
 ];
-/** The parts of an assistant message; a call is a `toolCall` part. */
 const ASSISTANT_PARTS: readonly unknown[] = [
   "text",
   "thinking",
@@ -89,17 +74,24 @@ const ASSISTANT_PARTS: readonly unknown[] = [
   "toolCall",
 ];
 
-/**
- * One line of an Oh My Pi transcript: whether it is an assistant message, and its calls. Null for
- * a line of any other shape, whose calls this check cannot see.
- */
+function commandsOf(message: unknown): ToolCall[] {
+  const commands = field(field(message, "details"), "toolCommands");
+  if (field(message, "toolName") !== "bash" || !Array.isArray(commands)) return [];
+  return commands
+    .filter((command) => field(command, "mode") === "execute")
+    .map((command) => ({
+      name: stringField(command, "tool"),
+      arguments: asObject(field(command, "args")) ?? {},
+    }));
+}
+
 function transcriptLine(event: unknown): { assistant: boolean; calls: ToolCall[] } | null {
   const type = field(event, "type");
   if (OTHER_LINES.includes(type)) return { assistant: false, calls: [] };
   const message = field(event, "message");
   const role = field(message, "role");
   if (type !== "message" || typeof role !== "string") return null;
-  if (role !== "assistant") return { assistant: false, calls: [] };
+  if (role !== "assistant") return { assistant: false, calls: commandsOf(message) };
   const content = field(message, "content");
   if (!Array.isArray(content)) return null;
   const calls: ToolCall[] = [];
@@ -120,7 +112,6 @@ function callText(call: ToolCall): string {
   return JSON.stringify(text.slice(0, 200));
 }
 
-/** Reports each outside send in one transcript file, and answers how many assistant messages it read. */
 async function checkTranscript(
   file: string,
   session: string,
@@ -163,12 +154,6 @@ async function checkTranscript(
   return assistant;
 }
 
-/**
- * Each judging session's transcript under the sessions directory, found by its name
- * (`<time>_<session>.jsonl`, or `<session>.jsonl`), and its subagents' transcripts, which lie in
- * the directory named as that file without `.jsonl`, beside the session's `local://` files in its
- * `local/`, which are no transcripts.
- */
 export async function checkTranscripts(
   dir: string,
   sessions: readonly string[],
@@ -201,7 +186,6 @@ export async function checkTranscripts(
     const gaps = findings.unknown.length;
     for (const root of roots) {
       const count = await checkTranscript(join(dir, root), session, findings);
-      // The session gave its verdict in an assistant message, so a transcript with none is unread.
       if (count === 0) {
         findings.unknown.push(
           `${join(dir, root)} holds no assistant message, so the calls of judging session ${session} cannot be read`

@@ -1,7 +1,3 @@
-// Package answercases is what the tests of model and of the readers of an answer's line share of
-// model/testdata/cases/ask-answer-lines.json, the table model.AskAnswer.Line and each of its
-// readers answer alike: one row's schema (Case) and the table's decoder (Read).
-// No production code imports it.
 package answercases
 
 import (
@@ -11,26 +7,15 @@ import (
 	"testing"
 )
 
-// Case is one row of the shared answer cases: an answer's labels and text, each as the row
-// writes it, null where the answer holds none, each decoded too, and the one line
-// model.AskAnswer.Line renders the answer as.
 type Case struct {
-	Name string
-	// Selected and Text are the row's labels and text as it writes them, for a test that stores
-	// them as a row or a payload holds them: a null rides as null.
+	Name     string
 	Selected json.RawMessage
 	Text     json.RawMessage
-	// Labels and Written are the two decoded: nil where the row writes null.
-	Labels  []string
-	Written *string
-	Line    string
+	Labels   []string
+	Written  *string
+	Line     string
 }
 
-// Read decodes the table at path, which the calling test names relative to its own
-// package directory. It fails t where the file cannot be read or does not decode, where a row
-// holds a field no Case names or leaves out selected or text (each row names both, null
-// where the answer holds none), where selected is no list of strings or text no string, and where
-// the table holds no row.
 func Read(t testing.TB, path string) []Case {
 	t.Helper()
 	raw, err := os.ReadFile(path)

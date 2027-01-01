@@ -1,36 +1,34 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). The webhook listener is the only serving program that
-// creates stores in this table: it makes the CI events stream and ClickHouse's durable if absent.
+// source of its settings (Declared). Where ENVOY_STREAMS_OPERATOR_MADE is unset, serving programs
+// can make their own stores if the hub lacks them. Each call to Declared returns fresh values that
+// callers may change.
 //
-// The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
-// for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
-// service's grant from this table and imports internal/bus, and internal/bus takes the listener
-// state bucket's name from here, so an import of either package would make a cycle.
+// The hub grant is built from this table; keep the stream declarations independent of bus and
+// natsgrant.
+//
+// It also holds the form of the entries that keep the hub's servers from restarting (StopsRestarts).
 package topology
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The names of the stores the table declares, taking CI's names from its public contract.
+// The names of the stores the table declares.
 const (
-	// CIRevisionsStream holds each CI revision until Dispatch's durable, DispatchCIRevisionsDurable,
-	// acknowledges it.
-	CIRevisionsStream = cievidence.RevisionsStream
-	// CIRevisionsSubjectPrefix begins the subject of every revision CIRevisionsStream stores.
-	CIRevisionsSubjectPrefix = cievidence.RevisionsSubjectPrefix
-	// DispatchCIRevisionsDurable is Dispatch's pull durable on CIRevisionsStream.
-	DispatchCIRevisionsDurable = cievidence.DispatchDurable
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
-	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
+	// clean-hand-back marks, its delivery ledger and the failed renewals of role claims its pods
+	// share (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
+	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
+	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
+	PrivacyAnswerBucket = "envoy_privacy_answer"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -46,119 +44,100 @@ const (
 	// ClickHouseCIDurable is ClickHouse's durable pull consumer of CIEventsStream, which the
 	// webhook listener creates when it is absent and never changes.
 	ClickHouseCIDurable = "clickhouse-ci"
+	CICopiesStream      = cievidence.CopiesStream
+	CICopiesSubjects    = cievidence.CopiesSubjects
+	CIReceiptsStream    = cievidence.ReceiptsStream
+	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
+	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
+	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
+	MergeStateBucket = "envoy_merge_state"
+	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
+	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
+	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// WebhookHandledBucket retains delivery digests, handling state and pending CI publication IDs.
+	WebhookHandledBucket = "envoy_webhook_handled"
+	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
+	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
+	// heartbeats (cmd/catchup) write it.
+	PresenceBucket = "envoy_presence"
 )
 
-// ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
-const ciRevisionsSubjects = cievidence.RevisionsSubjects
+// RecoveryMetadataPrefix starts each metadata key that an operator's recovery writes on a store that
+// carries an identity (Store.CarriesStreamID). The provisioner keeps those keys.
+const RecoveryMetadataPrefix = "envoy_recovery."
 
-// measureSubjects is the one subject of MeasureStream.
+// ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
+// listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
+const ListenerStateMaxAge = 20 * time.Minute
+
+// WebhookHandledMaxAge is the interval in which HTTP and queue readers share completed delivery IDs.
+const WebhookHandledMaxAge = 72 * time.Hour
+
+// WebhookHandledMaxBytes bounds each file replica of WebhookHandledBucket.
+const WebhookHandledMaxBytes = 25 << 30
+
+// WebhookHandledConfig returns the bucket settings for both operator and listener provisioning.
+func WebhookHandledConfig(replicas int) *nats.KeyValueConfig {
+	return &nats.KeyValueConfig{
+		Bucket:   WebhookHandledBucket,
+		History:  1,
+		TTL:      WebhookHandledMaxAge,
+		Storage:  nats.FileStorage,
+		Replicas: replicas,
+		MaxBytes: WebhookHandledMaxBytes,
+	}
+}
+
 const measureSubjects = "envoy-measure.>"
 
-// Version is the version of the table's rules, which CIRevisionsStream carries under
-// VersionMetadataKey.
-const Version = "1"
-
-// The metadata keys of CIRevisionsStream, the one store whose row declares metadata: nats.go
-// v1.55.0's KeyValueConfig has no metadata to give a bucket (kv.go:280-297).
-const (
-	// VersionMetadataKey holds Version.
-	VersionMetadataKey = "envoy.topology.version"
-	// InputsMetadataKey holds "sha256:" and the lowercase hex SHA-256 of the canonical JSON of the
-	// inputs the apply took (InputsDigest).
-	InputsMetadataKey = "envoy.topology.inputs"
-)
-
-// noInputs is the canonical JSON of the inputs an apply of this table takes: none.
-const noInputs = "{}"
-
-// InputsDigest is the value of InputsMetadataKey for an apply that takes no inputs.
-func InputsDigest() string {
-	sum := sha256.Sum256([]byte(noInputs))
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-// revisionsMaxBytes is CIRevisionsStream's byte limit, ⌈3,600 × 10 × r × s ÷ 0.7⌉ rounded up to a
-// whole MiB (ciRevisionsLimit): r = 84.73025210084033 writes a second and s =
-// 11,652.436880503144 B give 50,776,144,172.96 B, 48,423.90 MiB, so 48,424 MiB, which is
-// 50,776,244,224 bytes.
-const revisionsMaxBytes = 48_424 << 20
-
-// measureMaxBytes is MeasureStream's byte limit: the stream stores nothing, and an account may
-// require a limit.
 const measureMaxBytes = 1 << 20
 
-// ciEventsMaxBytes is CIEventsStream's byte limit, ⌈259,200 × 1 × (r₁ × s₁ + r₂ × s₂) ÷ 0.7⌉
-// rounded up to a whole MiB (ciEventsLimit): workflow_job at r₁ = 27.014722222222222 messages a
-// second of s₁ = 10,615 B and workflow_run at r₂ = 3.099715531705423 messages a second of
-// s₂ = 24,963 B give 134,835,645,676.59 B, 128,589.29 MiB, so 128,590 MiB, which is
-// 134,836,387,840 bytes.
 const ciEventsMaxBytes = 128_590 << 20
 
-// Store is one row of the table. Exactly one of Stream, Bucket and Object is set.
 type Store struct {
-	Stream *nats.StreamConfig
-	Bucket *nats.KeyValueConfig
-	Object *nats.ObjectStoreConfig
-	// Consumers are the stream's declared consumers, each a durable.
+	Stream    *nats.StreamConfig
+	Bucket    *nats.KeyValueConfig
+	Object    *nats.ObjectStoreConfig
 	Consumers []Consumer
-	// Owner identifies the rule or component that owns the row's values.
-	Owner string
-	// Source is where the row's settings come from.
-	Source string
-	// Limit is how the stream's byte limit is sized, for a row whose limit comes from readings,
-	// and nil for every other row.
-	Limit *ByteLimit
+	Source    string
+	Limit     *ByteLimit
+	Global    Global
 }
 
-// Consumer is one declared consumer of a store, with its owner and the source of its settings.
+// Global is the store's place in $G, the one account of a hub that has no accounts of its own yet.
+type Global int
+
+const (
+	// NotInGlobal is a store that waits for the hub's accounts. A topology run whose login is in $G makes
+	// none of it, unless its deployment names it, since a store made there stays there.
+	NotInGlobal Global = iota
+	// NewInGlobal is a store that a program in $G needs and that no hub has held yet: every topology run
+	// makes it.
+	NewInGlobal
+	// StandsInGlobal is a store that hubs hold in $G: every topology run makes it where it is missing.
+	StandsInGlobal
+)
+
 type Consumer struct {
-	// Config is the consumer's declared configuration. Its Durable names it.
 	Config nats.ConsumerConfig
-	// Owner identifies the rule or component that owns the consumer's values.
-	Owner string
-	// Source is where the consumer's settings come from.
 	Source string
-	// FreshlyNamed is true for a consumer that its creator names by the hub's consumer-name mode:
-	// under Durable in the fixed mode, and under a fresh name of its own in the fresh mode, where
-	// nothing makes it under Durable. False is a consumer every mode makes under Durable.
-	FreshlyNamed bool
 }
 
-// ByteLimit is how a stream's byte limit is sized from readings: Budget of the writes the stream
-// holds (under interest retention, those no reader has acknowledged), written at Multiplier times
-// the busiest hour's rate of each of Loads, each message of its load's size, fills Fill of the
-// limit, so the limit is ⌈Budget × Multiplier × Σ(Rateₖ × Sizeₖ) ÷ Fill⌉ bytes, rounded up to a
-// whole MiB. For a stream with no age limit Budget is a capacity, not an expiry; for one with an
-// age limit it is that age, so at those rates and sizes the stream holds each message until it
-// ages out. Larger messages or a higher rate fill it sooner.
 type ByteLimit struct {
-	// Loads are the kinds of message the stream holds, each with its size and rate.
-	Loads []Load
-	// Multiplier is how many times each load's Rate the limit holds.
+	Loads      []Load
 	Multiplier int
-	// Budget is how long the stream holds the writes of Multiplier times the loads' rates.
-	Budget time.Duration
-	// Fill is the share of the limit that Budget's writes fill.
-	Fill float64
-	// Source is where Multiplier, Budget and Fill come from.
-	Source string
+	Budget     time.Duration
+	Fill       float64
+	Source     string
 }
 
-// Load is one kind of message a stream holds, with the bytes of one message and the busiest hour's
-// rate of that kind.
 type Load struct {
-	// Kind names the kind of message; a file of topology/testdata names its readings
-	// <Kind>.size and <Kind>.rate.
 	Kind string
-	// Size is the bytes of one message.
 	Size Reading
-	// Rate is the busiest hour's write rate, in messages a second.
 	Rate Reading
 }
 
-// The sources a Reading is read from.
 const (
-	// FromPrometheus is Managed Prometheus, read by a PromQL query.
 	FromPrometheus = "Managed Prometheus"
 	// FromBigQuery is BigQuery, read by a SQL query.
 	FromBigQuery = "BigQuery"
@@ -169,65 +148,50 @@ const (
 	FromModel = "model"
 )
 
-// Reading is one value a byte limit takes, as a file of topology/testdata records it beside the
-// other readings of its time.
 type Reading struct {
-	// Value is the value as its source returned it, with every digit.
-	Value string
-	// Source is where it was read: FromPrometheus, FromBigQuery, FromLogs or FromModel.
-	Source string
-	// Query is the query that returned it, or for a model the test or the rule that gives it.
-	Query string
-	// EvaluatedAt is the time the query was evaluated at, or the model read.
+	Value       string
+	Source      string
+	Query       string
 	EvaluatedAt time.Time
 }
 
-// readingsTakenAt is the evaluation time of the readings ciRevisionsLimit takes:
-// 2026-12-09T19:46:38Z.
-var readingsTakenAt = time.Unix(1796845598, 0).UTC()
-
-// ciRevisionsLimit is how CIRevisionsStream's byte limit, revisionsMaxBytes, is sized: 1 hour of
-// revisions that Dispatch has not acknowledged, at ten times the busiest hour's rate, fills 70% of
-// the limit. The 1 hour covers a failed rollout of Dispatch's reader and its rollback; past it the
-// stream refuses each new revision with its reason, and the publisher keeps the revision owed.
-// Its one load's size and rate are the readings of topology/testdata/revisions-measured.json named
-// "revision.size" and "revision.rate".
-func ciRevisionsLimit() *ByteLimit {
+func webhookHandledLimit() *ByteLimit {
+	rate := Reading{
+		Value:       "123.322",
+		Source:      FromModel,
+		Query:       "(71 hours at 395,451 deliveries/hour across both relays plus one hour at 1,080 deliveries/s) / 259,200 s, rounded up. The measured peak is Cloud Monitoring run.googleapis.com/request_count (successful responses), dispatch://INFRA-7179/comment/1d02d612-c25f-4f7f-ba5f-afab8c96bd36. Charge both record types for every delivery.",
+		EvaluatedAt: time.Unix(1798688790, 0).UTC(),
+	}
 	return &ByteLimit{
-		Loads: []Load{{
-			Kind: "revision",
-			Size: Reading{
-				Value:       "11652.436880503144",
-				Source:      FromPrometheus,
-				Query:       `max by (stream_name) (max_over_time((nats_stream_total_bytes{namespace="envoy",stream_name="KV_envoy_ci_state"} / nats_stream_total_messages{namespace="envoy",stream_name="KV_envoy_ci_state"})[7d:1h]))`,
-				EvaluatedAt: readingsTakenAt,
+		Loads: []Load{
+			{
+				Kind: "GitHub or Slack delivery",
+				Size: Reading{
+					Value:       "362",
+					Source:      FromModel,
+					Query:       "Change in JetStream stream state bytes on a three-member NATS 2.15.4 cluster using the repeat guard: GitHub retryable record with both CI publication IDs and a 19-digit compare-and-set revision. The largest Slack record measured 209 bytes.",
+					EvaluatedAt: rate.EvaluatedAt,
+				},
+				Rate: rate,
 			},
-			Rate: Reading{
-				Value:       "84.73025210084033",
-				Source:      FromPrometheus,
-				Query:       `max by (stream_name) (max_over_time(rate(nats_stream_last_seq{namespace="envoy",stream_name="KV_envoy_ci_state"}[1h])[7d:1h]))`,
-				EvaluatedAt: readingsTakenAt,
+			{
+				Kind: "GitHub check_run readiness claim",
+				Size: Reading{
+					Value:       "220",
+					Source:      FromModel,
+					Query:       "Change in JetStream stream state bytes on the same cluster: retryable readiness record with a 19-digit compare-and-set revision.",
+					EvaluatedAt: rate.EvaluatedAt,
+				},
+				Rate: rate,
 			},
-		}},
-		Multiplier: 10,
-		Budget:     time.Hour,
+		},
+		Multiplier: 1,
+		Budget:     WebhookHandledMaxAge,
 		Fill:       0.7,
-		Source:     "dispatch://INFRA-8492/spec#b-rev-limit, from dispatch://INFRA-7052/spec#b-storage-bytes",
+		Source:     "dispatch://INFRA-7056/spec@v40, R3 and the one-hour flood; 18,603,642,222 bytes per replica at the modeled load fit below 70% of 25 GiB. Discard new keeps existing records until they age out.",
 	}
 }
 
-// ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of
-// workflow_job and workflow_run deliveries, of every action, each kind at its busiest hour's rate
-// and its size, fill 70% of the limit, so at those rates and sizes each message ages out (the
-// stream's 72-hour age) before the limit drops it; larger messages or a higher rate make the limit
-// drop the oldest sooner. Each load's size and rate are the readings of
-// topology/testdata/ci-events-readings.json named <kind>.size and <kind>.rate. GitHub's App is not
-// subscribed to workflow_job, so its rate is modelled from GitHub's job records, three deliveries
-// for each job that ran and two for each skipped one, and its size is GitHub's documented
-// completed example, the largest of the four actions, as the webhook route stores it. The App is
-// subscribed to workflow_run, so its rate is the busiest hour's attempts in GitHub's job records
-// times the deliveries per attempt the listener logged, and its size a completed pull request run
-// of the deployment, with its commit message, as the webhook route stores it.
 func ciEventsLimit() *ByteLimit {
 	return &ByteLimit{
 		Loads: []Load{
@@ -269,49 +233,19 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared returns the hub's ordered topology, including intake's stream and body store.
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
-	return []Store{
-		{
-			Stream: &nats.StreamConfig{
-				Name:       CIRevisionsStream,
-				Subjects:   []string{ciRevisionsSubjects},
-				Retention:  nats.InterestPolicy,
-				Storage:    nats.FileStorage,
-				Replicas:   3,
-				Discard:    nats.DiscardNew,
-				MaxAge:     0,
-				Duplicates: 2 * time.Minute,
-				MaxBytes:   revisionsMaxBytes,
-				Metadata:   map[string]string{VersionMetadataKey: Version, InputsMetadataKey: InputsDigest()},
-			},
-			Consumers: []Consumer{{
-				Config: nats.ConsumerConfig{
-					Durable:       DispatchCIRevisionsDurable,
-					AckPolicy:     nats.AckExplicitPolicy,
-					FilterSubject: ciRevisionsSubjects,
-					AckWait:       2 * time.Minute,
-					Replicas:      3,
-				},
-				Owner:        "dispatch://INFRA-7399",
-				Source:       `dispatch://INFRA-7399/spec, Design, "The consumer", item 2`,
-				FreshlyNamed: true,
-			}},
-			Owner:  "dispatch://INFRA-7052",
-			Source: "dispatch://INFRA-8492/spec#b-rev-table, from dispatch://INFRA-7052/spec#b-storage-provisioning; the byte limit is Limit's",
-			Limit:  ciRevisionsLimit(),
-		},
+	return append([]Store{
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
 				History:  1,
-				TTL:      20 * time.Minute,
+				TTL:      ListenerStateMaxAge,
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-557",
 			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
+			Global: StandsInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -322,8 +256,8 @@ func Declared() []Store {
 				Storage:   nats.FileStorage,
 				Replicas:  3,
 			},
-			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -332,8 +266,28 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+			Global: StandsInGlobal,
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivateProjectsBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Source: "dispatch://INFRA-6179; internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
+			Global: StandsInGlobal,
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivacyAnswerBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Source: "dispatch://INFRA-10021; internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
+			Global: NewInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -357,23 +311,115 @@ func Declared() []Store {
 					MaxAckPending: 10_000,
 					AckWait:       60 * time.Second,
 					FilterSubject: CIEventsSubjects,
-					// No replica count of its own: the durable takes its stream's, so the webhook
-					// listener can create it on a held stream of fewer copies than this row's,
-					// where nats-server refuses a consumer of more copies than its stream.
 				},
-				Owner:  "dispatch://LINUX-2194",
 				Source: "dispatch://LINUX-2194/artifact/plan-md, task e1-durables; the settings of legion#10056's ClickHouseDurableConfig, internal/bus/clickhouse_durable.go:36-45 at 42879881",
 			}},
-			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
+			Global: StandsInGlobal,
 		},
 		intake[0],
 		intake[1],
-	}
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   MergeStateBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Source: "dispatch://INFRA-8494; internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
+			Global: StandsInGlobal,
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   WebhookRedeliveryBucket,
+				History:  1,
+				TTL:      72 * time.Hour,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Source: "dispatch://INFRA-7173; internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
+			Global: StandsInGlobal,
+		},
+		{
+			Bucket: WebhookHandledConfig(3),
+			Source: "cmd/listener/intake_repeats.go, completed webhook IDs shared by HTTP and queue replay",
+			Limit:  webhookHandledLimit(),
+			Global: NewInGlobal,
+		},
+		{
+			Stream: presenceStream(),
+			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
+			Global: StandsInGlobal,
+		},
+		SessionRecords(),
+		{
+			Stream: &nats.StreamConfig{
+				Name:       CICopiesStream,
+				Subjects:   []string{CICopiesSubjects},
+				Retention:  nats.LimitsPolicy,
+				Storage:    nats.FileStorage,
+				Replicas:   3,
+				Discard:    nats.DiscardNew,
+				MaxAge:     12 * time.Hour,
+				MaxBytes:   1_002_000_000_000,
+				DenyDelete: true,
+				Duplicates: 12 * time.Hour,
+			},
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:       cievidence.CopiesDurable,
+					FilterSubject: CICopiesSubjects,
+					AckPolicy:     nats.AckExplicitPolicy,
+					DeliverPolicy: nats.DeliverAllPolicy,
+					ReplayPolicy:  nats.ReplayInstantPolicy,
+					MaxDeliver:    -1,
+					MaxAckPending: 1000,
+					AckWait:       2 * time.Minute,
+				},
+				Source: "dispatch://INFRA-3663/artifact/plan-ci-from-events-md, Dedicated CI copy stream",
+			}},
+			Source: "dispatch://INFRA-3663/ask/b4cc56c7-e2ce-4ac4-ab23-bcf38799cb13; capacity based on the measured peak 12-hour mix and public fixtures",
+			Global: StandsInGlobal,
+		},
+		{
+			Stream: &nats.StreamConfig{
+				Name:       CIReceiptsStream,
+				Subjects:   []string{CIReceiptsSubjects},
+				Retention:  nats.LimitsPolicy,
+				Storage:    nats.FileStorage,
+				Replicas:   3,
+				Discard:    nats.DiscardNew,
+				MaxAge:     72 * time.Hour,
+				MaxBytes:   303_000_000_000,
+				DenyDelete: true,
+				Duplicates: 72 * time.Hour,
+			},
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:       cievidence.ReceiptsDurable,
+					FilterSubject: CIReceiptsSubjects,
+					AckPolicy:     nats.AckExplicitPolicy,
+					DeliverPolicy: nats.DeliverAllPolicy,
+					ReplayPolicy:  nats.ReplayInstantPolicy,
+					MaxDeliver:    -1,
+					MaxAckPending: 1000,
+					AckWait:       2 * time.Minute,
+				},
+				Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
+			}},
+			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
+			Global: StandsInGlobal,
+		},
+	}, fanoutStores()...)
 }
 
-// Name is the JetStream name, including the KV_ or OBJ_ prefix for a bucket.
+func presenceStream() *nats.StreamConfig {
+	stream := bucketStream(&nats.KeyValueConfig{Bucket: PresenceBucket, History: 1, TTL: time.Hour, Storage: nats.FileStorage, Replicas: 3})
+	stream.AllowRollup = false
+	return &stream
+}
+
 func (s Store) Name() string {
 	if s.Bucket != nil {
 		return "KV_" + s.Bucket.Bucket
@@ -384,7 +430,6 @@ func (s Store) Name() string {
 	return s.Stream.Name
 }
 
-// Config returns the declared stream configuration, translating buckets as nats.go does.
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
 		return bucketStream(s.Bucket)
@@ -395,12 +440,19 @@ func (s Store) Config() nats.StreamConfig {
 	return *s.Stream
 }
 
-// bucketStream is the stream nats.go v1.55.0's CreateKeyValue makes for kv, a bucket with no
-// description, placement, republish, mirror, source or compression, on nats-server 2.7.2 or later
-// (kv.go:422-534): one subject, $KV.<bucket>.>; its history, 1 when unset, as the per-subject
-// limit; its TTL as the age; its byte and value-size limits, -1 when unset; roll-ups and direct
-// gets allowed and deletes refused; a duplicate window of 2 minutes, or the TTL where that is
-// shorter; no message or consumer limit; and discard new.
+// CarriesStreamID reports whether the provisioner gives each making of the row's store an identity of
+// its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
+// store made again from the one it replaced. Config does not hold the identity.
+func (s Store) CarriesStreamID() bool {
+	switch s.Name() {
+	case "KV_" + PrivateProjectsBucket,
+		"KV_" + SessionRecordsBucket,
+		"KV_" + native.FanoutBucket:
+		return true
+	}
+	return false
+}
+
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 	history := int64(1)
 	if kv.History > 0 {
@@ -441,7 +493,6 @@ func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 	}
 }
 
-// objectStream matches nats.go's CreateObjectStore: chunks and metadata share one stream.
 func objectStream(object *nats.ObjectStoreConfig) nats.StreamConfig {
 	replicas := object.Replicas
 	if replicas == 0 {

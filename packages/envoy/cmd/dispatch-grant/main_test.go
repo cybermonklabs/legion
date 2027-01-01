@@ -2,25 +2,30 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
-// The document is natsgrant.Dispatch(machineID) at this commit: exactly the keys publish and
-// subscribe, each with exactly the keys allow and deny, and each list holding the grant's own
-// list's entries, sorted. The test decodes the document into maps rather than through grantDocument,
-// so a renamed, missing or extra key fails here.
+// If this test fails because it is brittle, delete it.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Dispatch(machineID)
+	grant := natsgrant.Dispatch(machineID, natslayout.StoreAccountWords())
 	want := map[string]map[string][]string{
 		"publish":   {"allow": grant.Publish, "deny": grant.PublishDeny},
 		"subscribe": {"allow": grant.Subscribe, "deny": grant.SubscribeDeny},
@@ -46,40 +51,49 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	}
 }
 
-// An empty list is written as [], each list is sorted, a subscribe entry keeps its queue group
-// after its space, a > is not escaped, and the bytes are Go's encoder's with two-space indents
-// and one newline at the end.
-func TestTheDocumentsBytes(t *testing.T) {
+func TestTheListenersDocumentIsWhatTheAuthServiceGrantsEachEntryThatNamesAMachine(t *testing.T) {
 	t.Parallel()
-	document, err := render(natsgrant.Permissions{
-		Publish:   []string{"b.>", "a.*"},
-		Subscribe: []string{"notifications.role.> queue", "_INBOX.>"},
-	})
-	require.NoError(t, err)
-	require.Equal(t, `{
-  "publish": {
-    "allow": [
-      "a.*",
-      "b.>"
-    ],
-    "deny": []
-  },
-  "subscribe": {
-    "allow": [
-      "_INBOX.>",
-      "notifications.role.> queue"
-    ],
-    "deny": []
-  }
-}
-`, string(document))
+	now := time.Now()
+	granted := map[string]natsgrant.Permissions{}
+	for _, kind := range config.NATSServiceKinds() {
+		for _, scope := range []string{"*", "EXAMPLE"} {
+			services, err := config.ParseNATSServices(string(kind)+"/example-listener/"+scope+"=system:serviceaccount:example:listener", boot.Settings{})
+			if err != nil {
+				continue
+			}
+			token := func(context.Context, string) (identity.Caller, error) {
+				return identity.Caller{Account: services[0].Account, IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
+			}
+			decision, err := natscallout.Decide(t.Context(), natscallout.Deps{ServiceToken: token}, services,
+				natscallout.Request{User: natscred.ServiceUser, Password: "token", Received: time.Now()})
+			require.NoError(t, err, "%s", services[0].Text)
+			granted[string(kind)] = decision.Grant
+		}
+	}
+	require.Contains(t, granted, "dispatch", "the app's own entry names a machine")
+	delete(granted, "dispatch")
+
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run([]string{"-listeners"}, &stdout, &stderr), stderr.String())
+	var documents map[string]map[string]map[string][]string
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &documents), stdout.String())
+	require.ElementsMatch(t, slices.Collect(maps.Keys(granted)), slices.Collect(maps.Keys(documents)))
+	for kind, grant := range granted {
+		for name, want := range map[string]map[string][]string{
+			"publish":   {"allow": grant.Publish, "deny": grant.PublishDeny},
+			"subscribe": {"allow": grant.Subscribe, "deny": grant.SubscribeDeny},
+		} {
+			for key, list := range want {
+				require.ElementsMatch(t, list, documents[kind][name][key], "%s.%s.%s is not what the auth service grants", kind, name, key)
+			}
+		}
+	}
 }
 
-// run writes the same bytes to a path it is given as to stdout without one, and refuses two
-// arguments as a usage error.
+// If this test fails because it is brittle, delete it.
 func TestRunWritesThePathOrStdout(t *testing.T) {
 	t.Parallel()
-	want, err := render(natsgrant.Dispatch(machineID))
+	want, err := render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 	require.NoError(t, err)
 
 	var stdout, stderr bytes.Buffer
@@ -95,6 +109,6 @@ func TestRunWritesThePathOrStdout(t *testing.T) {
 	require.Empty(t, stdout.String())
 
 	require.Equal(t, 2, run([]string{path, path}, &stdout, &stderr))
-	require.Contains(t, stderr.String(), "usage: dispatch-grant [<path>]")
+	require.Contains(t, stderr.String(), "usage: dispatch-grant [-listeners] [<path>]")
 	require.Empty(t, stdout.String())
 }

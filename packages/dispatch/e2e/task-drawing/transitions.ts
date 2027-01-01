@@ -1,26 +1,3 @@
-/** The rows of "Drawing transitions": a fixture's own tree and block ids seeded in a document by
- *  the stored-version hook of Dispatch A, read back from a fresh socket of that document, opened
- *  live on A, and the steps a row takes on that page, each followed by `readStep` (below).
- *
- *  A step is a real key of the browser's keyboard, or a step of an input method, which Chromium's
- *  DevTools protocol drives on the page as a platform's input method drives it: it sets the
- *  composition's text (`Input.imeSetComposition`), each set replacing the last, and then commits
- *  it (`Input.insertText`). The protocol answers a step before the page has necessarily taken it,
- *  so the page is read after it until its editor holds the step - composing, with the step's text
- *  in its document, or composing no more, with the committed text there - and the reading then
- *  reads the step, never the state before it. The composed words are full-width and kana
- *  characters, which no fixture holds, so a document holds a step's text only once the step is in
- *  it.
- *
- *  The selection rows (`SELECTIONS`) put the editor's selection over the comment: ArrowRight from
- *  the caret before the comment and ArrowLeft from the caret after it put a node selection over
- *  it, and Shift+ArrowRight from before it a text selection, and a further arrow key then moves
- *  the caret past it. The reading after each step holds the comment's box to drawing its mark
- *  (`DrawnMark`, `./surfaces.ts`) and the page's selection to covering it while that selection
- *  stands, and to neither at the start nor once the caret is past the comment
- *  (`expectMarksFollowSelection`); the box paints no glyph of the comment in any of them
- *  (`expectHtmlFollowsPredicate`). */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarString, writeVarUint, writeVarUint8Array } from "lib0/encoding";
@@ -46,23 +23,14 @@ import {
 import { capturingTransitions, expectationFor, recordStep } from "./transitions-hiding-off";
 import { blockIdsOf, comparable, comparableDifferences, htmlOccurrences } from "./trees";
 
-/** A document holding one fixture's tree, open live on Dispatch A, writable and settled. */
 export interface SeededEditor {
   readonly head: Page;
-  /** The fixture's block ids, which `comparable` keeps. */
   readonly ids: ReadonlySet<string>;
-  /** The document's issue. */
   readonly key: string;
-  /** The snapshot key of the next step read on this editor: `<form>/<row>/<step index>:<step
-   *  name>`, unique per row and step, since step names repeat across rows and within one. */
   nextKey(name: string): string;
   close(): Promise<void>;
 }
 
-/** Reads the first sync answer of a fresh socket of the document on Dispatch A, with no editor
- *  and an empty state vector. A sync answer is Updates followed by its closing SyncStep2: the last
- *  frame alone can be empty, so all updates through that first SyncStep2 are applied, in order.
- *  The caller owns `context`; a successful read closes its own script-free health page. */
 async function readSeed(
   context: BrowserContext,
   artifactId: string
@@ -89,7 +57,6 @@ async function readSeed(
         socket.addEventListener("open", () => {
           for (const bytes of first) socket.send(new Uint8Array(bytes));
         });
-        // Keep the raw socket alive until the reader's page closes.
         Object.assign(window, { taskDrawingSeedSocket: socket });
       },
       {
@@ -140,9 +107,6 @@ async function readSeed(
   }
 }
 
-/** A document holding `fixture`'s own tree and block ids, seeded by Dispatch A's stored-version
- *  hook, read back from a fresh socket as the fixture's tree, and opened in A's live editor,
- *  writable and settled. How it was seeded and what the socket answered go in `evidence`. */
 export async function seededEditor(
   browser: Browser,
   fixture: DrawingFixture,
@@ -181,21 +145,15 @@ export async function seededEditor(
   }
 }
 
-/** One step of a transition: a key pressed, an input method's composition set to `compose`, or
- *  the composition committed as `commit`. */
 export type Step =
   | { readonly key: string }
   | { readonly compose: string }
   | { readonly commit: string };
 
-/** A row of "Drawing transitions": its name, the caret's offset into the task's first paragraph,
- *  and its steps, the head's editor read after every one. */
 export interface Transition {
   readonly name: string;
   readonly offset: 0 | 1;
   readonly steps: readonly Step[];
-  /** The steps of the row that continues this one and takes out what it added, after which the
-   *  original tree and its hiding return. */
   readonly continuation?: { readonly name: string; readonly steps: readonly Step[] };
 }
 
@@ -205,8 +163,6 @@ const presses = (...pressed: string[]): { readonly key: string }[] =>
 const WORD = presses("W", "O", "R", "D");
 const REMOVE_WORD = { name: "remove-added-text", steps: presses(...WORD.map(() => "Backspace")) };
 
-/** The keyboard rows: a word typed, Enter and Backspace, with the caret before and after the
- *  comment. */
 export const TRANSITIONS: readonly Transition[] = [
   { continuation: REMOVE_WORD, name: "typing-before", offset: 0, steps: WORD },
   { continuation: REMOVE_WORD, name: "typing-after", offset: 1, steps: WORD },
@@ -216,11 +172,8 @@ export const TRANSITIONS: readonly Transition[] = [
   { name: "backspace-after", offset: 1, steps: presses("Backspace") },
 ];
 
-/** The word a composition commits, in its converted form. */
 const COMMITTED = "ワード";
 
-/** A word composed as a kana input method composes one, each set replacing the last, and
- *  committed in its converted form. */
 const COMPOSED: readonly Step[] = [
   { compose: "ｗ" },
   { compose: "わ" },
@@ -233,8 +186,6 @@ const REMOVE_COMPOSED = {
   steps: presses(...Array.from(COMMITTED, () => "Backspace")),
 };
 
-/** The input method rows: a word composed and committed, then Enter, or then Backspace until the
- *  word is gone, with the caret before and after the comment. */
 export const COMPOSITIONS: readonly Transition[] = [
   { name: "compose-before", offset: 0, steps: COMPOSED },
   { name: "compose-after", offset: 1, steps: COMPOSED },
@@ -244,9 +195,6 @@ export const COMPOSITIONS: readonly Transition[] = [
   { continuation: REMOVE_COMPOSED, name: "compose-backspace-after", offset: 1, steps: COMPOSED },
 ];
 
-/** A selection row: from the caret at `offset`, `key` puts a selection of `kind` over the
- *  comment, ProseMirror's node selection of it or a text selection across it, and `onward` then
- *  moves the caret past it, on the side the selection reached. */
 export interface Selecting {
   readonly name: string;
   readonly offset: 0 | 1;
@@ -255,8 +203,6 @@ export interface Selecting {
   readonly onward: string;
 }
 
-/** The selection rows: ArrowRight from before the comment and ArrowLeft from after it, each of
- *  which selects it as a node, and Shift+ArrowRight from before it, which selects it as text. */
 export const SELECTIONS: readonly Selecting[] = [
   { key: "ArrowRight", kind: "node", name: "arrow-right-before", offset: 0, onward: "ArrowRight" },
   {
@@ -269,8 +215,6 @@ export const SELECTIONS: readonly Selecting[] = [
   { key: "ArrowLeft", kind: "node", name: "arrow-left-after", offset: 1, onward: "ArrowLeft" },
 ];
 
-/** What a transition's row title says it reads after: every key, every input method step, or
- *  both. */
 export function readAfter(transition: Transition): string {
   const steps = [...transition.steps, ...(transition.continuation?.steps ?? [])];
   const pressed = steps.some((step) => "key" in step);
@@ -279,17 +223,14 @@ export function readAfter(transition: Transition): string {
   return pressed ? "every input method step and key" : "every input method step";
 }
 
-/** The step's name in a row's record: its run, its place in the run and what it does. */
 function stepName(run: string, index: number, step: Step): string {
   if ("key" in step) return `${run}: key ${index + 1} ${step.key}`;
   if ("compose" in step) return `${run}: compose ${index + 1} ${JSON.stringify(step.compose)}`;
   return `${run}: commit ${index + 1} ${JSON.stringify(step.commit)}`;
 }
 
-/** Each page's DevTools session, opened the first time a step of an input method needs it. */
 const inputMethods = new WeakMap<Page, CDPSession>();
 
-/** Whether the editor of `page` composes, and whether its document holds `text`. */
 function composing(page: Page, text: string): Promise<{ composing: boolean; holds: boolean }> {
   return page.evaluate((words) => {
     const view = window.__unreadCaretView as unknown as
@@ -300,7 +241,6 @@ function composing(page: Page, text: string): Promise<{ composing: boolean; hold
   }, text);
 }
 
-/** Takes `step` on `page`, and for an input method's step waits until the page's editor holds it. */
 async function take(page: Page, step: Step, name: string): Promise<void> {
   if ("key" in step) {
     await page.keyboard.press(step.key);
@@ -326,13 +266,6 @@ async function take(page: Page, step: Step, name: string): Promise<void> {
     .toEqual({ composing: "compose" in step, holds: true });
 }
 
-/** Reads the head's editor after the step `step` names, under the next snapshot key
- *  (`editor.nextKey`). In the capture (`capturingTransitions`, run with hiding switched off) it
- *  asserts that every html node is drawn shown and records the step's comparable document,
- *  selection and drawn nodes. Otherwise it holds each `html` node's drawing to the predicate read
- *  off the editor's own tree and each hidden comment's mark to the selection, and holds the
- *  document and the selection to the recorded entry (`transitions-hiding-off.json`), so a key that
- *  edits differently while the comment is hidden fails here, naming its step. */
 export async function readStep(editor: SeededEditor, step: string): Promise<StepReading> {
   const key = editor.nextKey(step);
   const state = await settledEditor(editor.head, "document");
@@ -354,7 +287,6 @@ export async function readStep(editor: SeededEditor, step: string): Promise<Step
   return { head: state, step };
 }
 
-/** Takes `step` on the head's page and reads it. */
 export async function takeStep(
   editor: SeededEditor,
   step: Step,
@@ -364,8 +296,6 @@ export async function takeStep(
   return readStep(editor, name);
 }
 
-/** Records a read step, with what `beside` answers after the reading, including the complete
- *  reading if taking or reading it fails. */
 async function recordedStep(
   editor: SeededEditor,
   evidence: RowEvidence,
@@ -379,8 +309,6 @@ async function recordedStep(
     evidence.add({ step: reading, ...beside?.() });
     return reading;
   } catch (error) {
-    // A read that fails here, as on a page that is gone, is recorded rather than thrown, so the
-    // step's own error is the one the row fails with.
     const head = await settledEditor(editor.head, "document").catch((failure) => ({
       unreadable: String(failure),
     }));
@@ -389,8 +317,6 @@ async function recordedStep(
   }
 }
 
-/** Places the caret at `offset` into the task's first paragraph, reads the start of the run
- *  `name` and records it in `evidence` with the caret's position, and answers both. */
 async function startAt(
   editor: SeededEditor,
   offset: 0 | 1,
@@ -404,9 +330,6 @@ async function startAt(
   return { position, start };
 }
 
-/** Runs `transition` on `editor`: places the caret at its offset, reads the start and every
- *  step, and records each reading in `evidence`. A row with a continuation ends on the tree it
- *  started from, with the comment hidden again. */
 export async function runTransition(
   editor: SeededEditor,
   transition: Transition,
@@ -429,17 +352,12 @@ export async function runTransition(
   expect(holdsForm(last.head.doc), `${name}: the hiding returns`).toBe(true);
 }
 
-/** Runs `row` on `editor`: from the caret at the row's offset, reads and records the start, the
- *  row's key and its onward key, and asserts the editor's selection after each key: the key's
- *  selection over the comment, and then the caret past it. Each reading holds the comment's mark
- *  to that selection (`expectMarksFollowSelection`). */
 export async function runSelection(
   editor: SeededEditor,
   row: Selecting,
   evidence: RowEvidence
 ): Promise<void> {
   const { position } = await startAt(editor, row.offset, row.name, evidence);
-  // The comment is a leaf of size one: right after the caret at offset 0, right before it at 1.
   const comment = row.offset === 0 ? position : position - 1;
   const past = row.offset === 0 ? comment + 1 : comment;
   const selecting = { key: row.key };
@@ -465,8 +383,6 @@ export async function runSelection(
   ).toEqual({ anchor: past, head: past, type: "text" });
 }
 
-/** Each Yjs update `wire`'s page sent from frame `from` on: when, the update itself, and the text
- *  its structs insert, which names what the peer typed whatever client id it was given. */
 function sentUpdates(wire: DocWire, from: number): Record<string, unknown>[] {
   return wire.frames.slice(from).flatMap((entry) => {
     const update = entry.direction === "out" ? updateOf(entry.frame) : undefined;
@@ -480,13 +396,6 @@ function sentUpdates(wire: DocWire, from: number): Record<string, unknown>[] {
   });
 }
 
-/** Runs the `remote-text` row on `editor`: a peer page, bob's on the same server, types the word
- *  after the comment and takes it out again. After each of the peer's keys the head's editor is
- *  read once its tree is the peer's, and it is read at the start; the head ends on its original
- *  tree with the comment hidden again. Each reading is recorded with the updates the peer sent
- *  since its key, read off the peer's document socket (`installDocWire`), which records a frame
- *  before it forwards it, so a reading that shows the peer's edit is recorded with the update that
- *  made it. */
 export async function runRemoteText(
   browser: Browser,
   editor: SeededEditor,

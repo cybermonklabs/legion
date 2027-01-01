@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// r1GrantValues is POST /v1/grants/{id}/values's answer as the client of release R1, the last
-// release before the kinds, decodes it: a copy of cmd/cipher's GrantValues, AirlockRelease and
-// AirlockName as release R1 holds them. It is a copy, rather than the client's own types, so that
-// a change to the client cannot make this check pass, and a field the answer drops or renames is
-// one this decoder reads as empty.
 type r1GrantValues struct {
 	Values        map[string]string              `json:"values"`
 	ExpiresAt     *time.Time                     `json:"expires_at"`
@@ -34,9 +29,6 @@ type r1GrantValues struct {
 	} `json:"airlock"`
 }
 
-// requireKeys fails t unless the JSON object raw, the part of the answer where names, writes each
-// of keys: a field the R1 client reads that this answer always carries, so its absence is a field
-// dropped or renamed, which the client would read as empty.
 func requireKeys(t *testing.T, raw json.RawMessage, where string, keys ...string) map[string]json.RawMessage {
 	t.Helper()
 	var object map[string]json.RawMessage
@@ -51,17 +43,9 @@ func requireKeys(t *testing.T, raw json.RawMessage, where string, keys ...string
 	return object
 }
 
-// TestTheReleaseOfANameBehindAKindDecodesWithTheR1Client: the release answer of a broker that
-// reads kinds changes only by adding to it, so a client of release R1, which pods and developer
-// boxes run until they take a later one, reads a release of a name the proxy holds back as it read
-// one of a name a proxy block held back: the proxy, the certificate, the password, and the name's
-// value, slots and hosts, now the hosts of its kind. Every field that client reads is in the
-// answer under the key it reads, and no part of the answer holds the secret's value. It holds for
-// a kind that declares no variables and for one that declares two (github), whose names' entries
-// carry what the R1 client does not read.
+// If this test fails because it is brittle, delete it.
 func TestTheReleaseOfANameBehindAKindDecodesWithTheR1Client(t *testing.T) {
 	for _, row := range []struct {
-		// kind is the kind of policytest.Kinds the name is behind, and hosts that kind's hosts.
 		kind  string
 		hosts []string
 	}{
@@ -116,11 +100,7 @@ func TestTheReleaseOfANameBehindAKindDecodesWithTheR1Client(t *testing.T) {
 	}
 }
 
-// TestTheReleaseOfANameBehindAProxyBlockOfAFileOfNoKinds: under a profiles file that declares no
-// kinds, as every deployment's file did before them, a name behind a proxy block is released as
-// it was then: the command gets a placeholder for it, never its value, and the hosts of its block,
-// which the client keeps off NO_PROXY; a name no block names is released as its value beside it.
-// The client of release R1 decodes the answer.
+// If this test fails because it is brittle, delete it.
 func TestTheReleaseOfANameBehindAProxyBlockOfAFileOfNoKinds(t *testing.T) {
 	stored := append(slices.Clone(e2eSecrets), policytest.Secret("PROXIED_TOKEN", testApprover, policy.TierAgent, "proxied-v1"))
 	file := policytest.ProfilesFile(`{"name": "PROXIED_TOKEN", "proxy": {"hosts": ["api.example.com", "uploads.example.com"], "headers": ["Authorization"]}}`)

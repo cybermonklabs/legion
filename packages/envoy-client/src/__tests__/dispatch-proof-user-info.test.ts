@@ -1,13 +1,10 @@
-// A DISPATCH_URL that carries a user name and a password, beside the token files, with
-// DISPATCH_PUBLIC_URL on the same origin and with it unset. Each proof's htu must be the request's
-// target URI: its origin and path, with no query, no fragment and no user info (RFC 9449 Section
-// 4.2; an http(s) URI carries no userinfo, RFC 9110 Section 4.2.4).
 import { afterAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/page-answer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -24,10 +21,10 @@ const server = Bun.serve({
     );
     heard.push({ path: url.pathname, htu: String(claims.htu) });
     if (url.pathname === "/api/v1/whoami") return Response.json(WHOAMI_NO_CUT);
-    if (url.pathname === "/api/v1/projects") {
-      return Response.json([
-        { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
-      ]);
+    if (url.pathname === "/api/v2/projects") {
+      return Response.json(
+        pageOf([{ key: "CORE", name: "Core", created_at: "2026-09-01T00:00:00Z" }], url)
+      );
     }
     return Response.json({ code: "NOT_FOUND", error: "no such route" }, { status: 404 });
   },

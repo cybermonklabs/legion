@@ -7,12 +7,6 @@ import (
 	"testing/synctest"
 )
 
-// These rows are in package duty, not duty_test, because one of them (T-C2a) holds w.mu itself to
-// order a Done and a Begin around a waiter's recheck. Each runs inside a synctest bubble, where
-// synctest.Wait returns once every other goroutine of the bubble is blocked, so "Wait still
-// blocks" is a state the row reads, not a window it times.
-
-// waitIn runs Wait on a goroutine of its own, and returned closes once it has returned.
 func waitIn(w *Work) (returned <-chan struct{}) {
 	done := make(chan struct{})
 	go func() {
@@ -22,7 +16,6 @@ func waitIn(w *Work) (returned <-chan struct{}) {
 	return done
 }
 
-// closeIn runs Close on a goroutine of its own, and returned closes once it has returned.
 func closeIn(w *Work) (returned <-chan struct{}) {
 	done := make(chan struct{})
 	go func() {
@@ -32,7 +25,6 @@ func closeIn(w *Work) (returned <-chan struct{}) {
 	return done
 }
 
-// requireBlocked fails unless returned is still open once the bubble has settled.
 func requireBlocked(t *testing.T, call string, returned <-chan struct{}) {
 	t.Helper()
 	synctest.Wait()
@@ -43,7 +35,6 @@ func requireBlocked(t *testing.T, call string, returned <-chan struct{}) {
 	}
 }
 
-// requireReturned fails unless returned is closed once the bubble has settled.
 func requireReturned(t *testing.T, call string, returned <-chan struct{}) {
 	t.Helper()
 	synctest.Wait()
@@ -54,15 +45,12 @@ func requireReturned(t *testing.T, call string, returned <-chan struct{}) {
 	}
 }
 
-// ended is a context that has already ended.
 func ended() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
 }
 
-// requireRunning fails unless w counts work running, read through WaitContext on an ended
-// context, which reads the count first.
 func requireRunning(t *testing.T, w *Work, want bool) {
 	t.Helper()
 	err := w.WaitContext(ended())
@@ -97,8 +85,6 @@ func TestWorkBegunFromZeroBeforeTheWaiterRechecksIsWaitedFor(t *testing.T) {
 		w.Begin(1)
 		returned := waitIn(&w)
 		requireBlocked(t, "Wait", returned)
-		// Under one hold of mu: the last unit ends, which closes idle and wakes the waiter, and a
-		// new unit begins from zero before the waiter can take mu to read the count again.
 		w.mu.Lock()
 		w.doneLocked()
 		if !w.beginLocked(1) {
@@ -171,6 +157,28 @@ func TestStopRefusesLaterWorkAndLetsRunningWorkEnd(t *testing.T) {
 	})
 }
 
+func TestHeldWorkStartsAfterStopAndIsJoined(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		w.Begin(1)
+		w.Stop()
+		release := make(chan struct{})
+		w.GoHeld(func() { <-release })
+		w.Done()
+		returned := waitIn(&w)
+		requireBlocked(t, "Wait", returned)
+		close(release)
+		requireReturned(t, "Wait", returned)
+		defer func() {
+			if recover() == nil {
+				t.Fatal("GoHeld started work beside none")
+			}
+		}()
+		w.GoHeld(func() {})
+	})
+}
+
 func TestWorkBegunWhileCloseWaitsIsRefused(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -235,8 +243,6 @@ func TestWaitContextEndsWithItsContextAndLeavesNoWaiter(t *testing.T) {
 		default:
 			t.Fatal("WaitContext had not returned once its context ended")
 		}
-		// The unit never ends. synctest.Test returns only once every goroutine of the bubble has
-		// exited, so a waiter WaitContext left blocked on idle fails the row.
 	})
 }
 
@@ -288,4 +294,189 @@ func TestStoppedReportsAStopAndCountsNothing(t *testing.T) {
 		w.Wait()
 		requireRunning(t, &w, false)
 	})
+}
+
+func TestRunningCountsWorkUntilItIsDone(t *testing.T) {
+	t.Parallel()
+	var w Work
+	if got := w.Running(); got != 0 {
+		t.Fatalf("Running = %d before any work began, want 0", got)
+	}
+	w.Begin(2)
+	w.Stop()
+	if got := w.Running(); got != 2 {
+		t.Fatalf("Running = %d with two units begun and then stopped, want 2", got)
+	}
+	w.Done()
+	if got := w.Running(); got != 1 {
+		t.Fatalf("Running = %d after one of two units was done, want 1", got)
+	}
+	w.Done()
+	if got := w.Running(); got != 0 {
+		t.Fatalf("Running = %d after both units were done, want 0", got)
+	}
+}
+
+func TestIdleClosesOnceNothingRunsAlsoAfterAStop(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		requireReturned(t, "Idle before any work began", w.Idle())
+		w.Begin(2)
+		first := w.Idle()
+		w.Done()
+		requireBlocked(t, "Idle with one of two units done", first)
+		w.Done()
+		requireReturned(t, "Idle with both units done", first)
+		w.Begin(1)
+		second := w.Idle()
+		w.Stop()
+		requireBlocked(t, "Idle of work begun before the stop", second)
+		w.Done()
+		requireReturned(t, "Idle once that work was done", second)
+	})
+}
+
+func TestGoReservesEveryWorkerBeforeAnyWorkerRuns(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		counts := make(chan int, 3)
+		release := make(chan struct{})
+		worker := func() {
+			w.mu.Lock()
+			counts <- w.running
+			w.mu.Unlock()
+			<-release
+		}
+		if !w.Go(worker, worker, worker) {
+			t.Fatal("Go refused a batch before Stop")
+		}
+		synctest.Wait()
+		for range 3 {
+			if count := <-counts; count != 3 {
+				t.Fatalf("a worker observed %d reserved workers, want all 3", count)
+			}
+		}
+		waited := waitIn(&w)
+		requireBlocked(t, "Wait", waited)
+		w.Stop()
+		refused := make(chan struct{}, 3)
+		if w.Go(func() { refused <- struct{}{} }, func() { refused <- struct{}{} }, func() { refused <- struct{}{} }) {
+			t.Fatal("Go admitted a batch after Stop")
+		}
+		synctest.Wait()
+		if len(refused) != 0 {
+			t.Fatal("a refused batch ran a worker")
+		}
+		close(release)
+		requireReturned(t, "Wait", waited)
+		requireRunning(t, &w, false)
+	})
+}
+
+func TestGoBatchRacingStopAdmitsAllOrNone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for range 100 {
+			var w Work
+			release := make(chan struct{})
+			started := make(chan struct{}, 3)
+			worker := func() { started <- struct{}{}; <-release }
+			admitted := make(chan bool, 1)
+			go func() { admitted <- w.Go(worker, worker, worker) }()
+			w.Stop()
+			accepted := <-admitted
+			synctest.Wait()
+			want := 0
+			if accepted {
+				want = 3
+			}
+			if got := len(started); got != want {
+				t.Fatalf("Go accepted=%t started %d workers, want %d", accepted, got, want)
+			}
+			close(release)
+			w.Wait()
+		}
+	})
+}
+
+func TestAReservationHeldBeforeStopStartsItsWorkAndIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		reserved, ok := w.Reserve()
+		if !ok {
+			t.Fatal("Reserve refused a place before Stop")
+		}
+		requireRunning(t, &w, true)
+		w.Stop()
+		returned := waitIn(&w)
+		requireBlocked(t, "Wait", returned)
+		started, release := make(chan struct{}), make(chan struct{})
+		reserved.Go(func() { close(started); <-release })
+		synctest.Wait()
+		select {
+		case <-started:
+		default:
+			t.Fatal("the reservation held before Stop did not start its work once Stop had run")
+		}
+		reserved.Release()
+		requireBlocked(t, "Wait", returned)
+		close(release)
+		requireReturned(t, "Wait", returned)
+	})
+}
+
+func TestAReservationAfterStopIsRefusedAndHoldsNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		w.Stop()
+		if reserved, ok := w.Reserve(); ok || reserved != nil {
+			t.Fatalf("Reserve after Stop answered %v, %t, want nothing held", reserved, ok)
+		}
+		requireRunning(t, &w, false)
+	})
+}
+
+func TestAReleasedReservationGivesItsPlaceBack(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		reserved, ok := w.Reserve()
+		if !ok {
+			t.Fatal("Reserve refused a place before Stop")
+		}
+		returned := waitIn(&w)
+		requireBlocked(t, "Wait", returned)
+		reserved.Release()
+		reserved.Release()
+		requireReturned(t, "Wait", returned)
+		requireRunning(t, &w, false)
+	})
+}
+
+func TestAReservationStartsOnlyOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		first func(*Reservation)
+	}{
+		{"after its Go", func(reserved *Reservation) { reserved.Go(func() {}) }},
+		{"after its Release", func(reserved *Reservation) { reserved.Release() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var w Work
+			reserved, _ := w.Reserve()
+			row.first(reserved)
+			defer func() {
+				if recover() == nil {
+					t.Fatal("a second start of one reservation did not panic")
+				}
+			}()
+			reserved.Go(func() {})
+		})
+	}
 }

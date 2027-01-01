@@ -1,4 +1,0 @@
-{
-  "code": "HANDOFF_NOT_CURRENT_STEP",
-  "instruction": "end this turn without completing; the daemon sends you any next task itself"
-}

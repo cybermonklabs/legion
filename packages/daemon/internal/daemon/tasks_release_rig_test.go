@@ -1,24 +1,9 @@
-// The rig of the whole-daemon tests of an issue of one task that the release before this slice left
-// mid-walk (tasks_release_test.go): the tasks rig (tasksRig, tasks_rig_test.go) over a store that
-// release wrote. The store holds every embedded migration up to and including the newest one on
-// main before part P1's first (releaseBeforeMigration, below 20261202072600_task_copies), applied by
-// hand (applyMigrationsByHand), and the record of one issue (leftIssue) written in that release's
-// columns by plain SQL (seedLeft): its plan of one task standing at a step, the phases rows of
-// the steps before it and of the step it stands at, its pull request once it is past its
-// implementer, and the claims that release recorded, each with its session. The repository behind
-// the rig's GitHub holds the issue's branch with the work its implementer pushed, and its open pull
-// request; the pod's disk holds the session file of each claim recorded (keepSessionFile). The
-// store is then migrated to this release's schema, as a deploy migrates it, and the whole daemon
-// of this release boots on it, which resumes each recorded claim in its launch; the rig plays each
-// launch as the tasks rig does (agentOf), a resumed one in the session the release before recorded.
-//
-// A trigger of the test's own keeps each row queued in the outbox after the migration, by its kind
-// and issue (watchOutbox), since the outbox deletes a row once it is done.
 package daemon
 
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -28,13 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -45,61 +33,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// releaseBeforeMigration ends the name of the newest migration on main before the first one of
-// part P1, 20261202072600_task_copies, which gives each task of a plan its branch: the store of the
-// release before the slice holds every embedded migration up to and including it
-// (storeOfTheReleaseBefore). It is found by its name, as the in-flight rig finds its own
-// (inFlightPlanMigration).
 const releaseBeforeMigration = "_merged_new_work.up.sql"
 
-// releaseBeforeEntry is the id of the newest contract entry main held before part P1
-// (contract_20261130235917_verifying.go): a claim the release before recorded holds the number this
-// build gives it (releaseBeforeContract).
 const releaseBeforeEntry = 20261130235917
 
-// releaseTitle is the title of the issue the release before left, in Dispatch and in the store.
+const leftIssueWait = 40 * time.Second
+
 const releaseTitle = "Task left mid-walk at the upgrade"
 
-// leftIssue is an issue of one task as the release before left it: the plan its task walks, the
-// step the task stands at, and whether the issue is held there.
 type leftIssue struct {
-	// source is the plan's source: record.PlanSourceOwner for a plan its owner gave, at version 1,
-	// and record.PlanSourceDefault for the project's default steps, at version 0.
 	source string
-	// task is the id of the plan's one task: its block's for an owner's plan, plan.DefaultTask for
-	// the default steps.
-	task string
-	// steps is the role of each step of the task, by place from 1, none with a key.
-	steps []string
-	// place is the step the task stands at, from 1.
-	place int
-	// held is whether the issue is held from that step's phase, for a failed claim of the step's
-	// role that its owner has not decided.
-	held bool
+	task   string
+	steps  []string
+	place  int
+	held   bool
+	child  bool
+	// failed leaves the working step at its launch limit without a kept session.
+	failed bool
 }
 
-// stepPhases is the phase each role of a left issue's steps runs as.
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
 
-// stepTypes is the type each role of a left issue's steps has (plan.Type).
 var stepTypes = map[string]stepplan.Type{"implementer": stepplan.TypeImplementation, "tester": stepplan.TypeTesting, "reviewer": stepplan.TypeReview}
 
-// role is the role of the step the task stands at.
 func (l leftIssue) role() claim.Role { return claim.Role(l.steps[l.place-1]) }
 
-// stands is the phase of the step the task stands at, which the issue stands in or is held from.
 func (l leftIssue) stands() phase.Phase { return stepPhases[l.steps[l.place-1]] }
 
-// leftIssueRig is the tasks rig over the store the release before left with one issue (leftIssue),
-// and the session each claim that release recorded holds, by its role.
 type leftIssueRig struct {
 	*tasksRig
 	left     leftIssue
 	sessions map[claim.Role]string
 }
 
-// newLeftIssueRig is the store the release before leaves, seeded with left (seedLeftIssueRig) over
-// this package's broker and a Dispatch of its own, and booted on.
 func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
 	t.Helper()
 	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
@@ -107,21 +73,11 @@ func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
 	return r
 }
 
-// seedLeftIssueRig is newLeftIssueRig up to its boot, over proof, the broker and configuration the
-// daemon boots on, and dispatch, a running Dispatch: the store the release before leaves, seeded
-// with left (seedLeft), migrated to this release's schema and watched (watchOutbox), with the daemon
-// set to dispatch, which holds the run's project and the issue, its spec approved and its status
-// that of the phase it stands in. The claims the release before recorded are the architect's and
-// that of the role of the step the task stands at: launching, which the boot resumes, or, for a
-// held issue, failed. tasks.sh's joined case (tasks_joined_live_test.go) seeds its run on it, on
-// the script's broker and checkout.
 func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, left leftIssue) *leftIssueRig {
 	t.Helper()
 	st, dsn := storeOfTheReleaseBefore(t)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	tr := newTasksPodRig(t, &proof, false)
-	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
-	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "TR" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 8
@@ -130,21 +86,27 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		t.Fatal(err)
 	}
 	tr.ownerStepsRig = &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
+		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), waitBound: leftIssueWait}, specs: map[string]string{}}
 	r := &leftIssueRig{tasksRig: tr, left: left, sessions: map[claim.Role]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	created, spec := r.approvedIssue(releaseTitle)
+	r.person(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
+	r.person(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
+	var parent createdIssue
+	if left.child {
+		parent, _ = r.approvedIssue("Parent of the held tester")
+		r.person(http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}},
+			http.StatusOK, &parent)
+	}
+	created, spec := r.approvedIssueIn(releaseTitle, parent.Key)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": workflow.PhaseStatus(left.stands()), "labels": []string{"legion"}},
 		http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: releaseTitle})
 	r.on(created.Key)
 	r.specs[created.Key] = spec
-	r.seedLeft(created, spec)
+	r.seedLeft(created, parent, spec)
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
@@ -152,9 +114,6 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	return r
 }
 
-// storeOfTheReleaseBefore is a database of this test's own carrying every embedded migration up to
-// and including the newest one on main before part P1's (releaseBeforeSchema), applied by hand in
-// version order (applyMigrationsByHand), which is the schema the release before the slice leaves.
 func storeOfTheReleaseBefore(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_release_before")
@@ -179,8 +138,6 @@ func storeOfTheReleaseBefore(t *testing.T) (*store.Store, string) {
 	return st, dsn
 }
 
-// releaseBeforeSchema is the newest embedded migration on main before part P1's, the one whose name
-// ends releaseBeforeMigration: the schema version of the store the release before leaves.
 func releaseBeforeSchema(t *testing.T) migrations.Migration {
 	t.Helper()
 	all, err := migrations.All()
@@ -199,8 +156,6 @@ func releaseBeforeSchema(t *testing.T) migrations.Migration {
 	return newest
 }
 
-// releaseBeforeContract is the plugin contract of the release before (releaseBeforeEntry), as
-// this build numbers it.
 func releaseBeforeContract(t *testing.T) int {
 	t.Helper()
 	for _, entry := range api.NumberedEntries() {
@@ -212,22 +167,7 @@ func releaseBeforeContract(t *testing.T) int {
 	return 0
 }
 
-// seedLeft writes the issue as the release before left it, with plain SQL in that release's columns
-// (no column of this release's is known there, which the first statement checks): the root handed
-// to Legion in the phase of the step its task stands at, or held from it for a failed claim; its
-// tree under the workflow; its design gate open on its approved spec (created's); its slot where
-// that phase keeps one; its plan of one task, the owner's at version 1 on a plan.md of its own, or
-// the project's default steps at version 0, with the task running at its place and each step of it
-// named for its role (the release before's plan_steps.agent); its branch on GitHub, with the work
-// its implementer pushed once the task is past the implementer and its open pull request, which
-// the store records at that head, and at main before that (the work is a file named for the issue
-// and its task, <KEY>-<task>.txt, which no walk's task writes, each writing <task>.txt (workOf), so
-// its merge onto main meets no other issue's work there, such as the joined case's a.txt, merged
-// first); the phases row of each step before the place, completed, and of the step at the place,
-// at entry 1 with the task that release composed for it (releaseBeforeTask); and the claims of the
-// architect and of that step's role, each with the session it recorded, whose file is on the pod's
-// disk, launching for the boot to resume them, but the step's of a held issue, which failed.
-func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
+func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -241,17 +181,24 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 		t.Fatalf("a read of plan_tasks.branch before the migration = %v, want the column unknown: the store is not the release before's", err)
 	}
 	left, key := r.left, r.key
+	tree := cmp.Or(parent.Key, key)
+	if left.child {
+		exec("the parent "+tree, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+			handed_over, dispatch_status, repo, default_branch, github_repo)
+			values ($1, $1, $2, 'Parent of the held tester', 'implementing', 1, 'in_progress', $3, $4, true, 'in_progress', $5, 'main', $5)`,
+			tree, r.cfg.Project, parent.Rank, parent.LastSeq, liveRepo)
+	}
 	at, issuePhase := left.stands(), left.stands()
 	var heldFrom any
 	if left.held {
 		issuePhase, heldFrom = phase.Held, string(at)
 	}
 	status := workflow.PhaseStatus(at)
-	exec("the root "+key, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
-		handed_over, dispatch_status, repo, default_branch, github_repo, held_from)
-		values ($1, $1, $2, $3, $4, 1, $5, $6, $7, true, $5, $8, 'main', $8, $9)`,
-		key, r.cfg.Project, releaseTitle, string(issuePhase), status, created.Rank, created.LastSeq, liveRepo, heldFrom)
-	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, key)
+	exec("the issue "+key, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		handed_over, dispatch_status, repo, default_branch, github_repo, held_from, parent)
+		values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, $6, $10, 'main', $10, $11, nullif($12, ''))`,
+		key, tree, r.cfg.Project, releaseTitle, string(issuePhase), status, created.Rank, created.LastSeq, !left.child, liveRepo, heldFrom, parent.Key)
+	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, tree)
 	exec("the design gate of "+key, `insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
 		values ($1, $2, 1, 1, true, 'spec')`, key, spec)
 	if record.MainRule.PhaseKeepsSlot(at) {
@@ -312,29 +259,50 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 
 	contract := releaseBeforeContract(t)
 	for _, role := range []claim.Role{claim.RoleArchitect, working} {
-		state, failures, failure := supervise.StateLaunching, 0, ""
+		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", supervise.FailureCause(""), (*time.Time)(nil)
 		if role == working && left.held {
-			state, failures, failure = supervise.StateFailed, 3, "the "+string(role)+"'s launch failed at each try"
+			// The release before failed a claim only through supervise's fail, which keeps the cause it
+			// chose and the moment beside the sentence: a launch the runtime refused until the launch
+			// budget ran out is launch_refused (9c1bde88 supervise/budgets.go:99-102, machine.go:5503-5504).
+			failed := time.Now().UTC().Add(-30 * time.Minute)
+			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "the "+string(role)+"'s launch failed at each try",
+				supervise.CauseLaunchRefused, &failed
+		} else if role == working && left.failed {
+			failed := time.Now().UTC().Add(-30 * time.Minute)
+			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "launch failures ran out",
+				supervise.CauseNeverRegistered, &failed
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
+		file := sessionFile(session)
+		if role == working && left.failed {
+			session, file = "", ""
+		}
 		r.sessions[role] = session
 		exec("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
-			tree_epoch, plugin_contract, failure) values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11)`,
-			string(token), r.project, key, string(role), session, sessionFile(session), string(state), failures,
-			supervise.HashBootToken("interrupted-"+string(token)), contract, failure)
+			tree_epoch, plugin_contract, failure, failure_cause, failed_at) values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, 0, 0, 0, $10, 1, 1, $11, $12, $13, $14)`,
+			string(token), r.project, tree, key, string(role), session, file, string(state), failures,
+			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, string(cause), failedAt)
 		writePrompt(t, r.cfg, token)
-		r.keepSessionFile(key, session)
+		if session != "" {
+			r.keepSessionFile(key, session)
+		}
 	}
 }
 
-// releaseBeforeTask is the task the release before composed for the step the task stands at, as
-// its resume of a phase under way wrote it (its workflow's resumeText): the working copy line of the
-// issue's own branch at the directory that release gave the step's role (the reviewer's own
-// clone of the issue for the reviewer, the issue's working copy for every other role), the
-// continue line, the task, the step and the steps, and the word to go on. This release writes the
-// working copy line again at its send (workflow.Engine.WorkingCopyAtSend).
+// token is the claim the release before recorded for a role. It shadows the task rig's token for every
+// caller of this rig: the release before named the worker of each step these fixtures seed by its role
+// (record.StepRunClaim gives the role's token for a step that names no agent of its own).
+func (r *leftIssueRig) token(role claim.Role) claim.Token {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, r.key, role)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return token
+}
+
 func (r *leftIssueRig) releaseBeforeTask() string {
 	r.t.Helper()
 	left := r.left
@@ -353,10 +321,125 @@ func (r *leftIssueRig) releaseBeforeTask() string {
 		claim.IssueBranch(r.key), dir, releaseTitle, r.key, left.stands(), left.task, left.place, len(left.steps), left.role(), strings.Join(steps, ", "))
 }
 
-// watchOutbox has the store keep each row queued in the outbox from now on, by its kind and its
-// issue, in a table of the test's own (release_queued), which a trigger on the outbox's inserts
-// writes: the outbox deletes a row once it is done, so a read of the outbox at the end misses a row
-// that came and went.
+// nextStep takes the imported task brief the daemon sent to the resumed agent.
+// A positional brief from the predecessor carries no Dispatch attempt or launch identity.
+func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
+	r.t.Helper()
+	bound := testwait.Bounded(r.t, r.stepWait(), testwait.Margin())
+	end := time.Now().Add(bound)
+	for {
+		left := time.Until(end)
+		if left <= 0 {
+			r.t.Fatalf("no agent of %s was given %s within %s; the prompts before it: %v", r.key, what, bound, r.prompts)
+		}
+		c, prompt := r.nextPromptWithin(what, left)
+		if _, ok := taskStepOf(prompt); ok {
+			// The import carried the issue's running step over to Dispatch; the task engine briefs it.
+			r.t.Fatalf("the resumed agent of %s took the release before's positional brief, want the task engine's: %q", r.key, prompt.Message)
+		}
+		step, ok := r.importedStepOf(prompt)
+		if !ok {
+			r.passOver(c, prompt)
+			continue
+		}
+		r.take(c, prompt, step)
+		return c, step
+	}
+}
+
+// importedStepOf reads a task brief of the issue's resumed agent. A task brief names its task by the
+// key Dispatch selected and its role (renderTaskLaunchBrief), and ends with the run's report identity.
+// The run must be the attempt the release before named for the step it left running, the StepID of
+// its issue, generation, task, place and start 0 (releaseBeforeStepID), at an unretired launch the
+// import wrote for that step's claim in its kept session (spec R20: "Running agents finish under their
+// original attempts"). Dispatch must hold that attempt under the brief's key and no attempt the import
+// did not carry over ("Migration does not rerun or readmit work"). A review left at its step takes
+// the walked implementation, at the head the issue's pull request stood at, as its attested input. The
+// release before recorded no pull request for that review's run (no start counted it, and its entry
+// names only the issue's branch), so its brief is not held to name one. The step is the one the
+// carried attempt names as the release before's.
+func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
+	r.t.Helper()
+	first, _, _ := strings.Cut(prompt.Message, "\n")
+	if !strings.HasPrefix(first, "Work on task ") {
+		return taskStep{}, false
+	}
+	key, role, named := strings.Cut(strings.TrimPrefix(first, "Work on task "), " of "+r.key+" as ")
+	role, ended := strings.CutSuffix(role, ".")
+	at := strings.LastIndex(prompt.Message, "\n\nTask report identity: ")
+	if !named || !ended || key == "" || at < 0 {
+		r.t.Fatalf("the task brief of %s names no task, role and report identity: %q", r.key, prompt.Message)
+	}
+	var identity reportTaskIdentity
+	if err := json.NewDecoder(strings.NewReader(prompt.Message[at+len("\n\nTask report identity: "):])).Decode(&identity); err != nil ||
+		identity.Run == "" || identity.Phase == "" || identity.Launch == 0 || identity.BindingID == "" {
+		r.t.Fatalf("the task brief of %s names no run, launch, binding and phase: %+v, %v: %q", r.key, identity, err, prompt.Message)
+	}
+	if want := releaseBeforeStepID(r.key, 1, r.left.task, "step", r.left.place, 0); identity.Run != want {
+		r.t.Fatalf("the task brief of %s runs attempt %s, want %s, the run the release before left at step %d of task %s",
+			r.key, identity.Run, want, r.left.place, r.left.task)
+	}
+	stage, err := store.ReadTaskWorkflowImport(context.Background(), r.st.Pool(), r.key)
+	if err != nil || stage.ID == "" {
+		r.t.Fatalf("read the staged import of %s: %+v, %v", r.key, stage, err)
+	}
+	var payload struct {
+		Attempts []dispatch.TaskImportAttempt `json:"attempts"`
+	}
+	if err := json.Unmarshal(stage.Payload, &payload); err != nil {
+		r.t.Fatalf("decode the imported attempts of %s: %v", r.key, err)
+	}
+	carried := map[string]bool{}
+	var original *dispatch.TaskImportAttempt
+	for i := range payload.Attempts {
+		carried[payload.Attempts[i].ID] = true
+		if payload.Attempts[i].ID == identity.Run {
+			original = &payload.Attempts[i]
+		}
+	}
+	if original == nil || original.Role != role || !slices.ContainsFunc(original.Launches, func(l dispatch.TaskImportLaunch) bool {
+		return l.Number == identity.Launch && l.BindingID == identity.BindingID && !l.Retired &&
+			l.Session == r.sessions[claim.Role(role)] && l.Agent == string(r.token(claim.Role(role)))
+	}) {
+		r.t.Fatalf("the task brief of %s runs task %s as %s in attempt %s, launch %d, binding %s: want an attempt of that role and a launch the import carried over from the release before: %+v",
+			r.key, key, role, identity.Run, identity.Launch, identity.BindingID, payload.Attempts)
+	}
+	view := readTypedPlan(r.t, typedPlanDispatchClient(r.t, r.cfg), r.key)
+	held := false
+	for _, attempt := range view.Attempts {
+		if attempt.ID == identity.Run && (attempt.TaskKey != key || attempt.Task != original.Task) {
+			r.t.Fatalf("Dispatch holds attempt %s of %s as task %s (key %s), want task %s, the import's, under the brief's key %s",
+				attempt.ID, r.key, attempt.Task, attempt.TaskKey, original.Task, key)
+		}
+		if !carried[attempt.ID] {
+			r.t.Fatalf("Dispatch holds attempt %s of task %s of %s, which the import did not carry over: the upgrade admitted the step again",
+				attempt.ID, attempt.TaskKey, r.key)
+		}
+		if attempt.ID == identity.Run && r.left.role() == claim.RoleReviewer {
+			implemented := releaseBeforeStepID(r.key, 1, r.left.task, "step", 1, 0)
+			if want := []dispatch.WorkflowInput{{Attempt: implemented, Attests: true}}; !slices.Equal(attempt.Inputs, want) {
+				r.t.Fatalf("Dispatch holds the review %s of %s with the inputs %+v, want %+v, the walked implementation it attests", attempt.ID, r.key, attempt.Inputs, want)
+			}
+			source, _ := taskAttemptOf(view, implemented)
+			head := r.repo.Head(r.t, "legion/"+r.key)
+			if part := fmt.Sprintf("\n\nInput %s at %s:", source.TaskKey, head); source.TaskKey == "" || !strings.Contains(prompt.Message, part) {
+				r.t.Fatalf("the review brief of %s lacks %q: %q", r.key, part, prompt.Message)
+			}
+		}
+		if attempt.TaskKey != key {
+			continue
+		}
+		held = held || attempt.ID == identity.Run
+	}
+	if !held {
+		r.t.Fatalf("Dispatch holds no attempt %s of task %s of %s: %+v", identity.Run, key, r.key, view.Attempts)
+	}
+	if original.LegacyTask == "" || original.LegacyPlace == 0 {
+		r.t.Fatalf("the carried attempt %s of %s names no step of the release before: %+v", original.ID, r.key, *original)
+	}
+	return taskStep{text: prompt.Message, task: original.LegacyTask, phase: string(identity.Phase), place: original.LegacyPlace}, true
+}
+
 func (r *leftIssueRig) watchOutbox() {
 	r.t.Helper()
 	for _, statement := range []string{
@@ -371,8 +454,6 @@ func (r *leftIssueRig) watchOutbox() {
 	}
 }
 
-// queued is the kind of each row the outbox queued for the issue since the boot (watchOutbox), in
-// the order queued.
 func (r *leftIssueRig) queued() []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select kind from release_queued where issue = $1 order by id`, r.key)
@@ -394,23 +475,19 @@ func (r *leftIssueRig) queued() []string {
 	return kinds
 }
 
-// meet waits for the daemon's launch of role's claim and plays its pane. It attaches every launch
-// observed while waiting, so each ready pane lets PodStarts admit the next launch, whatever order
-// the daemon starts the claims in.
 func (r *leftIssueRig) meet(role claim.Role) *stepClaimant {
 	r.t.Helper()
 	token := r.token(role)
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+	bound := testwait.Bounded(r.t, r.stepWait(), testwait.Margin())
+	if !testwait.Holds(bound, 50*time.Millisecond, func() bool {
 		r.attach()
 		return r.claims[token] != nil
 	}) {
-		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, stepRecordsWait)
+		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, bound.Round(time.Millisecond))
 	}
 	return r.claims[token]
 }
 
-// resumedInItsSession fails the test unless the boot's first launch of role's claim resumed the
-// session file the release before recorded, and the daemon holds that claim in that session now.
 func (r *leftIssueRig) resumedInItsSession(role claim.Role) {
 	r.t.Helper()
 	token := r.token(role)
@@ -434,8 +511,6 @@ func (r *leftIssueRig) resumedInItsSession(role claim.Role) {
 	}
 }
 
-// onTheIssuesCopy fails the test unless every step the walk took told its agent the working copy
-// of the issue (issuesCopy) and no role's `legion working-copy` made a working copy of a task.
 func (r *leftIssueRig) onTheIssuesCopy() {
 	r.t.Helper()
 	want := r.issuesCopy()
@@ -453,9 +528,15 @@ func (r *leftIssueRig) onTheIssuesCopy() {
 	}
 }
 
-// issuesCopy is the working copy of the issue a step of every role is told (copyFor of
-// legion/<KEY>).
 func (r *leftIssueRig) issuesCopy() toldCopy {
 	r.t.Helper()
 	return r.copyFor(claim.IssueBranch(r.key))
+}
+
+// releaseBeforeStepID is the run identity the release before gave a step (its workflow.StepID at
+// 6ca8f1c4, workflow/steps.go:175-180): the SHA-1 UUID, in the namespace of the OID name
+// "legion-step-record", of issue/generation/task/kind/place/starts.
+func releaseBeforeStepID(issue string, generation int, task, kind string, place, starts int) string {
+	namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
+	return uuid.NewSHA1(namespace, []byte(fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, task, kind, place, starts))).String()
 }

@@ -3,38 +3,23 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// restoreTemplate is the template TestKeywordVersionsRestoreWritesEachWholeVectorBack clones:
-// project ACME, the short specs that hold each kind of version the pass and the restore handle,
-// and a comment, a message and an ask (textversionstest.WriteVersionKinds), and the fill of their
-// events with every row whole. The fill is textversions.FillToHorizon, the exported fill, since
-// textversions' fill that does not rest between its batches is unexported: it rests after each
-// batch as long as the batch ran, a few tens of milliseconds on the short specs, which every run
-// of the binary pays. The rows it writes are the same. TestMain names it (storetest.RunProcesses),
-// so the binary writes it once, before the tests.
 var restoreTemplate = storetest.Filled{Key: "the restore test's short specs of each version kind", Fill: fillRestoreTemplate}
 
-// restoreKinds is what restoreTemplate's Fill wrote: the writer's answer for the short specs. The
-// Fill sets it, once: storetest runs a Filled's Fill once per test binary, before m.Run under
-// RunProcesses, and otherwise inside the sync.Once that each OpenFilled of the template waits on,
-// so a test that reads it after its OpenFilled of the template reads what the Fill set. No test
-// changes it.
 var restoreKinds textversionstest.VersionKinds
 
-// fillRestoreTemplate is restoreTemplate's Fill. Its writers fail through
-// textversionstest.WriteFixture, and take no connection they do not give back: textversionstest's
-// writers run each statement on database's pool and each transaction through
-// textversionstest.Commit, which rolls it back on every way out, its failer's panic included. The
-// broker and the horizon hold no connection of their own between their reads, so there is nothing
-// to close. It keeps what the writer answered in restoreKinds once the fill has returned.
 func fillRestoreTemplate(ctx context.Context, database *store.Store) error {
 	var kinds textversionstest.VersionKinds
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
@@ -43,9 +28,72 @@ func fillRestoreTemplate(ctx context.Context, database *store.Store) error {
 	}); err != nil {
 		return fmt.Errorf("write the versions of each kind: %w", err)
 	}
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), dispatchversions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), dispatchversions.HeadForm); err != nil {
 		return fmt.Errorf("fill the versions' events: %w", err)
 	}
 	restoreKinds = kinds
 	return nil
+}
+
+var issueListTemplate = storetest.Filled{Key: "the issue list's corpus and its changes past a page", Fill: fillIssueListTemplate}
+
+var issueListRows struct {
+	corpus  issuelistseed.Corpus
+	changed builtChangedAfterRows
+}
+
+func fillIssueListTemplate(ctx context.Context, database *store.Store) error {
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		return fmt.Errorf("seed AccessTree: %w", err)
+	}
+	var changed builtChangedAfterRows
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
+		changed = arrangeChangedAfterPages(t, database)
+	}); err != nil {
+		return fmt.Errorf("arrange the changes past a page: %w", err)
+	}
+	issueListRows.corpus, issueListRows.changed = corpus, changed
+	return nil
+}
+
+func openIssueListCorpus(t *testing.T) (*store.Store, issuelistseed.Corpus, builtChangedAfterRows) {
+	t.Helper()
+	database := openTemplate(t, issueListTemplate)
+	return database, issueListRows.corpus, issueListRows.changed
+}
+
+var templateTests = []struct {
+	template storetest.Filled
+	tests    []string
+}{
+	{restoreTemplate, []string{"TestKeywordVersionsRestoreWritesEachWholeVectorBack"}},
+	{issueListTemplate, []string{
+		"TestTheV2IssueFiltersAnswerOnABuiltServer",
+		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer",
+		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart2",
+		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart3",
+	}},
+}
+
+func openTemplate(t *testing.T, template storetest.Filled) *store.Store {
+	t.Helper()
+	test, _, _ := strings.Cut(t.Name(), "/")
+	for _, opened := range templateTests {
+		if opened.template.Key == template.Key && slices.Contains(opened.tests, test) {
+			return storetest.OpenFilled(t, template)
+		}
+	}
+	t.Fatalf("templateTests does not name %s for the template %q: name it there, or TestMain does not make the template and its seed runs in the test's own time; name a test of the issue list's corpus in the cases of dispatch_issue_list_test in BUILD.bazel too, or every shard of dispatch_test writes that corpus", test, template.Key)
+	return nil
+}
+
+func selectedTemplates() []storetest.Filled {
+	var selected []storetest.Filled
+	for _, opened := range templateTests {
+		if slices.ContainsFunc(opened.tests, selectedTopLevel) {
+			selected = append(selected, opened.template)
+		}
+	}
+	return selected
 }

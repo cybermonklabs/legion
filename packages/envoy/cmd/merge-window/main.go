@@ -1,11 +1,3 @@
-// Command merge-window serves Dispatch's conflict worker: the merge window's conflict and
-// forward-merge questions, answered from bare, blobless clones by the method of CI's former
-// priority check (packages/envoy/README.md, "Merge window conflict worker").
-//
-//	MERGE_WINDOW_LISTEN    the address it serves on (:8780)
-//	MERGE_WINDOW_GIT_DIR   where it keeps its clones (/var/lib/merge-window)
-//	MERGE_WINDOW_ORIGIN    the server it fetches from (https://github.com)
-//	MERGE_WINDOW_PARALLEL  how many comparisons run at once (GOMAXPROCS: the container's CPU limit)
 package main
 
 import (
@@ -15,9 +7,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,18 +29,35 @@ func main() {
 }
 
 func run() error {
-	parallel := 0
-	if value := os.Getenv("MERGE_WINDOW_PARALLEL"); value != "" {
-		var err error
-		parallel, err = strconv.Atoi(value)
-		if err != nil || parallel <= 0 {
-			return errors.New("MERGE_WINDOW_PARALLEL must be a positive integer, got " + strconv.Quote(value))
-		}
+	parallel, err := positiveEnv("MERGE_WINDOW_PARALLEL")
+	if err != nil {
+		return err
+	}
+	subBatches, err := positiveEnv("MERGE_WINDOW_SUB_BATCHES")
+	if err != nil {
+		return err
 	}
 	addr := cmp.Or(os.Getenv("MERGE_WINDOW_LISTEN"), ":8780")
-	gitDir := cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window")
+	gitDir, err := filepath.Abs(cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window"))
+	if err != nil {
+		return errors.New("read MERGE_WINDOW_GIT_DIR: " + err.Error())
+	}
+	if strings.Contains(gitDir, ":") {
+		return errors.New("MERGE_WINDOW_GIT_DIR must name a directory whose absolute path holds no colon, where git splits a list of directories, got " + strconv.Quote(gitDir))
+	}
 	origin := cmp.Or(os.Getenv("MERGE_WINDOW_ORIGIN"), "https://github.com")
-	server := &http.Server{Addr: addr, Handler: conflicts.NewHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	if parsed, err := url.Parse(origin); err == nil && parsed.Scheme == "http" {
+		if ip := net.ParseIP(parsed.Hostname()); parsed.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return errors.New("MERGE_WINDOW_ORIGIN may use plain http only on a loopback host, got " + strconv.Quote(origin))
+		}
+	}
+	handler := conflicts.NewDiskGuardedHandler(gitDir, origin, parallel, conflicts.SubBatches(subBatches))
+	stopRelay, relayStopped, err := conflicts.ReachOriginThroughRelay(handler)
+	if err != nil {
+		return err
+	}
+	defer stopRelay()
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -53,8 +65,12 @@ func run() error {
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// A signal drains the server for up to 10 s: Shutdown makes Serve return at once, and
-	// run returns only once the requests in flight have answered or the drain's time is up.
+	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel, "sub_batches", subBatches)
+	return serve(ctx, server, listener, relayStopped)
+}
+
+func serve(ctx context.Context, server *http.Server, listener net.Listener, relayStopped <-chan error) error {
+	defer endMaintenance(server.Handler)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -65,10 +81,42 @@ func run() error {
 			slog.Warn("merge window: requests were still in flight when the drain's time was up", "error", err)
 		}
 	}()
-	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel)
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	select {
+	case err := <-relayStopped:
 		return err
+	case err := <-served:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 	}
 	<-drained
 	return nil
+}
+
+func endMaintenance(handler http.Handler) {
+	conflicts.EndMaintenance(handler)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		conflicts.WaitMaintenance(handler)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		slog.Warn("merge window: a maintenance pass had not ended 5 seconds after the worker ended it")
+	}
+}
+
+func positiveEnv(name string) (int, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 {
+		return 0, errors.New(name + " must be a positive integer, got " + strconv.Quote(value))
+	}
+	return n, nil
 }

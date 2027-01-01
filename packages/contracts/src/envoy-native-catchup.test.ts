@@ -8,23 +8,17 @@ import {
   decodeInheritedReadRequest,
   decodePredecessorMail,
   decodeProgressReport,
-  decodeRoleCatchupAnswer,
-  decodeRoleCatchupRequest,
   encodeInheritedReadAnswer,
   encodeInheritedReadRequest,
   encodePredecessorMail,
   encodeProgressReport,
-  encodeRoleCatchupAnswer,
-  encodeRoleCatchupRequest,
   type FrameAcceptanceContext,
   type InheritedReadAnswer,
   type InheritedReadRequest,
   inheritedReadPageTake,
   type PredecessorSeq,
   progressReportWithin,
-  type RoleCatchupRequest,
 } from "./envoy-native-catchup";
-import { gapRangeDigest } from "./envoy-native-digest";
 import {
   buildServiceFrame,
   decodeFrame,
@@ -34,17 +28,10 @@ import {
   type NativeHeaders,
   storedReadPageBudgetBytes,
 } from "./envoy-native-frames";
-import {
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  roleCatchupSubject,
-  roleMailboxSubject,
-} from "./envoy-native-subjects";
+import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
-// Both languages read these committed inputs, bytes, decoded values and refusals. Each decoder
-// reads a form's bytes as it reads its text, and refuses each refusal for its reason where it names
-// one, a form that is not UTF-8 among them.
 function read<T>(name: string): T {
   return JSON.parse(
     readFileSync(path.join(import.meta.dir, `../fixtures/envoy-native/${name}.json`), "utf8")
@@ -87,12 +74,6 @@ interface FrameVector {
   headers: NativeHeaders;
   frame: unknown;
 }
-interface RoleRequestVector {
-  request: string;
-  project: string;
-  role: string;
-  position: string;
-}
 
 const inherited = read<{
   progress_reports: { name: string; report: EntryVector[]; encoded: string }[];
@@ -133,7 +114,6 @@ const inherited = read<{
     name: string;
     context: {
       session: string;
-      role_mailboxes: string[];
       pending: FrameAcceptanceContext["pending"] | null;
     };
     headers: NativeHeaders;
@@ -141,20 +121,6 @@ const inherited = read<{
     accepted?: boolean;
   }[];
 }>("inherited-read");
-const role = read<{
-  requests: {
-    name: string;
-    session: string;
-    context: string;
-    subject: string;
-    request: RoleRequestVector;
-    encoded: string;
-  }[];
-  request_refusals: RefusalVector[];
-  frames: FrameVector[];
-  answers: { name: string; encoded: string; answer: unknown }[];
-  answer_refusals: RefusalVector[];
-}>("role-catchup");
 const restored = read<{
   restored_through: {
     name: string;
@@ -175,9 +141,6 @@ function request(value: RequestVector): InheritedReadRequest {
 function answer(value: AnswerVector): InheritedReadAnswer {
   return { ...value, covered: entries(value.covered) };
 }
-function roleRequest(value: RoleRequestVector): RoleCatchupRequest {
-  return { ...value, position: BigInt(value.position) };
-}
 function asVector(value: unknown): unknown {
   return JSON.parse(
     JSON.stringify(value, (_key, item) => (typeof item === "bigint" ? item.toString() : item))
@@ -187,7 +150,6 @@ function asVector(value: unknown): unknown {
 function checkFrame(vector: FrameVector) {
   const input = vector.input;
   const built = buildServiceFrame({
-    kind: "catchup",
     stored: {
       subject: input.stored.subject,
       sequence: BigInt(input.stored.sequence),
@@ -199,7 +161,7 @@ function checkFrame(vector: FrameVector) {
     lastSequence: BigInt(input.last_sequence),
   });
   expect(built).toEqual({ ok: true, value: vector.headers });
-  const decoded = decodeFrame(vector.headers);
+  const decoded = decodeFrame(vector.headers, new Uint8Array(0));
   if (!decoded.ok) throw new Error(JSON.stringify(decoded.refusal));
   expect(asVector(decoded.value)).toEqual(vector.frame);
   return decoded.value;
@@ -244,14 +206,17 @@ describe("TestInheritedReadVectors", () => {
       expect(asVector(decodeInheritedReadAnswer(textBytes(vector.encoded)))).toEqual(vector.answer);
     });
   }
-  for (const [vectors, decode] of [
-    [inherited.progress_report_refusals, decodeProgressReport],
-    [inherited.predecessor_mail_refusals, decodePredecessorMail],
-    [inherited.request_refusals, decodeInheritedReadRequest],
-    [inherited.answer_refusals, decodeInheritedReadAnswer],
+  const refusalNames = new Set<string>();
+  for (const [kind, vectors, decode] of [
+    ["progress report", inherited.progress_report_refusals, decodeProgressReport],
+    ["predecessor mail", inherited.predecessor_mail_refusals, decodePredecessorMail],
+    ["request", inherited.request_refusals, decodeInheritedReadRequest],
+    ["answer", inherited.answer_refusals, decodeInheritedReadAnswer],
   ] as const) {
     for (const vector of vectors) {
-      test(`refuses ${vector.name}`, () => {
+      const name = refusalNames.has(vector.name) ? `${vector.name} (${kind})` : vector.name;
+      refusalNames.add(vector.name);
+      test(`refuses ${name}`, () => {
         const body = vectorBody(vector.encoded, vector.splice);
         expect(refusalOf(() => decode(body))).toEndWith(vector.reason ?? "");
       });
@@ -298,7 +263,6 @@ describe("TestInheritedReadVectors", () => {
         expect(decodeInheritedReadAnswer(read.answer_encoded)).toEqual(built);
         expect(Buffer.byteLength(read.answer_encoded)).toBeLessThanOrEqual(budget);
         if (built.next !== null) {
-          // The first answer reaches the budget exactly; adding the next entry must overflow it.
           expect(Buffer.byteLength(read.answer_encoded)).toBe(budget);
           const tooMany = {
             request: req.request,
@@ -345,13 +309,42 @@ describe("TestInheritedReadVectors", () => {
     expect(built.covered).toEqual(chain.slice(0, -1));
     expect(built.next).toBe(last.session);
   });
+  test("a page whose covered entries fit the budget only without its next leaves its last covered entry to the next page", () => {
+    const sourceLimit = 87197;
+    const requestId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    const budget = storedReadPageBudgetBytes(sourceLimit);
+    const size = (covered: PredecessorSeq[], next: string | null) =>
+      Buffer.byteLength(encodeInheritedReadAnswer({ request: requestId, covered, next }));
+    const entry = (i: number, length: number): PredecessorSeq => {
+      const prefix = `ses_${i}_`;
+      return { session: prefix + "x".repeat(length - prefix.length), last_seq: 1n };
+    };
+    const covered: PredecessorSeq[] = [];
+    while (
+      size([...covered, entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES)], null) <= budget
+    ) {
+      covered.push(entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES));
+    }
+    const last = entry(
+      covered.length,
+      16 + budget - size([...covered, entry(covered.length, 16)], null)
+    );
+    covered.push(last);
+    const next = entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+    expect(size(covered, null)).toBe(budget);
+    expect(size(covered, next.session)).toBeGreaterThan(budget);
+    const built = buildInheritedReadAnswer(requestId, [...covered, next], sourceLimit);
+    expect(Buffer.byteLength(encodeInheritedReadAnswer(built))).toBeLessThanOrEqual(budget);
+    expect(built.covered).toEqual(covered.slice(0, -1));
+    expect(built.next).toBe(last.session);
+  });
 });
 
 describe("TestInheritedReadFrameAcceptanceVectors", () => {
   test("each accepted or refused mailbox matches its committed outcome", () => {
-    expect(inherited.acceptance.length).toBeGreaterThanOrEqual(13);
+    expect(inherited.acceptance.length).toBeGreaterThanOrEqual(10);
     for (const vector of inherited.acceptance) {
-      const decoded = decodeFrame(vector.headers);
+      const decoded = decodeFrame(vector.headers, new Uint8Array(0));
       if (vector.refused !== undefined) {
         expect(decoded, vector.name).toEqual({ ok: false, refusal: vector.refused });
         continue;
@@ -360,19 +353,13 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
       if (vector.accepted === undefined) throw new Error("an acceptance vector has no verdict");
       const context: FrameAcceptanceContext = {
         session: vector.context.session,
-        roleMailboxes: vector.context.role_mailboxes,
         ...(vector.context.pending === null ? {} : { pending: vector.context.pending }),
       };
       expect(acceptFrameMailbox(decoded.value, context), vector.name).toBe(vector.accepted);
-      if (
-        vector.accepted &&
-        decoded.value.mailbox_session !== undefined &&
-        decoded.value.mailbox_session !== context.session
-      ) {
-        expect(acceptFrameMailbox({ ...decoded.value, kind: "role" }, context)).toBe(false);
+      if (vector.accepted && decoded.value.mailbox_session !== context.session) {
+        expect(acceptFrameMailbox({ ...decoded.value, kind: "republished" }, context)).toBe(false);
       }
     }
-    // Mailbox coverage is the only changed header in this refusal, independently of request id.
     const accepted = inherited.acceptance[0];
     const uncovered = inherited.acceptance[1];
     if (accepted === undefined || uncovered === undefined) throw new Error("no coverage pair");
@@ -382,80 +369,6 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
       headers.filter(([name]) => name !== "Nats-Subject");
     expect(withoutSubject(uncovered.headers)).toEqual(withoutSubject(accepted.headers));
   });
-});
-
-describe("TestRoleCatchupVectors", () => {
-  for (const vector of role.requests) {
-    test(vector.name, () => {
-      expect(roleCatchupSubject(vector.session, vector.context)).toBe(vector.subject);
-      expect(encodeRoleCatchupRequest(roleRequest(vector.request))).toBe(vector.encoded);
-      expect(asVector(decodeRoleCatchupRequest(vector.encoded))).toEqual(vector.request);
-      expect(asVector(decodeRoleCatchupRequest(textBytes(vector.encoded)))).toEqual(vector.request);
-    });
-  }
-  test("the frames of the request keep one catch-up chain and the answer names its last frame", () => {
-    const first = role.requests[0];
-    if (first === undefined) throw new Error("no role request");
-    let previous = BigInt(first.request.position);
-    expect(role.frames.length).toBeGreaterThanOrEqual(3);
-    for (const vector of role.frames) {
-      const frame = checkFrame(vector);
-      expect(frame.kind).toBe("catchup");
-      expect(frame.catchup_request_id).toBe(first.request.request);
-      expect(frame.last_sequence).toBe(previous);
-      previous = frame.sequence;
-    }
-    const last = role.answers[0];
-    if (last === undefined) throw new Error("no role answer");
-    expect(decodeRoleCatchupAnswer(last.encoded, roleRequest(first.request)).last_seq).toBe(
-      previous
-    );
-  });
-  for (const vector of role.answers) {
-    test(vector.name, () => {
-      const first = role.requests[0];
-      if (first === undefined) throw new Error("no role request");
-      const req = roleRequest(first.request);
-      const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
-      expect(asVector(decoded)).toEqual(vector.answer);
-      expect(asVector(decodeRoleCatchupAnswer(textBytes(vector.encoded), req))).toEqual(
-        vector.answer
-      );
-      expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
-      for (const gap of decoded.gaps) {
-        expect(gap).not.toHaveProperty("copy");
-        expect(gap).not.toHaveProperty("publication_digest");
-        expect(gap).not.toHaveProperty("handled_message");
-        if (gap.form === "range") {
-          expect(gap.digest).toBe(
-            gapRangeDigest(
-              roleMailboxSubject(req.project, req.role),
-              decoded.mailbox_stream_id,
-              gap.from as bigint,
-              gap.through as bigint
-            )
-          );
-          expect(gap).not.toHaveProperty("covered_seq");
-        }
-      }
-    });
-  }
-  for (const vector of role.request_refusals) {
-    test(`refuses ${vector.name}`, () => {
-      const body = vectorBody(vector.encoded, vector.splice);
-      expect(refusalOf(() => decodeRoleCatchupRequest(body))).toEndWith(vector.reason ?? "");
-    });
-  }
-  for (const vector of role.answer_refusals) {
-    test(`refuses ${vector.name}`, () => {
-      const first = role.requests[0];
-      if (first === undefined) throw new Error("no role request");
-      const body = vectorBody(vector.encoded, vector.splice);
-      expect(refusalOf(() => decodeRoleCatchupAnswer(body, roleRequest(first.request)))).toEndWith(
-        vector.reason ?? ""
-      );
-    });
-  }
 });
 
 describe("TestCatchupAnswerRestoredThroughVectors", () => {

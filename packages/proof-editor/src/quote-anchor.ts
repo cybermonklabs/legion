@@ -1,33 +1,18 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { blockIdOf } from "./editor/schema/block-ids";
 
-/** A selection named by its text: the quote, and which match of it, from zero, it is. */
 export interface QuoteAnchor {
   readonly occurrence: number;
   readonly quote: string;
 }
 
-/** The ATX marker a quote may open with to mean "the heading whose text follows" (`FindQuote`). */
 const HEADING_MARKER = /^#{1,6} +/;
 
-/**
- * The selection `[from, to)` of `doc` as the server finds a comment's anchor quote
- * (`FindQuote` in packages/envoy/internal/dispatch/pmdoc/find.go), so a comment posted with it is
- * anchored where the reader selected, on a document the browser cannot mark itself - a closed
- * issue's. The server reads the document as one text: its text nodes in order, U+0000 read as
- * U+FFFD, and one space wherever text does not run on - between textblocks, around an inline atom
- * such as an image or a hard break. The quote is the selection's text in that reading, without a
- * separator at either end, so it matches exactly and the server's looser matchers never run; the
- * occurrence counts the matches that start before it, overlapping ones too, as the server's search
- * steps one unit at a time. A quote opening with a heading marker would be read as a heading's
- * title, so the marker is left out of it. Undefined when the selection holds no text.
- */
-export function quoteAnchor(
-  doc: ProseMirrorNode,
-  from: number,
-  to: number
-): QuoteAnchor | undefined {
+function indexedQuoteText(doc: ProseMirrorNode): {
+  text: string;
+  positions: (number | undefined)[];
+} {
   let text = "";
-  // Each UTF-16 unit's document position; a separator space has none.
   const positions: (number | undefined)[] = [];
   let lastEnd: number | undefined;
   doc.descendants((node, pos) => {
@@ -46,6 +31,28 @@ export function quoteAnchor(
     lastEnd = pos + value.length;
     return false;
   });
+  return { positions, text };
+}
+
+export function quotePosition(
+  doc: ProseMirrorNode,
+  { occurrence, quote }: QuoteAnchor
+): number | undefined {
+  if (!quote || occurrence < 0) return;
+  const { text, positions } = indexedQuoteText(doc);
+  let index = text.indexOf(quote);
+  for (let count = 0; count < occurrence && index !== -1; count += 1) {
+    index = text.indexOf(quote, index + 1);
+  }
+  return index === -1 ? undefined : positions[index];
+}
+
+export function quoteAnchor(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number
+): QuoteAnchor | undefined {
+  const { text, positions } = indexedQuoteText(doc);
 
   let start = positions.findIndex((position) => position !== undefined && position >= from);
   let end = positions.length;
@@ -76,4 +83,48 @@ export function quoteAnchor(
     occurrence += 1;
   }
   return { occurrence, quote };
+}
+
+export interface BlockQuoteRange {
+  readonly block_id: string;
+  readonly from: number;
+  readonly to: number;
+  readonly quote: string;
+}
+
+export function blockQuoteRange(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+  selectedContent?: { from: number; to: number }
+): BlockQuoteRange | undefined {
+  let start = doc.resolve(from);
+  let end = doc.resolve(to);
+  const inTextblock = start.sameParent(end) && start.parent.isTextblock;
+  if (!inTextblock && selectedContent !== undefined) {
+    const first = doc.resolve(selectedContent.from);
+    const last = doc.resolve(selectedContent.to);
+    if (!first.sameParent(last) || !first.parent.isTextblock) return undefined;
+    start = doc.resolve(Math.max(from, first.start()));
+    end = doc.resolve(Math.min(to, last.end()));
+  }
+  if (!start.sameParent(end) || start.pos >= end.pos) return undefined;
+  const { parent: block, parentOffset: localFrom } = start;
+  const localTo = end.parentOffset;
+  const blockType = block.type.name;
+  if (blockType !== "paragraph" && blockType !== "heading" && blockType !== "code_block") {
+    return undefined;
+  }
+  const id = blockIdOf(block);
+  if (id === null) return undefined;
+  const { positions, text: quote } = indexedQuoteText(block.cut(localFrom, localTo));
+  if (
+    positions[0] !== 0 ||
+    positions.at(-1) !== localTo - localFrom - 1 ||
+    quote.trim() === "" ||
+    /\p{Surrogate}/u.test(quote)
+  ) {
+    return undefined;
+  }
+  return { block_id: id, from: localFrom, to: localTo, quote };
 }

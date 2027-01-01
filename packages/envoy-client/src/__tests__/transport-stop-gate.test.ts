@@ -1,22 +1,22 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
+import { LISTENER_CALL_RETRY_DELAY_MS, LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
+import { turn } from "@legion/test-fixtures/fake-clock";
+import { settled } from "@legion/test-fixtures/wait";
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
+import { createRoleHandBacks } from "../host/removals";
 import {
   createEnvoyClient,
   EnvoyApiError,
   type EnvoyClient,
   EnvoyStoppingError,
+  EnvoyUnansweredError,
   type SubscribeInput,
   stopHandBack,
 } from "../transport";
 
-// The client's stop gate (R24 of dispatch://INFRA-3589): once the host's stop reading answers
-// true, a call of the session's registration or role state is refused before anything is sent,
-// and the stop's own calls and the session's own content still go.
-
 const SESSION = "ses_stopping";
 
-/** A message the listener stored, as a send's and a publish's answer carry it. */
 const ENVELOPE = {
   event_id: "event-stop",
   source: "agent",
@@ -38,10 +38,10 @@ const REGISTRATION: SubscribeInput = {
   driving: false,
   selfSubscribed: true,
   plugin: { name: "@sjawhar/pi-envoy", version: "11.0.0" },
+  transcriptSources: { kind: "none" },
   delivery: { consumer: true, epoch: "epoch-1" },
 };
 
-/** A listener stand-in that answers each request by its route and records it, method first. */
 function listener() {
   const fetched: string[] = [];
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -74,7 +74,6 @@ function listener() {
   return { fetched, fetch };
 }
 
-/** A client whose host's stop has begun. */
 function stoppedClient(): { readonly client: EnvoyClient; readonly fetched: string[] } {
   const { fetched, fetch } = listener();
   return {
@@ -83,7 +82,6 @@ function stoppedClient(): { readonly client: EnvoyClient; readonly fetched: stri
   };
 }
 
-/** Answers what `call` threw, failing the row when it did not throw. */
 async function refusal(call: Promise<unknown>): Promise<unknown> {
   return call.then(
     () => {
@@ -94,7 +92,6 @@ async function refusal(call: Promise<unknown>): Promise<unknown> {
 }
 
 describe("the stop gate", () => {
-  // The control row at the end of this block makes the same five calls with no stop reading.
   test("once the stop has begun, a registration, an unsubscribe, a role set, a role get and an interest read each refuse before any fetch, naming the stop", async () => {
     const { client, fetched } = stoppedClient();
 
@@ -161,8 +158,6 @@ describe("the stop gate", () => {
     const answers: (() => void)[] = [];
     const bothOnTheWire = Promise.withResolvers<void>();
     const { fetch: answer } = listener();
-    // The first registration is answered 200 and the second 503, each only once the row lets it
-    // go, after the stop began.
     let registrations = 0;
     const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       fetched.push(`${init?.method ?? "GET"} ${new URL(input.toString()).pathname}`);
@@ -183,14 +178,12 @@ describe("the stop gate", () => {
     });
 
     const accepted = client.subscribe(REGISTRATION);
-    const failed = refusal(client.subscribe(REGISTRATION));
-    await bothOnTheWire.promise;
+    const failed = refusal(client.subscribe({ ...REGISTRATION, sessionID: "ses_stopping_too" }));
+    await settled("both registration requests to reach the wire", bothOnTheWire.promise);
     stopping = true;
     for (const go of answers.splice(0)) go();
 
     expect((await accepted).topics).toEqual([...REGISTRATION.topics]);
-    // The 503 asks for a retry, which the gate refuses: no third request is made, and the call
-    // ends with the 503 its sent attempt got, as a call whose retries ran out does.
     const error = await failed;
     expect(error).not.toBeInstanceOf(EnvoyStoppingError);
     expect(error).toBeInstanceOf(EnvoyApiError);
@@ -198,8 +191,8 @@ describe("the stop gate", () => {
     expect(fetched).toEqual(["POST /v1/interests/subscribe", "POST /v1/interests/subscribe"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a call whose first attempt got a 5xx or no answer, and whose retry the gate refuses, rejects with that attempt's own error; one whose first attempt the gate refuses rejects with EnvoyStoppingError", async () => {
-    // Each fetch begins the stop as it answers: the retry that follows meets the gate.
     let stopping = false;
     const fetched: string[] = [];
     const answering = (answer: () => Response) =>
@@ -231,7 +224,6 @@ describe("the stop gate", () => {
     );
     expect(fetched).toEqual(["GET /v1/roles/reviewer"]);
 
-    // Already stopping as the call starts: nothing is sent, and the call says so.
     fetched.splice(0);
     const first = await refusal(busy.setRole({ sessionID: SESSION, role: "reviewer" }));
     expect(first).toBeInstanceOf(EnvoyStoppingError);
@@ -255,5 +247,173 @@ describe("the stop gate", () => {
       "GET /v1/roles/reviewer",
       `GET /v1/interests/${SESSION}`,
     ]);
+  });
+});
+
+describe("a stop while the session's first call gets no answer and a second one waits behind it", () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const silentHead = () => {
+    jest.useFakeTimers();
+    let isStopping = false;
+    const { fetched, fetch: answer } = listener();
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      stopping: () => isStopping,
+      retryDraw: () => 1,
+      fetch: (input, init) => {
+        const answered = answer(input, init);
+        if (fetched.length > 1) return answered;
+        const silent = Promise.withResolvers<Response>();
+        init?.signal?.addEventListener("abort", () => silent.reject(init.signal?.reason), {
+          once: true,
+        });
+        return silent.promise;
+      },
+    });
+    const endOf = (call: Promise<unknown>): Promise<unknown> =>
+      call.then(
+        () => "answered",
+        (error: unknown) => error
+      );
+    return {
+      client,
+      fetched,
+      head: endOf(client.subscribe(REGISTRATION)),
+      waiting: endOf(client.unsubscribe({ sessionID: SESSION, topics: ["notifications.slack.x"] })),
+      stop: () => {
+        isStopping = true;
+      },
+    };
+  };
+
+  test("the stop's hand-back goes out at once", async () => {
+    const { client, fetched, stop } = silentHead();
+    stop();
+
+    const handedBack = stopHandBack(client)({
+      sessionID: SESSION,
+      topics: ["notifications.role.reviewer"],
+    });
+    await turn();
+
+    expect(fetched).toEqual(["POST /v1/interests/subscribe", "POST /v1/interests/unsubscribe"]);
+    await handedBack;
+  });
+
+  test("the session's DELETE goes out at once", async () => {
+    const { client, fetched, stop } = silentHead();
+    stop();
+
+    const deregistered = client.unregisterSession({ sessionID: SESSION });
+    await turn();
+
+    expect(fetched).toEqual(["POST /v1/interests/subscribe", `DELETE /v1/sessions/${SESSION}`]);
+    await deregistered;
+  });
+
+  test("the call that still waits is not sent, and ends with the try that is on the wire", async () => {
+    const { fetched, head, waiting, stop } = silentHead();
+    await turn();
+    stop();
+    jest.advanceTimersByTime(LISTENER_CALL_TIMEOUT_MS);
+    await turn();
+    jest.advanceTimersByTime(LISTENER_CALL_RETRY_DELAY_MS);
+    await turn();
+
+    expect(fetched).toEqual(["POST /v1/interests/subscribe"]);
+    expect(await head).toBeInstanceOf(EnvoyUnansweredError);
+    const refused = await waiting;
+    expect(refused).toBeInstanceOf(EnvoyStoppingError);
+    expect((refused as EnvoyStoppingError).call).toBe("unsubscribe");
+  });
+
+  test("a call asked for after the stop began is refused at once", async () => {
+    const { client, fetched, stop } = silentHead();
+    stop();
+
+    let refused: unknown;
+    void refusal(
+      client.unsubscribe({ sessionID: SESSION, topics: ["notifications.slack.y"] })
+    ).then((error) => {
+      refused = error;
+    });
+    await turn();
+
+    expect(refused).toBeInstanceOf(EnvoyStoppingError);
+    expect(fetched).toEqual(["POST /v1/interests/subscribe"]);
+  });
+});
+
+describe("the hand-backs of one role that wait for one without an answer", () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const threeHandBacks = () => {
+    jest.useFakeTimers();
+    const startedAt = Date.now();
+    let isStopping = false;
+    let sent = 0;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      stopping: () => isStopping,
+      retryDraw: () => 1,
+      fetch: (_, init) => {
+        sent += 1;
+        const silent = Promise.withResolvers<Response>();
+        init?.signal?.addEventListener("abort", () => silent.reject(init.signal?.reason), {
+          once: true,
+        });
+        return silent.promise;
+      },
+    });
+    const handBacks = createRoleHandBacks((release) => client.unsubscribe(release));
+    const ends: (readonly [error: string, afterMs: number])[] = [];
+    for (let nth = 0; nth < 3; nth += 1) {
+      const handBack = { role: "reviewer", sessionID: SESSION, leftBy: "process-1", epoch: 1 };
+      handBacks.send(handBack).catch((error: Error) => {
+        ends.push([error.name, Date.now() - startedAt]);
+      });
+    }
+    return {
+      ends,
+      sent: () => sent,
+      stop: () => {
+        isStopping = true;
+      },
+    };
+  };
+  const pass = async (ms: number): Promise<void> => {
+    for (let passed = 0; passed < ms; passed += 50) {
+      jest.advanceTimersByTime(50);
+      await turn();
+    }
+  };
+  const WHOLE_CALL_MS = 2 * LISTENER_CALL_TIMEOUT_MS + LISTENER_CALL_RETRY_DELAY_MS;
+
+  test("each end one whole call after the one before", async () => {
+    const { ends, sent } = threeHandBacks();
+    await turn();
+    await pass(3 * WHOLE_CALL_MS + 1_000);
+    expect(ends).toEqual(
+      [1, 2, 3].map((nth) => ["EnvoyUnansweredError", nth * WHOLE_CALL_MS] as const)
+    );
+    expect(sent()).toBe(6);
+  });
+
+  test("are refused without a call once the stop has begun, when the try on the wire ends", async () => {
+    const { ends, sent, stop } = threeHandBacks();
+    await turn();
+    stop();
+    await pass(LISTENER_CALL_TIMEOUT_MS + 1_000);
+    expect(ends.map(([error]) => error)).toEqual([
+      "EnvoyUnansweredError",
+      "EnvoyStoppingError",
+      "EnvoyStoppingError",
+    ]);
+    expect(sent()).toBe(1);
   });
 });

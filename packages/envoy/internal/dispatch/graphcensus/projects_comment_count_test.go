@@ -6,17 +6,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-// An issue's comment has no owner document and often no anchor, so the census's test of whether its
-// relations name a document past the store's bound reads two absent addresses. Absent is not past
-// the bound: the comment is counted among the rows, read against its node, and here, having none,
-// named missing, with nothing past the bound.
-//
-// Its control is the test written without its null guards, as it was once: an absent address
-// then makes past_bound null, which drops the comment from rows and skips its node.
 func TestAnIssueCommentWithNoAnchorIsCountedAmongTheRows(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CNT', 'Count', 'alice');

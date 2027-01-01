@@ -7,8 +7,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // openPullRequestsQuery lists a repository's open pull requests a page at a time, each by its
@@ -28,6 +29,14 @@ const openPullRequestsQuery = `query MergeBotOpenPullRequests($owner:String!,$na
   pageInfo{hasNextPage endCursor}
  }}
 }`
+
+type openPullRequestsVariables struct {
+	App    int64   `json:"app"`
+	Check  string  `json:"check"`
+	Cursor *string `json:"cursor"`
+	Name   string  `json:"name"`
+	Owner  string  `json:"owner"`
+}
 
 // openPullRequestPages bounds the list at 10,000 open pull requests.
 const openPullRequestPages = 100
@@ -53,8 +62,8 @@ func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.He
 	var cursor *string
 	seen := map[string]bool{}
 	for range openPullRequestPages {
-		body, status, _, err := r.client.GraphQL(ctx, token, openPullRequestsQuery,
-			map[string]any{"owner": owner, "name": name, "cursor": cursor, "app": app, "check": mergewindow.BotCheckRunName})
+		body, status, _, _, err := r.client.GraphQLTimed(ctx, token, openPullRequestsQuery,
+			openPullRequestsVariables{App: app, Check: checknames.MergeBotCheck, Cursor: cursor, Name: name, Owner: owner}, githubapp.GraphQLBulk)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +179,7 @@ func mergeBotCheckOf(answer *mergeBotCheckAnswer, head string, app int64) (strin
 			switch {
 			case run == nil:
 				return "", false
-			case run.Name != mergewindow.BotCheckRunName:
+			case run.Name != checknames.MergeBotCheck:
 				continue
 			case run.DatabaseID <= 0:
 				return "", false

@@ -10,63 +10,66 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Subscribers answers which pull requests have a session subscribed to their topics: an interest
-// row, of a live session or one not yet reaped, whose pattern names the pull request's number and
-// matches its merge-state topic (NamesPullRequest). A session subscribed to every pull request
-// (notifications.github.> or pr.>) is a monitor, not a pull request's owner, and reading every open
-// pull request for it would spend GitHub's budget on no owner, so it does not count.
 type Subscribers interface {
-	// Sessions lists the sessions subscribed to p's topics by its number, sorted.
 	Sessions(p PullRequest) []string
-	// Subscriptions lists every pull request a session's interest names by its number, with its
-	// sessions.
 	Subscriptions() ([]Subscription, error)
 }
 
-// Subscription is a pull request and the sessions subscribed to its topics by its number.
 type Subscription struct {
 	PullRequest
 	Sessions []string
 }
 
-// Publisher publishes an envelope on the bus: the listener's publisher, the one user that may
-// publish on the GitHub lane.
 type Publisher interface {
 	Publish(contracts.Envelope) error
 }
 
-// Listener is the webhook listener's half: it owes reads on the deliveries of a pull request with a
-// subscriber and on finding a subscriber with no record, and publishes the events Dispatch's reader
-// decided.
+// FormPublisher stores a copy on a subject that its envelope's topic does not name (bus.Client).
+type FormPublisher interface {
+	PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+}
+
+// Listener records what each subscribed pull request's merge state owes and publishes one copy of
+// each confirmed conflict to each subscribed session. With Forms, it stores each copy on the
+// merge-state form for its session (native.MergeStateSubject). Without it, Publisher publishes the
+// copy on the session's agent subject. With Client, the client that Bucket reads and writes on, Run
+// makes a scan that a planned renewal of Client's login cut once more on the new connection, where
+// that connection is back within the scan's interval (bus.OnceMoreAfterRenewal); the second scan
+// keeps the scan's own bounds.
 type Listener struct {
 	Bucket      Bucket
 	Subscribers Subscribers
 	Publisher   Publisher
+	Forms       FormPublisher
+	Client      *bus.Client
 	Log         *slog.Logger
 	Now         func() time.Time
-	scanned     map[PullRequest]bool
+	scanned     sync.Map
 	retired     map[PullRequest]bool
+	pushes      atomic.Pointer[pushIndex]
+	noted       notedPushes
 }
 
-// PublishInterval is how often the listener looks for decided events, and ScanInterval how often
-// it looks for a subscriber with no record.
 const (
 	PublishInterval = 5 * time.Second
 	ScanInterval    = 30 * time.Second
 )
 
-// headActions are the pull_request actions that bring a head to read: a new pull request, one
-// reopened, a push to its head, and one leaving draft. An edit owes a read only when it moves the
-// base (changes.base).
+const keysAtOnce = 64
+
 var headActions = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true}
 
 type webhookTrigger struct {
@@ -104,14 +107,13 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
-// Observe records a tracked delivery when the merge-state store is ready.
 func (l *Listener) Observe(ctx context.Context, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
 		return nil
 	}
 	if trigger.pull.Number == "" {
-		return l.basePushed(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
+		return l.notePush(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
 	}
 	if trigger.closed {
 		return l.closePushed(trigger.pull, trigger.base, trigger.merged)
@@ -119,17 +121,10 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 	return l.headPushed(trigger.pull, trigger.base)
 }
 
-// headPushed retains a known trigger, and enables its read only while a session subscribes.
 func (l *Listener) headPushed(p PullRequest, base string) error {
-	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
-	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = l.leaseEnd(p)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
@@ -137,96 +132,134 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 	return err
 }
 
-// closePushed blocks stale standing copies, without reading GitHub for an unsubscribed pull request.
 func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
-	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
-	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
 		if r.ClosedAt == 0 {
-			r.ClosedAt = ms(now)
+			r.ClosedAt = ms(l.now())
 		}
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = l.leaseEnd(p)
 		return nil
 	})
 	return err
 }
 
-// basePushed retains a trigger for each known, open pull request on this base. Without a
-// subscriber the interest lease expires immediately: its next session must refresh before copying.
-func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
-	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, r := range recs {
-		if r.Closed || (r.Base != "" && r.Base != branch) {
-			continue
+func (l *Listener) basePushed(ctx context.Context, owner, repo string, branches ...string) error {
+	filter := RepositoryKeys(owner, repo)
+	index := l.pushes.Load()
+	var pulls []PullRequest
+	for len(branches) > 0 {
+		found, caughtUp := index.pulls(ctx, filter, branches[0])
+		if !caughtUp || l.pushes.Load() != index {
+			break
 		}
-		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
-		now := l.now()
-		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
-			r.Owe("")
-			until := now
-			if interested {
-				until = until.Add(3 * ScanInterval)
+		pulls = append(pulls, found...)
+		branches = branches[1:]
+	}
+	if len(branches) > 0 {
+		recs, err := records(ctx, l.Bucket, filter, l.log())
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if !r.Closed && (r.Base == "" || slices.Contains(branches, r.Base)) {
+				pulls = append(pulls, r.PullRequest)
 			}
-			r.InterestUntil = ms(until)
-			return nil
-		}); err != nil {
-			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return l.oweEach(pulls)
 }
 
-// RefreshSubscribed owes a fresh read of each retained canonical record with a subscriber. Startup calls it
-// before publishing, because webhooks may have arrived while the merge-state store was unavailable.
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
 		return err
 	}
-	var errs []error
+	var pulls []PullRequest
 	for _, r := range recs {
-		if r.TopicOnly || r.MovedTo != nil || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
-			continue
-		}
-		now := l.now()
-		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-			current.Owe("")
-			current.InterestUntil = ms(now.Add(3 * ScanInterval))
-			return nil
-		})
-		if err != nil {
-			errs = append(errs, err)
+		if !r.TopicOnly && r.MovedTo == nil && len(l.Subscribers.Sessions(r.PullRequest)) != 0 {
+			pulls = append(pulls, r.PullRequest)
 		}
 	}
+	return l.oweEach(pulls)
+}
+
+func (l *Listener) oweEach(pulls []PullRequest) error {
+	return onEachKey(pulls, func(p PullRequest) error {
+		var marked Record
+		owe := func(r *Record) error {
+			r.Owe("")
+			r.InterestUntil = l.leaseEnd(p)
+			marked = *r
+			return nil
+		}
+		_, owed, err := update(l.Bucket, p, false, owe)
+		if err == nil && !owed || errors.Is(err, bus.ErrTooLarge) {
+			_, _, err = update(leaderBucket{l.Bucket}, p, false, owe)
+		}
+		if errors.Is(err, bus.ErrTooLarge) {
+			value, _ := encode(marked)
+			l.log().Error("merge state cannot mark a pull request: its record is too large to store",
+				slog.String("repository", p.Owner+"/"+p.Repo), slog.String("pull_request", p.Number), slog.String("branch", marked.Base),
+				slog.Int("record_bytes", len(value)), slog.String("error", err.Error()))
+			return nil
+		}
+		return err
+	})
+}
+
+type leaderBucket struct{ Bucket }
+
+func (b leaderBucket) Get(key string) ([]byte, uint64, error) { return b.GetFromLeader(key) }
+
+func (l *Listener) leaseEnd(p PullRequest) int64 {
+	until := l.now()
+	if len(l.Subscribers.Sessions(p)) > 0 {
+		until = until.Add(3 * ScanInterval)
+	}
+	return ms(until)
+}
+
+func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {
+	named := map[string]bool{}
+	pulls = slices.DeleteFunc(slices.Clone(pulls), func(p PullRequest) bool {
+		key := Key(p)
+		again := named[key]
+		named[key] = true
+		return again
+	})
+	errs := make([]error, len(pulls))
+	var working errgroup.Group
+	working.SetLimit(keysAtOnce)
+	for i, p := range pulls {
+		working.Go(func() error {
+			errs[i] = work(p)
+			return nil
+		})
+	}
+	_ = working.Wait()
 	return errors.Join(errs...)
 }
 
-// Scan gives each pull request with a subscriber and no record a record that owes a read (a
-// session that subscribed after its pull request's last delivery), and sends each subscribed
-// session that a standing conflict's event never reached a copy of it (copyOne).
 func (l *Listener) Scan() error {
 	subscriptions, err := l.Subscribers.Subscriptions()
 	if err != nil {
 		return err
 	}
-	recs, err := records(context.Background(), l.Bucket, AllKeys, l.log())
+	recs, notes, err := stored(context.Background(), l.Bucket, AllKeys, l.log())
 	if err != nil {
 		return err
 	}
-	recs, err = l.prepareMoves(context.Background(), recs)
+	return l.scanSubscribed(subscriptions, recs, notes)
+}
+
+func (l *Listener) scanSubscribed(subscriptions []Subscription, recs []Record, notes []pushNote) error {
+	recs, err := l.prepareMoves(context.Background(), recs)
 	if err != nil {
-		return err
+		_, worked := l.workPushes(context.Background(), notes)
+		return errors.Join(err, worked)
 	}
 	byTopic := map[string][]PullRequest{}
 	for _, r := range recs {
@@ -241,20 +274,30 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
 		}
 	}
-	var errs []error
+	var pulls []PullRequest
+	sessions := map[string][]string{}
+	add := func(p PullRequest, of []string) {
+		pulls = append(pulls, p)
+		sessions[Key(p)] = slices.Concat(sessions[Key(p)], of)
+	}
 	for _, s := range subscriptions {
-		targets := byTopic[Topic(s.PullRequest)]
+		add(s.PullRequest, s.Sessions)
 		if s.TopicOnly {
-			errs = append(errs, l.scanOne(s.PullRequest))
-		} else {
-			targets = []PullRequest{s.PullRequest}
-		}
-		for _, p := range targets {
-			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
+			for _, p := range byTopic[Topic(s.PullRequest)] {
+				add(p, s.Sessions)
+			}
 		}
 	}
-	errs = append(errs, l.pruneRecords(recs))
-	return errors.Join(errs...)
+	renewed := onEachKey(pulls, l.scanOne)
+	// A push may have cleared a standing conflict, so its mark comes before the copies.
+	_, worked := l.workPushes(context.Background(), notes)
+	copied := onEachKey(pulls, func(p PullRequest) error {
+		if p.TopicOnly {
+			return nil
+		}
+		return l.copyOne(p, sessions[Key(p)])
+	})
+	return errors.Join(renewed, worked, copied, l.pruneRecords(recs))
 }
 
 func (l *Listener) pruneRecords(recs []Record) error {
@@ -270,8 +313,10 @@ func (l *Listener) pruneRecords(recs []Record) error {
 
 func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 	key := Key(p)
+	read := l.Bucket.Get
 	for range updateAttempts {
-		value, revision, err := l.Bucket.Get(key)
+		value, revision, err := read(key)
+		read = l.Bucket.GetFromLeader
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return nil
 		}
@@ -283,8 +328,6 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			return err
 		}
 		if !r.TopicOnly && !r.Merged {
-			// A closed pull request can reopen. Retire transient read state, never its
-			// sent identities; clearing ClosedAt makes this compaction idempotent.
 			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
 				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued}
 			value, err = json.Marshal(compact)
@@ -315,10 +358,6 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 	return fmt.Errorf("retire merge-state record %s: %d writers moved it first", key, updateAttempts)
 }
 
-// copyOne sends each of sessions that p's standing conflict never reached (it subscribed after the
-// event was published, or no session was subscribed then) a copy on its own topic, while no event
-// waits to be published and no trigger waits on a read, and records that it reached it. The copy's
-// dedupe key names the session and the head, so a copy sent again after a crash is stored once.
 func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	value, _, err := l.Bucket.Get(Key(p))
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -340,41 +379,42 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	return l.publishQueued(r)
 }
 
-// scanOne gives p a record that owes a read, when it has none.
 func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
 	}
-	sessions := l.Subscribers.Sessions(p)
-	if len(sessions) == 0 {
-		return nil
-	}
-	if l.scanned == nil {
-		l.scanned = map[PullRequest]bool{}
-	}
-	now := l.now()
-	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
-		fresh := !l.scanned[p]
+	_, renewed, err := update(l.Bucket, p, true, func(r *Record) error {
+		sessions := l.Subscribers.Sessions(p)
+		if len(sessions) == 0 {
+			return ErrUnchanged
+		}
+		_, scanned := l.scanned.Load(p)
+		fresh := !scanned
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
 				fresh = true
 				r.Observed = append(r.Observed, session)
 			}
 		}
-		r.InterestUntil = ms(now.Add(3 * ScanInterval))
+		r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
+			if p.TopicOnly && r.OwedSeq == 0 {
+				r.Incarnation = id.New()
+			}
 			r.Owe("")
 			r.Resolved = false
+			if p.TopicOnly {
+				r.NextReadAt = 0
+			}
 		}
 		return nil
 	})
-	if err == nil {
-		l.scanned[p] = true
+	if renewed {
+		l.scanned.Store(p, true)
 	}
 	return err
 }
 
-// PublishPending publishes each decided event no listener has published yet.
 func (l *Listener) PublishPending(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -398,8 +438,6 @@ func (l *Listener) PublishPending(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// publishOne retains each target before sending its copy. A retry completes every retained
-// target, even if it no longer subscribes, under the same (pull request, head, session) stream key.
 func (l *Listener) publishOne(r Record) error {
 	event := *r.Pending
 	r, err := l.queueCopies(r.PullRequest, event, l.Subscribers.Sessions(r.PullRequest))
@@ -435,21 +473,49 @@ func (l *Listener) queueCopies(p PullRequest, event Event, sessions []string) (R
 func (l *Listener) publishQueued(r Record) error {
 	for _, delivery := range r.Queued {
 		event, session := delivery.Event, delivery.Session
-		if err := l.Publisher.Publish(Copy(r.PullRequest, event, session)); err != nil {
-			return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
+		subject, unnamed := l.copySubject(r.PullRequest, session)
+		if unnamed == nil {
+			if err := l.publishCopy(subject, Copy(r.PullRequest, event, session)); err != nil {
+				return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
+			}
 		}
-		if _, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+		removed := false
+		_, changed, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+			removed = current.queues(event.Head, session)
+			if !removed && slices.Contains(current.Delivered[event.Head], session) {
+				return ErrUnchanged
+			}
 			current.recordDelivery(event.Head, session)
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if unnamed != nil && removed && changed {
+			l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
+				slog.String("pull_request", r.Owner+"/"+r.Repo+"#"+r.Number), slog.String("session_id", session),
+				slog.String("head", event.Head), slog.String("error", unnamed.Error()))
 		}
 	}
 	return nil
 }
 
-// Run publishes decided events every PublishInterval and scans for new subscribers every
-// ScanInterval until ctx ends.
+func (l *Listener) copySubject(p PullRequest, session string) (string, error) {
+	if l.Forms == nil {
+		return "", nil
+	}
+	return native.MergeStateSubject(p.Owner, p.Repo, p.Number, session)
+}
+
+func (l *Listener) publishCopy(subject string, item contracts.Envelope) error {
+	if subject == "" {
+		return l.Publisher.Publish(item)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bus.PublishBound)
+	defer cancel()
+	return l.Forms.PublishStoredAs(ctx, subject, item, bus.StoredMsgID(item))
+}
+
 func (l *Listener) Run(ctx context.Context) {
 	publish, scan := time.NewTicker(PublishInterval), time.NewTicker(ScanInterval)
 	defer publish.Stop()
@@ -463,11 +529,18 @@ func (l *Listener) Run(ctx context.Context) {
 				l.log().Warn("merge state publish pass failed", slog.String("error", err.Error()))
 			}
 		case <-scan.C:
-			if err := l.Scan(); err != nil {
+			if err := l.scanAcrossRenewal(ctx); err != nil {
 				l.log().Warn("merge state subscriber scan failed", slog.String("error", err.Error()))
 			}
 		}
 	}
+}
+
+func (l *Listener) scanAcrossRenewal(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, ScanInterval)
+	defer cancel()
+	_, err := bus.OnceMoreAfterRenewal(ctx, l.Client, func() (struct{}, error) { return struct{}{}, l.Scan() })
+	return err
 }
 
 func (l *Listener) log() *slog.Logger {
@@ -484,14 +557,10 @@ func (l *Listener) now() time.Time {
 	return time.Now()
 }
 
-// Topic is the merge-state topic of p, under pr.<n> so that a session subscribed to pr.<n>.>
-// receives it.
 func Topic(p PullRequest) string {
 	return contracts.GithubSubject(p.Owner, p.Repo, "pr."+p.Number+"."+TopicKind)
 }
 
-// Copy is the event of a standing conflict as a direct message to one session, on its own topic
-// (contracts.AgentSendEnvelope), under a key that names the session, the pull request and the head.
 func Copy(p PullRequest, e Event, session string) contracts.Envelope {
 	env := Envelope(p, e)
 	if e.Identity != nil {
@@ -504,8 +573,6 @@ func Copy(p PullRequest, e Event, session string) contracts.Envelope {
 	return env
 }
 
-// Payload is the event's payload: the pull request, its conflicting head and base, and GitHub's
-// answer.
 type Payload struct {
 	Kind        string `json:"kind"`
 	Repo        string `json:"repo"`
@@ -517,9 +584,6 @@ type Payload struct {
 	ConfirmedAt int64  `json:"confirmed_at"`
 }
 
-// Envelope is the event of a confirmed conflict of e.Head with e.Base. Its dedupe key names the
-// pull request and the head (contracts.DedupeKeyNamesTheUpstreamEvent), so the stream stores one
-// copy of it however often a listener publishes it within its duplicate window.
 func Envelope(p PullRequest, e Event) contracts.Envelope {
 	source := TopicKind + "." + p.Owner + "/" + p.Repo + ".pr." + p.Number + "." + e.Head
 	payload, _ := json.Marshal(Payload{
@@ -548,10 +612,6 @@ func short(sha string) string {
 	return sha
 }
 
-// NamesPullRequest reports the pull request a subscription pattern names by its number, whose
-// merge-state topic the pattern matches: notifications.github.<owner>.<repo>.pr.<n> followed by >,
-// * or merge_state. owner and repo are the pattern's segments, which a subject writes sanitized
-// (contracts.SanitizeSubjectSegment).
 func NamesPullRequest(pattern string) (PullRequest, bool) {
 	tokens := strings.Split(pattern, ".")
 	if len(tokens) != 7 || tokens[0] != "notifications" || tokens[1] != "github" || tokens[4] != "pr" {

@@ -9,11 +9,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldDisconnectLine is a slog handler whose write of the client's first `envoy nats disconnected`
-// line waits until release is closed, as a write that waits on its sink (a file under write-back,
-// a full pipe) does. Every other record returns at once.
 type heldDisconnectLine struct {
 	release chan struct{}
 	once    sync.Once
@@ -32,15 +30,6 @@ func (h *heldDisconnectLine) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h *heldDisconnectLine) WithGroup(string) slog.Handler { return h }
 
-// A KV read waited for through BoundedOn, lost with its connection, fails with
-// ErrRequestLostWithConnection at the drop, before any reconnect (relay.RequireLost),
-// while the client's `envoy nats disconnected` line is held in its logger's handler until the row
-// ends. The loss is reported from nats.go's status listener, not from a callback (connWatch,
-// lifeOf), so the read fails at the drop whatever the callbacks do. The held line is for the
-// callbacks: nats.go runs a connection's callbacks one after another on one goroutine, so a
-// disconnect callback that wrote its line there, not through the connection's writer
-// (callbackLines), would hold the reconnect's callback until the row's end. So the row then
-// requires the callbacks to run behind the held line (requireCallbacksPastAHeldLine).
 func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
 	t.Parallel()
 	const (
@@ -51,8 +40,6 @@ func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
 	h := &heldDisconnectLine{release: make(chan struct{})}
 	client, js := lostRelayedJetStream(t, relay, WithLogger(slog.New(h)))
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	// Cleanups run last-registered first, so the held line is let go before the bucket's delete
-	// and the client's Close, and no write the row held outlives it.
 	t.Cleanup(func() { close(h.release) })
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -67,4 +54,32 @@ func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
 		return err
 	})
 	requireCallbacksPastAHeldLine(t, relay, client)
+}
+
+func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay, options ...ConnectOption) (*Client, nats.JetStreamContext) {
+	t.Helper()
+	client, err := Connect([]string{relay.URL()}, options...)
+	if err != nil {
+		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open JetStream through the relay: %v", err)
+	}
+	return client, js
+}
+
+func requireCallbacksPastAHeldLine(t *testing.T, relay *testnats.UnansweredRelay, client *Client) {
+	t.Helper()
+	relay.Cut()
+	testwait.Until(t, "the client's disconnect callback to mark it down while its held line is not yet written", func() (bool, bool) {
+		up := client.Connected()
+		return up, !up
+	})
+	relay.Restore()
+	testwait.Until(t, "the client's reconnect callback to mark it up again while its held line is not yet written", func() (bool, bool) {
+		up := client.Connected()
+		return up, up
+	})
 }

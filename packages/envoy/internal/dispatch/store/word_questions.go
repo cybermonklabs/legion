@@ -5,32 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// word_questions.go stores each Define use as a record of the words a person asked about, and
-// reads a reader's words from those records. Migration 20261119050003 says what each column holds.
-// A word question is a record whose verdict is one of the three about words (about_words): the
-// person asked what a word means, said they could not understand the text, or complained about its
-// words.
-
-// WordQuestionFromDefine is the source of a person's Define use (RecordDefineUse).
-const WordQuestionFromDefine = "define"
-
-// WordQuestionSources are the sources this build writes. Event classification is reserved.
-var WordQuestionSources = []string{WordQuestionFromDefine}
-
-// WordQuestionDone is the state of a record with a verdict, which a Define use is from the start.
-const WordQuestionDone = "done"
-
-// WordQuestionStates are the states this build writes. Event classification is reserved.
-var WordQuestionStates = []string{WordQuestionDone}
-
-// DefineUse is one Define use: the definition's id, which makes it one record, the person who
-// asked, the project of the text, the words they asked about, the agent text they asked about
-// ("ask:<id>", "version:<document id>:<number>"), the model that defined them, and when.
 type DefineUse struct {
 	DefinitionID string
 	Person       string
@@ -41,19 +21,10 @@ type DefineUse struct {
 	At           time.Time
 }
 
-// DefineUseWriter is what RecordDefineUse writes on: a transaction (pgx.Tx), or the pool.
 type DefineUseWriter interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// RecordDefineUse records a person's Define use as their question about those words, on q: a done
-// record with the verdict asks_word_meaning, so the reader's words read it. A second call for one
-// definition records nothing.
-//
-// The record belongs to the request that made the definition (POST /api/v1/definitions), which
-// passes its own transaction as q: the definition and its use commit together or not at all, so a
-// repeat under the request's Idempotency-Key, answered the definition its key's recovery point
-// names (api's replayDefinition), never finds the definition without its use.
 func (s *Store) RecordDefineUse(ctx context.Context, q DefineUseWriter, use DefineUse) error {
 	if use.DefinitionID == "" || use.Person == "" {
 		return errors.New("record a Define use: the definition and the person are required")
@@ -74,52 +45,87 @@ func (s *Store) RecordDefineUse(ctx context.Context, q DefineUseWriter, use Defi
 	return nil
 }
 
-// ReaderWord is one word a reader asked about: the word as they last wrote it, how many of their
-// records name it, and when they last asked.
+func (s *Store) UpdateDefineUseModel(ctx context.Context, q DefineUseWriter, id, served string) error {
+	_, err := q.Exec(ctx, `update word_questions set model = $2 where text_key = 'define:' || $1`, id, served)
+	return err
+}
+
 type ReaderWord struct {
 	Word  string    `json:"word"`
 	Times int       `json:"times"`
 	Last  time.Time `json:"last"`
 }
 
-// readerWordsLimit is the most words ReaderWords answers, the ones asked about last.
 const readerWordsLimit = 200
 
-// readerWordsAsked is each word of login's ($1) word questions, Define uses included, written
-// before $2 where it is not null: the record that names it, when it was written, and where in the
-// record's words it stands, so a record that names a word twice is still one record.
-const readerWordsAsked = `
+// WordsSeen narrows a person's words to those whose definition their reader sees. Clause is the condition on a
+// row of definitions, by its alias and the parameter that binds Viewer. The zero value keeps every word.
+type WordsSeen struct {
+	Clause func(definition, viewer string) string
+	Viewer []byte
+}
+
+type wordsKept struct {
+	condition func(parameter string) string
+	bound     any
+}
+
+func (seen WordsSeen) kept() wordsKept {
+	if seen.Clause == nil {
+		return wordsKept{}
+	}
+	return wordsKept{bound: seen.Viewer, condition: func(viewer string) string {
+		return `exists (select from definitions d where d.person = q.person and 'define:' || d.id::text = q.text_key
+				and ` + seen.Clause("d", viewer) + `)`
+	}}
+}
+
+func ofNoOtherPrivateProject(project string) wordsKept {
+	return wordsKept{bound: project, condition: func(own string) string {
+		return `(q.project = ` + own + ` or not exists (select from projects p
+				where p.visibility = 'private' and (q.project is null or p.key = q.project)))`
+	}}
+}
+
+func readerWordsAsked(login string, until *time.Time, kept wordsKept) (string, []any) {
+	arguments, condition := []any{login, until}, ""
+	if kept.condition != nil {
+		arguments, condition = append(arguments, kept.bound), `
+			and `+kept.condition("$3")
+	}
+	return `
 	with asked as (
 		select q.id, btrim(word) as word, q.written_at, place
 		from word_questions q, unnest(q.words) with ordinality as named(word, place)
 		where q.person = $1 and q.state = 'done' and q.about_words
-			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''
-	)`
+			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''` + condition + `
+	)`, arguments
+}
 
-// ReaderWords answers the words the person login asked about in their word questions, Define uses
-// included, written before before where it is not zero: each word once, however its case differs
-// between records, the most recently asked first, readerWordsLimit of them at most.
-func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time) ([]ReaderWord, error) {
-	words, _, err := s.ReaderWordsPage(ctx, login, before, readerWordsLimit, 0)
+// ReaderWords is what a person asked about before a time, for a model that writes a text of project. A word that
+// the person asked about in another project stays out while that project is private, since others read what Rewrite
+// writes and Define builds the same record. A word whose project is not known stays out while any project is private.
+func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time, project string) ([]ReaderWord, error) {
+	words, _, err := s.readerWords(ctx, login, before, ofNoOtherPrivateProject(project), readerWordsLimit, 0)
 	return words, err
 }
 
-// ReaderWordsPage is one page of ReaderWords's list, limit words from offset, and total, how many
-// words the list holds.
-func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, limit, offset int) (words []ReaderWord, total int, err error) {
+func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, seen WordsSeen, limit, offset int) ([]ReaderWord, int, error) {
+	return s.readerWords(ctx, login, before, seen.kept(), limit, offset)
+}
+
+func (s *Store) readerWords(ctx context.Context, login string, before time.Time, kept wordsKept, limit, offset int) (words []ReaderWord, total int, err error) {
 	var until *time.Time
 	if !before.IsZero() {
 		until = &before
 	}
-	// The count over every word rides on each word of the page, so the page and its total are one
-	// reading. A page past the last word holds no word to carry it, and is counted on its own. A
-	// word's times counts the records that name it, once each however often or in whatever case a
-	// record names it, and its last writing is the latest record's last naming of it.
-	rows, err := s.Pool.Query(ctx, readerWordsAsked+`
+	asked, arguments := readerWordsAsked(login, until, kept)
+	bound := len(arguments)
+	rows, err := s.Pool.Query(ctx, asked+`
 		select (array_agg(word order by written_at desc, id desc, place desc))[1], count(distinct id)::int,
 			max(written_at), count(*) over ()::int
 		from asked group by lower(word)
-		order by max(written_at) desc, 1 limit $3 offset $4`, login, until, limit, offset)
+		order by max(written_at) desc, 1 limit $`+strconv.Itoa(bound+1)+` offset $`+strconv.Itoa(bound+2), append(arguments, limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
@@ -136,8 +142,8 @@ func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.T
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
 	if len(words) == 0 && offset > 0 {
-		if err := s.Pool.QueryRow(ctx, readerWordsAsked+`
-			select count(distinct lower(word))::int from asked`, login, until).Scan(&total); err != nil {
+		if err := s.Pool.QueryRow(ctx, asked+`
+			select count(distinct lower(word))::int from asked`, arguments...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the words a person asked about: %w", err)
 		}
 	}

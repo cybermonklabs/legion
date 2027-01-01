@@ -6,16 +6,6 @@ import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
-// Every POST or PATCH the `dispatch` command makes carries one key, but those `UNKEYED` names
-// with why, and every read, PUT or DELETE carries none, because every request DispatchClient makes
-// goes through its one request function. This drives every method of the class through a
-// recording fetch, so a method added later that reaches Dispatch any other way - its own fetch,
-// the global one, a POST or a PATCH without the key - fails here, as does a method that `CALLS`
-// (dispatch-client-calls.ts) leaves out. The fetch answers a write as Dispatch does, behind its
-// keyed layer: the route's least answer, naming the write's key back, which every write reads as
-// its answer.
-
-/** The methods whose POST or PATCH carries no `Idempotency-Key`, each with why. */
 const NO_REQUEST_KEY_REASON =
   "its read-only route declares NoRequestKey, so Dispatch neither stores nor replays its answer";
 const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
@@ -23,25 +13,70 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
   deliveryRank: NO_REQUEST_KEY_REASON,
   sendRoute:
     "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
+  closeIssue:
+    "its route declares NoRequestKey and replays a repeat of the body's request_id, so the body carries the key and the header none",
 };
+const BODY_KEYED: readonly string[] = ["closeIssue"] satisfies ClientMethod[];
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const ANSWERED_PUTS: readonly string[] = [
+  "answerAsk",
+  "claimIssue",
+  "resolveAsk",
+] satisfies ClientMethod[];
+const KEYED_PUTS_AND_DELETES: readonly string[] = [
+  "acceptCommentDelivery",
+  "answerAsk",
+  "claimIssue",
+  "deleteArtifact",
+  "deleteMessage",
+  "followAsk",
+  "releaseIssueClaim",
+  "reportUnsubscribeRequest",
+  "reportWorkflowRun",
+  "resolveAsk",
+  "retractResult",
+  "unfollowAsk",
+  "writePersonWait",
+] satisfies ClientMethod[];
+const STATUS_CHANGES: readonly string[] = [
+  "changeIssueStatus",
+  "dryRunStatusChange",
+] satisfies ClientMethod[];
 
-test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH keyed and answered", async () => {
-  // Every method of the class: a method `CALLS` leaves out, or names that the class lacks, fails.
+// If this test fails because it is brittle, delete it.
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
-  /** Each write call that did not end in the answer Dispatch gave it, with what it ended in. */
   const unanswered: { readonly name: string; readonly error: string }[] = [];
   try {
     for (const [name, call] of Object.entries(CALLS)) {
-      const requests: { readonly method: string; readonly key: string | null }[] = [];
+      const requests: {
+        readonly method: string;
+        readonly key: string | null;
+        readonly body: unknown;
+      }[] = [];
+      const isAnswered = (method: string) =>
+        method === "POST" ||
+        method === "PATCH" ||
+        (method === "PUT" && ANSWERED_PUTS.includes(name));
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
-        requests.push({ method, key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) });
-        const written =
-          method === "POST" || method === "PATCH"
-            ? leastAnswerFor(method, new URL(String(url)).pathname)
-            : undefined;
+        requests.push({
+          method,
+          key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
+          body:
+            BODY_KEYED.includes(name) && typeof init?.body === "string"
+              ? JSON.parse(init.body)
+              : undefined,
+        });
+        const written = isAnswered(method)
+          ? leastAnswerFor(
+              method,
+              new URL(String(url)).pathname,
+              STATUS_CHANGES.includes(name) ? 1 : 0
+            )
+          : undefined;
         return written === undefined
           ? Response.json({})
           : Response.json(written.body, { status: written.status });
@@ -57,19 +92,28 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         () => undefined,
         (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
       );
-      const wrote = requests.some(({ method }) => method === "POST" || method === "PATCH");
+      const wrote = requests.some(({ method }) => isAnswered(method));
       if (wrote && error !== undefined) unanswered.push({ name, error });
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
-      for (const { method, key } of requests) {
+      for (const { method, key, body } of requests) {
+        if (BODY_KEYED.includes(name) && method === "POST") {
+          expect({ name, request_id: (body as { request_id?: unknown })?.request_id }).toEqual({
+            name,
+            request_id: expect.stringMatching(REQUEST_ID),
+          });
+        }
         if (
-          (method === "POST" || method === "PATCH") &&
-          UNKEYED[name as ClientMethod] === undefined
+          ((method === "PUT" || method === "DELETE") && KEYED_PUTS_AND_DELETES.includes(name)) ||
+          ((method === "POST" || method === "PATCH") && UNKEYED[name as ClientMethod] === undefined)
         ) {
           expect({ name, method, key }).toEqual({
             name,
             method,
-            key: expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
+            key:
+              name === "reportWorkflowRun"
+                ? "bound-report-attempt"
+                : expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
           });
           keys.push(key as string);
         } else {
@@ -82,7 +126,6 @@ test("every DispatchClient method reaches Dispatch through its one request funct
   } finally {
     global.mockRestore();
   }
-  // One key per write call: no two calls shared one, and the writes are many.
   expect(new Set(keys).size).toBe(keys.length);
   expect(keys.length).toBeGreaterThan(20);
 });

@@ -1,14 +1,12 @@
 package sandbox
 
-// What the kubelet's OOMKilled end becomes on the observation the supervisor reads
-// (runtime.Observation.OutOfMemory), which is what sends a role its task behind the note saying
-// its pod ran out of memory. The mark is the issue pod's one container's end and no other's.
-
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -16,15 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// outOfMemoryEnd and erroredEnd are the two ends that tell the reason from the exit code: the
-// kubelet's OOMKilled, and an ordinary error carrying the same code.
 var (
 	outOfMemoryEnd = corev1.ContainerStateTerminated{ExitCode: 128, Reason: "OOMKilled"}
 	erroredEnd     = corev1.ContainerStateTerminated{ExitCode: 128, Reason: "Error"}
 )
 
-// endedContainer is a container as the kubelet reports it the moment it ends, and
-// restartedContainer once the kubelet has started it again over that same end.
 func endedContainer(name string, end corev1.ContainerStateTerminated) corev1.ContainerStatus {
 	return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Terminated: &end}}
 }
@@ -40,15 +34,6 @@ func oneContainerStatus(phase corev1.PodPhase, container corev1.ContainerStatus)
 	return corev1.PodStatus{Phase: phase, ContainerStatuses: []corev1.ContainerStatus{container}}
 }
 
-// An issue pod's one container ending for want of memory is marked on the Gone of every role
-// whose turn that end cut off (Observation.OutOfMemory), which is what the daemon tells each of
-// them why its turn stopped from. The kubelet's reason is the whole of what says so, read
-// wherever the end is: off the ended container itself, and off the LastTerminationState of one
-// the kubelet has already restarted, whose role launcher reports no child and so died with that
-// instance. A launcher that reports the recorded generation's own exit has been running since
-// before that generation started, so the container did not end under it and its role's process
-// ended on its own: no mark. Neither does an end whose reason is Error, which carries 128, the
-// very exit code an out-of-memory end carries — the reason decides and the code never does.
 func TestTheRolesContainerOutOfMemoryEndIsMarkedOnTheRolesItCut(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -99,24 +84,53 @@ func TestTheRolesContainerOutOfMemoryEndIsMarkedOnTheRolesItCut(t *testing.T) {
 	}
 }
 
-// The mark is the issue pod's one container's end and no other's, because the note it sends is
-// written for a role of an issue pod: it says the container ran every role of the issue, that
-// another role's work may have filled the pod, and that an issue pod runs no heavy build. An init
-// container's out-of-memory end cut no turn off, since it ended before any role's process
-// started; and the project controller's own pod runs the controller alone in a container of its
-// own, sharing its memory with nobody and reading no worker guide. The controller is driven
-// through both verdicts that read a live pod's container: the container's own terminated state,
-// and the LastTerminationState a restarted container leaves, which is where a real kubelet
-// restart lands. All are Gone, and none is marked. A pod of the layout before one container is
-// the third exclusion, and its own test holds it
-// (TestAnEndedPodOfTheEarlierLayoutReportsTheRolesOwnContainer).
+func TestNativeScopeEndAfterRolesContainerRestartNeedsLaunchAndLauncherEvidence(t *testing.T) {
+	t.Parallel()
+	labels := claimLabels(claim.RoleTester)
+	name := SandboxName(workerToken)
+	container := restartedContainer(runtime.IssuePodContainer, outOfMemoryEnd)
+	container.State.Running.StartedAt = metav1.NewTime(rigNow)
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels),
+		podObject(name, recorded, sandboxUID, labels, oneContainerStatus(corev1.PodRunning, container))}, withoutController())
+	loc := rolesLocator(workerToken, recorded)
+	generation := loc.Sandbox.Generation
+	beforeRestart := rigNow.Add(-time.Minute)
+	check := func(label string, launchRecordedAt *time.Time, want bool) {
+		t.Helper()
+		ended, err := g.r.NativeTaskScopeEnd(g.ctx, loc, generation, launchRecordedAt)
+		if err != nil || ended != want {
+			t.Fatalf("%s: native scope ended %t, error %v, want ended %t", label, ended, err, want)
+		}
+	}
+	g.r.launchers.Accept(workerToken, launcherIssue(workerToken), time.Time{},
+		shimwire.LauncherHello{PodUID: recorded, LauncherID: "launcher-after-restart"})
+	check("launcher has yet to send its state", &beforeRestart, false)
+
+	g.reportLauncher(workerToken, shimwire.LauncherState{})
+	obs, err := g.r.Probe(g.ctx, loc)
+	if err != nil || obs.Kind != runtime.Gone || !obs.OutOfMemory {
+		t.Fatalf("the observer did not identify the restarted container's exit: %+v, %v", obs, err)
+	}
+	check("no receipt for this launch", nil, false)
+	check("launch and container restart share the same timestamp", &rigNow, false)
+	check("empty launcher in a container started after the launch receipt", &beforeRestart, true)
+
+	g.reportLauncher(workerToken, shimwire.LauncherState{
+		Child:    &shimwire.LauncherChild{Generation: generation, PID: 42},
+		LastExit: &shimwire.LauncherExit{Generation: generation},
+	})
+	check("a later node timestamp does not override a child still draining", &beforeRestart, false)
+
+	g.reportLauncher(workerToken, shimwire.LauncherState{})
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = new(true) })
+	check("restart cannot prove drain when the Pod shares the process namespace", &beforeRestart, false)
+}
+
 func TestAnOutOfMemoryEndOutsideTheRolesContainerIsNotMarked(t *testing.T) {
 	t.Parallel()
 	t.Run("an init container", func(t *testing.T) {
 		g := newRig(t, nil)
 		loc := g.spawn(workerSpec(t))
-		// Past its restart grace (initRestartGrace), so the end is the pod's death (failedInit), not
-		// one more start the kubelet makes in a pod still provisioning (startingAgain).
 		ended := endedContainer(initContainer, outOfMemoryEnd)
 		ended.RestartCount = initRestartGrace + 1
 		g.update(g.pod(loc.Sandbox.Name), func(p *corev1.Pod) {
@@ -160,9 +174,6 @@ func TestAnOutOfMemoryEndOutsideTheRolesContainerIsNotMarked(t *testing.T) {
 				status := containerStatus(p, runtime.ControllerPodContainer)
 				return status != nil && reflect.DeepEqual(*status, tc.container)
 			})
-			// Its launcher reports no child, as one the kubelet started with the container does:
-			// the ended case is then read off the container's own terminated state, and the
-			// restarted case off the LastTerminationState, the branch a real restart lands in.
 			g.reportLauncher(controllerToken, shimwire.LauncherState{})
 			obs, err := g.r.Probe(g.ctx, loc)
 			if err != nil {

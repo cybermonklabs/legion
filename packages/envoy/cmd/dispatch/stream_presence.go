@@ -6,14 +6,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const (
-	startStreamConnectWait = 5 * time.Second
-	startStreamReadWait    = 5 * time.Second
-	streamFollowEvery      = 10 * time.Second
-	streamFollowRead       = 5 * time.Second
+	startStreamCheck  = 5 * time.Second
+	streamFollowEvery = 10 * time.Second
+	streamFollowRead  = 5 * time.Second
 )
 
 type streamState uint32
@@ -29,29 +31,23 @@ type streamStartReader interface {
 	StreamExists(context.Context) (bool, error)
 }
 
-// checkStreamAtStart returns missing only for a definite not-found answer. A bus that does not
-// answer or cannot answer a stream read leaves presence unknown and Dispatch still serves.
-func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) streamState {
-	connectCtx, cancelConnect := clk.WithTimeout(ctx, startStreamConnectWait)
-	connected := publisher.AwaitConnected(connectCtx)
-	cancelConnect()
-	if !connected {
+func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) (state streamState, notFound error) {
+	checkCtx, cancel := clock.WithShownTimeout(clk, ctx, startStreamCheck)
+	defer cancel()
+	if !publisher.AwaitConnected(checkCtx) {
 		log.Info("dispatch: NATS did not answer at start; serving, and the stream is read once it answers")
-		return streamUnknown
+		return streamUnknown, nil
 	}
 
-	readCtx, cancelRead := clock.WithShownTimeout(clk, ctx, startStreamReadWait)
-	exists, err := publisher.StreamExists(readCtx)
-	cancelRead()
+	exists, err := publisher.StreamExists(checkCtx)
 	if err != nil {
 		log.Warn("dispatch: could not read the NATS stream at start; serving, and the stream is read again while the bus answers", "stream", notificationStreamName, "error", err)
-		return streamUnknown
+		return streamUnknown, nil
 	}
 	if !exists {
-		log.Error("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", notificationStreamName)
-		return streamMissing
+		return streamMissing, natsgo.ErrStreamNotFound
 	}
-	return streamPresent
+	return streamPresent, nil
 }
 
 type streamPresenceReader interface {
@@ -60,15 +56,14 @@ type streamPresenceReader interface {
 	StreamExists(context.Context) (bool, error)
 }
 
-// streamPresence is the last accepted stream reading, written only by follow after the start
-// check seeds it. A probe or scrape reads it without taking the NATS client's locks or asking the
-// bus. A nil watcher (NATS disabled) has the same reading as a watcher that has no answer yet.
 type streamPresence struct {
 	current atomic.Uint32
+	missing error
+	line    pace.Repeat
 }
 
-func newStreamPresence(state streamState) *streamPresence {
-	p := &streamPresence{}
+func newStreamPresence(state streamState, missing error) *streamPresence {
+	p := &streamPresence{missing: missing}
 	p.current.Store(uint32(state))
 	return p
 }
@@ -80,13 +75,9 @@ func (p *streamPresence) state() streamState {
 	return streamState(p.current.Load())
 }
 
-// follow reads on the first connection it sees, after every connection change, and on each
-// period while connected. A period starts before its read, so a slow read does not push the next
-// poll later than streamFollowEvery after this one. No timer or request runs while disconnected.
 func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, log *slog.Logger) {
 	var timer clock.Timer
 	for ctx.Err() == nil {
-		// A status read must not lose a change that arrives before the loop starts to wait.
 		changed := publisher.ConnectionChanged()
 		if !publisher.Connected() {
 			select {
@@ -110,9 +101,7 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 	}
 }
 
-// followRead uses the change signal taken before the connected check. If a connection changed
-// while the read ran, its answer says nothing about the connection the next pass will read.
-func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Timeouts, log *slog.Logger) {
+func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Clock, log *slog.Logger) {
 	select {
 	case <-ctx.Done():
 		return
@@ -141,13 +130,17 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 		next = streamMissing
 	}
 	previous := p.state()
-	if previous == next {
-		return
-	}
 	p.current.Store(uint32(next))
+	repeat := false
+	if next == streamMissing {
+		repeat = p.line.Due(clk.Now(), streamFollowEvery)
+	} else {
+		p.line.End()
+	}
 	switch {
+	case previous == next && !repeat:
 	case next == streamMissing:
-		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until a provisioning step makes the stream again", "stream", notificationStreamName)
+		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until the stream is made again", "stream", notificationStreamName, "error", p.missing)
 	case next == streamPresent && previous == streamMissing:
 		log.Info("dispatch: the NATS stream is back", "stream", notificationStreamName)
 	case next == streamUnknown:

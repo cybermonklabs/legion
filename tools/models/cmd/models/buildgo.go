@@ -13,12 +13,10 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-// build-go fills a Go build cache with what run's Go tests compile, so a leg that restores the
-// cache compiles only what changed since the fill. No workflow at this head runs it.
 func newBuildGo(dir string, stdout, stderr io.Writer) *cobra.Command {
 	return &cobra.Command{Use: "build-go [model...]", Short: "Build the models' Go test binaries as run builds them, running no test", RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
-		root, catalog, err := loadCatalog(ctx, dir)
+		root, catalog, err := loadCatalog(ctx, dir, args...)
 		if err != nil {
 			return err
 		}
@@ -29,7 +27,6 @@ func newBuildGo(dir string, stdout, stderr io.Writer) *cobra.Command {
 					return usageError{fmt.Errorf("build-go: unknown model %s", id)}
 				}
 			}
-			models = slices.DeleteFunc(models, func(m manifest.Model) bool { return !slices.Contains(args, m.ID) })
 		}
 		packages := &selection.Packages{Root: root, Run: checker.Capture}
 		r := runner.Runner{Root: root, Stdout: stdout, Stderr: stderr, Packages: packages.List}

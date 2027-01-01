@@ -9,32 +9,20 @@ import {
   cellAlignments,
   cellHolding,
   cellPositions,
+  DOM_GLOBALS,
   delimiterAlignments,
   pasteClipboard,
+  pasteEvent,
   pasteHtml,
   pastePlainText,
   placeCaret,
   selectCells,
   storedAlignments,
   tableRows,
+  withDomGlobals,
   withHTMLElementGlobal,
 } from "./paste";
 
-/**
- * What `clipboardPastePlugin` (src/clipboard-paste.ts) makes of a paste, in the editor Dispatch
- * runs: a paste keeps the caret's typed block whole, a soft line break is pasted as a hard break,
- * and tab-separated text pasted onto selected cells is a grid. The rows after the TSV row hold the
- * alignment a grid paste gives each cell it writes: a copied cell's own, the alignment of the
- * cell it replaces for a cell with none of its own, and "none" for a cell of a column the paste
- * adds. The rows after those hold each rule by which src/clipboard-html.ts rebuilds a copy of cells
- * for the editor's parser, and the last row holds the pastes the plugin leaves to Milkdown's own
- * clipboard plugin, which stays installed after it.
- *
- * Each paste goes through `view.someProp("handlePaste", ...)`, as a browser paste does
- * (tests/paste.ts).
- */
-
-/** The document position right after the first occurrence of `quote`. */
 function positionAfter(view: EditorView, quote: string): number {
   let found: number | undefined;
   view.state.doc.descendants((node, pos) => {
@@ -48,9 +36,6 @@ function positionAfter(view: EditorView, quote: string): number {
 }
 
 test("pasting multi-paragraph text into an isolating typed block flattens it instead of splitting the block", async () => {
-  // An ask holds its question's paragraphs and one options list after them, so a paragraph and a
-  // list pasted into its question fit nowhere inside it. Pasted as they are, they would close the
-  // ask at the caret and open a second one for the ask's own options under an empty question.
   await withMarksEditor(
     ':::ask{#q1 urgency="med" multiple="false"}\nWhich here?\n\n- X\n- Y\n:::\n',
     ({ handle, view }) => {
@@ -71,8 +56,6 @@ test("pasting multi-paragraph text into an isolating typed block flattens it ins
   );
 });
 
-/** The inline content of the paragraph that holds `quote`: each child's type, its text, and a
- *  hard break's `isInline`. */
 function inlineOf(view: EditorView, quote: string): Array<Record<string, unknown>> {
   let paragraph: ProseMirrorNode | undefined;
   view.state.doc.descendants((node) => {
@@ -96,11 +79,29 @@ test("pasting plain text with a soft line break preserves a visible hardbreak", 
   await withMarksEditor("", ({ view }) => {
     pastePlainText(view, "alpha\nbeta");
 
-    // `isInline: false` is the break the editor draws as a `<br>`; `true` draws as a space.
     expect(inlineOf(view, "alpha")).toEqual([
       { type: "text", text: "alpha", marks: 0 },
       { type: "hardbreak", isInline: false, marks: 0 },
       { type: "text", text: "beta", marks: 0 },
+    ]);
+  });
+});
+
+test("a plain-text paste of an ordered list, task items among them, keeps each item's ordered marker", async () => {
+  await withMarksEditor("", ({ view }) => {
+    withHTMLElementGlobal(() => pasteHtml(view, "", "1. [ ] first\n2. [x] second\n3. third\n"));
+
+    const items: Array<[unknown, unknown, unknown]> = [];
+    view.state.doc.descendants((node) => {
+      if (node.type.name === "list_item") {
+        items.push([node.attrs.listType, node.attrs.label, node.attrs.checked]);
+      }
+      return true;
+    });
+    expect(items).toEqual([
+      ["ordered", "1.", false],
+      ["ordered", "2.", true],
+      ["ordered", "3.", null],
     ]);
   });
 });
@@ -116,7 +117,6 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
       selectCells(view, first.pos, last.pos);
       withHTMLElementGlobal(() => pasteClipboard(view, { html: "", text: "a\tb\nc\td\n" }));
 
-      // Each value lands in the cell under it, the header row's as header cells.
       expect(tableRows(view.state.doc)).toEqual([
         ["table_header:a", "table_header:b"],
         ["table_cell:c", "table_cell:d"],
@@ -125,18 +125,11 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
   );
 });
 
-/** A table whose columns align left, centre, right and nowhere, each header cell named for its
- *  column. */
 const ALIGNED_TABLE =
   "| Left | Centre | Right | None |\n| :--- | :---: | ---: | --- |\n| l | c | r | n |\n";
 
-/** The alignment each column of `ALIGNED_TABLE` holds, in each of its cells. */
 const ALIGNMENTS = ["left", "center", "right", "none"];
 
-// A header cell copied as a cell selection carries its column's alignment in its clipboard HTML
-// (`data-proof-text-align`), and a paste of it onto itself keeps that alignment and the column's
-// delimiter. The header of a column aligned nowhere holds "none", which it copies and pastes as it
-// is, and which the markdown spells `---`.
 for (const [index, header] of ["Left", "Centre", "Right", "None"].entries()) {
   test(`the header cell ${header}, copied and pasted onto itself, holds ${JSON.stringify(ALIGNMENTS[index])} and its column keeps its delimiter`, async () => {
     const clipboard = await clipboardOfCells(ALIGNED_TABLE, header, header);
@@ -148,7 +141,6 @@ for (const [index, header] of ["Left", "Centre", "Right", "None"].entries()) {
       withHTMLElementGlobal(() => pasteClipboard(view, clipboard));
 
       expect(tableRows(view.state.doc)).toEqual(rows);
-      // Milkdown's keepTableAlignPlugin gives each body cell its header cell's alignment.
       expect(cellAlignments(view.state.doc)[0]).toEqual([ALIGNMENTS, ALIGNMENTS]);
       expect(delimiterAlignments(handle.getMarkdown())).toEqual([
         ["left", "center", "right", null],
@@ -179,7 +171,6 @@ test('a grid paste that adds a column writes "none" in each cell of it and leave
     "| a | b |\n| :--- | ---: |\n| c | d |\n| e | f |\n",
     ({ handle, view, ydoc }) => {
       placeCaret(view, positionAfter(view, "d"));
-      // Two cells from the caret's column on: the second lands in a column the table lacks.
       withHTMLElementGlobal(() =>
         pasteClipboard(view, { html: "<table><tr><td>x</td><td>y</td></tr></table>" })
       );
@@ -201,8 +192,6 @@ test('a grid paste that adds a column writes "none" in each cell of it and leave
   );
 });
 
-/** What a table cell holds: each text with the `href` of its link mark, null without one, and
- *  each image with its `src` and `alt`. */
 function cellContent(cell: ProseMirrorNode): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
   cell.descendants((node) => {
@@ -216,9 +205,6 @@ function cellContent(cell: ProseMirrorNode): Array<Record<string, unknown>> {
   return content;
 }
 
-/** What the body cell of a one-column table holds once a copy of one cell holding `cellHtml` is
- *  pasted with the caret in it. A grid paste replaces the cell, so the cell's own "body" is gone
- *  only when the paste took the copy as cells, not as text pasted at the caret. */
 async function pastedCell(cellHtml: string): Promise<Array<Record<string, unknown>>> {
   let content: Array<Record<string, unknown>> = [];
   await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
@@ -234,9 +220,6 @@ async function pastedCell(cellHtml: string): Promise<Array<Record<string, unknow
   return content;
 }
 
-// A link in a pasted cell keeps no target that runs script or is a page of its own: a
-// `javascript:` or `vbscript:` URL runs script and a `data:` URL holds its page, in any case and
-// with the tabs a browser's URL parser drops. Any other scheme, Dispatch's own too, stays.
 for (const [href, kept] of [
   ["javascript:alert(1)", false],
   ["JaVa\tScRiPt:alert(1)", false],
@@ -257,6 +240,118 @@ test("a data: image in a pasted table cell keeps its src", async () => {
   expect(await pastedCell(`<img src="${src}" alt="dot">`)).toEqual([{ image: src, alt: "dot" }]);
 });
 
+for (const target of ["a caret in a table cell", "a selected table cell"] as const) {
+  for (const { name, html, link, linkTitle, marks, textLinked } of [
+    {
+      name: "an anchor around one image",
+      html: '<a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture"></a>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: [],
+      textLinked: false,
+    },
+    {
+      name: "an anchor around one image that did not load, as Chromium copies it",
+      html: '<a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture"><span id="alttext-container"><br class="Apple-interchange-newline"><img id="alttext-image" width="16" height="16" align="left"><span id="alttext">chart</span></span></a>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: [],
+      textLinked: false,
+    },
+    {
+      name: "a marked image with its own link between marked text links",
+      html: '<strong><span data-proof="comment" data-id="comment-1" data-by="user:alice"><a href="https://text.example/page" title="text link">before </a><a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture" data-link="https://image.example/page" data-link-title="picture link"></a><a href="https://text.example/page" title="text link"> after</a></span></strong>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: ["strong"],
+      textLinked: true,
+    },
+    {
+      name: "a marked image with no link inside a text link",
+      html: '<a href="https://text.example/page" title="text link"><strong><span data-proof="comment" data-id="comment-1" data-by="user:alice">before <img src="https://image.example/chart.png" alt="chart" title="picture"> after</span></strong></a>',
+      link: null,
+      linkTitle: null,
+      marks: ["strong"],
+      textLinked: true,
+    },
+  ]) {
+    test(`${name} pasted onto ${target} keeps the image's link separate from marked text links`, async () => {
+      await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
+        const body = cellHolding(view.state.doc, "body");
+        if (target === "a selected table cell") selectCells(view, body, body);
+        else placeCaret(view, positionAfter(view, "body"));
+        withHTMLElementGlobal(() =>
+          pasteClipboard(view, { html: `<table><tr><td>${html}</td></tr></table>` })
+        );
+
+        const cell = view.state.doc.nodeAt(body);
+        if (cell === null) throw new Error("the pasted body cell is missing");
+        const images: ProseMirrorNode[] = [];
+        const text: Array<{ text: string | undefined; href: unknown; marks: string[] }> = [];
+        cell.descendants((node) => {
+          if (node.type.name === "image") images.push(node);
+          if (node.isText) {
+            text.push({
+              text: node.text,
+              href: node.marks.find((mark) => mark.type.name === "link")?.attrs.href,
+              marks: node.marks.map((mark) => mark.type.name).sort(),
+            });
+          }
+        });
+        expect(images).toHaveLength(1);
+        expect(images[0].attrs).toMatchObject({
+          src: "https://image.example/chart.png",
+          alt: "chart",
+          title: "picture",
+          link,
+          linkTitle,
+        });
+        expect(images[0].marks.map((mark) => mark.type.name).sort()).toEqual(marks);
+        if (textLinked) {
+          expect(text).toEqual([
+            {
+              text: "before ",
+              href: "https://text.example/page",
+              marks: ["link", "strong"],
+            },
+            {
+              text: " after",
+              href: "https://text.example/page",
+              marks: ["link", "strong"],
+            },
+          ]);
+        } else {
+          expect(text).toEqual([]);
+        }
+
+        const cellDom = view.nodeDOM(body) as HTMLElement;
+        expect(cellDom.querySelectorAll("a a")).toHaveLength(0);
+        expect(cellDom.querySelectorAll("a img")).toHaveLength(link === null ? 0 : 1);
+        const image = cellDom.querySelector("img");
+        expect(image?.getAttribute("src")).toBe("https://image.example/chart.png");
+        expect(image?.closest("a")?.getAttribute("href") ?? null).toBe(link);
+        expect(image?.closest("a")?.getAttribute("title") ?? null).toBe(linkTitle);
+        expect(
+          Array.from(cellDom.querySelectorAll("a"))
+            .filter((anchor) => anchor.querySelector("img") === null)
+            .map((anchor) => [anchor.getAttribute("href"), anchor.textContent])
+        ).toEqual(
+          textLinked
+            ? [
+                ["https://text.example/page", "before "],
+                ["https://text.example/page", " after"],
+              ]
+            : []
+        );
+        if (textLinked) {
+          expect(cellDom.querySelector('[data-proof="comment"]')).toBeNull();
+          expect(image?.closest("strong")).not.toBeNull();
+        }
+      });
+    });
+  }
+}
+
 test("a pasted table cell reads no iframe's fallback and no template's content", async () => {
   expect(await pastedCell("before<iframe>fallback</iframe>after")).toEqual([
     { text: "beforeafter", href: null },
@@ -266,15 +361,12 @@ test("a pasted table cell reads no iframe's fallback and no template's content",
   ]);
 });
 
-/** The one cell of a copied one-cell table holding `cellHtml`, as src/clipboard-html.ts rebuilds
- *  it for the editor's parser. */
 function inertCell(cellHtml: string): Element {
   const cell = inertCells(`<table><tr><td>${cellHtml}</td></tr></table>`)?.[0]?.[0];
   if (cell === undefined) throw new Error("the HTML is no copy of cells");
   return cell;
 }
 
-/** Each element under `root`, in document order: its name, then each attribute as `name=value`. */
 function elementsUnder(root: Element): string[][] {
   return Array.from(root.querySelectorAll("*"), (element) => [
     element.localName,
@@ -329,10 +421,6 @@ test("a pasted table cell is rebuilt without the elements that run, frame or emb
   });
 });
 
-/** Makes each document `document.implementation` creates refuse an element name holding `<`, as
- *  a browser that holds an element's name to XML's `Name` production does, where happy-dom
- *  creates an element of any name; happy-dom refuses such an attribute name itself. It lasts as
- *  long as the window, and each `withDomWindow` makes a window of its own. */
 function refuseElementNamesHoldingLessThan(): void {
   const { implementation } = document;
   const createHTMLDocument = implementation.createHTMLDocument.bind(implementation);
@@ -378,7 +466,57 @@ test("a pasted table cell is rebuilt in an inert document with no window", async
   });
 });
 
-/** A clipboard event carrying VS Code's own type beside its plain text. */
+function blockIdsOf(doc: ProseMirrorNode): unknown[] {
+  const ids: unknown[] = [];
+  doc.descendants((node) => {
+    if (node.isBlock) ids.push(node.attrs.blockId);
+    return true;
+  });
+  return ids;
+}
+
+const FORM_CLOSED_INSIDE_MATHML = "<form><math><mtext></form><form><mglyph>";
+
+for (const [title, html, text] of [
+  [
+    "a paste of HTML holding a paragraph in an xmp after a form closed inside MathML gives no pasted block an id the HTML names",
+    `<p data-block-id="a">Y</p>${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p>`,
+    "Alpha.YX",
+  ],
+  [
+    "a paste of a closed paragraph beside a noscript holding a paragraph's markup as text gives the paragraph a new id, and the noscript's foreign id guards the removed serialize-and-reparse path",
+    '<p data-pm-slice="0 0 []" data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
+    "Alpha.Y",
+  ],
+] as const) {
+  test(title, async () => {
+    await withMarksEditor("Alpha.\n", ({ view }) => {
+      placeCaret(view, positionAfter(view, "Alpha."));
+      withDomGlobals(DOM_GLOBALS, () => pasteEvent(view, { html, text: "Y X" }));
+
+      expect(view.state.doc.textContent).toBe(text);
+      expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+      expect(blockIdsOf(view.state.doc)).not.toContain("a");
+    });
+  });
+}
+
+test("a paste into a table cell of cells holding a paragraph in an xmp after a form closed inside MathML gives no cell an id the HTML names", async () => {
+  await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
+    placeCaret(view, positionAfter(view, "body"));
+    withDomGlobals(DOM_GLOBALS, () =>
+      pasteEvent(view, {
+        html: `<table><tr><td data-block-id="a">${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p></td></tr></table>`,
+        text: "X",
+      })
+    );
+
+    expect(tableRows(view.state.doc)[1]?.[0]).toContain("X");
+    expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+    expect(blockIdsOf(view.state.doc)).not.toContain("a");
+  });
+});
+
 function vscodeCopy(mode: string, text: string): ClipboardEvent {
   const data: Record<string, string> = {
     "text/plain": text,
@@ -392,7 +530,6 @@ function vscodeCopy(mode: string, text: string): ClipboardEvent {
 test("pasting into a code block and pasting vscode-editor-data still delegate past the paste plugin", async () => {
   await withMarksEditor("```\nold\n```\n", ({ view }) => {
     placeCaret(view, positionAfter(view, "old"));
-    // No handler takes a paste into a code block, so ProseMirror inserts its text as it is.
     withHTMLElementGlobal(() => pasteHtml(view, "", "\n**not bold**\n- x"));
 
     expect(blocks(view.state.doc)).toEqual([["code_block", "old\n**not bold**\n- x"]]);

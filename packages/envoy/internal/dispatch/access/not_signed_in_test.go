@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -8,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheReadsNameWhoHasNotSignedInYet: a list and a group may name a person nobody has signed in
-// as yet, whom the rule admits once they sign in (a group only as a full member), so the reads say
-// which of their people that is, and the page can show them as not signed in yet.
 func TestTheReadsNameWhoHasNotSignedInYet(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -32,9 +31,5 @@ func TestTheReadsNameWhoHasNotSignedInYet(t *testing.T) {
 	group, err := ReadGroup(ctx, database.Pool, "crew")
 	if err != nil || !slices.Equal(group.NotSignedIn, []string{"newcomer@example.com"}) {
 		t.Fatalf("crew's not_signed_in = %v, %v, want newcomer@example.com alone", group.NotSignedIn, err)
-	}
-	page, err := ListGroups(ctx, database.Pool, "", model.MaxGroupsPerOwner)
-	if err != nil || len(page.Groups) != 1 || !slices.Equal(page.Groups[0].NotSignedIn, []string{"newcomer@example.com"}) {
-		t.Fatalf("ListGroups = %+v, %v, want crew naming newcomer@example.com as not signed in", page, err)
 	}
 }

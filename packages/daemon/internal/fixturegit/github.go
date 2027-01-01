@@ -27,41 +27,26 @@ import (
 	"time"
 )
 
-// PackFailure is how the GitHub stand-in fails a pack request: with an HTTP status, or one of the
-// two ways a connection breaks mid-transfer.
 type PackFailure int
 
 const (
-	// CutShort sends half the answer, then closes the connection: HTTP/1.1.
-	CutShort PackFailure = -1
-	// ResetStream sends half the answer, then resets the stream: HTTP/2.
-	ResetStream PackFailure = -2
+	CutShort      PackFailure = -1
+	ResetStream   PackFailure = -2
+	EndBeforePack PackFailure = -3
 )
 
-// GitHubStandIn is a real git http-backend that git reaches as https://github.com/acme/widgets:
-// through a CONNECT proxy https_proxy names, with a certificate for github.com that
-// GIT_SSL_CAINFO trusts, both supplied only to a command given Env. A transfer presents its
-// one-shot credential, which the stand-in requires over Basic auth as GitHub does, refusing any
-// password but token. Each pack request (the protocol v2 `command=fetch` POST) fails the next of
-// failures' ways, then the stand-in serves them. It serves Remote, the bare repository it was
-// made with, as acme/widgets.
 type GitHubStandIn struct {
-	// Remote is the bare repository the stand-in serves as acme/widgets.
 	Remote string
-	// Env is what a git's environment needs to reach the stand-in as github.com: the stand-in's
-	// CA as GIT_SSL_CAINFO, and the proxy as https_proxy, with no host left out of it.
-	Env []string
+	Env    []string
 
 	mu        sync.Mutex
 	tokens    []string
 	failures  []PackFailure
 	attempts  int
+	requests  int
 	passwords []string
 }
 
-// NewGitHubStandIn is a GitHubStandIn serving remote, over HTTP/2 where http2, that takes token.
-// It runs the git first on the test process's PATH as its http-backend, and stops when the test
-// ends.
 func NewGitHubStandIn(tb testing.TB, remote string, http2 bool, token string, failures ...PackFailure) *GitHubStandIn {
 	tb.Helper()
 	git, err := exec.LookPath("git")
@@ -80,6 +65,7 @@ func NewGitHubStandIn(tb testing.TB, remote string, http2 bool, token string, fa
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, ok := r.BasicAuth()
 		s.mu.Lock()
+		s.requests++
 		if ok {
 			s.passwords = append(s.passwords, password)
 			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/info/refs") {
@@ -120,7 +106,6 @@ func NewGitHubStandIn(tb testing.TB, remote string, http2 bool, token string, fa
 	return s
 }
 
-// packRequest is whether r, whose body is body, is a protocol v2 pack request.
 func packRequest(tb testing.TB, r *http.Request, body []byte) bool {
 	tb.Helper()
 	if r.Header.Get("Content-Encoding") == "gzip" {
@@ -137,7 +122,6 @@ func packRequest(tb testing.TB, r *http.Request, body []byte) bool {
 	return bytes.Contains(body, []byte("command=fetch"))
 }
 
-// failPack answers r, a pack request, as failure says.
 func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend http.Handler, failure PackFailure) {
 	if failure > 0 {
 		http.Error(w, "flaky", int(failure))
@@ -151,6 +135,16 @@ func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend htt
 	w.Header().Del("Content-Length")
 	w.WriteHeader(answer.Code)
 	body := answer.Body.Bytes()
+	if failure == EndBeforePack {
+		section := []byte("000dpackfile\n")
+		end := bytes.Index(body, section)
+		if end < 0 {
+			tb.Errorf("the answer to the pack request holds no packfile section to end before: %q", body)
+			return
+		}
+		_, _ = w.Write(slices.Concat(body[:end+len(section)], []byte("0000")))
+		return
+	}
 	_, _ = w.Write(body[:len(body)/2])
 	w.(http.Flusher).Flush()
 	if failure == ResetStream {
@@ -164,10 +158,6 @@ func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend htt
 	_ = conn.Close()
 }
 
-// startBehindProxy starts server over TLS with a certificate for host, which a CA of its own
-// signed, stops it when the test ends, and answers what a git's environment needs to reach it as
-// host: that CA as GIT_SSL_CAINFO, and a CONNECT proxy to it (connectProxy) as https_proxy, with
-// no host left out of it.
 func startBehindProxy(tb testing.TB, server *httptest.Server, host string) []string {
 	tb.Helper()
 	ca, leaf := hostCertificate(tb, host)
@@ -181,7 +171,6 @@ func startBehindProxy(tb testing.TB, server *httptest.Server, host string) []str
 	return []string{"GIT_SSL_CAINFO=" + caFile, "https_proxy=http://" + connectProxy(tb, server.Listener.Addr().String()), "no_proxy=", "NO_PROXY="}
 }
 
-// hostCertificate is a CA's certificate, DER, and a certificate for host it signed.
 func hostCertificate(tb testing.TB, host string) ([]byte, tls.Certificate) {
 	tb.Helper()
 	key := func() *ecdsa.PrivateKey {
@@ -208,8 +197,6 @@ func hostCertificate(tb testing.TB, host string) ([]byte, tls.Certificate) {
 	return ca, tls.Certificate{Certificate: [][]byte{leaf}, PrivateKey: leafKey}
 }
 
-// connectProxy answers each CONNECT, whatever host it names, with a tunnel to target, and returns
-// its address.
 func connectProxy(tb testing.TB, target string) string {
 	tb.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -246,30 +233,31 @@ func connectProxy(tb testing.TB, target string) string {
 	return listener.Addr().String()
 }
 
-// AttemptCount is how many transfers reached the stand-in: one authenticated ref advertisement
-// each.
 func (s *GitHubStandIn) AttemptCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.attempts
 }
 
-// Accept has the stand-in take token as well as the one it was made with.
+// Requests is the number of requests the stand-in received, with a credential or without.
+func (s *GitHubStandIn) Requests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
 func (s *GitHubStandIn) Accept(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tokens = append(s.tokens, token)
 }
 
-// Presented is every password git presented, in order.
 func (s *GitHubStandIn) Presented() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.passwords)
 }
 
-// TokensPresented fails the test unless git presented token on every authenticated request, and on
-// at least one per attempt.
 func (s *GitHubStandIn) TokensPresented(tb testing.TB, token string) {
 	tb.Helper()
 	s.mu.Lock()

@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var ErrUnknownBlockType = errors.New("unknown typed block")
@@ -31,10 +32,9 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 		return nil, fmt.Errorf("%w: %w: block %q is a %s; retype accepts a paragraph or a typed block", ErrSchema, ErrBlockNotRetypable, blockID, target.Type)
 	}
 
-	out := cloneNode(doc)
-	body := nodeAtPath(out, targetPath)
-	children := body.Children
+	children := target.Children
 	if !typed {
+		body := shallowCopy(target)
 		body.Attrs = body.Attrs.withoutID()
 		children = []*Node{body}
 	}
@@ -46,16 +46,27 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 		attrs[name] = decodeBlockValue(typ.Attributes.Get(name), value, true)
 	}
 	retyped := &Node{Type: typeName, Attrs: Attrs{BlockID: Some(blockID), Block: attrs}, Children: children}
-	replaceNodeAtPath(out, targetPath, retyped)
+	out, parent := pathCopy(doc, targetPath[:len(targetPath)-1])
+	parent.Children[targetPath[len(targetPath)-1]] = retyped
 	if err := validateTransformed(out, doc); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// StripServerOwnedAttrs takes typed-block server attributes off at an agent markdown boundary: a
-// server attribute has no written default (writtenDefault), so each is removed. Parsed historical
-// versions retain their recorded values; agent operations never supply them.
+func holdsServerOwnedAttrs(doc *Node) bool {
+	holds := false
+	walk(doc, func(node *Node, _ []int, _, _ int) bool {
+		typ, _ := typedBlock(node.Type)
+		holds = holds || slices.ContainsFunc(typ.Attributes, func(attribute BlockAttribute) bool {
+			_, held := node.Attrs.Block[attribute.Name]
+			return attribute.Server && held
+		})
+		return !holds
+	})
+	return holds
+}
+
 func StripServerOwnedAttrs(doc *Node) {
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
 		typ, typed := typedBlock(node.Type)
@@ -77,11 +88,6 @@ func StripServerOwnedAttrs(doc *Node) {
 	})
 }
 
-// SetBlockAttributes replaces named attributes on one typed block. A nil value
-// removes an optional attribute so the canonical directive omits it. Unlike RetypeBlock, it writes
-// server-owned attributes, since the server is their writer: a caller passes only attribute names
-// the server chose itself, never names taken from a request (a caller's value under a name it
-// chose, such as an answer's text or an edit's urgency, is fine).
 func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*Node, error) {
 	targetPath, err := typedBlockPath(doc, blockID, "SetBlockAttributes")
 	if err != nil {
@@ -96,11 +102,6 @@ func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*
 	return out, nil
 }
 
-// SetBlockBody replaces a typed block's children, and the named attributes, in place. The block
-// keeps its position, its type, its identity, and every attribute the call does not name, so a
-// reader that finds it after the write finds the same block: replacing the node outright would
-// lose its id, the closer would stamp a fresh one, and a projection keyed by block id - an ask -
-// would be opened again as a new row and the original retracted as removed.
 func SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[string]any) (*Node, error) {
 	targetPath, err := typedBlockPath(doc, blockID, "SetBlockBody")
 	if err != nil {
@@ -162,8 +163,6 @@ func patchBlockValues(target *Node, attributes map[string]any) {
 	}
 }
 
-// validateTransformed validates out, the whole document a transform of doc produces, and refuses
-// what it makes that this build may not create (refuseUncreatable).
 func validateTransformed(out, doc *Node) error {
 	if err := out.Validate(); err != nil {
 		return err

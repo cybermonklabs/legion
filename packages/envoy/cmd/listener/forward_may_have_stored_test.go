@@ -12,24 +12,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAForwardMayHaveStoredOnlyWhereItWasSent: a role send whose window ends after a forward that
-// failed with no refusal answers 503 maybe_stored only where that forward may have reached the
-// stream (forwardMayHaveStored, as the bus's own sendUnanswered reads it). A request the bus
-// refused unsent - its connection lost before anything of it left (bus.RequestUnsent) - stored
-// nothing, so a send whose only forward failed so answers 504, and Dispatch records no "may have
-// landed". The case is a real one: a publish on a client whose connection nats.go closed, made
-// under the caller's lock (bus.WithLockHeld), which the bus answers at once with the loss, unsent;
-// the row requires the bus to read it unsent before it reads forwardMayHaveStored, so a change in
-// what the bus answers fails the row and does not pass it. The controls: a loss of a request that
-// was sent, and a deadline with no answer, may each have stored; no responders stored nothing.
 func TestAForwardMayHaveStoredOnlyWhereItWasSent(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	server, url := testnats.Start(t)
 	client, err := bus.Connect([]string{url}, bus.WithName(t.Name()))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	hold := testnats.StartHandshakeHold(t, url)
+	waiting, err := bus.Connect([]string{hold.URL()}, bus.WithName(t.Name()+"-waiting"))
+	if err != nil {
+		t.Fatalf("connect through the handshake hold: %v", err)
+	}
+	t.Cleanup(waiting.Close)
+	ended, end := context.WithCancel(bus.WithLockHeld(testwait.Context(t)))
+	end()
+	release := hold.HoldWriteLockUnfrozen(t, waiting.Connection())
+	_, beforeSend := waiting.StartRequestStoredWithin(ended, "notifications.agent.ses_may_have_stored", listenerTestEnvelope("notifications.role.may-have-stored", "ended-before-send"), "may-have-stored-2", bus.Keep{})
+	release()
+	if !errors.Is(beforeSend, context.Canceled) {
+		t.Fatalf("a forward whose reads before its send wait for nats.go's lock as its caller cancels it answered %v, want the cancel", beforeSend)
+	}
+	t.Cleanup(server.Freeze(t))
 	client.Connection().Close()
 	item := listenerTestEnvelope("notifications.role.may-have-stored", "may-have-stored")
 	unsent := client.PublishStoredAs(bus.WithLockHeld(testwait.Context(t)), "notifications.agent.ses_may_have_stored", item, "may-have-stored-1")
@@ -42,6 +47,7 @@ func TestAForwardMayHaveStoredOnlyWhereItWasSent(t *testing.T) {
 		want bool
 	}{
 		{"case: a forward the bus refused unsent", unsent, false},
+		{"case: a forward that ended before its send while nats.go's lock was held", beforeSend, false},
 		{"control: a forward lost with its connection after its send", fmt.Errorf("forward: %w", bus.ErrRequestLostWithConnection), true},
 		{"control: a forward whose acknowledgement did not come by the deadline", fmt.Errorf("forward: %w", context.DeadlineExceeded), true},
 		{"control: a forward nothing took", fmt.Errorf("forward: %w", natsgo.ErrNoResponders), false},

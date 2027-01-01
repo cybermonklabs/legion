@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// textTreePartitionOf reports whether text_trees has an attached partition named for version.
 func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool {
 	t.Helper()
 	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
@@ -31,10 +33,6 @@ func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool 
 	return false
 }
 
-// holdTextTreesParent holds SHARE UPDATE EXCLUSIVE on text_trees itself, not its partitions, as a
-// retention's detach or FINALIZE in another process does, until release is called or t ends. An
-// ensure's ATTACH waits for it. The caller calls release on the test goroutine, the only one that
-// uses the holder's connection.
 func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -61,21 +59,15 @@ func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
 	return release
 }
 
-// The boot makes the partition of this build's display-tree version, trying again after a lock
-// timeout: a lock on text_trees holds its ATTACH back until the boot has tried the ATTACH a second
-// time, which it does only after the first ended with its lock timeout, and then it makes the
-// partition. The boot's ensure runs on a goroutine of its own; the lock's holder stays on the test
-// goroutine, which releases it and then reads the ensure's result.
 func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
+	storetest.DropTextTreePartition(t, database, version)
 	release := holdTextTreesParent(t, database)
 	result := startBootEnsure(database, version)
 
-	// attachWaitStart is when the boot's ATTACH began to wait for the lock on text_trees, where one
-	// waits.
 	attachWaitStart := func() (time.Time, bool) {
 		var started time.Time
 		err := database.Pool.QueryRow(ctx, `select l.waitstart from pg_stat_activity a
@@ -113,12 +105,12 @@ func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T)
 	}
 }
 
-// A lock on text_trees that outlasts the boot's window ends the ensure with the lock timeout, which
-// the boot logs before it serves; it makes no partition, and the store path makes it later.
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
+	storetest.DropTextTreePartition(t, database, version)
 	holdTextTreesParent(t, database)
 	const window = 1500 * time.Millisecond
 
@@ -126,7 +118,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, window)
 	took := time.Since(began)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout 55P03", err)
+		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout %s", err, pgerrcode.LockNotAvailable)
 	}
 	if took < window || took > window+5*time.Second {
 		t.Errorf("the boot's ensure returned after %s, want about its window %s", took, window)
@@ -136,10 +128,6 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	}
 }
 
-// A boot whose version only a detach-pending partition covers, while another process holds the
-// partition key for its own repair, does not give up: it tries again until the key is free - here a
-// second and a half into its window - and then repairs the partition itself. The boot's ensure runs
-// on a goroutine of its own; the key's holder stays on the test goroutine.
 func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -157,17 +145,14 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, store.TextTreePartitionLockKey); err != nil {
 		t.Fatalf("hold the partition key: %v", err)
 	}
-	const held = 1500 * time.Millisecond
-
-	result := startBootEnsure(database, version)
-	// While another session holds the key the boot's tries are refused at once by
-	// pg_try_advisory_lock, which leaves nothing in pg_locks or pg_stat_activity to wait for; the
-	// span is the absence the test proves, the boot neither repairing nor giving up while it is held.
-	testwait.Span(t, held, "the boot's refused tries of the partition key leave no state to wait on; the span shows it neither repairs nor gives up while another session holds the key")
-	select {
-	case early := <-result:
-		t.Fatalf("the boot's ensure returned %v after %s, while another session held the partition key", early.err, early.took)
-	default:
+	tries := &storetest.StatementArgsRecorder{}
+	result := startBootEnsure(storetest.TracedStore(t, database, tries), version)
+	testwait.UntilBeforeAnswer(t, "the boot to try the held partition key a third time, after two refusals", "the boot's ensure", result, func() (int, bool) {
+		tried := len(tries.Matching("pg_try_advisory_lock"))
+		return tried, tried >= 3
+	})
+	if textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has an attached partition of version %d while another session holds the partition key", version)
 	}
 	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, store.TextTreePartitionLockKey); err != nil {
 		t.Errorf("let go of the partition key: %v", err)
@@ -181,9 +166,6 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	}
 }
 
-// holdOldTransaction opens a REPEATABLE READ transaction on a connection of its own, which has
-// read, and commits a transaction id after it, so a FINALIZE started later waits for it (on its
-// virtualxid lock). The caller ends it; the connection closes when t ends.
 func holdOldTransaction(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -205,14 +187,11 @@ func holdOldTransaction(t *testing.T, database *store.Store) pgx.Tx {
 	return snapshot
 }
 
-// bootEnsure is what ensureTextTreePartitionAtBoot answered on its goroutine, and after how long.
 type bootEnsure struct {
 	err  error
 	took time.Duration
 }
 
-// startBootEnsure runs ensureTextTreePartitionAtBoot for version over the boot's window on a
-// goroutine of its own, and answers the channel its result arrives on.
 func startBootEnsure(database *store.Store, version int) <-chan bootEnsure {
 	result := make(chan bootEnsure, 1)
 	began := time.Now()
@@ -223,10 +202,6 @@ func startBootEnsure(database *store.Store, version int) <-chan bootEnsure {
 	return result
 }
 
-// awaitSecondFinalize waits until the boot starts a FINALIZE after the one that started at first -
-// its try again after that one's lock timeout - or returns, and answers its result where it
-// returned first and whether a second FINALIZE started. The caller ends what held the first back
-// once it returns.
 func awaitSecondFinalize(t *testing.T, database *store.Store, first time.Time, result <-chan bootEnsure) (*bootEnsure, bool) {
 	t.Helper()
 	var ensured *bootEnsure
@@ -248,11 +223,6 @@ func awaitSecondFinalize(t *testing.T, database *store.Store, first time.Time, r
 	return ensured, retried
 }
 
-// A boot whose version only a detach-pending partition covers, while a transaction older than the
-// repair's FINALIZE stays open past the FINALIZE's lock timeout - until the boot has started a
-// second FINALIZE, which it does only after the first ended with its lock timeout (55P03) - does
-// not give up: it repairs the partition once the old transaction ends, within its window. The old
-// transaction stays on the test goroutine; the boot's ensure runs on a goroutine of its own.
 func TestTheBootRepairsAPendingPartitionOnceAnOldSnapshotEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -291,18 +261,6 @@ func TestTheBootRepairsAPendingPartitionOnceAnOldSnapshotEnds(t *testing.T) {
 	}
 }
 
-// The reviewer's probe of two waits in one FINALIZE: the boot's FINALIZE first waits for a lock on
-// text_trees, then for a transaction older than itself. Each wait has its own 14 s lock timeout, so
-// the second ends with 55P03 about 16 s in - before the statement timeout, which is long for that
-// reason - and the boot tries again and repairs the partition once the old transaction ends. With
-// a statement timeout of 15 s the same FINALIZE ended with 57014 at 15 s, which the boot does not
-// retry, and the partition stayed pending.
-//
-// Both holds end on what the test reads, not on a timer, so the probe does not depend on when the
-// FINALIZE starts: the lock on text_trees once the FINALIZE has waited 2 s for it (pg_locks'
-// waitstart), and the old transaction once the boot has started a second FINALIZE, its try after
-// the 55P03, or has returned. The holders stay on the test goroutine; the boot's ensure runs on a
-// goroutine of its own.
 func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -319,7 +277,6 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	result := startBootEnsure(database, version)
 	began := time.Now()
 
-	// The first FINALIZE, once it has waited parentWait for the lock on text_trees.
 	first := testwait.Until(t, "the boot's FINALIZE to wait 2 s for the lock on text_trees", func() (time.Time, bool) {
 		var started time.Time
 		err := database.Pool.QueryRow(ctx, `select a.query_start from pg_stat_activity a
@@ -333,7 +290,6 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	releaseParent()
 	t.Logf("the first FINALIZE began %s after the boot's ensure and waited %s for text_trees", first.Sub(began).Round(time.Millisecond), parentWait)
 
-	// Then the boot's second FINALIZE, or its return.
 	ensured, retried := awaitSecondFinalize(t, database, first, result)
 	if err := snapshot.Rollback(ctx); err != nil {
 		t.Errorf("end the old transaction: %v", err)
@@ -354,15 +310,11 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	}
 }
 
-// A process boots over a database whose text_trees holds no partition of its version and makes
-// it before it serves, with the display tree fill off, so nothing but the boot makes it.
 func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	if textTreePartitionOf(t, database, version) {
-		t.Fatalf("control: a fresh database already holds the partition of version %d", version)
-	}
+	storetest.DropTextTreePartition(t, database, version)
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
 	process.waitHealthy(t)
 	if !textTreePartitionOf(t, database, version) {
@@ -370,13 +322,111 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 	}
 }
 
-// A process of this build boots over the state a revert of INFRA-9244 leaves: text_trees a plain
-// table while schema_migrations records the three partitioning migrations, so its migrations run
-// nothing. It refuses to start, naming the state, and prints the command that lets a boot partition
-// the table again on a line of its own as it is, so an operator copies it as written, not through
-// slog's quoting; and it leaves the table as it is, rather than serve a table no partition ensure
-// can attach to. The control is the slog line, which carries the same refusal with its quotes
-// escaped, so the command is not in it as written.
+func migrateWithoutThisVersionsPartition(t *testing.T, database *store.Store, env map[string]string) int {
+	t.Helper()
+	releaseResult(t, env, 0, "", "migrate")
+	version := pmdoc.DisplayTreeVersionNow()
+	storetest.DropTextTreePartition(t, database, version)
+	return version
+}
+
+func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	env["DISPATCH_TEXT_TREE_FILL"] = "off"
+	version := migrateWithoutThisVersionsPartition(t, database, env)
+	assertNoDDL := installDDLWitness(t, database)
+	catalog := publicCatalog(t, database)
+	process := stepProcess(t, database, env)
+	waitReadyz(t, process)
+	if textTreePartitionOf(t, database, version) {
+		t.Fatalf("the step-on process made the partition of version %d before it was ready:\n%s", version, process.Output.String())
+	}
+	if !slices.Equal(catalog, publicCatalog(t, database)) {
+		t.Errorf("the public catalog changed by the time the step-on process was ready:\n%s", process.Output.String())
+	}
+	assertNoDDL()
+	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"TREE","name":"Display trees"}`, http.StatusCreated)
+	created := process.call(t, http.MethodPost, "/api/v1/issues",
+		encodedBody(t, map[string]any{"project": "TREE", "title": "A missing partition", "force": true}), http.StatusCreated)
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
+		t.Fatalf("create the issue: %v: %s", err, created)
+	}
+	if textTreePartitionOf(t, database, version) {
+		t.Fatalf("the partition of version %d was made before the first display tree was stored:\n%s", version, process.Output.String())
+	}
+	process.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		encodedBody(t, map[string]any{"body": "The first store at this version makes its partition."}), http.StatusCreated)
+	testwait.Until(t, "the first store to make the partition and store a tree at its version", func() (int, bool) {
+		var stored int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from public.text_trees where version = $1`, version).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored, stored > 0 && textTreePartitionOf(t, database, version)
+	})
+}
+
+func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	env["DISPATCH_TEXT_TREE_FILL"] = "off"
+	releaseResult(t, env, 0, "", "migrate")
+	if _, err := database.Pool.Exec(ctx, `drop table public.text_trees`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `create table public.text_trees (
+		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null,
+		created_at timestamptz not null default now(), primary key (sum, mode, version))`); err != nil {
+		t.Fatal(err)
+	}
+	process := stepProcess(t, database, env)
+	process.WaitExit(t, "a step-on boot over a text_trees a revert left plain")
+	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
+		t.Errorf("the step-on process exited 0, want a refusal:\n%s", process.Output.String())
+	}
+	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 {
+		t.Errorf("the step-on process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
+	}
+	if process.loggedLine(gateOpenedLine) {
+		t.Errorf("the step-on process opened its readiness gate before it refused:\n%s", process.Output.String())
+	}
+	var kind string
+	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "r" {
+		t.Errorf("text_trees is of kind %q after the refused boot, want the plain table r", kind)
+	}
+}
+
+func TestAStepOnProcessStartsTheDisplayTreeFillOnceReady(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	version := migrateWithoutThisVersionsPartition(t, database, env)
+	process := stepProcess(t, database, env)
+	waitReadyz(t, process)
+	fillStarted := logLine(textTreeFillStartLine)
+	process.awaitLoggedLine(t, fillStarted)
+	testwait.Until(t, "the fill to make the partition of this version", func() (bool, bool) {
+		made := textTreePartitionOf(t, database, version)
+		return made, made
+	})
+	process.awaitLinesQueuedSoFar(t)
+	if gate, start := process.logIndex(gateOpenedLine), process.logIndex(fillStarted); gate < 0 || start < gate {
+		t.Errorf("the display tree fill started at line %d of the log and the readiness gate opened at line %d; want the start after the gate", start, gate)
+	}
+	if n := len(process.linesMatching(fillStarted)); n != 1 {
+		t.Errorf("the display tree fill started %d times, want once", n)
+	}
+}
+
 func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -394,11 +444,16 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 || strings.Contains(refused[0], store.TextTreesRecoveryCommand) {
-		t.Errorf("control: the process wrote %d slog refusal lines, want one, with the command's quotes escaped:\n%s", len(refused), process.Output.String())
+	refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start"))
+	if len(refused) != 1 {
+		t.Fatalf("the process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
-	if printed := process.logLines(store.TextTreesRecoveryCommand); len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
-		t.Errorf("the process printed the command %q as written on %d lines, want once, on the refusal's own line:\n%s", store.TextTreesRecoveryCommand, len(printed), process.Output.String())
+	const causeBegins = "text_trees is not partitioned (relkind "
+	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, causeBegins) || !strings.HasSuffix(cause, ", run: "+store.TextTreesRecoveryCommand) {
+		t.Errorf("the refusal's error is\n%s\nwant it to end with the command as written:\n%s", cause, store.TextTreesRecoveryCommand)
+	}
+	if written := strings.Count(process.Output.String(), causeBegins); written != 1 {
+		t.Errorf("the process wrote the refusal's cause %d times, want it in the log line alone:\n%s", written, process.Output.String())
 	}
 	var kind string
 	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,33 +16,142 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished: session_projects places every
-// session in the projects it acted in only once the backfill a later slice adds has written
-// session_projects_filled's row. Before that - after migration
-// 20261116081157_session_projects_proven, and while that backfill's reset refills a
-// deployment that already holds a private project - a session that acted in a private project may
-// have no row placing it there, and the open arm, which refuses only a session a row places in a
-// project the viewer does not see, would show it. So while the marker is absent and a project is
-// private, an open viewer reads no session but its own, and no conversation that names another;
-// once the marker is written it reads every session no row places in a project it does not see,
-// one with no row by its listener record (SessionClause). With no private project nothing changes
-// (R9).
+func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
+	ctx := t.Context()
+	database := seedAccess(t)
+	longest, tooLong := strings.Repeat("s", store.MaxSessionIDBytes), strings.Repeat("s", store.MaxSessionIDBytes+1)
+	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
+		insert into projects (key, name, default_assignee) values ('OUTPUB', 'Unseen public project', 'alice');
+		insert into session_projects (session_id, project_key) values
+			('self', 'PRIV'), ('public', 'PUB'), ('private', 'PRIV'),
+			('mixed-private', 'PUB'), ('mixed-private', 'PRIV'),
+			('mixed-public', 'PUB'), ('mixed-public', 'OUTPUB'),
+			('written-used-private', 'PUB'), ('written-reached-private', 'PUB'), ('written-listed-unseen', 'PUB'), ('written-listed-empty', 'PUB'),
+			('gone', 'GONE'), ('mixed-gone', 'PUB'), ('mixed-gone', 'GONE'),
+			(repeat('s', 1024), 'PUB'), (repeat('s', 1025), 'PUB');
+		insert into session_owners (session_id, login) values
+			('tied', 'carol@example.com'), ('tied', 'alice@example.com'), ('tied-reached-private', 'alice@example.com'),
+			('tied-listed-unseen', 'alice@example.com'), ('tied-used-private', 'alice@example.com');
+		insert into session_reached_projects (session_id, project_key) values
+			('written-reached-private', 'PRIV'), ('tied-reached-private', 'PRIV'), ('reached-public', 'PUB');
+		insert into agent_sessions (id, project_key, target_project_keys) values
+			('used-public', 'PUB', '{PUB}'), ('used-nowhere', null, '{}'), ('placed-private', 'PRIV', '{}'),
+			('used-private', 'PUB', '{PUB,PRIV}'), ('written-used-private', 'PUB', '{PRIV}'), ('tied-used-private', null, '{PRIV}');
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, '[
+			{"session_id":"listed-public","projects":["PUB"]},
+			{"session_id":"listed-mixed","projects":["PUB","PRIV"]},
+			{"session_id":"listed-empty","projects":[]},
+			{"session_id":"listed-unknown"},
+			{"session_id":"written-listed-empty","projects":[]},
+			{"session_id":"written-listed-unseen","projects":["OUTPUB"]},
+			{"session_id":"tied-listed-unseen","projects":["PUB","OUTPUB"]},
+			{"session_id":"private","projects":["PUB"]}
+		]', now(), now() + interval '1 hour');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"self", "public", "public", "private", "mixed-private", "mixed-public",
+		"listed-public", "listed-mixed", "listed-empty", "listed-unknown", "not-listed",
+		"written-used-private", "written-reached-private", "written-listed-unseen", "written-listed-empty", longest, tooLong,
+		"tied", "tied-reached-private", "tied-listed-unseen", "tied-used-private",
+		"used-public", "used-nowhere", "placed-private", "used-private", "gone", "mixed-gone", "reached-public"}
+	scalar := `select id from unnest($1::text[]) as roster(id) where ` + SessionClause("id", "$2")
+	content := `select id from unnest($1::text[]) as roster(id) where ` + SessionContentClause("id", "$2")
+	rowsOf := func(t *testing.T, statement string, viewer model.Viewer) []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, statement, ids, VisibilityArgument(viewer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(visible)
+		return visible
+	}
+	for _, filled := range []bool{false, true} {
+		if filled {
+			if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, open := range []bool{false, true} {
+			for _, private := range []bool{false, true} {
+				for _, sees := range [][]string{nil, {"PUB"}, {"PUB", "PRIV"}} {
+					viewer := model.Viewer{Open: open, AnyPrivate: private, Session: "self", Sees: sees}
+					t.Run(fmt.Sprintf("filled=%t/open=%t/private=%t/sees=%v", filled, open, private, sees), func(t *testing.T) {
+						want := rowsOf(t, scalar, viewer)
+						if !slices.Contains(want, "self") {
+							t.Fatal("scalar control did not return the viewer's own session")
+						}
+						if private && !filled && !slices.Equal(want, []string{"self"}) {
+							t.Fatalf("unfilled control exposed %v, want only the viewer's session", want)
+						}
+						if got := rowsOf(t, RosterSessionsSQL, viewer); !slices.Equal(got, want) {
+							t.Errorf("batch returned %v, scalar returned %v", got, want)
+						}
+						if got := rowsOf(t, content, viewer); open && !slices.Equal(got, want) {
+							t.Errorf("the content rule returned %v, scalar returned %v", got, want)
+						}
+					})
+				}
+			}
+		}
+	}
+	for _, full := range []struct{ sees, want []string }{
+		{nil, []string{"self", "tied", "used-nowhere"}},
+		{[]string{"PUB"}, []string{"public", "public", "self", longest, "tied", "used-nowhere", "used-public", "written-listed-empty"}},
+		{[]string{"PUB", "PRIV"}, []string{
+			"mixed-private", "placed-private", "private", "public", "public", "self", longest, "tied", "tied-reached-private",
+			"tied-used-private", "used-nowhere", "used-private", "used-public", "written-listed-empty", "written-reached-private", "written-used-private",
+		}},
+	} {
+		viewer := model.Viewer{Open: true, AnyPrivate: true, Session: "self", Sees: full.sees}
+		if got := rowsOf(t, scalar, viewer); !slices.Equal(got, full.want) {
+			t.Errorf("a full member who sees %v is passed %v, want %v", full.sees, got, full.want)
+		}
+	}
+	if got, want := rowsOf(t, RosterSessionsSQL, *model.ServerViewer), rowsOf(t, scalar, *model.ServerViewer); !slices.Equal(got, want) {
+		t.Errorf("server batch returned %v, scalar returned %v", got, want)
+	}
+}
+
+func TestARosterIsReadThroughTheIndexOfEachTable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+		t.Fatalf("write the fill's marker: %v", err)
+	}
+	viewer := viewerArg(t, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}})
+	keys := explaintest.NewIndexKeys(database.Pool)
+	const seqScanOff = "set local enable_seqscan = off"
+	plans := map[string]json.RawMessage{
+		"a fresh plan": explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, RosterSessionsSQL, []string{seqScanOff}, []string{"no-record-one", "no-record-two"}, viewer),
+		"a reused plan": explaintest.AnalyzedGenericPlan(t, ctx, database.Pool, "roster_sessions", RosterSessionsSQL,
+			[]string{"text[]", "jsonb"}, []string{"'{no-record-one,no-record-two}'", "'" + string(viewer) + "'"}, seqScanOff),
+	}
+	for name, plan := range plans {
+		for _, index := range []string{"session_projects_session_bytes", "agent_sessions_id_bytes", "session_reached_projects_session_bytes", "session_owners_pair"} {
+			keys.RequireIndexKeyed(t, plan, index, "under "+name+", the roster's visibility", explaintest.CondRequired)
+		}
+	}
+}
+
 func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
-	// ses_pub acted in PUB and its pair is recorded; ses_unrecorded acted in PRIV before the fill
-	// reached its event, so no row places it anywhere yet, and the listener lists it with a
-	// credential that names PUB ("projects":["PUB"]: a record with no projects key names no list,
-	// and passes no open viewer while a project is private, filled or not). The record names a
-	// project because PartyClause holds a session party to the content rule too
-	// (SessionContentClause), which passes a listed session only when its list names a project or
-	// it wrote in one; [] would pass SessionClause and fail the conversation for that reason alone.
 	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
 		insert into session_projects (session_id, project_key) values ('ses_pub', 'PUB');
+		insert into session_owners (session_id, login) values ('ses_unrecorded', '`+carol+`');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"ses_unrecorded","projects":["PUB"]}]', now(), now() + interval '1 hour');
 	`); err != nil {
-		t.Fatalf("seed ses_pub's pair and ses_unrecorded's listener record: %v", err)
+		t.Fatalf("seed ses_pub's pair, and ses_unrecorded's tie and listener record: %v", err)
 	}
 	aliceSession := model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_alice"}}
 	resolve := func(name string, actor model.Actor) model.Viewer {
@@ -117,24 +227,11 @@ func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	}
 }
 
-// TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished: the reset of the backfill a
-// later slice adds empties session_projects and its marker and refills the pairs one by one, so in the
-// middle of a refill a session can hold its pair in a project the viewer sees and not yet its pair
-// in a private project the viewer does not see. The arm of a viewer that is not open trusted the
-// pairs as the open arm, before it waited for the marker, did not: so while a project is private
-// and the marker is absent, bob, a restricted member who sees PRIV alone, and bob's token that
-// lists PRIV each read no session but bob's own - not ses_refilled, whose PRIV pair is back and
-// whose OTHER pair is not, nor ses_listed, which has no pair and a listener record naming PRIV (the
-// arm of a restricted viewer that reads a listed record). Once the marker is written both read
-// them again, and with no private project both read them by their pairs and records alone, marker
-// or none (R9).
-//
-// Control: SessionClause passing the marker for an open viewer alone, as it did, and bob reads
-// ses_refilled and ses_listed while the refill is unfinished.
 func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
 		insert into session_projects (session_id, project_key) values ('ses_refilled', 'PRIV');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"ses_listed","projects":["PRIV"]}]', now(), now() + interval '1 hour');
@@ -215,11 +312,6 @@ func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing
 	}
 }
 
-// TestTheFillMarkerIsReadOncePerStatement: SessionClause's read of session_projects_filled names no
-// column of the row it tests, so the statement reads it once (an InitPlan), not once per row. A
-// read over fifty sessions, for an open viewer (alice) and for one that is not open (bob) of a
-// deployment that holds a private project, both with the marker and without it, scans
-// session_projects_filled in one loop.
 func TestTheFillMarkerIsReadOncePerStatement(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -244,9 +336,6 @@ func TestTheFillMarkerIsReadOncePerStatement(t *testing.T) {
 	}
 }
 
-// planLoops explains sql, run with args, and answers how many of its plan's nodes scan relation and
-// how many loops they ran in all, reading the plan through explaintest. A plan that scans relation
-// nowhere fails the test, since a count over it would measure nothing.
 func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any) (scans, total int) {
 	t.Helper()
 	var raw []byte
@@ -268,21 +357,6 @@ func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any)
 	return scans, total
 }
 
-// TestTheListenerRecordUsesItsPrimaryKey: SessionClause asks session_clause_visible about every row
-// its own SQL does not answer, and Postgres plans and runs that function's statement once a call,
-// never in the plan of the statement that binds the clause, so what a call reads is read as it
-// runs (functionCalls, auto_explain's plans of nested statements). For a read over fifty
-// sessions none of which has a pair, by an open viewer and by one that is not open, of a
-// deployment that holds a private project and has filled session_projects, the clause calls it
-// once a session, and each call reads route_roster_session_projects through its primary key,
-// keyed on id, in no node more than once. With no private project an open viewer's read calls it
-// not at all (R9). The function sets nothing for its calls (no SET clause, so no call saves and
-// restores a search_path): it names each table by its schema.
-//
-// Controls: drop route_roster_session_projects_pkey on the connection the read runs on, and each
-// call reads the projection by a sequential scan, which the test names as a search of no
-// route_roster_session_projects_pkey; take the open viewer's arm out of SessionClause's own SQL,
-// and the read with no private project makes fifty calls under each mode, which the test names.
 func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -300,9 +374,10 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 		select coalesce(proconfig, '{}') from pg_proc where proname = 'session_clause_visible'`).Scan(&settings); err != nil {
 		t.Fatalf("read session_clause_visible's settings: %v", err)
 	}
-	if len(settings) > 0 {
-		t.Errorf("session_clause_visible sets %v on each of its calls, want none: it names its tables by their schema", settings)
+	if want := []string{"search_path=pg_catalog, public, pg_temp"}; !slices.Equal(settings, want) {
+		t.Errorf("session_clause_visible runs with the settings %q, want %q alone, since it runs as its owner", settings, want)
 	}
+
 	const projection = "route_roster_session_projects"
 	read := `select count(*) from generate_series(1, 50) as n where ` + SessionClause("'ses_' || n", "$1")
 	keys := explaintest.NewIndexKeys(database.Pool)
@@ -320,7 +395,9 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
 		for _, mode := range planModes {
-			calls := functionCalls(t, database, mode, read, viewerArg(t, viewer))
+			calls := slices.DeleteFunc(functionCalls(t, database, mode, read, viewerArg(t, viewer)), func(call json.RawMessage) bool {
+				return slices.ContainsFunc(explaintest.Scans(t, call), func(scan explaintest.Scan) bool { return scan.Relation == "session_owners" })
+			})
 			if len(calls) != 50 {
 				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_clause_visible, want one a session", mode, person, len(calls))
 			}
@@ -349,26 +426,8 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 	}
 }
 
-// planModes are the plan_cache_mode values each caller of functionCalls runs its read under.
-// PostgreSQL 18 plans a function's statement with its argument values substituted (a custom plan)
-// and can move it to a plan made without them (a generic plan): a custom plan folds what the
-// arguments decide, so a call's plan can read no table at all, and a generic plan keeps every arm
-// of the body. A count of calls must hold under both, so each caller asserts it under each.
 var planModes = []string{"force_custom_plan", "force_generic_plan"}
 
-// functionCalls runs sql with args on a connection of its own, with sequential scans off and
-// plan_cache_mode set to mode, on which auto_explain sends the client, as a notice, the analyzed
-// plan of every statement the connection runs, those a function runs included, and answers the
-// plan of each statement other than sql: each call of the rule function the read's clause asks,
-// session_clause_visible for SessionClause and session_content_visible for SessionContentClause.
-// Nothing else in these reads runs a statement of its own: besides the rule function, which
-// Postgres never inlines, since its body holds subqueries, the clauses' SQL and both functions'
-// bodies call only built-in functions and operators. So a call is known by being a statement of
-// its own, and not by its text or by what its plan reads: a stored (SQL-standard) body gives
-// auto_explain no query text, since the executor hands it the function's prosrc, which is empty
-// for such a body, and under a custom plan the arguments can fold session_clause_visible's CASE to
-// a Result that reads no table. A connection that sent no plan of sql itself fails the test, since
-// its silence about the calls would then say nothing.
 func functionCalls(t *testing.T, database *store.Store, mode, sql string, args ...any) []json.RawMessage {
 	t.Helper()
 	ctx := context.Background()

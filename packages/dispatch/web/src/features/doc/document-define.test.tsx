@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import type { Ask, DefineInput, Definition } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { useDocumentDefine } from "./document-define";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -28,7 +29,7 @@ function DocumentHost({
   retryKey: string;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const { define, popover } = useDocumentDefine(root, place, asks, retryKey);
+  const { define, definition } = useDocumentDefine(root, place, asks, retryKey);
   return (
     <div>
       <button onClick={define} type="button">
@@ -44,12 +45,11 @@ function DocumentHost({
           <p data-testid="block-2">Second block question.</p>
         </div>
       </div>
-      {popover}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
     </div>
   );
 }
 
-/** The document `doc-1` drawn live, or at the saved version `version`. */
 function renderHost(retryKey: string, version?: number) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -148,9 +148,6 @@ test("a selection starting in the document and running into a decision block, or
   expect(calls[1]).toMatchObject({ document: "doc-1" });
 });
 
-// A saved version the page draws names itself, for the document's own words and for a decision
-// block's: Dispatch reads the words where the reader reads them, the block's question as that
-// version holds it, and not the latest version's.
 test("a saved version names its version, for a selection of the document and of a decision block", async () => {
   const user = userEvent.setup();
   const { calls } = mockDefinition();

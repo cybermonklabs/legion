@@ -4,10 +4,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The default-off input must leave existing pods unchanged. When enabled it reaches only the
-// app, in every mode that runs Dispatch, beside the existing permission switch.
 func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 	t.Parallel()
 	for _, mode := range dispatchSwitchModes {
@@ -41,8 +41,41 @@ func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 	}
 }
 
-// parentStatusRuleProjectsOf is the parent-status rule's projects with the rule beside another
-// input (enabled), and none without it.
+func TestTheIssueCreateOutageProjectsInputRendersTheSetting(t *testing.T) {
+	t.Parallel()
+	for _, mode := range dispatchSwitchModes {
+		t.Run(mode.name, func(t *testing.T) {
+			args := mode.args()
+			args.IssueCreateScope = true
+			unset, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.NotContains(t, appEnv(t, unset), "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS")
+
+			args = mode.args()
+			args.IssueCreateScope = true
+			args.IssueCreateOutageProjects = []string{"LEGION", "ACME"}
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.Equal(t, "LEGION ACME", appEnv(t, m)["DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"])
+			requireOnlyTheAppEnvDiffers(t, unset, m, "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS")
+
+			for _, row := range []struct {
+				projects []string
+				want     string
+			}{
+				{[]string{"legion"}, contracts.ProjectKeyRule},
+				{[]string{"LEGION", "LEGION"}, "issueCreateOutageProjects names LEGION twice"},
+			} {
+				args := mode.args()
+				args.IssueCreateOutageProjects = row.projects
+				_, err := runDispatch(t, args, true)
+				require.ErrorContains(t, err, "issueCreateOutageProjects")
+				require.ErrorContains(t, err, row.want)
+			}
+		})
+	}
+}
+
 func parentStatusRuleProjectsOf(enabled bool) []string {
 	if enabled {
 		return []string{"ACME"}

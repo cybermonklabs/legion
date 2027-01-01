@@ -1,7 +1,9 @@
+import { createButton } from "@legion/design/dom";
 import type { ResolvedPos } from "@milkdown/kit/prose/model";
 import { type EditorState, NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { blockIdOf } from "./editor/schema/block-ids";
 import { OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 import { canFold, outlineFoldsKey, toggleFold, visibleSiblings } from "./outliner-folds";
 import { moveDirection } from "./outliner-keys";
@@ -16,6 +18,7 @@ import {
   selectedOutlineNodes,
 } from "./outliner-structure";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
+import { handleDrop, withTransfer } from "./transfers";
 
 interface DragRange {
   from: number;
@@ -33,7 +36,6 @@ interface ControlChange {
 }
 const controlsKey = new PluginKey<ControlsState>("outline-controls");
 
-/** Resolve only the pointed-at or caret block. Tables and typed blocks remain opaque. */
 function outlineAt($pos: ResolvedPos): OutlineNode | undefined {
   for (let depth = 1; depth < $pos.depth; depth++) {
     const node = $pos.node(depth);
@@ -62,7 +64,6 @@ function caretNode(view: EditorView): OutlineNode | undefined {
 function pointNode(view: EditorView, event: MouseEvent): OutlineNode | undefined {
   const rect = view.dom.getBoundingClientRect();
   const left = Math.max(rect.left + 1, Math.min(rect.right - 1, event.clientX));
-  // A native drag can still target the block it just left. Hit-test its current coordinates.
   const target = view.root.elementFromPoint(left, event.clientY)?.closest("p,h1,h2,h3,h4,h5,h6");
   if (target && view.dom.contains(target))
     return outlineAt(view.state.doc.resolve(view.posAtDOM(target, 0)));
@@ -72,16 +73,11 @@ function pointNode(view: EditorView, event: MouseEvent): OutlineNode | undefined
   return outlineAt(view.state.doc.resolve(inside?.isTextblock ? hit.inside + 1 : hit.pos));
 }
 
-/** Where a drop after `target` lands: directly below it, or, where it is folded, after the hidden
- *  blocks directly below it, which are drawn as nothing (`landingAt`). `last` is the last block
- *  the drop lands after, where its line is drawn. */
 export function dropAfter(state: EditorState, target: OutlineNode): { pos: number; last: number } {
   const pos = landingAt(state.doc, target.pos + target.node.nodeSize, visibleSiblings(state));
   return { pos, last: pos - (state.doc.resolve(pos).nodeBefore?.nodeSize ?? 0) };
 }
 
-/** Like Milkdown's BlockProvider, one handle lives outside the editable, never in a block.
- * Its public clipboard serializer also supports nested items and whole heading sections. */
 export const outlinerControlsPlugin = $prose(
   () =>
     new Plugin<ControlsState>({
@@ -139,8 +135,7 @@ export const outlinerControlsPlugin = $prose(
         wrapper.className = "proof-outline-controls";
         wrapper.contentEditable = "false";
         wrapper.hidden = true;
-        const control = document.createElement("button");
-        control.type = "button";
+        const control = createButton(document, { look: "outline-handle" });
         wrapper.append(control);
         (view.dom.parentElement ?? document.body).append(wrapper);
         const line = document.createElement("div");
@@ -178,11 +173,7 @@ export const outlinerControlsPlugin = $prose(
             if (!wrapper.hidden) wrapper.hidden = true;
             return;
           }
-          // Read both anchors before style writes can invalidate layout.
-          // Nested items share the page margin, not the bullet or checkbox's own slot.
           const left = `${root.getBoundingClientRect().left}px`;
-          // A block can wrap across many lines. Anchor to its first inline position, not the
-          // block's height; CSS centers either target height on that rendered line.
           const firstLine = view.coordsAtPos(
             active.pos + (active.node.type.name === "list_item" ? 2 : 1)
           );
@@ -224,8 +215,8 @@ export const outlinerControlsPlugin = $prose(
           const lineChanged =
             active?.node.type !== target.node.type ||
             active?.node.attrs.level !== target.node.attrs.level;
-          if (active?.node.attrs.blockId !== target.node.attrs.blockId)
-            wrapper.dataset.outlineBlockId = target.node.attrs.blockId ?? "";
+          if (active === undefined || blockIdOf(active.node) !== blockIdOf(target.node))
+            wrapper.dataset.outlineBlockId = blockIdOf(target.node) ?? "";
           active = target;
           const accessChanged = control.draggable !== view.editable;
           if (accessChanged) {
@@ -263,10 +254,6 @@ export const outlinerControlsPlugin = $prose(
           }
           const changedAbove =
             previous !== undefined && controlsKey.getState(previous)?.layout !== state?.layout;
-          // Typing in the nonempty block the control serves leaves its first-line position and
-          // handle intact. Where the typing moves no fold's position, this update then reads no
-          // layout, asks for no animation frame and walks neither the document nor a section:
-          // `canFold` reads one sibling or the child count.
           if (
             changed ||
             lineChanged ||
@@ -281,9 +268,6 @@ export const outlinerControlsPlugin = $prose(
         };
         const pointer = (event: PointerEvent) => {
           if (pressing || controlsKey.getState(view.state)?.drag) return;
-          // A mouse or pen serves the block under it, on a touch screen too. Touch serves the
-          // caret's block alone; the mouse events a browser sends after a tap are no pointer
-          // events, so a tap never reads as a hover.
           const hovers = event.pointerType === "mouse" || event.pointerType === "pen";
           setPointed(hovers ? (pointNode(view, event)?.pos ?? null) : null);
         };
@@ -297,8 +281,6 @@ export const outlinerControlsPlugin = $prose(
         };
         const focus = () => update();
         const selectionChange = () => {
-          // Focused editable caret changes reach the plugin view update, including appended
-          // caret repairs. Native selections without editor focus need not dispatch state.
           if (!view.editable || !view.hasFocus()) update();
         };
         const blur = (event: FocusEvent) => {
@@ -340,15 +322,11 @@ export const outlinerControlsPlugin = $prose(
         window.addEventListener("blur", release);
         control.addEventListener("pointerdown", (event) => {
           if (destroyed || view.isDestroyed || event.button !== 0) return;
-          // Native focus and selection changes can precede click. Keep the target until
-          // click or cancellation without cancelling the mouse event that starts a drag.
           pressing = true;
           dragged = false;
         });
         control.addEventListener("mousedown", (event) => {
           dragged = false;
-          // Editable buttons must retain the browser's native drag gesture. Read-only folds
-          // keep the text selection instead of moving focus out of the document.
           if (destroyed || view.isDestroyed || !view.editable) event.preventDefault();
         });
         control.addEventListener("click", () => {
@@ -362,7 +340,6 @@ export const outlinerControlsPlugin = $prose(
           )
             return;
           toggleFold(view, active.pos);
-          // Keep editor shortcuts on the text selection after a pointer click takes focus.
           if (view.editable) view.focus();
         });
         control.addEventListener("dragstart", (event) => {
@@ -449,8 +426,6 @@ export const outlinerControlsPlugin = $prose(
           if (!moveOutlineRange(view.state.tr, source.from, source.to, pos)) return undefined;
           let edge = after ? rect.bottom : rect.top;
           if (landing && landing.last !== target.pos) {
-            // `until-found` still lays a hidden block out, with size containment: the line is
-            // drawn below the last block the drop lands after, where the dropped block lands.
             const last = view.nodeDOM(landing.last);
             if (last instanceof HTMLElement) edge = last.getBoundingClientRect().bottom;
           }
@@ -471,6 +446,7 @@ export const outlinerControlsPlugin = $prose(
           if (!source) return;
           event.preventDefault();
           event.stopPropagation();
+          const arrival = handleDrop(view);
           const at = destination(event);
           hideLine();
           view.dragging = null;
@@ -486,7 +462,7 @@ export const outlinerControlsPlugin = $prose(
             moveOutlineRange(tr, source.from, source.to, at)
           ) {
             // ProseMirror scrolls the moved selection; this is not the page's saved reading place.
-            dispatchAsOwnUndoStep(view, tr.scrollIntoView());
+            dispatchAsOwnUndoStep(view, withTransfer(tr.scrollIntoView(), arrival));
             view.focus();
           }
         };
@@ -497,7 +473,6 @@ export const outlinerControlsPlugin = $prose(
               : view.root.elementFromPoint(event.clientX, event.clientY);
           if (!view.dom.contains(target)) hideLine();
         };
-        // Capture before ProseMirror's native text-drop path; all handles share this command.
         view.dom.addEventListener("dragenter", over, true);
         view.dom.addEventListener("dragover", over, true);
         view.dom.addEventListener("drop", drop, true);

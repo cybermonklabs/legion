@@ -4,13 +4,12 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// registrationCause is one cause that sends a session's registration to the full path: a change
-// of what the session asks, or a repair a full registration makes, which the registration this
-// listener keeps of the session no longer holds. Each is a member of registrationCauses.
 type registrationCause int
 
 const (
@@ -35,13 +34,11 @@ const (
 	causeDeleteRepairReadFailed
 	causeFormerHolderUnnarrowed
 	causeLeftOutTopic
+	causeInterestRowHeld
+	causeTrustEnded
+	causeRemovalUnanswered
 )
 
-// causeReach is how a cause reaches the listener that answers the session's registrations, one
-// bit for each way: by a revision that listener compares at each registration (the entry's by its
-// compare-and-swap, the interest row's in its cache, the known record's by the fence), in the task
-// that holds the machine's durable binding and relays the session (local), or by the decision's own
-// read at each registration.
 type causeReach uint8
 
 const (
@@ -50,8 +47,6 @@ const (
 	reachDecision
 )
 
-// registrationCauseEntry is one member of registrationCauses: the cause, what it is, where it
-// arises, and how it reaches the answering listener.
 type registrationCauseEntry struct {
 	cause   registrationCause
 	what    string
@@ -59,15 +54,14 @@ type registrationCauseEntry struct {
 	reaches causeReach
 }
 
-// registrationCauses is every cause of a full registration, one entry for each.
 var registrationCauses = []registrationCauseEntry{
 	{cause: causeFieldChanged, what: "a request field of the full-path class changed, or plugin or plugin_version changed while delivery.consumer is false, or delivery.resume names a stream other than the kept answer's, which the full path answers a gap",
 		arises: "the request (subscribeFieldClasses, keptRegistration.resumesAnotherStream)", reaches: reachDecision},
-	{cause: causePrincipalChanged, what: "the principal or the token's projects changed",
-		arises: "requestPrincipal, registeringProjects", reaches: reachDecision},
+	{cause: causePrincipalChanged, what: "the principal, the token's projects or its broker mark changed, or the known record's scope is not the token's projects",
+		arises: "requestPrincipal, registeringProjects, brokerCaller, session.Admission.Holds", reaches: reachDecision},
 	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
 		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
-	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, a mark, a 503 after registrationPlanAttempts, any answer but 200",
+	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, the first registration whose consumer this process does not know to be its own create, a mark, a 503 after registrationPlanAttempts, any answer but 200",
 		arises: "the listener's own memory of the session", reaches: reachLocal},
 	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's PutClearingGap, an edge renewal, a gap mark set or cleared, a delete or a reap on any listener, a lapse",
 		arises: "session.SessionRegistry's other writes and deletes", reaches: reachRevision},
@@ -85,11 +79,11 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "bus.Client.DeployedStreamCaptures", reaches: reachDecision},
 	{cause: causeFilterUnconfirmed, what: "a consumer filter write whose fence ends unconfirmed: left unjudged, on an older interest row, the session's lock not free, or a step that did not answer, an unsubscribe's or the admin route's refollow and the unsubscribe route's retry among them",
 		arises: "any listener's settle, refollow, takeover narrowing, repair or relay settle (fenceFilterWrite, storedFilterWrite)", reaches: reachRevision | reachLocal},
-	{cause: causeConsumerMissing, what: "the consumer missing at the relay: paused with no consumer, a grant refused at a restart, an edge run ended with no admission, a run that ended",
+	{cause: causeConsumerMissing, what: "the consumer missing at the relay: a restart that found none, a grant refused at a restart, an edge run ended with no admission, a run that ended",
 		arises: "the relay, which runs only in the task that holds the durable binding (sessionRelays.restartFailed, relayRun.ended)", reaches: reachLocal},
 	{cause: causeConsumerMissingOffRelay, what: "the consumer missing, met outside the relay: a filter step that finds no consumer, or a delete's repair whose Ensure was answered with an error",
 		arises: "any listener (storedFilterStep; repairRegistered after tryDelete)", reaches: reachRevision},
-	{cause: causeConsumerRecreated, what: "the consumer created again at a new start: RestartAtFloor or RestartAtFloorDroppingRequests in the relay, or a repair's create after a registration",
+	{cause: causeConsumerRecreated, what: "the consumer created again at a new start: RestartAtFloor, RestartAtFloorDroppingRequests or RestartAtFloorDroppingUnfollowed in the relay, or a repair's create after a registration",
 		arises: "the relay in the binding task; the registering listener, whose entry write moves the revision", reaches: reachLocal | reachRevision},
 	{cause: causeConsumerDeletedAndCreated, what: "the consumer deleted and created again by another listener's session reaper, clean stop, consumer sweep or retry by name",
 		arises: "the repairing listener (tryDelete, repairRegistered), whose rewrite of the entry follows the create (rewriteAfterDelete, sessionRewrites)", reaches: reachLocal | reachRevision},
@@ -97,43 +91,34 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the registering listener, in its own full registration (confirmRegistered, or sendCreate for a create still in flight)", reaches: reachLocal | reachRevision},
 	{cause: causeDeleteRepairUnanswered, what: "a repair after a delete whose Ensure did not answer",
 		arises: "any listener's session reaper, clean stop, consumer sweep or retry by name (tryDelete), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
-	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed, or found no record on a replica that lags",
+	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed or found no record",
 		arises: "any listener's session reaper, clean stop, consumer sweep or retry by name (registeredTarget), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
 	{cause: causeFormerHolderUnnarrowed, what: "a former holder's consumer filter left unnarrowed by a takeover",
 		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},
 	{cause: causeLeftOutTopic, what: "a left-out topic in the stored row or record, which an earlier build stored",
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
+	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
+		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
+	{cause: causeTrustEnded, what: "a kept registration as old as registrationTrustedFor allows its session, once the hub answers the reads that a full registration needs: a filter update that got no answer, on this listener or another, can change the consumer's filter late and move no revision, whether that update was overtaken, was sent before a take-over, came from a second live listener of the session, or only looked made because the consumer already showed its list",
+		arises: "the listener's clock (keptRegistration.trusted) and the hub's answer (hubAnswers)", reaches: reachDecision},
+	{cause: causeRemovalUnanswered, what: "a removal of topics from the interest row, sent by this listener at the row's revision, that got no answer: the bucket can still take it over the row that the heartbeat finds unchanged",
+		arises: "this listener's removals: the unsubscribe and admin routes, Dispatch's unfollow, the private-project hold, the edge prune (store.Registry.RemovalUnanswered)", reaches: reachDecision},
 }
 
-// subscribeFieldClass is what a field of POST /v1/interests/subscribe's body
-// (listenerwire.SubscribeRequest, SubscribeDelivery and SubscribeResume) does to the path the
-// registration takes. Each field has one class (subscribeFieldClasses).
 type subscribeFieldClass int
 
 const (
-	// fieldFullPathCause is a field whose change sends the registration to the full path.
 	fieldFullPathCause subscribeFieldClass = iota + 1
-	// fieldRidesEntryWrite is a field only the session entry holds, which the one write of an
-	// unchanged registration carries.
 	fieldRidesEntryWrite
-	// fieldRidesEntryWriteWhileConsumer rides the one write while delivery.consumer is true, and is
-	// a full-path cause while it is false.
 	fieldRidesEntryWriteWhileConsumer
-	// fieldNoChange is a field whose change is no change of the registration: the session's key,
-	// and the resume point. A resume point that names a stream other than the kept answer's is
-	// still a full-path cause, compared with that answer rather than with the last request
-	// (keptRegistration.resumesAnotherStream).
 	fieldNoChange
-	// fieldHolder holds fields of their own, each classed one by one.
 	fieldHolder
-	// fieldRefusedBeforeEitherPath is a field the route refuses before either path runs.
 	fieldRefusedBeforeEitherPath
 )
 
-// subscribeFieldClasses is the class of each field of the subscribe body, by its JSON path from
-// listenerwire.SubscribeRequest.
 var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"session_id":                fieldNoChange,
+	"registration_proof":        fieldNoChange,
 	"dir":                       fieldFullPathCause,
 	"topics":                    fieldFullPathCause,
 	"port":                      fieldRefusedBeforeEitherPath,
@@ -146,6 +131,7 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"plugin":                    fieldRidesEntryWriteWhileConsumer,
 	"plugin_version":            fieldRidesEntryWriteWhileConsumer,
 	"client_instance_id":        fieldFullPathCause,
+	"holder_epochs":             fieldNoChange,
 	"delivery":                  fieldHolder,
 	"delivery.consumer":         fieldFullPathCause,
 	"delivery.epoch":            fieldFullPathCause,
@@ -154,10 +140,6 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"delivery.resume.seq":       fieldNoChange,
 }
 
-// registrationMemorySize is how many distinct sessions the listener's memory of full registrations
-// holds: each session whose registration it keeps, and each session for which a full registration
-// left a cause generation behind, counted once, whether or not that registration is still running.
-// It is what bounds that memory by the sessions still registered with this listener.
 func (d *listenerDeps) registrationMemorySize() int {
 	if d.consumers == nil {
 		return 0
@@ -168,15 +150,28 @@ func (d *listenerDeps) registrationMemorySize() int {
 	return len(m.sessions)
 }
 
-// keptRegistration is the last complete registration, with the two revisions its heartbeat
-// compares. Its entry carries the stored gap mark and the immutable unknown JSON fields.
 type keptRegistration struct {
-	body       listenerwire.SubscribeRequest
-	principal  string
-	projects   []string
-	machineID  string
-	registered registeredSession
-	uncaptured map[string]struct{}
+	body        listenerwire.SubscribeRequest
+	principal   string
+	projects    session.TokenProjects
+	brokerToken bool
+	machineID   string
+	registered  registeredSession
+	uncaptured  map[string]struct{}
+	fullAt      time.Time
+}
+
+const (
+	registrationTrust       = 15 * time.Minute
+	registrationTrustSpread = 5 * time.Minute
+)
+
+func registrationTrustedFor(sessionID string) time.Duration {
+	return registrationTrust - sweepPhase(sessionID, registrationTrustSpread)
+}
+
+func (k *keptRegistration) trusted(now time.Time) bool {
+	return now.Sub(k.fullAt) < registrationTrustedFor(k.body.SessionID)
 }
 
 type registrationState struct {
@@ -184,11 +179,10 @@ type registrationState struct {
 	kept       *keptRegistration
 }
 
-// registrationMemory holds one state per session, including registrations still in flight.
-// Marks invalidate an in-flight generation without allocating state for an unremembered session.
 type registrationMemory struct {
 	mu       sync.Mutex
 	sessions map[string]registrationState
+	met      map[string]struct{}
 }
 
 var registrationGeneration atomic.Uint64
@@ -211,16 +205,33 @@ func (m *registrationMemory) get(sessionID string) (*keptRegistration, uint64) {
 	return state.kept, state.generation
 }
 
-// mark drops the retained registration and invalidates a full registration still in flight, for a
-// session a cause of registrationCauses has met.
 func (m *registrationMemory) mark(sessionID string) {
 	m.mu.Lock()
 	delete(m.sessions, sessionID)
 	m.mu.Unlock()
 }
 
-// forgetGeneration drops only the state the request first saw, never a later overlapping
-// registration's result.
+func (m *registrationMemory) meet(sessionID string, generation uint64, made bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[sessionID].generation != generation {
+		return false
+	}
+	if m.met == nil {
+		m.met = make(map[string]struct{})
+	}
+	_, before := m.met[sessionID]
+	m.met[sessionID] = struct{}{}
+	return before || made
+}
+
+func (m *registrationMemory) forget(sessionID string) {
+	m.mu.Lock()
+	delete(m.sessions, sessionID)
+	delete(m.met, sessionID)
+	m.mu.Unlock()
+}
+
 func (m *registrationMemory) forgetGeneration(sessionID string, generation uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -232,6 +243,7 @@ func (m *registrationMemory) forgetGeneration(sessionID string, generation uint6
 func (m *registrationMemory) clear() {
 	m.mu.Lock()
 	clear(m.sessions)
+	clear(m.met)
 	m.mu.Unlock()
 }
 
@@ -263,16 +275,13 @@ func (m *registrationMemory) written(sessionID string, generation, revision uint
 	m.sessions[sessionID] = state
 }
 
-// sameRequest compares only fields whose changes need a full registration. The entry-only
-// fields and resume point ride the heartbeat, but for a resume point of another stream, which
-// resumesAnotherStream reads; plugin identity also decides unasked delivery.
 func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool {
 	before, now := subscribeDelivery(k.body), subscribeDelivery(body)
 	return slices.Equal(k.body.Topics, body.Topics) &&
 		k.body.Dir == body.Dir && k.body.Title == body.Title &&
 		slices.Equal(k.body.Capabilities, body.Capabilities) &&
 		k.body.ClientInstanceID == body.ClientInstanceID &&
-		before.Consumer == now.Consumer && before.Epoch == now.Epoch &&
+		before.Consumer == now.Consumer && before.Epoch == now.Epoch && before.ConfirmsGap == now.ConfirmsGap &&
 		(now.Consumer || k.body.Plugin == body.Plugin && k.body.PluginVersion == body.PluginVersion)
 }
 

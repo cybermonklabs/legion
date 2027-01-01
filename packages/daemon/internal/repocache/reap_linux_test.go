@@ -17,21 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reapExited reaps the orphans a process is handed as their subreaper.
-// A separate helper becomes a subreaper so no other test's processes are in reach.
-// A fixed one-second wait could make the reap pass before a delayed orphan exited.
-// The helper holds the grandchild alive until the outer shell exits and adoption is complete.
-// It then releases the orphan, observes zombie state Z and makes exactly one production reapExited pass.
-// Holding the child until adoption keeps the outer shell from reaping it first.
 func TestReapExitedReapsOrphans(t *testing.T) {
 	if os.Getenv("REPOCACHE_REAP_HELPER") == "1" {
 		const prSetChildSubreaper = 36
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
 			t.Fatalf("setup: prctl: %v", errno)
 		}
-		// Remaining fails by name when a finite deadline leaves at most the fixed 30-second margin.
-		// Call it before Context for that failure, not to choose the context's duration.
-		// With -timeout 0 there is no deadline, so Remaining does not fail.
 		testwait.Remaining(t)
 		ctx := testwait.Context(t)
 		held, release, err := os.Pipe()
@@ -43,10 +34,6 @@ func TestReapExitedReapsOrphans(t *testing.T) {
 		stop := context.AfterFunc(ctx, func() { _ = release.Close() })
 		defer stop()
 
-		// ExtraFiles[0] becomes fd 3 in the outer shell. Only the read end is inherited.
-		// The write end stays private to this helper. EOF releases even a child that reaches read late.
-		// The redirects keep the orphan off Output's pipes and override a background job's
-		// default /dev/null stdin. Output returns after the outer shell exits, before release.
 		command := exec.CommandContext(ctx, "/bin/sh", "-c", "/bin/sh -c 'read hold' <&3 >/dev/null 2>&1 & echo $!")
 		command.ExtraFiles = []*os.File{held}
 		printed, err := command.Output()
@@ -74,7 +61,6 @@ func TestReapExitedReapsOrphans(t *testing.T) {
 			t.Fatalf("release orphan %d: %v", orphan, err)
 		}
 
-		// Observe the released orphan's zombie state before the single reap pass.
 		poll := time.NewTicker(testwait.Poll)
 		defer poll.Stop()
 		for {
@@ -100,19 +86,13 @@ func TestReapExitedReapsOrphans(t *testing.T) {
 		fmt.Println("orphan-ended=zombie")
 		reaped, err := reapExited()
 		fmt.Printf("reaped=%d err=%v\n", reaped, err)
-		// Return runs the helper's defers and prevents entry into the parent re-execution path.
 		return
 	}
-	args := []string{"-test.run=^TestReapExitedReapsOrphans$"}
-	// The child gets the remaining time minus five seconds, truncated to whole seconds.
-	// Those five seconds leave the parent time to report the result.
-	// Floor the timeout at one second to avoid unlimited -test.timeout=0s.
-	// With no deadline, omit the flag and leave the child unbounded.
-	if deadline, ok := t.Deadline(); ok {
-		left := time.Until(deadline.Add(-5 * time.Second)).Truncate(time.Second)
-		args = append(args, "-test.timeout="+max(left, time.Second).String())
-	}
-	command := exec.Command(os.Args[0], args...)
+	run := testwait.Context(t)
+	end, _ := run.Deadline()
+	left := time.Until(end.Add(-5 * time.Second)).Truncate(time.Second)
+	args := []string{"-test.run=^TestReapExitedReapsOrphans$", "-test.timeout=" + max(left, time.Second).String()}
+	command := exec.CommandContext(run, os.Args[0], args...)
 	command.Env = append(os.Environ(), "REPOCACHE_REAP_HELPER=1")
 	out, err := command.CombinedOutput()
 	t.Logf("%s", out)
@@ -124,10 +104,6 @@ func TestReapExitedReapsOrphans(t *testing.T) {
 	}
 }
 
-// orphanState reads the state letter after the last ')' in /proc/<pid>/stat.
-// Command names can contain ')'.
-// Missing or unusable stat is an error, not an exit observation.
-// Only the subreaper's single production reapExited pass may collect the adopted orphan.
 func orphanState(pid int) (string, error) {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {

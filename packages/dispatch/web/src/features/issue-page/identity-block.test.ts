@@ -1,20 +1,22 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 
-import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
+import {
+  bringOnScreen,
+  CLEARANCE,
+  FOOT_HEIGHT_PROPERTY,
+  HEADER_SCROLLS_QUERY,
+  IDENTITY_HEIGHT_PROPERTY,
+  useIdentityBlock,
+} from "./identity-block";
 
-/** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
 function scrolledTo(y: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
 }
 
-// R11: the identity block draws its shadow once the page has scrolled more than 40 px, as the
-// prototype's `#hdr-sticky.stuck` does (`scrollY > 40`), and not at the first pixel; a place
-// the page restores past 40 px draws it in the commit that restores it.
 test("the header's shadow appears only after 40 px of scroll", () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const original = globalThis.ResizeObserver;
-  // happy-dom has no `ResizeObserver`, and the block's height is no part of this case.
   globalThis.ResizeObserver = class {
     observe() {}
     unobserve() {}
@@ -51,21 +53,15 @@ test("the header's shadow appears only after 40 px of scroll", () => {
   }
 });
 
-// At 760 px and below the header scrolls away with the page and the filter row is the band that
-// stays, so the header is never stuck there and draws no shadow, however far the page has
-// scrolled; once the width passes 760 px, the same place draws it.
 test("the header draws no shadow where it scrolls away", () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const original = globalThis.ResizeObserver;
   const originalMatchMedia = window.matchMedia;
-  // happy-dom has no `ResizeObserver`, and the block's height is no part of this case.
   globalThis.ResizeObserver = class {
     observe() {}
     unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
-  // A width the test moves while the hook is mounted: happy-dom delivers no `change` to a list
-  // made before its viewport moves, so each list answers the one width and hears it move.
   const changes: ((event: Event) => void)[] = [];
   let narrow = true;
   window.matchMedia = ((query: string) =>
@@ -106,5 +102,50 @@ test("the header draws no shadow where it scrolls away", () => {
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+test("an item brought on screen from below or from above stands whole between the band and the foot, whatever room it leaves", () => {
+  const published = document.documentElement.style;
+  const [band, foot] = [50, 60];
+  const room = window.innerHeight - band - foot;
+  const item = document.createElement("div");
+  let top = 0;
+  let height = 0;
+  const box = spyOn(item, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, top, 300, height)
+  );
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_across: number, by: number) => {
+    top -= by;
+  }) as typeof window.scrollBy);
+  published.setProperty(IDENTITY_HEIGHT_PROPERTY, `${band}px`);
+  published.setProperty(FOOT_HEIGHT_PROPERTY, `${foot}px`);
+  try {
+    for (const [spare, under] of [
+      [100, CLEARANCE],
+      [2 * CLEARANCE, CLEARANCE],
+      [CLEARANCE, CLEARANCE / 2],
+      [2, 1],
+      [0, 0],
+    ] as const) {
+      height = room - spare;
+      top = window.innerHeight + 400;
+      bringOnScreen(item);
+      expect(
+        [top - band, window.innerHeight - foot - (top + height)],
+        `the room over and under an item from below that leaves ${spare} px`
+      ).toEqual([spare - under, under]);
+      top = -400 - height;
+      bringOnScreen(item);
+      expect(
+        [top - band, window.innerHeight - foot - (top + height)],
+        `the room over and under an item from above that leaves ${spare} px`
+      ).toEqual([under, spare - under]);
+    }
+  } finally {
+    published.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+    published.removeProperty(FOOT_HEIGHT_PROPERTY);
+    scrolled.mockRestore();
+    box.mockRestore();
   }
 });

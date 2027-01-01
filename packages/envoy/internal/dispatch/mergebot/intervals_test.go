@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergebot
 
 import (
@@ -19,8 +21,6 @@ func TestABotTakesTheDeploymentsPausesForEachIntervalItLeavesZero(t *testing.T) 
 	}
 }
 
-// The runtime proof runs on FastIntervals, so they keep each of the deployment's pauses in the same
-// proportion to the step, as the recovery checks assume.
 func TestFastIntervalsKeepTheDeploymentsRatios(t *testing.T) {
 	fast := FastIntervals()
 	for _, pair := range []struct {

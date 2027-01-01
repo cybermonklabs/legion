@@ -1,7 +1,4 @@
-/** These scenarios need the live document server: two readers exchange structural moves,
- * peer edits and Undo/Redo, and assertions compare the persisted document with both editors.
- * Local folds must leave the server's document token unchanged, including on closed issues.
- * @stack real the live document room relays two readers' moves, peer edits and Undo/Redo, and
+/** @stack real the live document room relays two readers' moves, peer edits and Undo/Redo, and
  * stores the document whose token the rows read back */
 import { createIssue, createProject, getArtifactText, listComments, patchIssue } from "./api";
 import {
@@ -16,13 +13,13 @@ import {
   selectEditorQuote,
   selectEditorText,
 } from "./editor";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { type Item, listItems } from "./list-items";
 import { settledValue } from "./settled";
 import { devices, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 async function keys(page: Page) {
-  // The context's user agent is fixed at creation; document loading cannot change this platform.
   const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
   return {
     move: mac ? "Meta+Shift" : "Alt+Shift",
@@ -43,8 +40,6 @@ async function blockControl(
   name?: string,
   { click = true }: { click?: boolean } = {}
 ) {
-  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop,
-  // where a row may leave the click out and keep the caret where it was.
   if (click) await source.click();
   await source.hover();
   const controls = page.locator(".proof-outline-controls:visible");
@@ -64,7 +59,6 @@ async function dragBlock(page: Page, source: Locator, target: Locator, edge: "be
   const start = await settledValue("source handle geometry", () => handle.boundingBox());
   const end = await settledValue("destination block geometry", () => target.boundingBox());
   if (!start || !end) throw new Error("Missing visible drag endpoints");
-  // This context's pointer capabilities are fixed at creation; document layout cannot change them.
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   expect(start.x).toBeGreaterThanOrEqual(0);
   expect(start.width).toBe(24);
@@ -75,7 +69,6 @@ async function dragBlock(page: Page, source: Locator, target: Locator, edge: "be
       return { top: rect.top, bottom: rect.bottom };
     })
   );
-  // The handle is entirely to the left of its text, not an overlay on the words.
   const text = await settledValue("source text geometry", () => source.boundingBox());
   if (!text) throw new Error("Missing source text");
   expect(start.x + start.width).toBeLessThanOrEqual(text.x);
@@ -354,6 +347,10 @@ test("heading and list folds are reader-local and preserve remote edits", async 
     await page.keyboard.press(`${key.mod}+Alt+f`);
     const nested = editor.locator("li > ul");
     await expect(nested).toHaveAttribute("hidden", "until-found");
+    await expect(nested, "the browser's Find reaches a folded list").toHaveCSS("display", "block", {
+      timeout: 0,
+    });
+    await expect(nested).toHaveCSS("content-visibility", "hidden", { timeout: 0 });
     await expect(peer.locator("li > ul")).not.toHaveAttribute("hidden");
     const sectionFold = await blockControl(
       page,
@@ -390,7 +387,6 @@ test("heading and list folds are reader-local and preserve remote edits", async 
 });
 
 // SLOW(>=2s): One reader folds and unfolds two list items by the gutter and by key in the live
-// editor, then a second reader opens the stored document.
 test("a list item folded on its own by the gutter or by key shows its child list the moment it unfolds", async ({
   page,
   browser,
@@ -401,18 +397,12 @@ test("a list item folded on its own by the gutter or by key shows its child list
     title: "List item folds",
     spec: "# Section\n\nIntro words\n\n- Parent\n  - Child item\n- Second item\n\n# Alone\n\n- Only item\n  - Only child\n\n# End\n\nVisible tail\n",
   });
-  // A document change redraws a child list that an unfold left hidden, so the folds start once
-  // the server holds the heading ids the editor writes as it opens the document.
   await openSpecAndAwaitHeadingIds(page, issue.key, issue.primary_artifact_id, "Visible tail");
   const editor = documentEditor(page);
   const key = await keys(page);
   const before = await getArtifactText(issue.primary_artifact_id);
-  // The reader is alone until every unfold is read: a second reader's caret adds decorations of
-  // its own, and a change to them would redraw such a list too.
   for (const [parent, child] of [
-    // Beside a sibling item, after a paragraph of its section.
     ["Parent", "Child item"],
-    // Alone in its section, straight after the heading.
     ["Only item", "Only child"],
   ] as const) {
     const item = editor.locator("li > p", { hasText: parent });
@@ -421,7 +411,6 @@ test("a list item folded on its own by the gutter or by key shows its child list
       await expect(nested).toHaveAttribute("hidden", "until-found");
       await expect(item).toBeVisible();
     };
-    // Read straight after the unfold, with no edit or selection change between them.
     const unfolded = async () => {
       await expect(nested).not.toHaveAttribute("hidden");
       await expect(editor.locator("li > p", { hasText: child })).toBeVisible();
@@ -597,6 +586,42 @@ test("a closed issue cannot be changed by the new shortcuts, paste or gutter but
   expect(after.markdown).toBe(before.markdown);
 });
 
+// SLOW(>=2s): a closed issue's document opened, its fold handle pressed by key and by pointer.
+test("a held Enter, a held Space and a click each fold or unfold a closed issue's heading once", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Heading\n\nBelow the heading.\n",
+    title: "One press, one fold",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  await openSpec(page, issue.key, "Below the heading.");
+  const editor = documentEditor(page);
+  await expect(editor).toHaveAttribute("contenteditable", "false");
+  await editor.getByText("Heading", { exact: true }).hover();
+  const handle = page.locator(".proof-outline-controls:visible").getByRole("button");
+  await expect(handle).toHaveAccessibleName("Fold block");
+  await handle.evaluate((button) => {
+    const folds: string[] = [];
+    new MutationObserver(() => {
+      folds.push(button.getAttribute("aria-expanded") ?? "none");
+      button.setAttribute("data-folds", folds.join(" "));
+    }).observe(button, { attributeFilter: ["aria-expanded"] });
+  });
+  await handle.focus();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(handle).toHaveAttribute("data-folds", "false");
+  await expect(handle).toBeFocused();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await expect(handle).toHaveAttribute("data-folds", "false true");
+  await handle.click();
+  await expect(handle).toHaveAttribute("data-folds", "false true false");
+});
+
 // SLOW(>=2s): Uses a real browser whose user agent selects the same Mac key convention as the shell.
 test("the Mac platform uses Cmd-Shift arrows, not Alt-Shift arrows, to move a block", async ({
   browser,
@@ -638,7 +663,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
       `# ${headingText}\n\n${paragraphText}\n\nEnd\n`,
       "End"
     );
-    // Context capabilities are fixed before the page opens, unlike the layout measured below.
     expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
     const heading = editor.locator("h1", { hasText: headingText });
     const paragraph = editor.locator(":scope > p", { hasText: paragraphText });
@@ -685,8 +709,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         Math.abs(target.y + target.height / 2 - (text.firstTop + text.firstBottom) / 2)
       ).toBeLessThan(1);
       if (name === "Fold block") {
-        // The form follows the input in use: a mouse on a touch device serves the block under it,
-        // and a tap serves the caret's block again.
         await paragraph.hover();
         await expect(
           controls.getByRole("button", { name: "Move block", exact: true })
@@ -701,7 +723,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         await expect(paragraph).not.toHaveAttribute("hidden");
       }
     }
-    // A tap is the input in use, so the caret's block, the empty line, decides the control.
     await editor.locator(":scope > p").last().tap();
     await placeCaret(page, "after", "End");
     await page.keyboard.press("Enter");
@@ -729,7 +750,6 @@ test("on a desktop pointer the block controls sit in the page column's margin, n
   );
   const text = await settledValue("heading text geometry", () => heading.boundingBox());
   if (!column || !controls || !text) throw new Error("Missing page column, controls or text");
-  // The navigation sidebar ends where the page column starts: no control is drawn over it.
   expect(controls.x).toBeGreaterThanOrEqual(column.x);
   expect(controls.x + controls.width).toBeLessThanOrEqual(text.x);
 });
@@ -769,11 +789,81 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
 
   await (await blockControl(page, folded, "Fold block")).click();
   await expect(item).not.toBeVisible();
-  // The fold closes above the next visible heading; the card stands there, not beside a block
-  // the reader sees below it, and its place is read from the fold rather than the hidden text.
   await expect.poll(async () => (await top(card)) <= (await top(next)) + 1).toBe(true);
 
   await (await blockControl(page, folded, "Unfold block")).click();
   await expect(item).toBeVisible();
   await expect.poll(async () => Math.abs((await top(card)) - openCard) < 4).toBe(true);
+});
+
+// SLOW(>=2s): It opens a spec and reads the outline handle beside a paragraph and a heading, open and folded.
+test("the outline handle draws a grip beside a block, a down chevron beside an open heading and a right chevron beside a folded one", async ({
+  page,
+}) => {
+  const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
+  const sign = (handle: Locator) =>
+    handle.evaluate((element) =>
+      [
+        getComputedStyle(element, "::before").content,
+        element.textContent,
+        ...[...element.querySelectorAll("svg")]
+          .filter((shape) => getComputedStyle(shape).display !== "none")
+          .map((shape) => shape.getAttribute("data-icon")),
+      ].join(" ")
+    );
+  const moveHandle = await blockControl(page, editor.getByText("Body text", { exact: true }));
+  await expect.poll(() => sign(moveHandle)).toBe("none  grip");
+  const fold = await blockControl(
+    page,
+    editor.getByRole("heading", { name: "Section" }),
+    "Fold block"
+  );
+  await expect.poll(() => sign(fold)).toBe("none  chevron-down");
+  await fold.click();
+  const unfold = page
+    .locator(".proof-outline-controls:visible")
+    .getByRole("button", { name: "Unfold block", exact: true });
+  await expect.poll(() => sign(unfold)).toBe("none  chevron-right");
+});
+
+// SLOW(>=2s): It opens a spec in a second Chromium launched with no font, where text has no size, so the caret picks each block, and reads the handle in each of its three signs.
+test("the outline handle draws its grip and chevrons in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
+    const controls = page.locator(".proof-outline-controls:not([hidden])");
+    const caretIn = async (block: Locator) => {
+      const id = await block.evaluate((element) => {
+        element.ownerDocument.getSelection()?.collapse(element.firstChild ?? element, 0);
+        return (element.closest("li") ?? element).getAttribute("data-block-id");
+      });
+      await expect(controls).toHaveAttribute("data-outline-block-id", id ?? "no block ID");
+    };
+    await editor.focus();
+    await caretIn(editor.getByText("Body text", { exact: true }));
+    const grip = await blankPlaces([
+      ["the grip beside a block", controls.locator('button[draggable="true"]')],
+    ]);
+    await caretIn(editor.getByRole("heading", { name: "Section" }));
+    const fold = controls.getByRole("button", { exact: true, name: "Fold block" });
+    const open = await blankPlaces([["the down chevron beside an open heading", fold]]);
+    await fold.dispatchEvent("click");
+    const folded = await blankPlaces([
+      [
+        "the right chevron beside a folded heading",
+        controls.getByRole("button", { exact: true, name: "Unfold block" }),
+      ],
+    ]);
+    expect(
+      [...grip, ...open, ...folded],
+      "the handles whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });

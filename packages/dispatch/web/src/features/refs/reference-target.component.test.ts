@@ -8,7 +8,8 @@ import { architectureTree } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import type { ArchitectureComponentRead } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { architectureQuery, useReferenceTarget } from "./reference-target";
+import { architectureQuery } from "./reference-queries";
+import { useReferenceTarget } from "./reference-target";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -29,6 +30,7 @@ function renderTarget(queryClient: QueryClient, route: Parameters<typeof useRefe
 
 test("a component's card is described by its prose, and one whose prose is blank has no description", () => {
   const component = (id: string, title: string, prose: string): ArchitectureComponentRead => ({
+    dependencies: [],
     depends_on: [],
     done: 0,
     external: false,
@@ -44,8 +46,6 @@ test("a component's card is described by its prose, and one whose prose is blank
     title,
     total: 0,
   });
-  // The engine gives each block an id of its own at each reading, so the described row's own
-  // tree is the one its card must carry.
   const relay = component("relay", "The relay", "Carries **events** between sessions.");
   const tree = architectureTree({
     components: [
@@ -54,8 +54,6 @@ test("a component's card is described by its prose, and one whose prose is blank
       component("broker", "Secrets broker", "  \n"),
     ],
   });
-  // The architecture read holds no `staleTime`, so a mount asks it again: the spy answers the
-  // tree the cache holds, and no read reaches the network.
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(tree);
   restore = () => getArchitecture.mockRestore();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -2,6 +2,7 @@ package text
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -10,8 +11,6 @@ import (
 	"time"
 )
 
-// A body that writes the same party inside code and outside it names it: the occurrence outside
-// carries no mark, which is what keeps it a delivering party (api.commentPartiesOf).
 func TestExtractMarksEachOccurrenceOnItsOwn(t *testing.T) {
 	body := "Run `dispatch://role/reviewer` and ask dispatch://role/reviewer about it."
 	located := ExtractAt(body, NewOrigins("https://dispatch.test"))
@@ -23,8 +22,6 @@ func TestExtractMarksEachOccurrenceOnItsOwn(t *testing.T) {
 	}
 }
 
-// Code ranges are read once per body, however many references stand in them, and they run in
-// order so a reference's offset can be looked up in them.
 func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
 	ranges := codeRanges(body)
@@ -39,7 +36,6 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 			t.Errorf("range %d starts inside range %d: %#v", index, index-1, ranges)
 		}
 	}
-	// The fenced block's own backticks open no span: the block took them.
 	if got := body[ranges[2].Start:ranges[2].End]; got != "```\nfenced `x`\n```\n" {
 		t.Errorf("the fenced range is %q", got)
 	}
@@ -48,8 +44,6 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 	}
 }
 
-// CodeRanges answers the ranges codeRanges reads, each a block exactly where codeBlocks read one:
-// the fenced and the indented block, and none of the three spans around them.
 func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
 	blocks, _, _ := codeBlocks(body)
@@ -71,11 +65,6 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 	}
 }
 
-// CodeRangesBesideLinks reads past each link tail its reader answers: a backtick in an address opens
-// no span, so the backticks after it pair as written, where CodeRanges, which reads no link, pairs
-// the address's backtick with the next one. A `]` inside a span that opened before it closes
-// nothing, so the reader is not asked there, and behind a byte order mark the reader is asked about
-// offsets into the body as given.
 func TestCodeRangesBesideLinksReadsPastTheTailsItsReaderAnswers(t *testing.T) {
 	for _, c := range []struct {
 		name, body    string
@@ -115,14 +104,6 @@ func TestCodeRangesBesideLinksReadsPastTheTailsItsReaderAnswers(t *testing.T) {
 	}
 }
 
-// The Go reader's half of the shared code range table: in each body, whose inline raw HTML or
-// autolinks decide where a code span opens, or which starts with a byte order mark this reader
-// drops before the first line, codeRanges reads the code its row lists, which is what
-// pmdoc.ReadForDisplay and the browser editor's parse draw as code there. The table is generated
-// from `DISPATCH_CODE_RANGES` in `@legion/contracts`, which
-// `packages/contracts/src/dispatch-code-ranges.test.ts` holds this file to, and the dashboard's
-// codeRanges walks the same rows (code-ranges.test.ts); the table's doc comment says what each
-// group of rows shows.
 func TestCodeRangesMatchTheSharedCodeTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-code-ranges.json")
 	if err != nil {
@@ -148,7 +129,6 @@ func TestCodeRangesMatchTheSharedCodeTable(t *testing.T) {
 	}
 }
 
-// codeTexts is the text of each code range codeRanges reads in body, in order.
 func codeTexts(body string) []string {
 	var texts []string
 	for _, code := range codeRanges(body) {
@@ -157,27 +137,49 @@ func codeTexts(body string) []string {
 	return texts
 }
 
-// A body near the 1 MiB request cap of openers that close nowhere inside their paragraph, each
-// kind's closer standing past a blank line, is read in one pass: a search for a closer answers
-// every later opener its answer covers, a declaration's passing every quote marker it skips. The
-// bound is generous for a loaded machine; a reader that searched again from every opener takes
-// minutes on these bodies.
-func TestCodeRangesReadUnclosedInlineHTMLInLinearTime(t *testing.T) {
+func TestCodeRangesReadWhatStaysOpenInLinearTime(t *testing.T) {
 	const size = 1 << 20
-	for _, test := range []struct{ name, unit, tail string }{
-		{"comments", "<!-- ", "\n\n-->"},
-		{"processing instructions", "<? ", "\n\n?>"},
-		{"CDATA sections", "<![CDATA[ ", "\n\n]]>"},
-		{"declarations", "<!a ", "\n\nb>"},
-		{"declarations on quoted lines", "> <!a\n", "\nb>"},
-		{"open tags", "<a b='", "\n\n'>"},
+	fill := func(unit string) string { return strings.Repeat(unit, size/len(unit)) }
+	grow := func(size int, unit func(int) string) string {
+		var b strings.Builder
+		for index := 1; b.Len() < size; index++ {
+			b.WriteString(unit(index))
+		}
+		return b.String()
+	}
+	inside := "\n" + fill(" ") + "x"
+	for _, test := range []struct{ name, body string }{
+		{"comments", fill("<!-- ") + "\n\n-->"},
+		{"processing instructions", fill("<? ") + "\n\n?>"},
+		{"CDATA sections", fill("<![CDATA[ ") + "\n\n]]>"},
+		{"declarations", fill("<!a ") + "\n\nb>"},
+		{"declarations on quoted lines", fill("> <!a\n") + "\nb>"},
+		{"open tags", fill("<a b='") + "\n\n'>"},
+		{"HTML blocks in list items", fill("- <div>\n")},
+		{"footnotes above blank lines", fill("[^a]: ") + fill("\n")},
+		{"footnotes above a line inside them all", fill("[^a]:") + inside},
+		{"footnotes with a space in the label above a line inside them all", fill("[^a b]:") + inside},
+		{"footnotes in quotes above a line inside them all", fill("> [^a]:") + inside},
+		{"footnotes in list items above a line inside them all", fill("- [^a]:") + inside},
+		{"footnotes above quoted lines", fill("[^a]:") + "\n" + fill(">\n")},
+		{"footnote labels", fill("[^")},
+		{"list markers", fill("- ") + inside},
+		{"quote markers", fill(">") + "\n" + fill(">")},
+		{"tables", fill("|a") + "\n" + fill("|-") + "\n" + fill("|`")},
+		{"table rows", "|a|\n|-|\n" + fill("|-|\n")},
+		{"front matter that nothing closes", "---\n" + fill("- a\n")},
+		{"typed blocks", fill(":::note{#n}\n") + inside},
+		{"classes on one block's opener", ":::note{" + fill(".x ") + "}\n"},
+		{"named attributes on one block's opener", ":::note{" + grow(size, func(index int) string { return fmt.Sprintf(`a%d="b" `, index) }) + "}\n"},
+		{"names written alone on one block's opener", ":::note{" + grow(size, func(index int) string { return fmt.Sprintf("a%d ", index) }) + "}\n"},
+		{"one long id on a block's opener", ":::note{#" + fill("a") + "}\n"},
+		{"backtick runs of growing width", grow(4*size, func(width int) string { return strings.Repeat("`", width) + " " })},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			body := strings.Repeat(test.unit, size/len(test.unit)) + test.tail
 			start := time.Now()
-			codeRanges(body)
+			codeRanges(test.body)
 			if elapsed := time.Since(start); elapsed > 3*time.Second {
-				t.Errorf("codeRanges() took %s on a %d-byte body; want one pass", elapsed, len(body))
+				t.Errorf("codeRanges() took %s on a %d-byte body; want one pass", elapsed, len(test.body))
 			}
 		})
 	}

@@ -2,25 +2,31 @@ package routes
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"testing"
 	"time"
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
-// linkPrincipals is a durable principal store that binds principal to email at run alone, as the
-// people store's binding would after one verified sign-in.
 type linkPrincipals struct {
 	email, run string
 	principal  auth.Principal
+	err        error
 }
 
 func (s linkPrincipals) SignInPrincipal(context.Context, string, string, string, auth.Principal) (string, error) {
@@ -32,6 +38,9 @@ func (s linkPrincipals) SignInSubjectPrincipal(context.Context, string, string, 
 }
 
 func (s linkPrincipals) BoundPrincipal(_ context.Context, email, run string) (auth.Principal, bool, error) {
+	if s.err != nil {
+		return auth.Principal{}, false, s.err
+	}
 	if email != s.email || run != s.run {
 		return auth.Principal{}, false, nil
 	}
@@ -53,9 +62,6 @@ const (
 
 var linkPrincipal = auth.Principal{Issuer: "https://issuer.example/pool", Subject: "subject-a"}
 
-// linkRouter is the router of a cookie-identity server at linkOrigin whose people store binds
-// linkPrincipal to linkEmail at linkRun, with alice's sessions at linkGeneration, and link, its
-// GitHub link settings; and the cookies a verified sign-in left alice's browser.
 func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	t.Helper()
 	sessions := &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}
@@ -72,13 +78,11 @@ func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, signedInAt(t, linkGeneration)
 }
 
-// startLink answers method at the link start from handler for a browser holding cookies, from
-// origin, with headers.
 func startLink(handler http.Handler, method, origin string, cookies []*http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, linkStartTarget, nil)
 	if origin != "" {
@@ -95,7 +99,6 @@ func startLink(handler http.Handler, method, origin string, cookies []*http.Cook
 	return response
 }
 
-// flowCookieOf is the link flow cookie response set, nil for none.
 func flowCookieOf(response *httptest.ResponseRecorder) *http.Cookie {
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.Name == githubLinkCookie {
@@ -105,28 +108,42 @@ func flowCookieOf(response *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
+var (
+	onwardRefresh = regexp.MustCompile(`<meta http-equiv="refresh" content="0; url=([^"]+)">`)
+	onwardLink    = regexp.MustCompile(`<a href="([^"]+)">`)
+)
+
+func onwardAddress(t *testing.T, start *httptest.ResponseRecorder, host string) *url.URL {
+	t.Helper()
+	requirePageHeaders(t, "the link start's page", host, start, framedByNoSite)
+	return onwardDestination(t, start)
+}
+
+func onwardDestination(t *testing.T, start *httptest.ResponseRecorder) *url.URL {
+	t.Helper()
+	refresh, link := onwardRefresh.FindStringSubmatch(start.Body.String()), onwardLink.FindStringSubmatch(start.Body.String())
+	if start.Code != http.StatusOK || start.Header().Get("Referrer-Policy") != "no-referrer" || start.Header().Get("Cache-Control") != "no-store" ||
+		refresh == nil || link == nil || refresh[1] != link[1] {
+		t.Fatalf("the link start: %d %v %s, want 200 with a page that goes on to the address it links, not stored, sending no referrer", start.Code, start.Header(), start.Body.String())
+	}
+	address, err := url.Parse(html.UnescapeString(link[1]))
+	if err != nil {
+		t.Fatalf("the link start sends the browser to %q: %v", link[1], err)
+	}
+	return address
+}
+
 var linkSettings = GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin, CallbackURL: linkCallback}
 
-// A verified browser principal's same-origin link start goes to GitHub's authorization with the
-// App's client id, the one callback, a state and the S256 challenge of the verifier its flow
-// cookie holds. The state is signed for its own purpose and names the initiating origin, a nonce
-// and the ten-minute expiry and nothing else: no person and no digest of one, since it travels in
-// URLs. The flow cookie is signed for a purpose of its own and binds the same nonce, the
-// verifier, the person, their principal, the session generation and the origin, for the same ten
-// minutes, HttpOnly and SameSite=Strict below /auth/github. Neither value opens as the other or as
-// a sign-in state, and a second start draws a fresh nonce and verifier.
 func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipal(t *testing.T) {
 	t.Parallel()
 	handler, cookies := linkRouter(t, linkSettings)
 	before := time.Now()
 	start := startLink(handler, http.MethodPost, linkOrigin, cookies, nil)
 	after := time.Now()
-	if start.Code != http.StatusSeeOther {
-		t.Fatalf("the link start: %d %s, want 303 to GitHub's authorization", start.Code, start.Body.String())
-	}
-	location, err := url.Parse(start.Header().Get("Location"))
-	if err != nil || location.Scheme+"://"+location.Host != linkGitHubOrigin || location.Path != "/login/oauth/authorize" {
-		t.Fatalf("the link start sent the browser to %q, want %s/login/oauth/authorize", start.Header().Get("Location"), linkGitHubOrigin)
+	location := onwardAddress(t, start, "dispatch.example")
+	if location.Scheme+"://"+location.Host != linkGitHubOrigin || location.Path != "/login/oauth/authorize" {
+		t.Fatalf("the link start sent the browser to %q, want %s/login/oauth/authorize", location, linkGitHubOrigin)
 	}
 	query := location.Query()
 	if query.Get("client_id") != linkClientID || query.Get("redirect_uri") != linkCallback || query.Get("code_challenge_method") != "S256" {
@@ -150,6 +167,9 @@ func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipa
 	if flow.Email != linkEmail || flow.Issuer != linkPrincipal.Issuer || flow.Subject != linkPrincipal.Subject ||
 		flow.Generation == nil || *flow.Generation != linkGeneration || flow.Origin != linkOrigin || flow.Nonce == "" || flow.Verifier == "" {
 		t.Errorf("the flow binds %+v, want %s, %+v, generation %d and %s", flow, linkEmail, linkPrincipal, linkGeneration, linkOrigin)
+	}
+	if drawn, err := base64.RawURLEncoding.DecodeString(flow.Nonce); err != nil || len(drawn) != 24 {
+		t.Errorf("the flow's nonce decodes to %d bytes (%v), want 24 bytes of base64url", len(drawn), err)
 	}
 	lifetime := int64(linkFlowLifetimes)
 	if flow.Exp < before.Unix()+lifetime || flow.Exp > after.Unix()+lifetime {
@@ -191,12 +211,6 @@ func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipa
 	}
 }
 
-// A link start begins nothing for a request that is no verified browser principal's, and sets no
-// flow cookie: another site's page is refused 403 ORIGIN_REFUSED by the origin guard; a machine
-// credential beside the browser's own cookies is refused 403 BROWSER_SIGN_IN_REQUIRED; a session
-// cookie with no principal cookie, on a server that runs no sign-in to send it to, is refused 403
-// BROWSER_SIGN_IN_REQUIRED; a request with no credential is 401 NO_IDENTITY; a GET is no start;
-// and a server whose link has no callback answers 503 GITHUB_LINK_UNCONFIGURED.
 func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincipal(t *testing.T) {
 	t.Parallel()
 	handler, cookies := linkRouter(t, linkSettings)
@@ -215,24 +229,22 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 		"a GET of the start's address": {http.MethodGet, "", cookies, nil, 0, ""},
 	} {
 		response := startLink(handler, tc.method, tc.origin, tc.cookies, tc.headers)
-		// A GET is answered as a path no route serves, or a method its route does not serve.
 		if tc.status == 0 && (response.Code != http.StatusNotFound && response.Code != http.StatusMethodNotAllowed) ||
 			tc.status != 0 && (response.Code != tc.status || tc.code != "" && errorCodeOf(t, response) != tc.code) {
 			t.Errorf("%s: %d %s, want %d %s", name, response.Code, response.Body.String(), tc.status, tc.code)
 		}
-		if flowCookieOf(response) != nil || response.Header().Get("Location") != "" {
-			t.Errorf("%s started a link: flow cookie %v, Location %q", name, flowCookieOf(response), response.Header().Get("Location"))
+		if flowCookieOf(response) != nil || onwardLink.MatchString(response.Body.String()) {
+			t.Errorf("%s started a link: flow cookie %v, %s", name, flowCookieOf(response), response.Body.String())
 		}
 	}
 
 	unconfigured, cookies := linkRouter(t, GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin})
 	response := startLink(unconfigured, http.MethodPost, linkOrigin, cookies, nil)
-	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured || flowCookieOf(response) != nil {
-		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() || flowCookieOf(response) != nil {
+		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
 }
 
-// A browser partition identifies the verified account, not its reusable email address.
 func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 	t.Parallel()
 	read := func(principal auth.Principal, verified bool) string {
@@ -251,7 +263,7 @@ func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 			t.Fatal(err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx)
+		handler, background := New(ctx, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 		request := httptest.NewRequest(http.MethodGet, linkOrigin+"/auth/whoami", nil)
 		session, binding := auth.IssuePrincipalSession(linkEmail, linkGeneration, linkRun, testSigningKey, true)
@@ -295,18 +307,42 @@ func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 	}
 }
 
-// Without the App's OAuth client secret, a configured client id and callback cannot complete a
-// link, so the start refuses before sending the browser to GitHub or setting a flow cookie.
 func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
 	t.Parallel()
 	link := linkSettings
 	link.ClientSecret = ""
 	handler, cookies := linkRouter(t, link)
 	response := startLink(handler, http.MethodPost, linkOrigin, cookies, nil)
-	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured {
-		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() {
+		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
-	if response.Header().Get("Location") != "" || flowCookieOf(response) != nil {
-		t.Errorf("a start without the client secret started a link: Location %q, flow cookie %v", response.Header().Get("Location"), flowCookieOf(response))
+	if onwardLink.MatchString(response.Body.String()) || flowCookieOf(response) != nil {
+		t.Errorf("a start without the client secret started a link: %s, flow cookie %v", response.Body.String(), flowCookieOf(response))
+	}
+}
+
+func TestGitHubLinkPrincipalFailureKeepsTheSignedInCaller(t *testing.T) {
+	t.Parallel()
+	rig := newLinkCompletionRigOn(t, &linkGitHub{}, nil, errors.New("the principal store is unavailable"))
+	for _, path := range []string{githubLinkStartPath, githubLinkCompletePath} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, linkOrigin+path, nil)
+			request.Header.Set("Origin", linkOrigin)
+			for _, cookie := range rig.cookies {
+				request.AddCookie(cookie)
+			}
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			if response.Code != http.StatusInternalServerError || errorCodeOf(t, response) != "IDENTITY_ERROR" {
+				t.Fatalf("the principal lookup failure answered %d %s, want 500 IDENTITY_ERROR", response.Code, response.Body.String())
+			}
+			want := map[string]any{
+				"kind": "user", "person": linkEmail, "scopes": []any{"person", "approve", "p0", "settings", "issue-create"},
+				"sign_in_required": false,
+			}
+			if problem := callerheadertest.Difference(response.Header().Values(callerheadertest.Header), want); problem != "" {
+				t.Error(problem)
+			}
+		})
 	}
 }

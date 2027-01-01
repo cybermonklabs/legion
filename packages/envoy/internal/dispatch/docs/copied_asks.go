@@ -3,7 +3,7 @@ package docs
 import (
 	"cmp"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,49 +11,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
-// blocks no ask of this document indexes (unindexed). Block ids are unique per document only
-// (asks_block_id_unique is on block_artifact_id and block_id), so a document copied from another
-// carries its ask blocks' ids, and an id an author chose, such as `decision`, can name unrelated
-// questions on two documents. A block is therefore a copy only of an ask on another document of
-// the same owner - the same issue, or for a project document the same project's other documents -
-// that indexes the same block id and asks exactly what the block asks (its question, options,
-// multiple and urgency, which a copy carries unchanged). A decided ask's current wording is the one
-// it was decided on, since settlement never takes a document's rewording of an answered or resolved
-// ask into its row (reconcileAskBlocks), so a match on the current wording shows a decision on what
-// the block asks. The one exception is an ask a task of an earlier release reworded, until its
-// decided wording is restored at boot or at its document's settlement (RestoreDecidedWordings,
-// restoreDocumentDecidedWordings): a copy settled before then matches the rewording and shows the
-// decision on it, and the restoration settles that copy again (owedCopiesOf), which then opens the
-// block's own ask. The block may also ask an earlier wording, since a copy can be taken before an
-// edit (askHistories), but a match on an earlier wording counts only while the ask is open, or when
-// its answer or resolution was given while it asked that wording (askHistory.shownBy), so a copy
-// never shows a decision on a question it does not ask. A block whose text the copy changes, or
-// whose earlier-wording match does not count, opens an ask as any new block does. An ask settlement
-// retracted because its block left its document is no source: a block cut from one document and
-// pasted into another is the only one left, and opens an ask as any new block does. Nor is an ask
-// the delete of its document withdrew (deleteWithdrawn): a copy of it opens an ask of its own,
-// which it keeps after the restore, while a decided ask of a deleted document is still a source.
-// A process of the build before this one does not know that withdrawal: a settlement of the copy
-// it runs while the release rolls shows the withdrawn source as resolved, and the copy's next
-// settlement on this build opens the copy's own ask. Of several sources, the earliest asked is the
-// original, whichever wording it matched on, since a copy that opened asks of its own before copies
-// were recognised came after it; two unrelated asks of one owner under one id asking the same thing
-// are therefore one question to a copy, the earlier. The copy shows its source's state as of its
-// own last settlement, and an answer, a resolution or a restoration of the source settles it again.
-// The rows are read, never locked or written:
-// settlement holds this document's owner lock and room lock, and a source's answer route takes the
-// source's owner lock before its own document's room. A project document's settlement also takes
-// its project's copy lock first (lockProjectCopies), and then reads the sources
-// (readCopiedAskSources). Settlement reads its blocks' sources through it (readBlockAsks).
 func copiedAskSources(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -68,8 +37,7 @@ func copiedAskSources(
 	return readCopiedAskSources(ctx, tx, artifactID, owner, blocks, unindexed)
 }
 
-// unindexedAskBlockIDs is the id of each block of blocks no ask of its document indexes (rows).
-func unindexedAskBlockIDs(blocks []askBlock, rows map[string]model.Ask) []string {
+func unindexedAskBlockIDs(blocks []askBlock, rows map[string]asks.Ask) []string {
 	var unindexed []string
 	for _, block := range blocks {
 		if _, indexed := rows[block.id]; !indexed {
@@ -79,10 +47,6 @@ func unindexedAskBlockIDs(blocks []askBlock, rows map[string]model.Ask) []string
 	return unindexed
 }
 
-// readCopiedAskSources is copiedAskSources for the blocks of blocks under the ids unindexed, which
-// takes no copy lock: its caller has taken the one owner needs, or owner is an issue, whose
-// documents need none (lockProjectCopies), or its caller opens no ask from what it reads
-// (readBlockAsks for every reader but settlement).
 func readCopiedAskSources(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -94,7 +58,7 @@ func readCopiedAskSources(
 	if len(unindexed) == 0 {
 		return nil, nil
 	}
-	query, ownerKey := copiedAskSourcesQuery(owner)
+	query, ownerKey := copiedAskSourcesQuery(ctx, owner)
 	found, err := tx.Query(ctx, query, unindexed, artifactID, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("load copied ask sources: %w", err)
@@ -105,20 +69,15 @@ func readCopiedAskSources(
 		var issueKey *string
 		var project, slug, kind string
 		var primary bool
-		ask, err := ScanAsk(found, &issueKey, &project, &slug, &kind, &primary)
+		ask, err := asks.Scan(found, &issueKey, &project, &slug, &kind, &primary)
 		if err != nil {
 			return nil, fmt.Errorf("scan copied ask source: %w", err)
 		}
-		// A source whose row the transaction has queued a write of is read as the write leaves it
-		// (recordAskBlock): a reopen's restored asks read open, as they would once written.
-		if ledger := queueFor(ctx, tx); ledger != nil && ask.BlockArtifactID != nil {
-			if pending, queued := ledger.askBlocks[*ask.BlockArtifactID][*ask.BlockID]; queued && pending.ID == ask.ID {
+		if ask.BlockArtifactID != nil {
+			if pending, queued := unsentAsks(ctx, tx).Blocks(*ask.BlockArtifactID)[*ask.BlockID]; queued && pending.ID == ask.ID {
 				ask = pending
 			}
 		}
-		// An ask the delete of its document withdrew is no source either, as an ask settlement
-		// retracted is none: the copy opens an ask of its own, which it keeps after the restore.
-		// A decided ask of a deleted document is still a source, and the copy shows its decision.
 		if settlementRetracted(ask) || deleteWithdrawn(ask) {
 			continue
 		}
@@ -128,15 +87,64 @@ func readCopiedAskSources(
 	if err := found.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied ask sources: %w", err)
 	}
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		for document, pending := range ledger.Asks.OpeningBlocks() {
+			if document == artifactID {
+				continue
+			}
+			var eligible []asks.Ask
+			for _, ask := range pending {
+				if !slices.Contains(unindexed, *ask.BlockID) || settlementRetracted(ask) || deleteWithdrawn(ask) {
+					continue
+				}
+				eligible = append(eligible, ask)
+			}
+			if len(eligible) == 0 {
+				continue
+			}
+			source, registered := ledger.registeredOwner(document)
+			if held, locked := ledger.heldOwner(document); locked {
+				source, registered = held.owner, true
+			}
+			var session *string
+			kind := "doc"
+			if !registered || source.Slug == "" {
+				if err := tx.QueryRow(ctx, `
+					select issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
+					from artifacts where id = $1
+				`, document).Scan(&source.IssueKey, &source.Project, &session, &source.Slug, &kind, &source.Primary); err != nil {
+					return nil, fmt.Errorf("read a queued copied ask's document: %w", err)
+				}
+			}
+			sameOwner := source.IssueKey != nil && owner.IssueKey != nil && *source.IssueKey == *owner.IssueKey
+			if owner.IssueKey == nil {
+				sameOwner = source.IssueKey == nil && session == nil && source.Project == owner.Project
+			}
+			if !sameOwner {
+				continue
+			}
+			ref := refs.ArtifactRef(source.IssueKey, source.Project, session, source.Slug, kind, source.Primary)
+			for _, ask := range eligible {
+				candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: ref})
+			}
+		}
+	}
+	for block, matches := range candidates {
+		slices.SortFunc(matches, func(a, b copiedSource) int {
+			if order := a.ask.CreatedAt.Compare(b.ask.CreatedAt); order != 0 {
+				return order
+			}
+			return strings.Compare(a.ask.ID, b.ask.ID)
+		})
+		candidates[block] = matches
+	}
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	// The earliest asked match wins whichever wording it matched on, so an ask's history is read
-	// only for the candidates older than a block's first match on its current wording.
 	var earlier []string
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) {
+			if block.asks(candidate.ask.Previous()) {
 				break
 			}
 			earlier = append(earlier, candidate.ask.ID)
@@ -151,7 +159,7 @@ func readCopiedAskSources(
 	sources := map[string]copiedSource{}
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) || histories[candidate.ask.ID].shownBy(block, candidate.ask) {
+			if block.asks(candidate.ask.Previous()) || histories[candidate.ask.ID].shownBy(block, candidate.ask) {
 				sources[block.id] = candidate
 				break
 			}
@@ -160,12 +168,8 @@ func readCopiedAskSources(
 	return sources, nil
 }
 
-// blockAsks is the ask each ask block of a document has, as readBlockAsks reads it: rows, each ask
-// of the document that indexes a block (loadAskBlocks), by block id; sources, the ask on another
-// document of its owner that each block no row indexes is a copy of, by block id; and owner, the
-// document's owner where a block no row indexes made the read need it, nil otherwise.
 type blockAsks struct {
-	rows    map[string]model.Ask
+	rows    map[string]asks.Ask
 	sources map[string]copiedSource
 	owner   *artifactOwner
 }
@@ -179,14 +183,6 @@ type copySourcesRead func(
 	unindexed []string,
 ) (map[string]copiedSource, error)
 
-// readBlockAsks reads, in tx, the ask each of blocks, ask blocks of the document artifactID, has
-// (blockAsks): the rows first, as the caller's transaction, which holds the document owner's lock,
-// reads them; then the asks the blocks no row indexes are copies of, through copies:
-// copiedAskSources for settlement, which opens an ask from what it reads, and readCopiedAskSources
-// for every other reader, which opens none and so takes no copy lock. owner is the document's
-// owner, nil where the caller does not hold it, and then read only where a block no row indexes
-// is left to read the copies of (documentOwner). It is the one read of which ask a document's
-// blocks have, so every reader finds a copy as settlement finds it.
 func readBlockAsks(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -199,6 +195,18 @@ func readBlockAsks(
 	if err != nil {
 		return blockAsks{}, err
 	}
+	return blockAsksOf(ctx, tx, artifactID, rows, owner, blocks, copies)
+}
+
+func blockAsksOf(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	rows map[string]asks.Ask,
+	owner *artifactOwner,
+	blocks []askBlock,
+	copies copySourcesRead,
+) (blockAsks, error) {
 	read := blockAsks{rows: rows}
 	unindexed := unindexedAskBlockIDs(blocks, rows)
 	if len(unindexed) == 0 {
@@ -212,14 +220,14 @@ func readBlockAsks(
 		owner = &found
 	}
 	read.owner = owner
-	if read.sources, err = copies(ctx, tx, artifactID, *owner, blocks, unindexed); err != nil {
+	sources, err := copies(ctx, tx, artifactID, *owner, blocks, unindexed)
+	if err != nil {
 		return blockAsks{}, err
 	}
+	read.sources = sources
 	return read, nil
 }
 
-// askIDs is the id of each ask read holds, each row's and each source's: the asks whose nodes
-// askNodeAnswers reads for the blocks.
 func (read blockAsks) askIDs() []string {
 	ids := make([]string, 0, len(read.rows)+len(read.sources))
 	for _, ask := range read.rows {
@@ -231,85 +239,39 @@ func (read blockAsks) askIDs() []string {
 	return ids
 }
 
-// copiedSource is the ask a copied block was copied from and the address of the document it is
-// part of (refs.ArtifactRef), which settlement writes into the copy as copied_from and
-// copied_from_document, so a reader names the source and where it is answered without asking.
 type copiedSource struct {
-	ask      model.Ask
+	ask      asks.Ask
 	document string
 }
 
-const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
+var errCopyLockBusy = errors.New("the project's copied asks are locked by another transaction")
 
-// copiedAsksLockNamespace is the first key of every copy lock ("COPY"). The two-key form is taken
-// with a namespace of its own by each family of locks that uses it: the copy locks, the owner
-// locks (store.LockOwner, "OWNR"), duty's leases (duty.leaseNamespace, "LOOP"), a conditional
-// edit's admission
-// (conditionalEditQueueLockNamespace), the test hooks (the api package's
-// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
-// api package's personMarksLockNamespace, "MARK") and the HNSW freeze's backend guard
-// (hnswfreeze.WorkNamespace, "FRZE", key zero), and with the hashtext of a name by the
-// issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
-// lockDeploymentIssueDependencies); no two of those first keys are equal.
-const copiedAsksLockNamespace int32 = 0x434F5059
+type roomHeldKey struct{}
 
-// lockProjectCopies serialises, for a project document, its project's copy bookkeeping: a
-// settlement's copy-source read (copiedAskSources), and the owed copies a settlement's retraction
-// or restoration, a source's answer or resolution, or the boot's restoration marks (owedCopiesOf).
-// A caller holding several projects' documents takes their locks in ascending lock id order and
-// then by key (ProjectsInLockOrder), all through owedCopiesOf, as the boot's restoration does
-// (RestoreDecidedWordings): Postgres waits on the id, and key order breaks under a hash collision,
-// where two project sets can take the same two ids in opposite orders. Without the lock two copies
-// of one retracted ask settling at once would each find no source and each open an ask.
-// An issue's documents need no lock of their own, since every one of those transactions already
-// holds their issue's owner lock (lockArtifactOwner, requireOpenOwner); a project document's owner
-// is the document itself, which no sibling's settlement takes. The lock is a transaction advisory
-// lock keyed on the project, so read marks, event appends and issue creation, which take the
-// project's owner lock, never wait on a settlement.
-//
-// It takes the two-key form, whose key space Postgres keeps apart from the single-key one, so a
-// copy lock never waits on a single-key advisory lock - a document's room (lockDocumentRoom), a
-// project's rank allocation, an agent's artifacts, the migration runner's - whatever the project's
-// name hashes to. Within the two-key space only the copy locks take copiedAsksLockNamespace: the
-// server's other namespaces of it are the owner locks' (store.OwnerLockNamespace), which every
-// writer of an owner's rows takes, internal/dispatch/duty's (duty.leaseNamespace), under which a
-// background loop holds the lease that keeps one process at a time running its periodic pass, the
-// test hooks' (the api package's testHookLockNamespace, under DISPATCH_TEST_HOOKS alone), under
-// which each process marks itself as one a hook call must reach, a person's marks' (the api
-// package's personMarksLockNamespace), under which one person's writes of several mark rows take
-// turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the issue
-// dependencies' (api's
-// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency
-// lock that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
-// HNSW freeze's backend work guard (hnswfreeze.WorkNamespace, "FRZE"), so a copy lock cannot
-// collide with any of those. hashtext is 32 bits wide, so two projects can still share the
-// second key.
-// They then take turns on their copy bookkeeping and on nothing else, and
-// cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
-// any event append (the code-rule analyzer copylockorder, internal/lint/copylockorder), and an
-// append takes only its event owner's lock and row, which for the holder's appends are the owner
-// lock it took before the copy lock and that owner's row, which no writer takes without that lock,
-// so the transaction waiting on it holds nothing the holder goes on to take. A settlement takes it
-// right after its owner lock and room lock, an answer or a resolution after its owner lock and its
-// read of the ask row. The copy-source read is the next statement, so under READ COMMITTED its
-// snapshot holds every ask a sibling's settlement committed while this one waited, and the ask
-// createAskBlock opens commits in this transaction, which holds the lock until then. A settlement
-// whose blocks all have asks of their own and that retracts none takes none.
+func withRoomHeld(ctx context.Context) context.Context {
+	return context.WithValue(ctx, roomHeldKey{}, true)
+}
+
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
+	if held, _ := ctx.Value(roomHeldKey{}).(bool); held {
+		granted, err := advisorystore.TryProjectCopies(owner.Project).Try(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("try the project's copied asks lock: %w", err)
+		}
+		if !granted {
+			return errCopyLockBusy
+		}
+		return nil
+	}
+	if _, err := advisorystore.LockProjectCopies(owner.Project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil
 }
 
-// ownerDocuments is the predicate on artifacts d that selects owner's documents, and the value it
-// binds as $3: the issue's documents (artifacts_issue_key), or for a project document the
-// project's other unlinked documents (artifacts_project_documents, migration 0091); an agent
-// conversation's artifacts belong to neither.
 func ownerDocuments(owner artifactOwner) (string, string) {
 	if owner.IssueKey != nil {
 		return `d.issue_key = $3`, *owner.IssueKey
@@ -317,50 +279,44 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 	return `d.issue_key is null and d.session_id is null and d.project_key = $3`, owner.Project
 }
 
-// copiedAskSourcesQuery reads the asks of owner's other documents under the block ids $1, the
-// document settled being $2, oldest first, and returns the value it binds as $3: the owner's
-// documents through their index, then each one's asks through asks_block_id_unique, whose second
-// column is block_id_key(block_id) (migration 0127), so the ids' keys are matched beside the ids.
-// Each ask is followed by the issue key, project, slug and kind of the document it is part of, and
-// whether that is the issue's spec: the far end of the current part_of of the ask's node
-// (graphstore.TuplePartOf, the record of where the ask is), read through graph_tuples_as_of_out,
-// which keys every tuple out of a node by kind, and the document's ref_key, or, for a row that
-// names no node yet, which the boot step's backfill marks, the document its block_artifact_id
-// names. A node holding no part_of names no document, and its columns are empty. The far end's
-// kind is held to a document outside the tuples' read, behind an offset 0 that keeps the planner
-// from pushing it in: bound inside it, it fits graph_tuples_as_of_in too, keyed on the far end's
-// kind and the tuple's kind alone, which reads every part_of into every document, and over an
-// analyzed fixture's few tuples the planner takes it.
-func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
+func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
-	return `
-		select ` + AskColumns + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
-		       coalesce(place.kind, ''), coalesce(place.is_primary, false)
-		from artifacts d
-		join asks a on a.block_artifact_id = d.id
+	asks := askrows.Unchecked(append(slices.Clone(askrows.Bare), askrows.Named)...)
+	_, atCut := asof.CutFrom(ctx)
+	source := `artifacts d
+		join ` + asks + ` a on a.block_artifact_id = d.id
 			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
-			and a.block_id = any($1)
-		left join artifacts place on place.id = case when a.node_kind is null then d.id else (
+			and a.block_id = any($1)`
+	other := documents + ` and d.id <> $2`
+	switch {
+	case owner.IssueKey != nil:
+		source = asks + ` a
+		cross join lateral (select * from artifacts d where d.id = a.block_artifact_id offset 0) d`
+		other = `a.issue_key = $3 and a.block_id = any($1) and ` + other
+	case atCut:
+		source += ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
+	}
+	place := `d`
+	joinPlace := ""
+	if !atCut {
+		place = `place`
+		joinPlace = `
+		left join artifacts place on place.id = case when not a.named then d.id else (
 			select part_of.id from artifacts part_of
 			where part_of.ref_key = (
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
-				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end
-		where ` + documents + ` and d.id <> $2
+			`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
+				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end`
+	}
+	return `
+		select ` + askrows.BareOf("a") + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),
+		       coalesce(` + place + `.kind, ''), coalesce(` + place + `.is_primary, false)
+		from ` + source + joinPlace + `
+		where ` + other + `
 		order by a.created_at, a.id
 	`, ownerKey
 }
 
-// owedCopiesQuery reads owner's other documents, the document settled being $2, whose latest
-// version's text (versions.TextOf, null for a version that stores a file) holds an ask block
-// opener of the pairs ($1 block id, $4 LIKE pattern for its opener) with no ask of its own under
-// that id, read through asks_block_id_unique as copiedAskSourcesQuery reads it, and returns the
-// value it binds as $3. A document an earlier build marked deleted is left out (its row of
-// artifact_deletions), so no settlement of copies is owed of one and none writes it. The ask is
-// looked for by a scalar subquery, `(select … limit 1) is null`, not by NOT EXISTS: Postgres may
-// run a NOT EXISTS as a hashed subplan, whose hash table it builds from a full scan of asks
-// (Postgres 18 does even with sequential scans disabled), while it runs a scalar subquery once per
-// candidate document and block, each run one probe of the index.
 func owedCopiesQuery(owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
 	return `
@@ -375,7 +331,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 			and exists (
 				select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
 				where latest.text like copied.pattern and (
-					select 1 from asks a
+					select 1 from ` + askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID) + ` a
 					where a.block_artifact_id = d.id and block_id_key(a.block_id) = block_id_key(copied.block_id)
 						and a.block_id = copied.block_id
 					limit 1
@@ -388,23 +344,15 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 type documentAsks struct {
 	artifactID string
 	owner      artifactOwner
-	asks       []model.Ask
+	asks       []asks.Ask
 }
 
-// owedCopiesOf marks a settlement owed, in tx, for every other document of each document's owner
-// whose latest version holds the block of one of that document's asks with no ask of its own under
-// that block's id (lockedCopiesOf), and returns them for the caller to arm once tx commits. Such a
-// block is a copy of the ask, or one its document has not settled yet, and shows the ask as of its
-// own last settlement. Settlement calls this for the asks it retracts, whose copies then open the
-// block's own ask, and for the decided asks whose wording it restores; an answer or a resolution
-// for the ask it closes (SettleCopiesOf), whose copies then show it. The boot's restoration finds
-// the copies of every ask it restores the same way and marks them with the asks' own documents
-// (owedSettlementsOfRestored). The pending rows (markSettlementPending, one statement however many
-// copies there are) keep the debt across a restart, for the resumption to arm. ahead, where it is
-// set, is the reads an answer's or a resolution's write of its block makes next, which the copies
-// read takes with it (lockedCopiesOf, blockWriteReads).
-func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
-	copies, err := lockedCopiesOf(ctx, tx, ahead, documents...)
+func (document documentAsks) locksProjectCopies() bool {
+	return document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask asks.Ask) bool { return ask.BlockID != nil })
+}
+
+func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
+	copies, err := lockedCopiesOf(ctx, tx, documents...)
 	if err != nil || len(copies) == 0 {
 		return nil, err
 	}
@@ -414,28 +362,32 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 	return copies, nil
 }
 
-// lockedCopiesOf takes the copy lock of every project among documents' owners (lockProjectCopies),
-// first and in ProjectsInLockOrder's order - ascending hashtext of the key, the id the lock
-// waits on, then the key - so two holders of several never wait on each other in a cycle, even
-// when keys collide in hashtext (key order would then take the same two ids in opposite orders;
-// colliding keys take the same id twice in a row, harmless because an advisory lock is re-entrant
-// within one session), and returns, sorted and once each, every other document of each document's
-// owner whose latest version holds the block of one of that document's asks with no ask of its own
-// under that block's id (copiesOf). A document's latest version is read for the block's opener as
-// copyOpenerArgs spells it, from pmdoc.WaitingOpeners. One that quotes the opener elsewhere, in
-// code, is settled for nothing.
-// The caller has taken no pending row and appended no event. A copy's settlement waits on the row
-// this marks holding its own owner lock and room lock, which the caller never takes, and deletes
-// its own row before it appends an event, so the two can wait on each other in only one direction.
-//
-// Where ahead is set, the copies reads go out after the copy locks in one batch with the reads
-// ahead queues (blockWriteReads), one round trip, and ahead keeps what those found once it has run;
-// the batch's results are read in order, and the first that fails is the error answered. Where
-// it is nil, each document's copies are read in a statement of their own (copiesOf).
-func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
+func oweIssueCopies(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
+	var copies []string
+	for _, document := range documents {
+		if document.owner.IssueKey == nil {
+			return nil, fmt.Errorf("read issue copies of %s: the document has no issue owner", document.artifactID)
+		}
+		found, err := copiesOf(ctx, tx, document)
+		if err != nil {
+			return nil, err
+		}
+		copies = append(copies, found...)
+	}
+	slices.Sort(copies)
+	copies = slices.Compact(copies)
+	if len(copies) > 0 {
+		if err := markSettlementPending(ctx, tx, copies, nil, false, true, nil, false); err != nil {
+			return nil, err
+		}
+	}
+	return copies, nil
+}
+
+func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
 	var projects []string
 	for _, document := range documents {
-		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
+		if document.locksProjectCopies() {
 			projects = append(projects, document.owner.Project)
 		}
 	}
@@ -449,37 +401,17 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		}
 	}
 	var copies []string
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	if ahead != nil {
-		b := &pgx.Batch{}
-		for _, document := range documents {
-			queueCopiesOf(b, document, &copies)
-		}
-		ahead.queue(b)
-		if err := tx.SendBatch(ctx, b).Close(); err != nil {
+	for _, document := range documents {
+		found, err := copiesOf(ctx, tx, document)
+		if err != nil {
 			return nil, err
 		}
-		ahead.keep()
-	} else {
-		for _, document := range documents {
-			found, err := copiesOf(ctx, tx, document)
-			if err != nil {
-				return nil, err
-			}
-			copies = append(copies, found...)
-		}
+		copies = append(copies, found...)
 	}
 	slices.Sort(copies)
 	return slices.Compact(copies), nil
 }
 
-// ProjectsInLockOrder returns each of projects once, ordered by hashtext of the key and then by
-// key. It is the one order every caller holding several projects' locks takes them in: the copy
-// lock (lockProjectCopies, whose second key is that hashtext) and the API's dependency lock
-// (lockProjectIssueDependencies in package api, whose id is the same hashtext). Postgres computes
-// the order so it is hashtext's own; ties break by key so two colliding keys sit next to each
-// other.
 func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]string, error) {
 	if len(projects) == 0 {
 		return nil, nil
@@ -495,14 +427,19 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 	return ordered, nil
 }
 
-// copiesOf reads the other documents of document's owner holding the block of one of its asks with
-// no ask of their own under that block's id (copiesStatement).
 func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, error) {
-	query, args, blocks := copiesStatement(document)
-	if !blocks {
+	var blockIDs []string
+	for _, ask := range document.asks {
+		if ask.BlockID != nil {
+			blockIDs = append(blockIDs, *ask.BlockID)
+		}
+	}
+	if len(blockIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, query, args...)
+	ids, patterns := copyOpenerArgs(blockIDs...)
+	query, ownerKey := owedCopiesQuery(document.owner)
+	rows, err := tx.Query(ctx, query, ids, document.artifactID, ownerKey, patterns)
 	if err != nil {
 		return nil, fmt.Errorf("find copies of asks: %w", err)
 	}
@@ -513,44 +450,6 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 	return copies, nil
 }
 
-// queueCopiesOf queues copiesOf's read of document in b, which adds what it finds to copies once
-// b has run.
-func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
-	query, args, blocks := copiesStatement(document)
-	if !blocks {
-		return
-	}
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("read copies of asks: %w", err)
-		}
-		*copies = append(*copies, found...)
-		return nil
-	})
-}
-
-// copiesStatement is the read of the copies of document's asks (owedCopiesQuery) and what it
-// binds, the block ids and their opener's patterns paired as copyOpenerArgs pairs them; false
-// where no ask of document has a block, which has no copy to read.
-func copiesStatement(document documentAsks) (string, []any, bool) {
-	var blockIDs []string
-	for _, ask := range document.asks {
-		if ask.BlockID != nil {
-			blockIDs = append(blockIDs, *ask.BlockID)
-		}
-	}
-	if len(blockIDs) == 0 {
-		return "", nil, false
-	}
-	ids, patterns := copyOpenerArgs(blockIDs...)
-	query, ownerKey := owedCopiesQuery(document.owner)
-	return query, []any{ids, document.artifactID, ownerKey, patterns}, true
-}
-
-// copyOpenerArgs is what owedCopiesQuery binds for the openers of the ask blocks under blockIDs,
-// as the two lists it pairs by position: the LIKE patterns of each block's openers
-// (pmdoc.WaitingOpeners), and the block's id once for each pattern.
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	for _, blockID := range blockIDs {
 		for _, opener := range pmdoc.WaitingOpeners(blockID) {
@@ -561,13 +460,6 @@ func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	return ids, patterns
 }
 
-// documentOwner reads the owner of the document artifactID without locking it: the owner this
-// transaction recorded for an artifacts row it is creating (Ledger.RegisterPendingArtifact), whose
-// insert is queued and which no read of the transaction finds before its write phase, else the
-// stored row's: as the read phase read it beside the document's ask (Ledger.RegisterArtifactOwner),
-// on a ledger that queues tx's writes, or read here. A read of which ask a new document's blocks
-// have (readBlockAsks) can run before that insert, and reads the owner whose documents a copy's
-// source is looked for among, as addressOfDocument answers for its address.
 func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, error) {
 	if address, pending := pendingArtifact(ctx, artifactID); pending {
 		owner := artifactOwner{Project: address.Project}
@@ -588,29 +480,15 @@ func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactO
 	return owner, nil
 }
 
-// SettleCopiesOf marks owed, in the transaction ctx joined, the settlement of every other document
-// of ask's owner showing a copy of it (owedCopiesOf), and arms each once that transaction commits
-// (Ledger.Commit), so a copy shows an answer or a resolution of its source a settlement delay after
-// it, rather than at its own next edit. ask is a block ask, its BlockID and BlockArtifactID set.
-// The caller holds ask's owner lock, under which it read the ask, and calls this before it writes
-// the source's block or appends an event: the copy lock and the copies' pending rows come before
-// the source's room lock, its own pending row and its events. Every caller writes ask's block
-// right after it (KeepAskBlockInStep), so on a ledger that queues its writes this first takes the
-// document owner's lock with the read of the issue's state and the retirement beside it, which
-// that write's retire check takes from the ledger, and sends the reads that write makes next with
-// the copies read, in one batch after the copy lock (readAheadOfBlockWrite).
-func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
+func (s *Service) SettleCopiesOf(ctx context.Context, ask asks.Ask) error {
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {
 		return err
 	}
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	ahead, err := readAheadOfBlockWrite(ctx, tx, document.artifactID)
-	if err != nil {
+	if _, _, err := lockArtifactOwner(ctx, tx, document.artifactID); err != nil {
 		return err
 	}
-	copies, err := owedCopiesOf(ctx, tx, ahead, document)
+	copies, err := owedCopiesOf(ctx, tx, document)
 	if err != nil {
 		return err
 	}
@@ -619,10 +497,7 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	return nil
 }
 
-// blockAskDocument is the transaction ctx joined and the document of ask, a block ask, with the
-// owner read in that transaction without locking it (documentOwner): what SettleCopiesOf reads
-// the copies of ask over.
-func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks, error) {
+func blockAskDocument(ctx context.Context, ask asks.Ask) (pgx.Tx, documentAsks, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return nil, documentAsks{}, errUnjoined
@@ -634,53 +509,30 @@ func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks,
 	if err != nil {
 		return nil, documentAsks{}, err
 	}
-	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
+	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []asks.Ask{ask}}, nil
 }
 
-// likeLiteral escapes text for a LIKE pattern, under its default escape character.
 func likeLiteral(text string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
 }
 
-// asks reports whether block asks content, an ask row's wording: the same question, options,
-// multiple and urgency. Both sides are read with line feeds. The block's text reads each carriage
-// return as a line feed where it is read out of the tree (parseAskBlockLeniently, optionOfItem),
-// and a row written before that read can hold the raw CR that a character reference such as
-// `&#13;` in its block decodes to, so the row's question and each option's label and description
-// are read through pmdoc.LineFeeds too. Read raw, such a row would never match its own block
-// again: settlement would take the block's text into an open row as an edit nobody made, fail to
-// write a decided row's wording back (writeDecidedWording), and the carry would read the block as
-// disagreeing with its row (askAgreesWithItsNode). Text that holds no CR is compared as it stands.
 func (block askBlock) asks(content model.AskEditPrevious) bool {
-	return block.question == pmdoc.LineFeeds(content.Question) &&
+	return block.question == lineending.ToLF(content.Question) &&
 		slices.EqualFunc(block.options, content.Options, func(read, stored model.AskOption) bool {
-			return read.ID == stored.ID && read.Label == pmdoc.LineFeeds(stored.Label) &&
-				read.Description == pmdoc.LineFeeds(stored.Description)
+			return read.ID == stored.ID && read.Label == lineending.ToLF(stored.Label) &&
+				read.Description == lineending.ToLF(stored.Description)
 		}) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }
 
-// copiedAskHistoryTypes are the events copiedAskHistoryQuery reads of each ask, as a SQL list: an
-// ask.opened event its wording when it opened, an ask.edited event its wording after the edit and
-// before it (previous), an ask.answered event an answer, an ask.resolved event a resolution.
 const copiedAskHistoryTypes = `('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved')`
 
-// copiedAskHistoryQuery reads what each ask asked and decided at the present, from its events of
-// copiedAskHistoryTypes. Its type list is a subset of events_ask_payload_id's, which the planner
-// needs to use that index (migration 0030). askHistories puts the rows in id order itself, which
-// for one ask's events is commit order (askHistory): an order by id here would offer the planner a
-// walk of the events' primary key in place of that index.
 const copiedAskHistoryQuery = `
 	select id, payload->>'id', type, payload
 	from events
 	where type in ` + copiedAskHistoryTypes + ` and payload->>'id' = any($1)
 `
 
-// copiedAskHistoryStatement is the read of what each ask asked and decided under ctx, $1 the ask
-// ids: copiedAskHistoryQuery at the present. At the cut that ctx carries (textAsks opens its
-// transaction under it), it reads the asks' events from asof.AskEventsAtCut and tests the types
-// outside it; the present keeps copiedAskHistoryQuery, since only a read at a cut may take
-// events_ask_state (migration 20261120004316).
 func copiedAskHistoryStatement(ctx context.Context) string {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
@@ -693,18 +545,8 @@ func copiedAskHistoryStatement(ctx context.Context) string {
 `
 }
 
-// askHistory is what one ask asked and decided, from its events in commit order: events.id. One
-// ask's events all belong to the ask's owner (its issue, or the unlinked document it is on), and the
-// broker draws an owner's event ids under that owner's row lock (events.Broker.Append), so an edit
-// and an answer committed a moment apart keep the order they committed in, whatever their clocks
-// say. Ids of different owners' events carry no such order, and no history compares two asks'.
 type askHistory struct {
-	// wordings are each wording the ask asked, with the event that made it current (from) and the
-	// ask.edited event that retired it (until, 0 for the wording it still asks).
-	wordings []askWording
-	// answers and resolutions are the ask's ask.answered and ask.resolved events, in commit order,
-	// less settlement's retractions, which record a block leaving its document rather than a
-	// decision (settlementRetraction).
+	wordings    []askWording
 	answers     []askDecision
 	resolutions []askDecision
 }
@@ -719,12 +561,7 @@ type askDecision struct {
 	at    time.Time
 }
 
-// shownBy reports whether block, which asks one of ask's earlier wordings, is a copy of ask: while
-// ask is open, or when its answer or resolution was given while that wording was current, after
-// the event that made it current and before the ask.edited event that retired it. An answer or a
-// resolution given after the rewording decides a question the block does not ask, and showing it
-// on the block would put a decision on a question nobody answered into a copy kept as the record.
-func (history askHistory) shownBy(block askBlock, ask model.Ask) bool {
+func (history askHistory) shownBy(block askBlock, ask asks.Ask) bool {
 	decided, known := history.decidedAt(ask)
 	for _, wording := range history.wordings {
 		if wording.until == 0 || !block.asks(wording.content) {
@@ -737,11 +574,7 @@ func (history askHistory) shownBy(block askBlock, ask model.Ask) bool {
 	return false
 }
 
-// decidedAt is the event that gave ask's current answer or resolution: the first ask.answered or
-// ask.resolved event recording its at. The first, because settlement's restoration of a retracted
-// ask appends another ask.answered carrying the same answer. known is false for an open ask and for
-// a decision no event records, which no earlier wording can then be shown with.
-func (history askHistory) decidedAt(ask model.Ask) (event int64, known bool) {
+func (history askHistory) decidedAt(ask asks.Ask) (event int64, known bool) {
 	decisions, at := history.answers, time.Time{}
 	switch {
 	case ask.State == "answered" && ask.Answer != nil:
@@ -766,15 +599,14 @@ func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askH
 	}
 	defer rows.Close()
 	type askEvent struct {
-		id      int64
+		model.Event
 		ask     string
-		kind    string
 		payload []byte
 	}
 	var events []askEvent
 	for rows.Next() {
 		var event askEvent
-		if err := rows.Scan(&event.id, &event.ask, &event.kind, &event.payload); err != nil {
+		if err := rows.Scan(&event.ID, &event.ask, &event.Type, &event.payload); err != nil {
 			return nil, fmt.Errorf("scan a copied ask's event: %w", err)
 		}
 		events = append(events, event)
@@ -782,37 +614,29 @@ func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askH
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied asks' events: %w", err)
 	}
-	slices.SortFunc(events, func(a, b askEvent) int { return cmp.Compare(a.id, b.id) })
+	slices.SortFunc(events, func(a, b askEvent) int { return cmp.Compare(a.ID, b.ID) })
 	histories := map[string]askHistory{}
 	for _, event := range events {
-		var payload struct {
-			model.AskEditPrevious
-			Previous   *model.AskEditPrevious `json:"previous"`
-			Answer     *model.AskAnswer       `json:"answer"`
-			Resolution *model.AskResolution   `json:"resolution"`
+		if event.Payload, err = model.DecodeEventPayload(event.Type, event.payload); err != nil {
+			return nil, fmt.Errorf("decode event %d (%s) of copied ask %s: %w", event.ID, event.Type, event.ask, err)
 		}
-		if err := json.Unmarshal(event.payload, &payload); err != nil {
-			return nil, fmt.Errorf("decode copied ask %s's %s event: %w", event.ask, event.kind, err)
-		}
+		asked, _ := model.AskOf(event.Event)
 		history := histories[event.ask]
-		switch event.kind {
+		switch event.Type {
 		case "ask.opened", "ask.edited":
-			// Each makes its wording current and retires the one before it. An ask.opened after the
-			// first is settlement's restoration of a retracted ask (reconcileAskBlocks), which asks
-			// what it asked before it was retracted.
 			if last := len(history.wordings) - 1; last >= 0 && history.wordings[last].until == 0 {
-				history.wordings[last].until = event.id
-			} else if payload.Previous != nil {
-				history.wordings = append(history.wordings, askWording{content: *payload.Previous, until: event.id})
+				history.wordings[last].until = event.ID
+			} else if edit, err := model.AskEdited.Payload(event.Event); err == nil {
+				history.wordings = append(history.wordings, askWording{content: edit.Previous, until: event.ID})
 			}
-			history.wordings = append(history.wordings, askWording{content: payload.AskEditPrevious, from: event.id})
+			history.wordings = append(history.wordings, askWording{content: asks.Ask(asked).Previous(), from: event.ID})
 		case "ask.answered":
-			if payload.Answer != nil {
-				history.answers = append(history.answers, askDecision{event: event.id, at: payload.Answer.At})
+			if asked.Answer != nil {
+				history.answers = append(history.answers, askDecision{event: event.ID, at: asked.Answer.At})
 			}
 		case "ask.resolved":
-			if payload.Resolution != nil && !settlementRetraction(*payload.Resolution) {
-				history.resolutions = append(history.resolutions, askDecision{event: event.id, at: payload.Resolution.At})
+			if asked.Resolution != nil && !settlementRetraction(*asked.Resolution) {
+				history.resolutions = append(history.resolutions, askDecision{event: event.ID, at: asked.Resolution.At})
 			}
 		}
 		histories[event.ask] = history

@@ -1,26 +1,17 @@
-// The kind's entries, read from the day documents of the records project.
 import type { GraphEntry } from "../owner-proxy/graph/entry.ts";
 import { type RecordEntries, readDayRecord, recordName } from "../owner-proxy/graph/record-doc.ts";
 import { type DispatchGet, Unreadable } from "../owner-proxy/graph/source.ts";
 import type { Findings } from "./findings.ts";
 
 export interface Log {
-  /** What the entries were read from, as a report names it. */
   source: string;
   entries: GraphEntry[];
   bad: { where: string; raw: unknown; why: string }[];
-  /** The days whose document was read with every block of the kind an entry, or that have none. */
   whole: Set<string>;
-  /** How many of the days had a document. */
   found: number;
-  /** Every day was read whole, so an entry no read found is not in any of them. */
   complete: boolean;
 }
 
-/**
- * The kind's entries in the day documents of `project`: a day with no document is a line of the
- * report, and a window with none at all is unknown, never an empty record.
- */
 export async function readRecords(
   get: DispatchGet,
   project: string,
@@ -47,7 +38,6 @@ export async function readRecords(
       continue;
     }
     if (read === null) {
-      // A day with no document holds no entry: nothing of it is unread.
       absent += 1;
       log.whole.add(day);
       findings.lines.push(`no record document for ${day}`);
@@ -65,7 +55,6 @@ export async function readRecords(
   return log;
 }
 
-/** A block of the kind that holds no entry makes its document unreadable, never one entry short. */
 export function noteBadLines(log: Log, findings: Findings): void {
   for (const bad of log.bad) {
     findings.unknown.push(`${bad.where}, is not a graph_items entry: ${bad.why}`);

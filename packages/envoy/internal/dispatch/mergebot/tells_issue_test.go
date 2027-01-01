@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -29,7 +31,7 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
+	r.b.Teller = delivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker})
 	r.group.Members[1].Head = strings.Repeat("b", 40)
 	r.group.Members[1].Rank.IssueKey = key
 	r.recordGroup(t)
@@ -81,7 +83,6 @@ func TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest(t *testing.T) {
 func TestMergeBotTellsTheIssueOncePerHeadAndGroup(t *testing.T) {
 	t.Parallel()
 	r := issueTellingRig(t, "TEST-1")
-	// End the staging without telling, then let two independent pods see the same untold row.
 	teller := r.b.Teller
 	r.b.Teller = nil
 	r.step(t)
@@ -109,9 +110,8 @@ func TestMergeBotTellsTheIssueAgainForANewGroup(t *testing.T) {
 	r.step(t)
 	r.group.BaseSHA = "new-base"
 	r.recordGroup(t)
-	// Test the tell identity independently of admission's exclusion of failed heads.
 	next := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members}
-	if ok, err := r.s.StartStaging(t.Context(), next); err != nil || !ok {
+	if ok, err := r.s.StartStaging(t.Context(), next, nil); err != nil || !ok {
 		t.Fatalf("start next = %t %v", ok, err)
 	}
 	left := mergebot.StagingLeft{Repo: stagingRepo, Staging: next.ID, Number: 2, Head: r.group.Members[1].Head, IssueKey: "TEST-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}

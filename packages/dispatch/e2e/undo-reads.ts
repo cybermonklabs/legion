@@ -1,6 +1,3 @@
-/** The read rows of `textarea-undo.e2e.ts`: a read between two keys takes a node out of view with
- *  no press of the reader's, and the run typed across it stays whole (`typeAcrossRead`). Each
- *  scene seeds what the read takes out of view and says how the row lets the read go. */
 import { CONTROL } from "../web/src/components/control-names";
 import {
   agentGroupToggle,
@@ -24,7 +21,7 @@ import {
 import { countOf, itemOf, waitingOf } from "./dashboard-support";
 import { holdFirstRequest } from "./editor";
 import { control, controlRow } from "./filters";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   asSession,
   COMPACT_VIEWPORT_WIDTH,
@@ -47,28 +44,21 @@ import { at } from "./undo-reading";
 import { type ClaimedRun, settled, typeWhileLanding, withinRunPause } from "./undo-timing";
 import { typeThroughList } from "./undo-writing";
 
-/** The page's read mark of one thread (`useMarkThreadRead`). */
 const THREAD_READ = /\/api\/v1\/me\/threads\/[^/?]+\/read(?:\?|$)/;
 
-/** The width the Inbox draws its reading column and its wide bar at. */
 const WIDE = { height: 720, width: COMPACT_VIEWPORT_WIDTH };
 
-/** Holds the page's first thread read mark, installed before the page loads. Answers a wait for
- *  the mark's route once the page has sent it, which the row lets through between two keys: a
- *  function, since an async function answering the promise itself would wait for it here. */
 async function holdThreadRead(page: Page) {
   const { held } = await holdFirstRequest(page, THREAD_READ, { method: "PUT" });
   return () => held;
 }
 
-/** One issue on a project of its own, with the session that answers every seeded thread live. */
 export async function readIssue(title: string): Promise<string> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   return (await createIssue({ project: "CORE", title })).key;
 }
 
-/** The unread rows `me/replies` lists for the reader, of `issue` where one is named. */
 async function unreadRows(issue?: string) {
   const rows = await listMyReplies(
     issue === undefined ? { state: "unread" } : { issue, state: "unread" }
@@ -76,8 +66,6 @@ async function unreadRows(issue?: string) {
   return rows.rows ?? [];
 }
 
-/** Fails the row unless `me/replies` lists each of `threads` unread for the reader: what decides
- *  the row's scope, a thread its read takes out of a list. */
 async function expectUnread(threads: readonly string[], issue?: string): Promise<void> {
   await expect
     .poll(
@@ -90,28 +78,18 @@ async function expectUnread(threads: readonly string[], issue?: string): Promise
     .toBe(true);
 }
 
-/** What a read row's read takes out of view, and how. */
 interface ReadScene {
-  /** The box the keys go to. */
   readonly field: Locator;
-  /** The node the read takes out of view, which is in view before the keys. */
   readonly target: Locator;
-  /** Lets the read go: the page's held mark, or another session's read through the API. */
   readonly read: () => Promise<unknown>;
-  /** Waits for any further page state that shows the read has taken effect, alongside the node
-   *  leaving view while the row keeps typing (`typeWhileLanding`). */
   readonly landed?: () => Promise<void>;
 }
 
-/** The typed runs of a read row: `abc`, and `Ze` with the letters typed while the read lands. */
 const READ_RUNS: readonly ClaimedRun[] = [
   [0, 0],
   [2, 3],
 ];
 
-/** The read row's run: `abc` a key at a time, End, `Z`, the read let go and letters typed until
- *  the node is out of view (`typeWhileLanding`), `e`, then two undos, in a play of the scene
- *  `setUp` draws whose typed runs each came within a run's pause (`withinRunPause`). */
 export async function typeAcrossRead(
   browser: Browser,
   page: Page,
@@ -152,16 +130,23 @@ export async function typeAcrossRead(
   expect(run.readings).toEqual([at(`abcZ${run.landing}e`), at("abc"), at("")]);
 }
 
-/** Three replies of one thread, oldest first: once the thread is read the oldest folds. */
 const THREAD_REPLIES = [
   "Reply one: the replay goes back an hour.",
   "Reply two: then it gives up.",
   "Reply three: and says so in the log.",
 ] as const;
 
-/** The scene of the Inbox thread's fold row: a thread of three unread replies open in the Inbox's
- *  pane, whose held read mark folds the oldest reply. */
-export async function foldedThreadReply(page: Page): Promise<ReadScene> {
+const THREAD_FOLD = /^Show (?:\d+ earlier repl(?:y|ies)|fewer replies)$/;
+
+function foldKept(thread: Locator, oldest: Locator): () => Promise<void> {
+  return () =>
+    settled(async (within) => {
+      await expect(oldest, "the read folded the oldest reply away").toBeVisible(within);
+      await expect(thread.getByRole("button", { name: THREAD_FOLD })).toHaveCount(0, within);
+    });
+}
+
+export async function threadReadClearsTurns(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Replay window");
   const [oldest, ...later] = THREAD_REPLIES;
   const root = await seedCommentThread(issue, "How far back does a replay go?", oldest);
@@ -172,21 +157,19 @@ export async function foldedThreadReply(page: Page): Promise<ReadScene> {
   await page.goto("/");
   await selectRow(page, replyRowId(root));
   const pane = inboxPane(page);
-  const target = pane.locator("[data-inbox-thread-turn]").filter({ hasText: oldest });
-  await expect(target).toBeVisible();
+  const turns = pane.locator("[data-inbox-thread-turn]");
+  const reply = turns.filter({ hasText: oldest });
+  await expect(reply).toBeVisible();
   const route = await held();
-  const earlier = pane.getByRole("button", { name: "Show 1 earlier reply" });
   return {
     field: pane.getByRole("textbox", { name: "Reply" }),
-    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
+    landed: foldKept(pane, reply),
     read: () => route.continue(),
-    target,
+    target: turns.getByRole("img", { exact: true, name: "Unread" }),
   };
 }
 
-/** The scene of the answered ask's fold row: an answered ask with three unread replies open in
- *  the Inbox's pane, whose held read mark folds the oldest reply. */
-export async function foldedAskReply(page: Page): Promise<ReadScene> {
+export async function askReadClearsRow(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Replay change");
   const [oldest, ...later] = THREAD_REPLIES;
   const ask = await seedAskThread(issue, "Ship the replay change?", oldest);
@@ -196,28 +179,28 @@ export async function foldedAskReply(page: Page): Promise<ReadScene> {
   const held = await holdThreadRead(page);
   await page.goto("/");
   await selectRow(page, replyRowId(ask));
-  const thread = inboxPane(page).getByTestId(`thread-${ask}`);
-  const target = thread.locator("[data-reply]").filter({ hasText: oldest });
-  await expect(target).toBeVisible();
+  const card = inboxPane(page).locator(`article[data-ask-card="${ask}"]`);
+  const thread = card.getByTestId(`thread-${ask}`);
+  const reply = thread.locator("[data-reply]").filter({ hasText: oldest });
+  await expect(reply).toBeVisible();
+  await thread
+    .locator("[data-reply]")
+    .filter({ hasText: later.at(-1) ?? "" })
+    .scrollIntoViewIfNeeded();
   const route = await held();
-  const earlier = thread.getByRole("button", { name: "Show 1 earlier reply" });
   return {
-    field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
-    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
+    field: card.locator("[data-held-foot]").getByRole("textbox", { exact: true, name: "Reply" }),
+    landed: foldKept(thread, reply),
     read: () => route.continue(),
-    target,
+    target: inboxRow(page, replyRowId(ask)).getByRole("img", { exact: true, name: "Unread" }),
   };
 }
 
-/** The Agents page's sessions of the read rows, each a UUID, which Dispatch's agent routes
- *  require. */
 const HOLDER = "01a03326-0c07-7000-8000-000000000003";
 const LEAVER = "01a03326-0c07-7000-8000-000000000004";
 const KEEPER = "01a03326-0c07-7000-8000-000000000011";
 const REPLIER = "01a03326-0c07-7000-8000-000000000012";
 
-/** The scene of the ended agent's row: an ended session with an unread reply under Replied, no
- *  longer connected, and a live session's composer open on the Agents page. */
 export async function endedAgentReply(page: Page): Promise<ReadScene> {
   const holder = listedSession(HOLDER, "Holder");
   await setLiveSessions([holder, listedSession(LEAVER, "Leaver")]);
@@ -238,8 +221,6 @@ export async function endedAgentReply(page: Page): Promise<ReadScene> {
   };
 }
 
-/** The scene of the Dashboard row: two unread threads of one issue on today's Dashboard, the keys
- *  going to one item's box while another session reads the other item's thread. */
 export async function dashboardThreadRead(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Ledger rollout");
   const kept = await seedCommentThread(
@@ -263,8 +244,6 @@ export async function dashboardThreadRead(page: Page): Promise<ReadScene> {
   };
 }
 
-/** The scene of the Threads record row: an unread thread opened from Waiting on me in the new
- *  page's Threads view, whose held read mark takes its row out of Waiting on me. */
 export async function recordThreadRead(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Mirror replay");
   const root = await seedCommentThread(
@@ -289,8 +268,6 @@ export async function recordThreadRead(page: Page): Promise<ReadScene> {
   };
 }
 
-/** The scene of the wide bar's row: one unread thread open in the Inbox's pane at 1280x720, whose
- *  held read mark empties the wide bar's More. */
 export async function wideBarRead(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Replay budget");
   const root = await seedCommentThread(
@@ -313,15 +290,8 @@ export async function wideBarRead(page: Page): Promise<ReadScene> {
   };
 }
 
-/** How many sessions stand in Active before the Replier once it leaves Needs you: enough that its
- *  new place is past the rows the window draws under a 720 px screen, the screen's rows and the
- *  twelve past its edge (`features/delivery/lib/rowWindow.ts`'s `OVERSCAN_ROWS`). */
 const WORKERS = 32;
 
-/** The Keeper, first in Needs you for its question waiting on the reader; the Replier after it
- *  for its unread reply; and `WORKERS` sessions in Active, each heard from after that reply, so
- *  the Replier's place in Active once its reply is read is after all of them. Answers the reply's
- *  time, which the read names. */
 async function seedNeedsYouMove(): Promise<string> {
   const workers = Array.from({ length: WORKERS }, (_, index) =>
     listedSession(
@@ -343,9 +313,6 @@ async function seedNeedsYouMove(): Promise<string> {
   return readThrough;
 }
 
-/** The scene of the row of `place`: thirty-four sessions on the Agents page and the Keeper's
- *  composer open, where another session's read of the Replier's reply moves the Replier's row out
- *  of Needs you, past the window or into a closed group. */
 export function movedOutOfNeedsYou(
   place: "past the window" | "into a closed group"
 ): (page: Page) => Promise<ReadScene> {
@@ -363,8 +330,6 @@ export function movedOutOfNeedsYou(
     await keeperRow.getByRole("button", { exact: true, name: "Keeper" }).click();
     return {
       field: keeperRow.getByRole("textbox", { name: "Comment" }),
-      // What decides the row's scope: the moved row is in no part of the page - past the rows the
-      // window draws, or in its closed group - once Needs you counts one.
       landed: () =>
         settled(async (within) => {
           await expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/, within);

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -20,8 +21,6 @@ type firstPlanChoice struct {
 	kept    []plan.Refusal
 }
 
-// selectFirstPlan makes the same choice for a first start and for a plan offered in its place.
-// A plan waiting for release or re-entry has no rows in the generation that will run it yet.
 func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, pending bool, work *issueWork) (firstPlanChoice, error) {
 	var choice firstPlanChoice
 	var err error
@@ -40,7 +39,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	if choice.plan != nil && slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation == choice.plan.Version.Generation }) {
 		choice.plan = nil
 	}
-	defaultGroup := takesNoPlan(choice.group)
+	defaultGroup := experiment.TakesNoPlan(choice.group)
 	if defaultGroup {
 		owners, err := record.PlansOfOwners(ctx, e.store, tx, *issue)
 		if err != nil {
@@ -67,9 +66,8 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			return firstPlanChoice{}, err
 		}
 	}
-	// A pending generation-zero version owns no work. Among actual earlier plans, retain
-	// any rows that still have work, and prefer the newest run whose work would be omitted.
 	var retained *record.StoredPlan
+	var keptWork []uint64
 	pass := choice.passed[:0]
 	for _, version := range choice.passed {
 		stored := choice.current
@@ -97,8 +95,11 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 				omitted = append(omitted, reason)
 			}
 		}
-		if !hasWork {
+		if len(omitted) == 0 {
 			pass = append(pass, version)
+			if hasWork {
+				keptWork = append(keptWork, version.Generation)
+			}
 		}
 		if len(omitted) != 0 && (retained == nil || version.Generation > retained.Version.Generation) {
 			retained, choice.kept = stored, omitted
@@ -107,13 +108,11 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	choice.passed = pass
 	if retained != nil {
 		choice.plan = retained
-		// A plan already selected in this generation can itself hold work. Keep both plans'
-		// records rather than replacing the selected one to carry the earlier plan.
 		if choice.current != nil && work.hasCurrentWork(choice.current.Tasks) {
 			choice.plan = choice.current
 		}
 		choice.passed = slices.DeleteFunc(choice.passed, func(version record.PlanVersion) bool {
-			return version.Generation == choice.plan.Version.Generation
+			return version.Generation == choice.plan.Version.Generation || slices.Contains(keptWork, version.Generation)
 		})
 	}
 	return choice, nil
@@ -135,8 +134,6 @@ func (w issueWork) hasCurrentWork(tasks []record.PlanTask) bool {
 	return false
 }
 
-// firstPlanRefusal checks the first plan against inherited work, even where the owner of the
-// plan that left it can no longer give the plan that this run walks.
 func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, issue *record.Issue, work *issueWork) (*intake.Refusal, error) {
 	if record.OnNextChange(*issue) {
 		return nil, nil
@@ -160,7 +157,6 @@ func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact *intake.P
 		for _, task := range tasks {
 			seen[task.Task] = true
 		}
-		// The eligible plan may share its slice with another reader.
 		tasks = work.appendUnlistedTasks(tasks[:len(tasks):len(tasks)], seen)
 	}
 	var refused []plan.Refusal
@@ -182,12 +178,6 @@ func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact *intake.P
 	return nil, nil
 }
 
-// removalRefusal is Legion's one answer to whether it refuses a version that removes task, a task
-// of the plan in force, and why: TASK_DONE for a task that is done or left the workflow
-// (intake.FinishedTask), a reason naming the task's implementation work where it has any
-// (taskWorkRefusal), and a reason saying that it runs where it runs, is held or passed
-// (plan.RunningTaskChanged, which plan.RunningChange gives for a removed task). It judges the task
-// alone, whether or not the version names its id, so it also answers for a task a version replaces.
 func (e *Engine) removalRefusal(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact *intake.PlanGiven, task record.PlanTask, work *issueWork) (*intake.Refusal, plan.Refusal, error) {
 	if refusal := intake.FinishedTask(fact.Issue, task.Task, task.State, intake.ChangeOfTask); refusal != nil {
 		return refusal, plan.Refusal{}, nil
@@ -197,13 +187,11 @@ func (e *Engine) removalRefusal(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return nil, reason, err
 	}
 	if task.State.RunningOrHeld() || task.State == record.TaskPassed {
-		return nil, plan.RunningTaskChanged(task.Task), nil
+		return nil, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("task %s has started, so a later version cannot remove it.", task.Task)}, nil
 	}
 	return nil, plan.Refusal{}, nil
 }
 
-// taskWorkRefusal reads work only on the first task it judges, so a version that only edits or
-// adds tasks reads no pull requests or runs.
 func (e *Engine) taskWorkRefusal(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact *intake.PlanGiven, task record.PlanTask, work *issueWork) (plan.Refusal, error) {
 	if issue == nil {
 		return plan.Refusal{}, nil
@@ -225,7 +213,6 @@ func (w issueWork) refusal(task record.PlanTask) plan.Refusal {
 	return plan.Refusal{}
 }
 
-// An issueWork with generation zero has not read the record yet.
 type issueWork struct {
 	generation uint64
 	issue      *record.Issue
@@ -244,8 +231,6 @@ func (e *Engine) issueWorkOf(ctx context.Context, tx pgx.Tx, issue *record.Issue
 	if err != nil {
 		return issueWork{}, err
 	}
-	// A plan waiting at generation zero is for a future run. The issue's recorded runs
-	// are older than that run even if the release or re-entry has not advanced it yet.
 	work := issueWork{generation: generation, issue: issue, prs: prs, runs: runs}
 	if generation == 0 {
 		work.generation = issue.Generation + 1
@@ -260,11 +245,6 @@ func (e *Engine) issueWorkOf(ctx context.Context, tx pgx.Tx, issue *record.Issue
 	return work, nil
 }
 
-// GitHub keeps a branch and its commits after its pull request closes. An older daemon may have
-// recorded a task's pull request on the issue's own branch without assigning the task a branch.
-// A run from before the version that last added the ID belongs to the earlier use of that ID.
-// A re-admission can keep unfinished work from an older run without carrying its task rows forward.
-// Only the older step runs count: a retro can start after a merge, and neither makes a commit.
 func (w issueWork) of(task record.PlanTask) []string {
 	var work []string
 	add := func(piece string) {
@@ -314,8 +294,6 @@ func (w issueWork) of(task record.PlanTask) []string {
 	return work
 }
 
-// A task can hold a branch or pull request before its first step starts. Attribute a pull
-// request against the plan that held its branch, not against the pending or replacement plan.
 func (w issueWork) earlierEvidence(id string, add func(string)) {
 	for tasks := w.earlier; len(tasks) > 0; {
 		n := 1
@@ -376,7 +354,6 @@ func (w issueWork) appendUnlistedTasks(tasks []record.PlanTask, seen map[string]
 	return tasks
 }
 
-// If either time is missing, keep the work rather than assuming it merged.
 func (w issueWork) unmerged(run record.Run) bool {
 	return run.StartedAt.IsZero() || !w.issue.Merge.Merged() || !run.StartedAt.Before(w.issue.Merge.MergedAt)
 }

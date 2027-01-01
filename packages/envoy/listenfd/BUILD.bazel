@@ -28,9 +28,11 @@ go_library(
 
 go_test(
     name = "listenfd_test",
+    size = "small",
     srcs = [
         "check_test.go",
         "inspect_test.go",
+        "listenfd_number_test.go",
     ],
     embed = [":listenfd"],
     deps = select({

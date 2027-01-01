@@ -10,18 +10,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// attributeLinearHistory records each production apply of repo's deploy runs on main as the deploy
-// the delivery timeline records of it, and attributes each merged pull request of repo to the
-// first of them, by completion, whose run GitHub created after the merge: the deploy whose commit
-// holds the merge on a history whose main is linear, which is the history a test that seeds runs
-// and pull requests with no commits to compare stands for. It is the attribution step's answer for
-// such a history (reconcileDeployAttribution), written with no GitHub to ask, and it replaces
-// every deploy and attribution stored before.
-//
-// It follows the rule of linearhistory.ShipLinearly, the writer every other fixture calls, rather
-// than calling it: its callers are tests inside package delivery, and linearhistory imports
-// delivery, so a test inside the package that imported linearhistory (or deliveryseed or
-// deliverytest, which import it) would be an import cycle.
+func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch string, since time.Time) ([]DeliveryRun, error) {
+	rows, err := q.Query(ctx, `
+		select `+RunColumns+`
+		from delivery_runs r
+		where r.repo = $1 and r.kind = $2 and `+runCreatedAt+` >= $3 and ($4 = '' or r.head_branch = $4)
+		order by `+runCreatedAt+`, r.run_id
+		limit $5
+	`, repo, string(kind), since, branch, maxRunsPerWindow)
+	if err != nil {
+		return nil, err
+	}
+	return collectRuns(rows)
+}
+
 func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool, repo string, production Production) {
 	t.Helper()
 	for _, table := range []string{"pull_request_deploys", "deploys"} {
@@ -34,7 +36,7 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 	if err != nil {
 		t.Fatalf("read the deploy runs: %v", err)
 	}
-	jobs, err := listEveryRunJobForRuns(ctx, pool, repo, runIDsOf(runs))
+	jobs, err := ListRunJobsForRuns(ctx, pool, repo, runIDsOf(runs), production.JudgedJobNames())
 	if err != nil {
 		t.Fatalf("read the deploy runs' jobs: %v", err)
 	}
@@ -53,10 +55,8 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 		}
 		deployOf[apply.RunID] = id
 	}
-	// Every merged pull request of repo, with no cap: a test's history can hold more than a
-	// window's read does.
 	rows, err := pool.Query(ctx, `select number, merged_at, coalesce(merge_commit_sha, '') from delivery_pull_requests
-		where repo = $1 and merged_at is not null`, repo)
+		where lower(repo) = lower($1) and merged_at is not null`, repo)
 	if err != nil {
 		t.Fatalf("read the pull requests: %v", err)
 	}

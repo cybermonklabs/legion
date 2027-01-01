@@ -1,36 +1,42 @@
-import type { ReactElement } from "react";
+import { IconButton } from "@legion/design/ui";
+import { type ReactElement, type RefObject, useRef } from "react";
+
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import type { MentionFieldHandle } from "./MentionField";
 
 export function ComposerReplyRow({
   cancelReply,
-  footTone,
-  replyQuote,
+  children,
+  field,
   sending,
   standing,
 }: {
   readonly cancelReply: () => void;
-  readonly footTone: string;
-  readonly replyQuote: ReactElement | false;
+  readonly children: ReactElement | false;
+  readonly field: RefObject<MentionFieldHandle | null>;
   readonly sending: boolean;
   readonly standing: boolean;
 }): ReactElement | null {
-  if (replyQuote === false) return null;
+  const cancelled = useRef(false);
+  const cancelLeft = useFocusHandOff(() => field.current?.textarea(), cancelled);
+  if (children === false) return null;
   return (
-    <div className="flex items-center gap-1">
-      {replyQuote}
-      {/* The reply is part of the message's address, fixed once the send is out, so the
-          composer's control fieldset holds it with every other draft control. A standing
-          box's reply is the box's own address, which nothing ends, so it offers no Cancel
-          reply: the control would do nothing there, and the draft stays in the field. */}
+    <div
+      className={`flex items-center gap-1 ${standing ? "" : "any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-3"}`}
+    >
+      {children}
+      {}
       {standing ? null : (
-        <button
-          aria-disabled={sending || undefined}
-          aria-label="Cancel reply"
-          className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none refused:cursor-not-allowed refused:opacity-50 md:min-h-8 md:min-w-8 ${footTone}`}
-          onClick={cancelReply}
-          type="button"
-        >
-          ×
-        </button>
+        <IconButton
+          icon="close"
+          label="Cancel reply"
+          onClick={() => {
+            cancelled.current = true;
+            cancelReply();
+          }}
+          pending={sending}
+          ref={cancelLeft}
+        />
       )}
     </div>
   );

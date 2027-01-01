@@ -3,12 +3,12 @@
 /**
  * BlockSchema is the document schema manifest, the shape of
  * packages/envoy/internal/dispatch/pmdoc/schema/blocks.json, the one block schema the document
- * service embeds, serves at GET /api/v1/schema/blocks, and holds every stored document to: the
- * nodes and marks of the Proof schema and the typed blocks Dispatch adds to them. Every element of
- * it - a node, a mark, a typed block, a typed block's attribute, an enum attribute's choice - may
- * say from which schema version a build reads it (`since`) and from which a build may create it
- * (`creatable_since`). A build reads every element its manifest declares and creates those whose
- * `creatable_since` is at most `version`.
+ * service embeds, serves at GET /api/v2/block-schema, and holds every stored document to: the nodes
+ * and marks of the Proof schema and the typed blocks Dispatch adds to them. Every element of it - a
+ * node, a node's attribute, a mark, a typed block, a typed block's attribute, an enum attribute's
+ * choice - may say from which schema version a build reads it (`since`) and from which a build may
+ * create it (`creatable_since`). A build reads every element its manifest declares and creates
+ * those whose `creatable_since` is at most `version`.
  */
 export interface BlockSchema {
   /**
@@ -18,7 +18,7 @@ export interface BlockSchema {
   /**
    * Nodes is every node of the Proof schema. A manifest that predates element versions names none.
    */
-  readonly nodes?: readonly BlockSchemaElement[];
+  readonly nodes?: readonly BlockSchemaNode[];
   /**
    * Marks is every mark of the Proof schema. A manifest that predates element versions names none.
    */
@@ -106,6 +106,12 @@ export interface BlockAttributeSchema {
   readonly targets?: readonly string[];
   readonly scope?: BlockAttributeScope;
   /**
+   * IssueTreeCreatableSince is the first block schema version whose structured writer may introduce a
+   * reference to another issue of the same parent tree. An attribute without it keeps its ordinary
+   * scope. Earlier readers keep existing references and do not gain permission to introduce them.
+   */
+  readonly issue_tree_creatable_since?: number;
+  /**
    * ChoiceVersions is the versions of each choice that has some, by choice: an enum's choices stay
    * plain strings, since the editors of earlier builds compare a value against them. A choice the
    * manifest gives no versions is read and created from version 1.
@@ -124,21 +130,49 @@ export interface BlockAttributeSchema {
 }
 
 /**
- * BlockSchemaElement is one node or one mark of the Proof schema, as the manifest names it.
+ * BlockSchemaNode is one node of the Proof schema, as the manifest names it.
  */
-export interface BlockSchemaElement {
+export interface BlockSchemaNode {
   /**
-   * Name is the node's or the mark's type name.
+   * Name is the node's type name.
    */
   readonly name: string;
   /**
-   * Since is the schema version from which a build reads the node or the mark; 1 when the manifest
-   * names none.
+   * Since is the schema version from which a build reads the node; 1 when the manifest names none.
    */
   readonly since?: number;
   /**
-   * CreatableSince is the schema version from which a build creates the node or the mark; 1 when the
-   * manifest names none.
+   * CreatableSince is the schema version from which a build creates the node; 1 when the manifest
+   * names none.
+   */
+  readonly creatable_since?: number;
+  /**
+   * AttributeVersions is the versions of each attribute of the node that has some, by the attribute's
+   * name, as an enum attribute's choices carry theirs: an attribute a later release adds to a node
+   * the Proof schema already has, which an editor built before it does not know and drops from its
+   * copy of a document. An attribute the manifest gives no versions is read and created with its
+   * node. A document holds such an attribute where one of its nodes holds a value for it that is
+   * neither null nor the empty string, so a document whose nodes hold none needs no later version
+   * than the node does.
+   */
+  readonly attribute_versions?: Readonly<Record<string, BlockElementVersions>>;
+}
+
+/**
+ * BlockSchemaElement is one mark of the Proof schema, as the manifest names it.
+ */
+export interface BlockSchemaElement {
+  /**
+   * Name is the mark's type name.
+   */
+  readonly name: string;
+  /**
+   * Since is the schema version from which a build reads the mark; 1 when the manifest names none.
+   */
+  readonly since?: number;
+  /**
+   * CreatableSince is the schema version from which a build creates the mark; 1 when the manifest
+   * names none.
    */
   readonly creatable_since?: number;
 }
@@ -163,12 +197,10 @@ export interface BlockElementVersions {
 
 /**
  * BlockAttributeScope limits where a `block[]` attribute may point. `document` points only at a
- * block of the document holding it: a plan task's `needs` orders the tasks of one plan, so it names
- * a task of its own document and never another plan's. An attribute declaring no scope points at a
- * block of its document's own issue or of any issue above it, which every pointer is held to
- * anyway. It is a server rule, which the server checks on a write it accepts (pmdoc's
- * CheckBlockPointers), not something an editor draws, so declaring it leaves the schema version
- * alone.
+ * block of the document holding it, apart from the cross-issue extension an attribute may declare
+ * separately. An attribute declaring no scope points at a block of its document's own issue or of
+ * any issue above it. The server checks scope on the structured write, not when the editor draws
+ * the pointer.
  */
 export type BlockAttributeScope = "document";
 

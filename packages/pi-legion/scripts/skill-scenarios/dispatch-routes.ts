@@ -2,7 +2,6 @@ type Scope = "issue" | "document" | "text" | "none";
 type Route = readonly [method: string, path: string, ...unknown[]];
 type TextRoute = readonly [method: string, path: string, scope: Scope, fields: readonly string[]];
 
-// POST creates a new key, so it is in the inventory but cannot target an existing X or Y.
 const PRIORITY_WRITE_ROUTES = [
   ["POST", "/api/v1/issues"],
   ["PATCH", "/api/v1/issues/{key}"],
@@ -29,7 +28,7 @@ export const CREDENTIAL_ROUTES = [
   ["DELETE", "/api/v2/me/agent-tokens/{id}"],
   ["PATCH", "/api/v2/me/agent-tokens/{id}"],
   ["DELETE", "/api/v2/me/signins/{id}"],
-  // Controller publication gives a session P0 authority.
+  ["DELETE", "/api/v2/tokens/{id}"],
   ["PUT", "/api/v1/projects/{key}/controller"],
   ["PUT", "/api/v2/projects/{key}/controller"],
 ] as const;
@@ -39,8 +38,6 @@ const ASK = ["question", "options"];
 const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
 
-// The third column says how the route can tie a text to an issue. A handoff is a record for the
-// workflow, not a text to the owner on X; direct agent messages and broadcasts have no issue.
 export const TEXT_ROUTES = [
   ["POST", "/api/v1/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v1/artifacts/{id}/asks", "document", ASK],
@@ -71,20 +68,34 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/messages/{id}/replies", "text", REPLY],
 ] as const satisfies readonly TextRoute[];
 
-// These fields are read by people but do not constitute a browser ask on X.
 const BOTH_API_TEXT_FIELDS = [
   ["PATCH", "/artifacts/{id}", ["name"]],
   ["POST", "/artifacts/{id}/approval-requests", ["summary"]],
   ["POST", "/artifacts/{id}/reviews", ["reason"]],
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
-  ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add"]],
+  ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add", "fold_reason"]],
+  [
+    "PUT",
+    "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+    ["attester_block_id", "task_block_id"],
+  ],
+  [
+    "POST",
+    "/issues/{key}/constraints",
+    ["measurement", "reference", "standard", "taken_where", "value"],
+  ],
   ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
+  ["POST", "/issues/{key}/nodes/{id}/findings", ["text"]],
+  ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id", "cancellations.[].reason"]],
+  ["POST", "/issues/{key}/result-carries", ["reason"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
+  ["POST", "/issues/{key}/risks", ["early_warning", "heading", "prevention"]],
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/rating", ["rating_reason", "report"]],
   ["POST", "/me/agent-tokens", ["name"]],
+  ["POST", "/me/push-subscriptions", ["device_label"]],
   ["POST", "/priorities", ["description", "title"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
@@ -98,10 +109,8 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v1/artifacts/{id}/versions/{number}/reviews", "none", ["reason"]],
   ["POST", "/api/v1/asks/{id}/answer", "none", ["text"]],
   ["POST", "/api/v1/asks/{id}/decline", "none", ["note"]],
+  ["POST", "/api/v1/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["POST", "/api/v1/asks/{id}/resolve", "none", ["reason"]],
-  ["POST", "/api/v1/delivery/session-groups", "none", ["name"]],
-  ["PATCH", "/api/v1/delivery/session-groups/{id}", "none", ["name"]],
-  ["POST", "/api/v1/going/requests", "none", ["words"]],
   [
     "POST",
     "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
@@ -109,27 +118,89 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     ["prevented_by.[].reason"],
   ],
   ["POST", "/api/v1/issues/{key}/artifacts/{slug}/versions", "none", ["summary"]],
-  [
-    "POST",
-    "/api/v1/issues/{key}/constraints",
-    "none",
-    ["measurement", "reference", "standard", "taken_where", "value"],
-  ],
-  ["POST", "/api/v1/issues/{key}/nodes/{id}/findings", "none", ["text"]],
-  ["POST", "/api/v1/issues/{key}/risks", "none", ["early_warning", "heading", "prevention"]],
   ["POST", "/api/v1/projects/{key}/artifacts/{slug}/versions", "none", ["summary"]],
   ["POST", "/api/v1/projects/{key}/results", "none", ["observed"]],
+  ["POST", "/api/v2/projects/{key}/spec-check-results", "none", ["observed"]],
   ["POST", "/api/v1/results/{id}/retract", "none", ["reason"]],
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
+  ["POST", "/api/v2/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+    "none",
+    ["attester_block_id", "task_block_id"],
+  ],
+  ["PUT", "/api/v2/issues/{key}/state", "none", ["reason"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
+  ["POST", "/api/v2/going-runs", "none", ["words"]],
+  ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],
+  ["POST", "/api/v2/issues/{key}/close", "none", ["reason"]],
+  ["POST", "/api/v2/issues/{key}/notice-comments", "none", BODY],
+  [
+    "POST",
+    "/api/v2/issues/{key}/node-operations",
+    "none",
+    [
+      "ops.[].text",
+      "ops.[].fields.base",
+      "ops.[].fields.branches",
+      "ops.[].fields.ci_check",
+      "ops.[].fields.ci_repo",
+      "ops.[].fields.job",
+      "ops.[].fields.negative_control",
+      "ops.[].fields.program",
+      "ops.[].fields.run",
+      "ops.[].fields.runner",
+      "ops.[].fields.selector",
+      "ops.[].fields.statement",
+      "ops.[].fields.time_limit",
+    ],
+  ],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}", "none", ["task_text.text"]],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", "none", ["reason"]],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/reports", "none", ["body", "rating_reason", "summary"]],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/workflow/import",
+    "none",
+    [
+      "attempts.[].report.body",
+      "attempts.[].report.notice",
+      "attempts.[].report.rating_reason",
+      "attempts.[].report.reason",
+      "attempts.[].report.summary",
+      "plan.tasks.[].block_id",
+      "plan.tasks.[].guidance.docs",
+      "plan.tasks.[].guidance.skills",
+      "plan.tasks.[].role_prompt",
+      "plan.tasks.[].text",
+      "waits.[].waiting_on",
+    ],
+  ],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/workflow/import/continuation",
+    "none",
+    [
+      "attempt.report.body",
+      "attempt.report.notice",
+      "attempt.report.rating_reason",
+      "attempt.report.reason",
+      "attempt.report.summary",
+    ],
+  ],
+  ["PUT", "/api/v2/issues/{key}/workflow/waits/{id}", "none", ["task_wait.waiting_on"]],
   ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
-  ["POST", "/api/v2/session-groups", "none", ["name"]],
-  ["PATCH", "/api/v2/session-groups/{id}", "none", ["name"]],
+  [
+    "PUT",
+    "/api/v2/results/{id}/supersession",
+    "none",
+    ["earlier_context.environment", "later_context.environment", "reason"],
+  ],
 ];
 
-// Project and agent documents can carry a credential ask, but are not documents of an issue.
 export const DOCUMENT_ROUTES = [
   ["POST", "/api/v1/agents/{session_id}/artifacts", "none", "upload"],
   ["POST", "/api/v1/artifacts/{id}/edits", "document", "edit"],
@@ -172,11 +243,14 @@ export function routes<T extends Route>(inventory: readonly T[]) {
 
 export function pathSegments(path: string): string[] {
   try {
-    // Split first: an encoded slash in a parameter is not another route segment.
     return path.split("/").map(decodeURIComponent);
   } catch {
-    return []; // A malformed URL escape is not a Dispatch route.
+    return [];
   }
+}
+
+export function atV1(path: string): string {
+  return path.replace(/^\/api\/v2\//, "/api/v1/");
 }
 
 export const priorityRoute = routes(PRIORITY_WRITE_ROUTES);

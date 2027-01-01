@@ -6,33 +6,21 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 )
 
-// docVersions is one document's planned version writes in a step's window: the edits and the
-// uploads of the step's event schedule that land on it. Those two kinds write a document version
-// each (events.go); the other three write comments.
 type docVersions struct {
 	Artifact string `json:"artifact"`
 	Edits    int    `json:"edits"`
 	Uploads  int    `json:"uploads"`
-	// Versions is Edits + Uploads, the versions the step plans for the document.
-	Versions int `json:"versions"`
+	Versions int    `json:"versions"`
 }
 
-// planVersionDocs is every document the step's in-window edits and uploads write to, most
-// versions first, ties by artifact id. Given the run's inputs, it walks the same arrivals
-// (planWrites over openLoopPlan's stream 1, each write drawn by planEvent). The counts depend
-// on the seed file, -sessions, -events, -warmup, -duration, -schedule, -event-mix and -rng-seed.
-// They include planned writes even if the run loses those writes to an error.
 func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
 	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
-	// Any start gives the same plan: every arrival is start plus a sum of drawn nanoseconds, and
-	// the window is start plus the warm-up, so the in-window arrivals are the same ones.
 	st.openWindow(time.Time{})
 	byDoc := map[string]*docVersions{}
 	st.planWrites(st.pops[0], func(p eventPlan, in bool) {
@@ -65,10 +53,8 @@ func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
 	return out
 }
 
-// runPlanDocs prints the documents a step's in-window edits and uploads write the most versions
-// to, without a stack: the choice cluster.sh's browser typing needs before the step starts.
-func runPlanDocs(args []string) error {
-	fs := flag.NewFlagSet("plan-docs", flag.ExitOnError)
+func runPlanDocs(args []string, out io.Writer) error {
+	fs := newCommandFlagSet("plan-docs", flag.ExitOnError)
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	events := fs.Float64("events", -1, "the step's events per second (required)")
 	sessions := fs.Int("sessions", -1, "the step's sessions (required)")
@@ -79,7 +65,9 @@ func runPlanDocs(args []string) error {
 	rngSeed := fs.Uint64("rng-seed", 1, "the step's seed of the event schedule")
 	top := fs.Int("top", 20, "documents to print, the most written first")
 	asJSON := fs.Bool("json", false, "print a JSON array: each document's artifact id and its planned edits, uploads and versions")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -131,12 +119,12 @@ func runPlanDocs(args []string) error {
 		docs = docs[:*top]
 	}
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(docs)
 	}
 	for _, d := range docs {
-		fmt.Println(d.Artifact)
+		fmt.Fprintln(out, d.Artifact)
 	}
 	return nil
 }

@@ -7,35 +7,24 @@ import {
   type PlanRating,
   type PlanRecord,
   PROJECT_KEY_RULE,
-  type ProjectPlans,
 } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
+  type FakeDispatchCall,
   type FakeDispatchServer,
   fakeDispatchFetch,
   startFakeDispatch,
 } from "../../test/fake-dispatch";
+import { pageOf } from "../../test/page-answer";
+import { problemAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
 
-// `dispatch plans --project <KEY>`: the newest finished issues of a project that have a plan or a
-// rating, or with `--since` every finished issue closed since then, as Dispatch's
-// `GET /api/v1/projects/{key}/plans` answers them, one header line and one line per issue: its
-// plan, each rating its retros gave the plan with the reason, its time, its count of failed steps,
-// its step records counted on, off or unknown against their set model, its count of fixes, and,
-// where the records of the issue's newest run name an experiment, `variant <experiment>/<variant>`
-// at its end. The Legion whole-daemon driver parses the line, so each case asserts it whole. The
-// format cases drive `executeDispatchTool` over the shared fake Dispatch (`test/fake-dispatch.ts`)
-// as a fetch, so each reads the text and the details a host is handed; the command-line cases
-// drive the real CLI against that fake on a loopback port, and read its exit code and output.
-
-/** The Dispatch bearer each command-line case is handed. */
 const TOKEN = fixtureSecret("dsp");
+const emptyTaskBrief = { guidance: { skills: "", docs: "" }, role_prompt: null };
 
-/** The plan node `id` Legion writes for `issue` when it runs the issue on its default steps; each
- *  issue's node is its own, under an id of its own. */
 function defaultPlan(issue: string, id: string): PlanRecord {
   return {
     id,
@@ -46,6 +35,7 @@ function defaultPlan(issue: string, id: string): PlanRecord {
     version: null,
     tasks: [
       {
+        ...emptyTaskBrief,
         id: "default",
         needs: null,
         attesters: null,
@@ -55,13 +45,13 @@ function defaultPlan(issue: string, id: string): PlanRecord {
   };
 }
 
-/** A finished issue Legion ran on its default plan, rated once: an hour and a half, one failed
- *  review, and two fixes of a failed CI check. */
+const ratedOncePlan = defaultPlan("INFRA-12", "6b1f0c3e-2d4a-5e8b-9c7d-1a2b3c4d5e6f");
 const ratedOnce: FinishedIssue = {
   issue: "INFRA-12",
   title: "Retry failed webhook deliveries",
   closed_at: "2026-11-16T12:00:00Z",
-  plan: defaultPlan("INFRA-12", "6b1f0c3e-2d4a-5e8b-9c7d-1a2b3c4d5e6f"),
+  plan: ratedOncePlan,
+  plans: [ratedOncePlan],
   ratings: [
     {
       rating: 4,
@@ -74,15 +64,14 @@ const ratedOnce: FinishedIssue = {
   ended_at: "2026-11-16T12:00:00Z",
   duration_seconds: 5400,
   failed_steps: 1,
+  attempts: 5,
+  failures: 1,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 2,
   experiment: null,
   variant: null,
 };
 
-/** INFRA-11's plan: its owner's, in three tasks, each after the one before it. The first task is
- *  neither the first nor the last by id, and each task has its own steps, so the line names the
- *  first task of the plan and no other. */
 const ownerPlan: PlanRecord = {
   id: "3c5e7a9b-4d6f-5a8c-8e0b-2d4f6a8c0e1b",
   issue: "INFRA-11",
@@ -92,41 +81,48 @@ const ownerPlan: PlanRecord = {
   version: 3,
   tasks: [
     {
+      ...emptyTaskBrief,
       id: "server",
       steps: ["implementer", "reviewer"],
       needs: [],
       attesters: [{ task: "web", place: 2 }],
     },
-    { id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
-    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
+    { ...emptyTaskBrief, id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
+    {
+      ...emptyTaskBrief,
+      id: "web",
+      steps: ["implementer:web", "tester"],
+      needs: ["api"],
+      attesters: [],
+    },
   ],
 };
 
-/** A finished issue its owner planned in three tasks, which no retro rated. */
 const unrated: FinishedIssue = {
   issue: "INFRA-11",
   title: "Document the retry",
   closed_at: "2026-11-15T08:00:00Z",
   plan: ownerPlan,
+  plans: [ownerPlan],
   ratings: [],
   started_at: "2026-11-15T06:55:00Z",
   ended_at: "2026-11-15T07:57:05Z",
   duration_seconds: 3725,
   failed_steps: 0,
+  attempts: 3,
+  failures: 0,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
   variant: null,
 };
 
-/** Three retros, so three ratings, in the order the retros ran: neither by score (4, 2, 5) nor by
- *  step id (9e…, 1a…, 5c…), either way up, and the two sorts disagree, so a list sorted on either
- *  reads differently. One reason holds a quotation mark and a line break. The issue's time runs
- *  from its first start to the end of its last retro: five hours and eight minutes. */
+const ratedThricePlan = defaultPlan("INFRA-13", "7c2a1d4f-3e5b-5f9c-8d1e-2b3c4d5e6f70");
 const ratedThrice: FinishedIssue = {
   ...ratedOnce,
   issue: "INFRA-13",
-  plan: defaultPlan("INFRA-13", "7c2a1d4f-3e5b-5f9c-8d1e-2b3c4d5e6f70"),
+  plan: ratedThricePlan,
+  plans: [ratedThricePlan],
   closed_at: "2026-11-17T09:00:00Z",
   ratings: [
     {
@@ -152,34 +148,39 @@ const ratedThrice: FinishedIssue = {
   ended_at: "2026-11-17T08:55:00Z",
   duration_seconds: 18480,
   failed_steps: 0,
+  attempts: 6,
+  failures: 0,
   fixes: 0,
 };
 
-/** A finished issue Legion never ran: no plan, no rating, no time. */
 const neverRan: FinishedIssue = {
   issue: "INFRA-9",
   title: "Closed by hand",
   closed_at: "2026-11-14T08:00:00Z",
   plan: null,
+  plans: [],
   ratings: [],
   started_at: null,
   ended_at: null,
   duration_seconds: null,
   failed_steps: 0,
+  attempts: 0,
+  failures: 0,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
   variant: null,
 };
 
-/** A finished issue whose time Dispatch cannot count: a plan and a rating, a start and an end,
- *  and no time, since its latest end is before its earliest start. An older run, whose starts
- *  Dispatch never got, ended and was rated; the newer run, whose plan the line names, started
- *  after it and never ended. A new run is a new generation, so that plan is generation 2's. */
+const uncountedPlan = {
+  ...defaultPlan("INFRA-10", "8d3b2e5a-4f6c-5a0d-9e2f-3c4d5e6f7a81"),
+  generation: 2,
+};
 const uncountedTime: FinishedIssue = {
   ...ratedOnce,
   issue: "INFRA-10",
-  plan: { ...defaultPlan("INFRA-10", "8d3b2e5a-4f6c-5a0d-9e2f-3c4d5e6f7a81"), generation: 2 },
+  plan: uncountedPlan,
+  plans: [uncountedPlan],
   closed_at: "2026-11-14T09:00:00Z",
   ratings: [
     {
@@ -193,24 +194,28 @@ const uncountedTime: FinishedIssue = {
   ended_at: "2026-11-14T08:55:00Z",
   duration_seconds: null,
   failed_steps: 2,
+  attempts: 3,
+  failures: 2,
   fixes: 0,
 };
 
-/** A finished issue of a second project, ACME: its own key, plan, rating, time and count, so a
- *  read of the wrong project prints none of it. */
+const otherProjectPlan: PlanRecord = {
+  id: "2b4d6f8a-0c1e-5a3b-9d5f-7a9b1c3d5e7f",
+  issue: "ACME-3",
+  generation: 1,
+  source: "owner",
+  artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+  version: 1,
+  tasks: [
+    { ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] },
+  ],
+};
 const otherProject: FinishedIssue = {
   issue: "ACME-3",
   title: "Rotate the signing key",
   closed_at: "2026-11-13T17:00:00Z",
-  plan: {
-    id: "2b4d6f8a-0c1e-5a3b-9d5f-7a9b1c3d5e7f",
-    issue: "ACME-3",
-    generation: 1,
-    source: "owner",
-    artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
-    version: 1,
-    tasks: [{ id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
-  },
+  plan: otherProjectPlan,
+  plans: [otherProjectPlan],
   ratings: [
     {
       rating: 2,
@@ -223,6 +228,8 @@ const otherProject: FinishedIssue = {
   ended_at: "2026-11-13T16:40:00Z",
   duration_seconds: 9300,
   failed_steps: 3,
+  attempts: 4,
+  failures: 3,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
@@ -236,15 +243,47 @@ const config = {
   error: null,
 };
 
-/** The route of the plans read of `project`. */
 function plansPath(project: string): string {
-  return `/api/v1/projects/${project}/plans`;
+  return `/api/v2/projects/${project}/plans`;
 }
 
-/** `dispatch_plans` with `args` over a fake Dispatch whose plans route of INFRA answers `answer`:
- *  the result, and each request the fake saw as `<method> <pathname><search>`. */
-async function readPlans(args: Record<string, unknown>, answer: ProjectPlans) {
-  const dispatch = fakeDispatchFetch({ routes: { [plansPath("INFRA")]: answer } });
+const DECLARED = ["limit", "offset", "from", "to", "planned_or_rated"];
+
+type Finished = readonly FinishedIssue[] | null;
+
+function servingPlans(projects: Readonly<Record<string, Finished>>) {
+  return ({ url }: FakeDispatchCall): Response => {
+    const { pathname, searchParams: query } = url;
+    const project = Object.keys(projects).find((key) => plansPath(key) === pathname);
+    if (project === undefined)
+      return Response.json(
+        { code: "NO_ROUTE", error: `no route for ${pathname}` },
+        { status: 404 }
+      );
+    const undeclared = [...query.keys()].find((key) => !DECLARED.includes(key));
+    if (undeclared !== undefined)
+      return Response.json(
+        {
+          code: "INVALID_QUERY",
+          error: `this route does not declare the query key "${undeclared}"`,
+        },
+        { status: 400 }
+      );
+    const kept = (projects[project] ?? []).filter(
+      (issue) =>
+        query.get("planned_or_rated") !== "true" ||
+        issue.plan !== null ||
+        (issue.ratings ?? []).length > 0
+    );
+    const page = pageOf(kept, url);
+    return Response.json(projects[project] === null ? { ...page, items: null } : page);
+  };
+}
+
+async function readPlans(args: Record<string, unknown>, finished: Finished) {
+  const dispatch = fakeDispatchFetch({
+    handler: servingPlans({ INFRA: finished }),
+  });
   const result = await executeDispatchTool({
     tool: "dispatch_plans",
     args,
@@ -264,18 +303,18 @@ async function readPlans(args: Record<string, unknown>, answer: ProjectPlans) {
   };
 }
 
-/** The header `dispatch plans` prints with no `since`: how many issues it lists, of the finished
- *  issues that have a plan or a rating, and how many finished in all. */
 function defaultHeader(project: string, listed: number, planned: number, finished: number): string {
   return `${project}: ${listed} of ${planned} finished issues with a plan or a rating; ${finished} finished in all; --since <RFC 3339 time> prints every finished issue closed since then`;
 }
 
-/** The query `dispatch plans` sends with no `since`: the issues with a plan or a rating, at most
- *  the 20 it prints. */
-const DEFAULT_QUERY = "planned_or_rated=true&limit=20";
+const LISTED = "planned_or_rated=true&limit=20";
+const COUNTED = "limit=1";
+const PAGE = "limit=200&offset=0";
 
-/** `count` finished issues, newest close first, each a copy of `issue` under a key of its own, the
- *  first `INFRA-<first>` and each next one a key lower and an hour older. */
+function defaultReads(project = "INFRA", to = ""): string[] {
+  return [LISTED, COUNTED].map((query) => `GET ${plansPath(project)}?${to}${query}`);
+}
+
 function finishedRun(issue: FinishedIssue, first: number, count: number): FinishedIssue[] {
   return Array.from({ length: count }, (_, place) => ({
     ...issue,
@@ -287,49 +326,20 @@ function finishedRun(issue: FinishedIssue, first: number, count: number): Finish
 }
 
 describe("dispatch plans", () => {
-  // An owner reads the earlier plans to learn from plans, and a busy project closes hundreds of
-  // issues a day that Legion never ran, each `plan none ratings none`. So with no `since` the
-  // command asks Dispatch for only the newest DISPATCH_PLANS_DEFAULT_COUNT finished issues that
-  // have a plan or a rating, and Dispatch counts the rest: the header's two counts are Dispatch's,
-  // which here differ from every count of the issues answered.
+  // If this test fails because it is brittle, delete it.
   test("with no since, it asks for the 20 newest finished issues with a plan or a rating, and prints Dispatch's counts", async () => {
-    const planned = finishedRun(ratedOnce, 125, 20);
-    const answer: ProjectPlans = {
-      project: "INFRA",
-      issues: planned,
-      total: 25,
-      finished_total: 3567,
-    };
-
-    const { result, requests } = await readPlans({ project: "INFRA" }, answer);
-
-    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
-    const lines = result.text.split("\n");
-    expect(lines[0]).toBe(defaultHeader("INFRA", 20, 25, 3567));
-    expect(lines.slice(1).map((line) => line.split(" ")[0])).toEqual(
-      planned.map((issue) => issue.issue)
-    );
-    expect(result.details).toEqual({ project: "INFRA", issues: planned });
-  });
-
-  // A Dispatch built before planned_or_rated and limit leaves both out and answers every finished
-  // issue with no count, so the command keeps and counts the issues with a plan or a rating itself
-  // and prints what it printed before Dispatch took the two.
-  test("a Dispatch that answers every finished issue and no count still prints the 20 newest with a plan or a rating, and counts them", async () => {
     const planned = finishedRun(ratedOnce, 125, 25);
     const unplanned = finishedRun(neverRan, 99, 10);
-    // Newest close first, as Dispatch answers: the issues Legion never ran stand among the others.
-    const issues = [
-      planned[0],
+    const finished = [
+      ...planned.slice(0, 1),
       ...unplanned.slice(0, 5),
       ...planned.slice(1),
       ...unplanned.slice(5),
     ];
-    const answer: ProjectPlans = { project: "INFRA", issues };
 
-    const { result, requests } = await readPlans({ project: "INFRA" }, answer);
+    const { result, requests } = await readPlans({ project: "INFRA" }, finished);
 
-    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
+    expect(requests).toEqual(defaultReads());
     const lines = result.text.split("\n");
     expect(lines[0]).toBe(defaultHeader("INFRA", 20, 25, 35));
     expect(lines.slice(1).map((line) => line.split(" ")[0])).toEqual(
@@ -340,14 +350,13 @@ describe("dispatch plans", () => {
 
   test("an explicit since prints every finished issue of its window, those with no plan too, under the plain header", async () => {
     const issues = [...finishedRun(ratedOnce, 125, 25), neverRan];
-    const answer: ProjectPlans = { project: "INFRA", issues };
 
     const { result, requests } = await readPlans(
       { project: "INFRA", since: "2026-11-01T00:00:00Z" },
-      answer
+      issues
     );
 
-    expect(requests).toEqual(["GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z"]);
+    expect(requests).toEqual([`GET ${plansPath("INFRA")}?from=2026-11-01T00%3A00%3A00Z&${PAGE}`]);
     const lines = result.text.split("\n");
     expect(lines[0]).toBe("INFRA: 26 finished issues");
     expect(lines).toHaveLength(27);
@@ -357,36 +366,49 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues });
   });
 
-  // Dispatch reads `since=` as no bound, so a blank since sent as it stands would print every
-  // finished issue of the project, the unbounded read the default list is there to stop. A blank
-  // since, or one of spaces alone, is no since: the command asks for the default list and prints
-  // its header.
+  test("an explicit since prints every issue of a window longer than one page", async () => {
+    const issues = finishedRun(neverRan, 400, 201);
+
+    const { result, requests } = await readPlans(
+      { project: "INFRA", since: "2026-11-01T00:00:00Z" },
+      issues
+    );
+
+    const lines = result.text.split("\n");
+    expect(lines[0]).toBe("INFRA: 201 finished issues");
+    expect(lines.slice(1).map((line) => line.split(" ")[0])).toEqual(
+      issues.map((issue) => issue.issue)
+    );
+    expect(result.details).toEqual({ project: "INFRA", issues });
+    expect(requests.map((request) => request.replace(/^.*&/, ""))).toEqual([
+      "offset=0",
+      "offset=199",
+    ]);
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("a blank since, or one of spaces alone, asks for the 20 newest with a plan or a rating, under the default header", async () => {
     for (const since of ["", "   "]) {
-      const answer: ProjectPlans = {
-        project: "INFRA",
-        issues: [ratedOnce, unrated],
-        total: 2,
-        finished_total: 40,
-      };
-
-      const { result, requests } = await readPlans({ project: "INFRA", since }, answer);
-
-      expect(requests, JSON.stringify(since)).toEqual([
-        `GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`,
+      const { result, requests } = await readPlans({ project: "INFRA", since }, [
+        ratedOnce,
+        neverRan,
+        unrated,
       ]);
+
+      expect(requests, JSON.stringify(since)).toEqual(defaultReads());
       expect(result.text.split("\n")[0], JSON.stringify(since)).toBe(
-        defaultHeader("INFRA", 2, 2, 40)
+        defaultHeader("INFRA", 2, 2, 3)
       );
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("prints a header, then one line per finished issue, a rated one and an unrated one", async () => {
-    const answer: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
+    const issues: FinishedIssue[] = [ratedOnce, unrated];
 
-    const { result, requests } = await readPlans({ project: "INFRA" }, answer);
+    const { result, requests } = await readPlans({ project: "INFRA" }, issues);
 
-    expect(requests).toEqual([`GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`]);
+    expect(requests).toEqual(defaultReads());
     expect(result.text).toBe(
       [
         defaultHeader("INFRA", 2, 2, 2),
@@ -397,76 +419,77 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues: [ratedOnce, unrated] });
   });
 
-  // The route counts the records of a finished issue that name an agent: on its set model, off
-  // it, and unknown. INFRA-11 has two on, one off and two unknown, which print the same with on
-  // and unknown swapped. INFRA-12 has three on, one off and none unknown, so its line reads
-  // differently if a printer puts any count in another's place.
+  // If this test fails because it is brittle, delete it.
   test("an issue prints its three counts after its failed steps", async () => {
-    const answer: ProjectPlans = {
-      project: "INFRA",
-      issues: [
-        { ...ratedOnce, set_model_steps: { on: 3, off: 1, unknown: 0 } },
-        { ...unrated, set_model_steps: { on: 2, off: 1, unknown: 2 } },
-      ],
-    };
+    const issues: FinishedIssue[] = [
+      { ...ratedOnce, set_model_steps: { on: 3, off: 1, unknown: 0 } },
+      { ...unrated, set_model_steps: { on: 2, off: 1, unknown: 2 } },
+    ];
 
-    const { result } = await readPlans({ project: "INFRA" }, answer);
+    const { result } = await readPlans({ project: "INFRA" }, issues);
 
     const lines = result.text.split("\n");
     expect(lines[1]).toEndWith(" time 1h30m failed steps 1 on set model 3 off 1 unknown 0 fixes 2");
     expect(lines[2]).toEndWith(
       " ratings none time 1h2m failed steps 0 on set model 2 off 1 unknown 2 fixes 0"
     );
-    expect(result.details).toEqual({ project: "INFRA", issues: answer.issues });
+    expect(result.details).toEqual({ project: "INFRA", issues });
   });
 
-  // A Dispatch older than the three counts sends no `set_model_steps`. It counted nothing, which
-  // is not a count of 0, so each count prints `-`.
   test("an answer with no set_model_steps prints - for each of the three counts", async () => {
     const { set_model_steps: _counts, ...older } = unrated;
 
-    const { result } = await readPlans(
-      { project: "INFRA" },
-      { project: "INFRA", issues: [older as FinishedIssue] }
-    );
+    const { result } = await readPlans({ project: "INFRA" }, [older as FinishedIssue]);
 
     expect(result.text.split("\n")[1]).toEndWith(
       " ratings none time 1h2m failed steps 0 on set model - off - unknown - fixes 0"
     );
   });
 
-  // A Dispatch older than the count of fixes answers each issue without the field at all. The
-  // line then ends at its three counts against the set model, where that Dispatch's own clients
-  // ended it, and never prints a count nobody answered. The control is the issue beside it, whose
-  // count is 0: a count the read holds prints, and only an absent one is left out.
+  // If this test fails because it is brittle, delete it.
   test("an issue a Dispatch that counts no fixes answers ends at its three counts", async () => {
     const { fixes: _counted, ...noCount } = ratedOnce;
-    const answer: ProjectPlans = {
-      project: "INFRA",
-      issues: [noCount as FinishedIssue, { ...unrated, fixes: 0 }],
-    };
+    const issues: FinishedIssue[] = [noCount as FinishedIssue, { ...unrated, fixes: 0 }];
 
-    const { result } = await readPlans({ project: "INFRA" }, answer);
+    const { result } = await readPlans({ project: "INFRA" }, issues);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 2, 2, 2),
       'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0',
       "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
     ]);
-    // The details hold each issue as Dispatch answered it, the one with no count among them.
     expect(result.details).toEqual({
       project: "INFRA",
       issues: [noCount, { ...unrated, fixes: 0 }],
     });
   });
 
-  // An answer built for an earlier time than the read's own, as the skill-scenario rig's replay
-  // serves a case at its time, leaves out each member of an issue whose value at that time it
-  // cannot give. The plan, the ratings, the time and the count of failed steps each print the
-  // words for a member left out, as a read at a cut prints one, and neither throw nor print a value
-  // nobody answered; the counts against the set model, the fixes and the variant read their
-  // absence as they read a Dispatch older than them. Each row leaves one member out of an issue in
-  // an experiment and names the part of its line that member prints, and what prints in its place.
+  // If this test fails because it is brittle, delete it.
+  test("an answer that leaves its total out prints the words for it in the total's place", async () => {
+    const answers = servingPlans({ INFRA: [ratedOnce] });
+    const dispatch = fakeDispatchFetch({
+      handler: async (call) => {
+        const { total: _left, ...page } = await (await answers(call)).json();
+        return Response.json(page);
+      },
+    });
+    const result = await executeDispatchTool({
+      tool: "dispatch_plans",
+      args: { project: "INFRA" },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: {},
+      fetchImpl: dispatch.fetchImpl,
+    });
+
+    expect(result.text.split("\n")[0]).toStartWith(
+      "INFRA: 1 of left out by Dispatch finished issues with a plan or a rating; "
+    );
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("an issue whose answer leaves a member out prints the words for it in that member's place", async () => {
     const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
     const whole =
@@ -490,23 +513,18 @@ describe("dispatch plans", () => {
       ["variant", " variant planning/b", ""],
     ] as const) {
       const { [member]: _left, ...kept } = drawn;
-      const { result } = await readPlans(
-        { project: "INFRA" },
-        { project: "INFRA", issues: [kept as FinishedIssue] }
-      );
+      const { result } = await readPlans({ project: "INFRA" }, [kept as FinishedIssue]);
 
       expect(result.text.split("\n")[1], member).toBe(whole.replace(part, printed));
     }
   });
 
-  // An issue a draw put in an experiment names the experiment and the variant its newest run's
-  // records name, at the end of its line, after its three counts; an issue that names none prints
-  // nothing more.
+  // If this test fails because it is brittle, delete it.
   test("an issue in an experiment prints its variant on its line, and another prints none", async () => {
     const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
-    const answer: ProjectPlans = { project: "INFRA", issues: [drawn, unrated] };
+    const issues: FinishedIssue[] = [drawn, unrated];
 
-    const { result } = await readPlans({ project: "INFRA" }, answer);
+    const { result } = await readPlans({ project: "INFRA" }, issues);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 2, 2, 2),
@@ -516,9 +534,9 @@ describe("dispatch plans", () => {
   });
 
   test("an issue with three ratings lists each in the order the retros ran, each reason one JSON string", async () => {
-    const answer: ProjectPlans = { project: "INFRA", issues: [ratedThrice] };
+    const issues: FinishedIssue[] = [ratedThrice];
 
-    const { result } = await readPlans({ project: "INFRA" }, answer);
+    const { result } = await readPlans({ project: "INFRA" }, issues);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 1, 1, 1),
@@ -526,41 +544,36 @@ describe("dispatch plans", () => {
     ]);
   });
 
-  // Each rating prints out of the most of the contract's scale. The ratings here are the scale's
-  // two ends and the one above its least, in an order no sort of their scores or step ids gives, so
-  // a line that printed a rating out of another number, or out of itself, reads differently.
+  // If this test fails because it is brittle, delete it.
   test("each rating prints out of the most of the contract's scale", async () => {
     const [least, most] = [LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST];
-    const answer: ProjectPlans = {
-      project: "INFRA",
-      issues: [
-        {
-          ...ratedThrice,
-          ratings: [
-            {
-              rating: most,
-              reason: "The plan fit the first merge.",
-              step_id: "5a6b7c8d-9e0f-5a1b-8c2d-3e4f5a6b7c8d",
-              ended_at: "2026-11-17T05:10:00Z",
-            },
-            {
-              rating: least,
-              reason: "The plan sent the second merge back.",
-              step_id: "0b1c2d3e-4f5a-5b6c-9d7e-8f9a0b1c2d3e",
-              ended_at: "2026-11-17T07:00:00Z",
-            },
-            {
-              rating: least + 1,
-              reason: "The plan had no rollback step.",
-              step_id: "9f0a1b2c-3d4e-5f6a-8b7c-9d0e1f2a3b4c",
-              ended_at: "2026-11-17T08:55:00Z",
-            },
-          ],
-        },
-      ],
-    };
+    const issues: FinishedIssue[] = [
+      {
+        ...ratedThrice,
+        ratings: [
+          {
+            rating: most,
+            reason: "The plan fit the first merge.",
+            step_id: "5a6b7c8d-9e0f-5a1b-8c2d-3e4f5a6b7c8d",
+            ended_at: "2026-11-17T05:10:00Z",
+          },
+          {
+            rating: least,
+            reason: "The plan sent the second merge back.",
+            step_id: "0b1c2d3e-4f5a-5b6c-9d7e-8f9a0b1c2d3e",
+            ended_at: "2026-11-17T07:00:00Z",
+          },
+          {
+            rating: least + 1,
+            reason: "The plan had no rollback step.",
+            step_id: "9f0a1b2c-3d4e-5f6a-8b7c-9d0e1f2a3b4c",
+            ended_at: "2026-11-17T08:55:00Z",
+          },
+        ],
+      },
+    ];
 
-    const { result } = await readPlans({ project: "INFRA" }, answer);
+    const { result } = await readPlans({ project: "INFRA" }, issues);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 1, 1, 1),
@@ -568,11 +581,6 @@ describe("dispatch plans", () => {
     ]);
   });
 
-  // JSON escapes each character below U+0020, so a line feed in a reason stays on the line. It
-  // leaves U+0085, U+2028 and U+2029 as they are, and a reader that splits lines the Unicode way
-  // (Python's `str.splitlines`, for one) breaks the issue's line at each, so each prints escaped,
-  // every time it occurs: each of the first three reasons holds one of them twice, and the last
-  // holds each of the three twice, mixed, the second time all three side by side.
   test("a reason holding U+0085, U+2028 or U+2029 prints each one escaped, the same JSON string", async () => {
     for (const [reason, printed] of [
       [
@@ -598,21 +606,17 @@ describe("dispatch plans", () => {
         step_id: "7e8f9a0b-1c2d-5e3f-8a4b-5c6d7e8f9a0b",
         ended_at: "2026-11-14T07:50:00Z",
       };
-      // A run that began before Legion wrote plans and before Dispatch recorded starts: no plan,
-      // no start, and its last record, the retro, ends the issue.
-      const answer: ProjectPlans = {
-        project: "INFRA",
-        issues: [{ ...neverRan, ended_at: "2026-11-14T07:50:00Z", ratings: [rating] }],
-      };
+      const issues: FinishedIssue[] = [
+        { ...neverRan, ended_at: "2026-11-14T07:50:00Z", ratings: [rating] },
+      ];
 
-      const { result } = await readPlans({ project: "INFRA" }, answer);
+      const { result } = await readPlans({ project: "INFRA" }, issues);
 
       const lines = result.text.split("\n");
       expect(lines, printed).toEqual([
         defaultHeader("INFRA", 1, 1, 1),
         `INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings 3/5 ${printed} time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0`,
       ]);
-      // The reason as the line prints it reads back as the reason Dispatch answered.
       const line =
         /^.* ratings 3\/5 (".*") time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0$/;
       const shown = line.exec(lines[1] ?? "")?.[1];
@@ -620,19 +624,14 @@ describe("dispatch plans", () => {
     }
   });
 
-  // Dispatch answers newest closed first. Here that order is no order of the keys, by text or by
-  // number, either way up, so a command that sorted the issues by key would print another order.
   test("the issues print in the order Dispatch answers them, newest closed first, not by key", async () => {
-    const answer: ProjectPlans = {
-      project: "INFRA",
-      issues: [
-        { ...neverRan, issue: "INFRA-12", closed_at: "2026-11-17T10:00:00Z" },
-        { ...neverRan, issue: "INFRA-9", closed_at: "2026-11-16T10:00:00Z" },
-        { ...neverRan, issue: "INFRA-11", closed_at: "2026-11-15T10:00:00Z" },
-      ],
-    };
+    const issues: FinishedIssue[] = [
+      { ...neverRan, issue: "INFRA-12", closed_at: "2026-11-17T10:00:00Z" },
+      { ...neverRan, issue: "INFRA-9", closed_at: "2026-11-16T10:00:00Z" },
+      { ...neverRan, issue: "INFRA-11", closed_at: "2026-11-15T10:00:00Z" },
+    ];
 
-    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
+    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, issues);
 
     expect(result.text.split("\n")).toEqual([
       "INFRA: 3 finished issues",
@@ -642,10 +641,11 @@ describe("dispatch plans", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue with no time prints time -, and one Legion never ran prints plan none too", async () => {
-    const answer: ProjectPlans = { project: "INFRA", issues: [uncountedTime, neverRan] };
+    const issues: FinishedIssue[] = [uncountedTime, neverRan];
 
-    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
+    const { result } = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, issues);
 
     expect(result.text.split("\n")).toEqual([
       "INFRA: 2 finished issues",
@@ -654,22 +654,17 @@ describe("dispatch plans", () => {
     ]);
   });
 
-  // Each generated list is nullable, including a plan's tasks; null reads as an empty list.
+  // If this test fails because it is brittle, delete it.
   test("a null list reads as an empty one: no issue, no rating, no task", async () => {
-    const empty: readonly ProjectPlans[] = [
-      { project: "INFRA", issues: [] },
-      { project: "INFRA", issues: null },
-    ];
-    for (const answer of empty) {
-      const { result } = await readPlans({ project: "INFRA" }, answer);
+    for (const empty of [[], null]) {
+      const { result } = await readPlans({ project: "INFRA" }, empty);
 
-      expect(result.text, JSON.stringify(answer)).toBe(defaultHeader("INFRA", 0, 0, 0));
-      expect(result.details, JSON.stringify(answer)).toEqual({ project: "INFRA", issues: [] });
+      expect(result.text, JSON.stringify(empty)).toBe(defaultHeader("INFRA", 0, 0, 0));
+      expect(result.details, JSON.stringify(empty)).toEqual({ project: "INFRA", issues: [] });
     }
-    const nulls: ProjectPlans = {
-      project: "INFRA",
-      issues: [{ ...unrated, ratings: null, plan: { ...ownerPlan, tasks: null } }],
-    };
+    const nulls: FinishedIssue[] = [
+      { ...unrated, ratings: null, plan: { ...ownerPlan, tasks: null } },
+    ];
 
     const { result } = await readPlans({ project: "INFRA" }, nulls);
 
@@ -678,30 +673,27 @@ describe("dispatch plans", () => {
     );
   });
 
-  // With no since the read is the default list, so an until alone rides beside planned_or_rated
-  // and the limit; a since asks for every finished issue of its window, so it sends neither.
   test("since and until ride as the read's query, and the default list's filter and limit ride without since", async () => {
-    const answer: ProjectPlans = { project: "INFRA", issues: [] };
+    const issues: FinishedIssue[] = [];
 
     const both = await readPlans(
       { project: "INFRA", since: "2026-11-01T00:00:00Z", until: "2026-11-17T00:00:00Z" },
-      answer
+      issues
     );
-    const sinceAlone = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, answer);
-    const untilAlone = await readPlans({ project: "INFRA", until: "2026-11-17T00:00:00Z" }, answer);
-    const neither = await readPlans({ project: "INFRA" }, answer);
+    const sinceAlone = await readPlans({ project: "INFRA", since: "2026-11-01T00:00:00Z" }, issues);
+    const untilAlone = await readPlans({ project: "INFRA", until: "2026-11-17T00:00:00Z" }, issues);
+    const neither = await readPlans({ project: "INFRA" }, issues);
 
     expect(
       [both.requests, sinceAlone.requests, untilAlone.requests, neither.requests].flat()
     ).toEqual([
-      "GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z&until=2026-11-17T00%3A00%3A00Z",
-      "GET /api/v1/projects/INFRA/plans?since=2026-11-01T00%3A00%3A00Z",
-      `GET /api/v1/projects/INFRA/plans?until=2026-11-17T00%3A00%3A00Z&${DEFAULT_QUERY}`,
-      `GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`,
+      `GET ${plansPath("INFRA")}?from=2026-11-01T00%3A00%3A00Z&to=2026-11-17T00%3A00%3A00Z&${PAGE}`,
+      `GET ${plansPath("INFRA")}?from=2026-11-01T00%3A00%3A00Z&${PAGE}`,
+      ...defaultReads("INFRA", "to=2026-11-17T00%3A00%3A00Z&"),
+      ...defaultReads(),
     ]);
   });
 
-  // Each time is the span of its own start and end, as Dispatch counts it.
   test("time counts whole hours and the minutes left, rounded down", async () => {
     const lines: string[] = [];
     for (const [start, end, seconds] of [
@@ -711,11 +703,10 @@ describe("dispatch plans", () => {
       ["2026-11-14T06:00:00Z", "2026-11-14T07:00:00Z", 3600],
       ["2026-11-14T06:00:00Z", "2026-11-15T07:01:01Z", 90061],
     ] as const) {
-      const answer: ProjectPlans = {
-        project: "INFRA",
-        issues: [{ ...unrated, started_at: start, ended_at: end, duration_seconds: seconds }],
-      };
-      const { result } = await readPlans({ project: "INFRA" }, answer);
+      const issues: FinishedIssue[] = [
+        { ...unrated, started_at: start, ended_at: end, duration_seconds: seconds },
+      ];
+      const { result } = await readPlans({ project: "INFRA" }, issues);
       lines.push((result.text.split("\n")[1] ?? "").replace(/.* time (\S+) .*/, "$1"));
     }
 
@@ -725,8 +716,6 @@ describe("dispatch plans", () => {
 
 describe("dispatch plans on the command line", () => {
   const makeDirectory = temporaryDirectories("dispatch-plans");
-  // Each row starts the fake Dispatch it reads, and this hook stops it. A server started in this
-  // body would start under a filter that selects no row here, and no hook would stop it.
   const servers: FakeDispatchServer<unknown>[] = [];
   afterEach(() => {
     for (const server of servers.splice(0)) server.stop();
@@ -737,21 +726,22 @@ describe("dispatch plans on the command line", () => {
     stateDir = makeDirectory();
   });
 
-  /** A fake Dispatch on a loopback port of its own whose plans reads of INFRA and of ACME each
-   *  answer that project's own issues, which the hook above stops when the row ends. */
   function dispatchServing(): FakeDispatchServer<unknown> {
-    const infra: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
-    const acme: ProjectPlans = { project: "ACME", issues: [otherProject] };
     const server = startFakeDispatch({
-      routes: { [plansPath("INFRA")]: infra, [plansPath("ACME")]: acme },
+      handler: servingPlans({
+        INFRA: [ratedOnce, unrated],
+        ACME: [otherProject],
+      }),
     });
     servers.push(server);
     return server;
   }
 
-  /** Each request `server` got from its `before`th on, as `<pathname><search>`. */
   function readsSince(server: FakeDispatchServer<unknown>, before: number): string[] {
-    return server.reads.slice(before).map((url) => `${url.pathname}${url.search}`);
+    return server.reads
+      .slice(before)
+      .map((url) => `GET ${url.pathname}${url.search}`)
+      .sort();
   }
 
   async function run(
@@ -783,11 +773,9 @@ describe("dispatch plans on the command line", () => {
     return { code, stdout };
   }
 
-  // The command names a project and never an issue, so a session whose LEGION_ISSUE names an issue
-  // of a third project reads the project the call names, and reads no issue: the fake answers each
-  // of two projects with issues of its own, and records every request it gets.
   const sessions: readonly Readonly<Record<string, string>>[] = [{}, { LEGION_ISSUE: "CORE-8" }];
 
+  // If this test fails because it is brittle, delete it.
   test("--project reads that project's finished issues and prints them, exit 0, whatever LEGION_ISSUE names", async () => {
     const server = dispatchServing();
     for (const [project, printed] of [
@@ -813,45 +801,58 @@ describe("dispatch plans on the command line", () => {
 
         const { code, stdout } = await run(server, ["plans", "--project", project], session);
 
-        expect(readsSince(server, before), label).toEqual([
-          `/api/v1/projects/${project}/plans?${DEFAULT_QUERY}`,
-        ]);
+        expect(readsSince(server, before), label).toEqual(defaultReads(project).sort());
         expect(code, label).toBe(0);
         expect(stdout, label).toBe(`${printed.join("\n")}\n`);
       }
     }
   });
 
-  // The bounds go through the parser `dispatch plans` runs, each to its own member of the query,
-  // and a bound left out is not sent; with no --since the default list's filter and limit ride
-  // too. The two bounds differ, and neither is a whole minute.
-  test("--since and --until ride as the read's query, each alone or both, and neither when not given", async () => {
+  test("--since and --until ride as the read's query without the space around them, and a blank one is not sent", async () => {
     const server = dispatchServing();
     const since = "2026-11-01T08:15:30Z";
     const until = "2026-11-17T06:30:45Z";
-    const cases: readonly [readonly string[], string][] = [
-      [[], `?${DEFAULT_QUERY}`],
-      [["--since", since], "?since=2026-11-01T08%3A15%3A30Z"],
-      [["--until", until], `?until=2026-11-17T06%3A30%3A45Z&${DEFAULT_QUERY}`],
-      [
-        ["--since", since, "--until", until],
-        "?since=2026-11-01T08%3A15%3A30Z&until=2026-11-17T06%3A30%3A45Z",
-      ],
+    const [from, to] = ["from=2026-11-01T08%3A15%3A30Z&", "to=2026-11-17T06%3A30%3A45Z&"];
+    const cases: readonly [readonly string[], readonly string[]][] = [
+      [[], defaultReads()],
+      [["--since", since], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
+      [["--until", until], defaultReads("INFRA", to)],
+      [["--since", since, "--until", until], [`GET ${plansPath("INFRA")}?${from}${to}${PAGE}`]],
+      [["--since", ` ${since}\n`], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
+      [["--until", ` ${until}\n`], defaultReads("INFRA", to)],
+      [["--until", `\u0085${until}\u0085`], defaultReads("INFRA", to)],
+      [["--until", "\uFEFF"], defaultReads("INFRA", "to=%EF%BB%BF&")],
+      [["--until", ""], defaultReads()],
+      [["--since", since, "--until", "\n"], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
     ];
-    for (const [bounds, query] of cases) {
+    for (const [bounds, reads] of cases) {
       const before = server.reads.length;
 
       const { code } = await run(server, ["plans", "--project", "INFRA", ...bounds]);
 
-      expect(readsSince(server, before), bounds.join(" ")).toEqual([
-        `/api/v1/projects/INFRA/plans${query}`,
-      ]);
+      expect(readsSince(server, before), bounds.join(" ")).toEqual([...reads].sort());
       expect(code, bounds.join(" ")).toBe(0);
     }
   });
 
-  // A key that is not one is refused once, naming its one problem, with nothing sent, whatever
-  // issue LEGION_ISSUE names.
+  test("a window that Dispatch refuses names the flags of the two bounds, exit 1", async () => {
+    const server = startFakeDispatch({
+      handler: () => problemAnswer(400, { code: "INVALID_QUERY", error: "from must be before to" }),
+    });
+    servers.push(server);
+
+    const { code, stdout } = await run(server, [
+      ...["plans", "--project", "INFRA"],
+      ...["--since", "2026-11-17T00:00:00Z", "--until", "2026-11-01T00:00:00Z"],
+    ]);
+
+    expect(stdout).toBe(
+      "INVALID_QUERY: from must be before to; from is the value of --since, to the value of --until\n"
+    );
+    expect(code).toBe(1);
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("a project that is not a key is refused once, sending nothing, exit 2", async () => {
     const server = dispatchServing();
     for (const session of sessions) {

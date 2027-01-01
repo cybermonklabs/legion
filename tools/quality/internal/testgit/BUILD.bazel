@@ -10,7 +10,8 @@ go_library(
 
 go_test(
     name = "testgit_test",
+    size = "small",  # keep
     srcs = ["testgit_test.go"],
-    deadline = 900,  # keep
-    deps = [":testgit"],
+    deadline = 30,  # keep
+    embed = [":testgit"],
 )

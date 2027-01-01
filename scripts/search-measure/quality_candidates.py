@@ -10,13 +10,13 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
+from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT, page_of
 from quality_dispatch import SetArtifacts, write_artifact
 from quality_set import ClassRule, REFERENCE_SET_ISSUE, SetRefused, classify, held_out, item_key
 
 CANDIDATES_ARTIFACT = "set-part-c-candidates.jsonl"
-# A search stores its record once it has answered, up to 30 s after that answer,
-# so a day read sooner misses records.
+
+
 _SETTLE_DELAY = timedelta(minutes=2)
 
 
@@ -30,8 +30,8 @@ def _opened_items(hits):
 
 def _candidate_filters(words, raw):
     raw = raw or {}
-    # number_project picks the project a bare issue number is read in when no project
-    # filter is set (numberScope in search_request.go); otherwise it changes nothing.
+
+
     stripped = words.strip()
     keep_number_project = (
         "projects" not in raw
@@ -69,16 +69,22 @@ def _candidate_row(record, rule, opened):
 
 
 def _day_records(client, day):
+    route = "/api/v2/search-records"
     params = {
         "from": f"{day.isoformat()}T00:00:00Z",
         "to": f"{(day + timedelta(days=1)).isoformat()}T00:00:00Z",
         "caller_kind": "user",
         "limit": 500,
     }
+    read = 0
     while True:
-        items = client.get(f"/api/v2/search-records?{urlencode(params)}")["items"]
+        items, total = page_of(client.get(f"{route}?{urlencode(params)}"), route)
         if not items:
+            if read < total:
+                raise DispatchUnanswered(route, 200,
+                                         f"{day.isoformat()} counts {total} records, and its pages held {read}")
             return
+        read += len(items)
         yield from items
         last = items[-1]
         params["after"] = f"{last['searched_at']},{last['id']}"

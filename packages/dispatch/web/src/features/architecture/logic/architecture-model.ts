@@ -9,22 +9,8 @@ import type {
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isIssueStatus, issueStatuses } from "../../project/board-model";
 
-/** The importer's pass reads a source again once an hour has passed since its last successful
- *  sync, or sooner; a source unchecked for that hour and two five-minute passes more is stale. */
 export const STALE_AFTER_MS = 70 * 60_000;
 
-/**
- * What a component's fill bar says (spec item 4), over `done`/`total` only — nothing from CI or
- * pull requests changes it (item 5). External components are outside the rule: they are never
- * attachable, so they render bar-less with an `external` badge.
- * - `external`: an external component.
- * - `no-work`: `total == 0` — a dashed gray track and `No tracked work`.
- * - `untouched`: work exists, none done — a solid gray track.
- * - `partial`: some done — gray track, green fill.
- * - `done`: everything done, and every non-external descendant has work — the whole bar green.
- * - `done-with-gaps`: everything counted is done but a non-external descendant has no work —
- *   the partial look plus a `contains components with no tracked work` badge.
- */
 export type ComponentTone =
   | "external"
   | "no-work"
@@ -39,7 +25,6 @@ export function indexComponents(tree: Pick<ArchitectureTree, "components">): Com
   return new Map((tree.components ?? []).map((component) => [component.id, component]));
 }
 
-/** The components whose `parent` is `parent` (`null` for the roots), in the server's order. */
 export function childComponents(
   components: readonly ArchitectureTreeComponent[],
   parent: string | null
@@ -47,7 +32,6 @@ export function childComponents(
   return components.filter((component) => component.parent === parent);
 }
 
-/** Every component below `id`, transitively over `parent`. */
 export function descendantComponents(
   components: readonly ArchitectureTreeComponent[],
   id: string
@@ -61,7 +45,6 @@ export function descendantComponents(
       siblings.push(component);
     }
   }
-  // The same breadth-first walk as shifting a queue, with a cursor instead of the shift.
   const result: ArchitectureTreeComponent[] = [];
   const queue = [id];
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
@@ -95,12 +78,9 @@ export function componentTone(
   return gaps ? "done-with-gaps" : "done";
 }
 
-/** The chain from a root down to `id`, `id` last; empty when `id` is not a component. */
 export function componentPath(index: ComponentIndex, id: string): ArchitectureTreeComponent[] {
   const path: ArchitectureTreeComponent[] = [];
   let current = index.get(id);
-  // The importer rejects parent cycles, so the walk ends at a root; the length guard only keeps
-  // a malformed cache from spinning.
   while (current !== undefined && path.length <= index.size) {
     path.unshift(current);
     current = current.parent === null ? undefined : index.get(current.parent);
@@ -108,7 +88,6 @@ export function componentPath(index: ComponentIndex, id: string): ArchitectureTr
   return path;
 }
 
-/** How a source's header line reads its sync state (spec item 6). */
 export type SourceState = "never-synced" | "stale" | "fresh";
 
 export function sourceState(source: ArchitectureTreeSource, now: number): SourceState {
@@ -118,9 +97,6 @@ export function sourceState(source: ArchitectureTreeSource, now: number): Source
   return now - new Date(source.last_sync_at).getTime() > STALE_AFTER_MS ? "stale" : "fresh";
 }
 
-/** The repositories whose components wear the hatched outline: the source's last import failed,
- *  or it is stale. A row is judged by its own source (`component.source`) alone, so one source's
- *  failure never hatches another's components. */
 export function distrustedSources(
   sources: readonly ArchitectureTreeSource[],
   now: number
@@ -136,8 +112,6 @@ function statusRank(status: string): number {
   return isIssueStatus(status) ? issueStatuses.indexOf(status) : issueStatuses.length;
 }
 
-/** A component's Work section: unfinished issues first, by lifecycle status then newest
- *  activity; the done issues apart, newest first, for the `Show N done` disclosure. */
 export function splitWork(issues: readonly ArchitectureTreeIssue[]): {
   open: ArchitectureTreeIssue[];
   done: ArchitectureTreeIssue[];
@@ -153,9 +127,6 @@ export function splitWork(issues: readonly ArchitectureTreeIssue[]): {
   return { done, open };
 }
 
-/** Where a child issue of an expanded work row lives (spec item 9): its own row in this
- *  component, a row under another component (`elsewhere`), the `not_architectural` list, the
- *  `unassigned` list, or nowhere the tree counts (a retired-only link). */
 export type ChildPlacement =
   | { kind: "here"; issue: ArchitectureTreeIssue }
   | { kind: "elsewhere"; component: string }
@@ -184,8 +155,6 @@ export function placeChild(tree: ArchitectureTree, component: string, key: strin
   return { kind: "uncounted" };
 }
 
-/** The `sessionStorage` key holding which work rows are expanded in a component's details, so
- *  Back from an issue page restores them (spec item 10). */
 export function expansionStorageKey(project: string, component: string): string {
   return `dispatch.architecture.expanded:${project}:${component}`;
 }
@@ -195,15 +164,6 @@ type PredictedComponent = Mutable<Omit<ArchitectureTreeComponent, "issues">> & {
   issues: ArchitectureTreeIssue[];
 };
 
-/**
- * The tree as it will read once a component write on `issue` lands, for the optimistic cache
- * write: the issue leaves every list and row it is in (its counts with it), then joins the
- * lists the write names — `explicit` adds a `direct` row to each named component and a
- * `contained` row to each of their ancestors (once per ancestor), `none` adds a
- * `not_architectural` row. `inherit` places nothing: where the issue lands depends on its
- * ancestors' rows, which only the refetch knows. Descendants that inherit from the issue are
- * left to the refetch too.
- */
 export function predictTree(
   tree: ArchitectureTree,
   issue: ArchitectureTreeIssueRef,

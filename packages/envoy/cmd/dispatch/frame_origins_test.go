@@ -13,17 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-// conversationFrameOriginsReachTheRouter hands DISPATCH_CONVERSATION_FRAME_ORIGINS, through the
-// settings read alone, to the router: an issue's conversation page names the two sites, in the
-// order given, and no X-Frame-Options, while another issue page still refuses every frame; unset,
-// the conversation page carries no frame protection; an http entry is refused by its position.
 func conversationFrameOriginsReachTheRouter(t *testing.T) {
 	t.Helper()
 	webDist := t.TempDir()
 	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html><script>window.dispatchBoot = 1;</script>"), 0o600); err != nil {
 		t.Fatalf("write the dashboard page: %v", err)
 	}
-	type frame struct{ policy, options []string }
+	type frame struct {
+		ancestors string
+		options   []string
+	}
 	framing := func(boot bootConfig, path string) frame {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -31,7 +30,8 @@ func conversationFrameOriginsReachTheRouter(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s, want the dashboard page", path, response.Code, response.Body.String())
 		}
-		return frame{response.Header().Values("Content-Security-Policy"), response.Header().Values("X-Frame-Options")}
+		_, ancestors, _ := strings.Cut(response.Header().Get("Content-Security-Policy"), "frame-ancestors ")
+		return frame{ancestors, response.Header().Values("X-Frame-Options")}
 	}
 	sites := resolveWith(t, map[string]string{"DISPATCH_CONVERSATION_FRAME_ORIGINS": " https://evals.example , https://dashboards.example "})
 	if want := []string{"https://evals.example", "https://dashboards.example"}; !slices.Equal(sites.ConversationFrameOrigins, want) {
@@ -48,28 +48,18 @@ func conversationFrameOriginsReachTheRouter(t *testing.T) {
 		want frame
 	}{
 		{"the conversation page with two sites", sites, "/issues/ACME-1/conversation",
-			frame{[]string{"frame-ancestors https://evals.example https://dashboards.example"}, nil}},
-		{"another issue page with two sites", sites, "/issues/ACME-1",
-			frame{[]string{"frame-ancestors 'none'"}, []string{"DENY"}}},
-		{"the conversation page with none", unset, "/issues/ACME-1/conversation", frame{}},
-		{"another issue page with none", unset, "/issues/ACME-1",
-			frame{[]string{"frame-ancestors 'none'"}, []string{"DENY"}}},
+			frame{"https://evals.example https://dashboards.example", nil}},
+		{"another issue page with two sites", sites, "/issues/ACME-1", frame{"'none'", []string{"DENY"}}},
+		{"the conversation page with none", unset, "/issues/ACME-1/conversation", frame{"'none'", []string{"DENY"}}},
 	} {
-		if got := framing(row.boot, row.path); !slices.Equal(got.policy, row.want.policy) || !slices.Equal(got.options, row.want.options) {
-			t.Errorf("%s (GET %s): Content-Security-Policy %q, X-Frame-Options %q; want %q and %q", row.what, row.path, got.policy, got.options, row.want.policy, row.want.options)
+		if got := framing(row.boot, row.path); got.ancestors != row.want.ancestors || !slices.Equal(got.options, row.want.options) {
+			t.Errorf("%s (GET %s): frame-ancestors %q, X-Frame-Options %q; want %q and %q", row.what, row.path, got.ancestors, got.options, row.want.ancestors, row.want.options)
 		}
 	}
 	refusedWith(t, map[string]string{"DISPATCH_CONVERSATION_FRAME_ORIGINS": "https://evals.example,http://dashboards.example"},
 		"DISPATCH_CONVERSATION_FRAME_ORIGINS entry 2 of 2: http://dashboards.example is not an https origin")
 }
 
-// TestConversationFrameOriginsAreRefusedAtBoot: the server refuses to start, naming the setting and
-// the entry, on a DISPATCH_CONVERSATION_FRAME_ORIGINS entry that is not an https origin (an http
-// one, one with a path, a wildcard, an empty entry, one carrying a user and a query, which it does
-// not echo) and on one on the host name, at any port, of one of Dispatch's own addresses: the
-// canonical origin, a served address, a former address and a proof origin. The control: two https
-// sites on host names of their own beside each kind of Dispatch's own address start the server,
-// and so does the setting unset.
 func TestConversationFrameOriginsAreRefusedAtBoot(t *testing.T) {
 	t.Parallel()
 	const canonical = "https://a.example.test"

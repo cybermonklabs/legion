@@ -32,6 +32,46 @@ type Revisions interface {
 	CommitPolicyRevision(context.Context, policyrev.Candidate) (policyrev.Head, error)
 }
 
+// Activation is how a process takes part in activating a profile generation higher than the
+// head's. Two deployments of the broker can serve one database at two addresses and roll on their
+// own schedules, and a process behind a head of a higher generation refuses every decision
+// (requests' fence), so the store commits such a generation only once every address it records has
+// a live process ready to serve that very snapshot (policyrev.ErrActivationWaiting): until then
+// the old processes go on deciding under the head they reach, and from then on each address has a
+// process that commits or adopts the head without another read of the secret store.
+// Current.Activate calls it.
+type Activation interface {
+	// Announce records candidacy as this process's: everything of its start that can fail has
+	// succeeded, and it holds the complete load of the candidacy's snapshot ready to publish. A
+	// write of this process's record never lands after a later one. For a staged process that answers
+	// the NATS hub's sign-ins it first waits until the hub accepts it, or has said nothing for as long
+	// as a new process waits for the hub, and records nothing once ctx, which ends when the load is too
+	// old to offer, has ended. It answers ErrPrepareAgain in place of that wait while an earlier offer
+	// stands. Any other error refuses the start.
+	Announce(ctx context.Context, candidacy Candidacy) error
+	// Withdraw takes back the snapshot this process offers: once it returns nil, no commit counts
+	// the offer any more, and a commit that counted it has landed. A staged process runs it before
+	// it replaces the load it offers.
+	Withdraw(ctx context.Context) error
+	// Wait answers nil once a commit of candidacy's snapshot would no longer wait, or the head is
+	// no longer the revision the candidacy's load read over; ErrPrepareAgain once the addresses it
+	// waits at offer another snapshot of the candidacy's generation, profile file and
+	// configuration, or once the NATS hub refuses the process; and ctx's error once
+	// ctx ends. Any other error refuses the start.
+	Wait(ctx context.Context, candidacy Candidacy) error
+}
+
+// Candidacy is what a process offers at its address: its profile generation, profile-file digest
+// and configuration digest, the snapshot digest of the complete load it holds ready (or serves),
+// and Base, the revision of the head that load read before it listed.
+type Candidacy struct {
+	Generation    int64
+	ProfileFile   string
+	Configuration string
+	Snapshot      string
+	Base          int64
+}
+
 // ErrPolicyStale is a process that cannot use the committed head: a partial reread that cannot
 // adopt it after the operation's one catch-up (OneCatchUp), or whose immutable configuration
 // cannot match it; a catch-up that could not reach it (CatchUp); and, in requests, a decision or
@@ -45,19 +85,21 @@ var ErrPolicyStale = errors.New("the policy is behind the committed head")
 // OnKey is null when a preceding rule refused the source. Duplicates is each source of a name that
 // more than one secret of the store holds (secretstore.Listing.Duplicates), sorted, and absent for
 // a name one secret holds, so a second secret taking a name moves the observation, and the commit
-// records its ReasonNameDuplicated as it records every other refusal. Value version, value bytes,
+// records its ReasonNameDuplicated as it records every other refusal. DuplicateTags is the tags of
+// each of those sources, by source, where the store gives them. Value version, value bytes,
 // callbacks, process-local value failures and the clock-dependent pending/refused classification
 // are absent.
 type sourceMetadata struct {
-	ID              string            `json:"id"`
-	Source          string            `json:"source"`
-	Tags            map[string]string `json:"tags"`
-	KeyReference    string            `json:"key_reference"`
-	OnKey           *bool             `json:"on_key"`
-	HasCurrentValue bool              `json:"has_current_value"`
-	Unfilled        bool              `json:"unfilled"`
-	Created         time.Time         `json:"created"`
-	Duplicates      []string          `json:"duplicates,omitempty"`
+	ID              string                       `json:"id"`
+	Source          string                       `json:"source"`
+	Tags            map[string]string            `json:"tags"`
+	KeyReference    string                       `json:"key_reference"`
+	OnKey           *bool                        `json:"on_key"`
+	HasCurrentValue bool                         `json:"has_current_value"`
+	Unfilled        bool                         `json:"unfilled"`
+	Created         time.Time                    `json:"created"`
+	Duplicates      []string                     `json:"duplicates,omitempty"`
+	DuplicateTags   map[string]map[string]string `json:"duplicate_tags,omitempty"`
 }
 
 func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata) {
@@ -69,6 +111,7 @@ func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata
 		HasCurrentValue: ls.HasCurrentValue, Unfilled: ls.Unfilled, Created: ls.Created.UTC()}
 	if len(ls.Duplicates) > 1 {
 		observation.Duplicates = slices.Sorted(slices.Values(ls.Duplicates))
+		observation.DuplicateTags = maps.Clone(ls.DuplicateTags)
 	}
 	check := ls.OnKey
 	ls.OnKey = func(ctx context.Context) (bool, error) {
@@ -87,6 +130,7 @@ func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata
 func (o *sourceMetadata) listing() secretstore.Listing {
 	return secretstore.Listing{ID: o.ID, Source: o.Source, Tags: maps.Clone(o.Tags), KeyReference: o.KeyReference,
 		HasCurrentValue: o.HasCurrentValue, Unfilled: o.Unfilled, Created: o.Created, Duplicates: slices.Clone(o.Duplicates),
+		DuplicateTags: maps.Clone(o.DuplicateTags),
 		OnKey: func(context.Context) (bool, error) {
 			if o.OnKey == nil {
 				return false, fmt.Errorf("the committed head recorded no agent-secrets key check of %s", o.ID)
@@ -115,7 +159,7 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	effective := loader.Profiles.apply(set, loader.Configuration.Prefix, loader.Configuration.UppercaseNamesOff)
+	effective := loader.effective(set)
 	fields := make(map[string]policyrev.Fields, len(effective.Secrets))
 	for name, secret := range effective.Secrets {
 		fields[name] = policyrev.Fields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: secret.Judge}
@@ -129,7 +173,18 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot}, nil
+	tags, tagsOf := make(map[string]*string, len(set.observed)), loader.observedTags(set)
+	for id := range set.observed {
+		name, ok := NameOfSlug(strings.TrimPrefix(id, loader.Configuration.Prefix))
+		if !ok {
+			continue
+		}
+		tags[name] = nil
+		if value, tagged := tagsOf(name)[TagOneLiveToken]; tagged {
+			tags[name] = &value
+		}
+	}
+	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot, OneLiveTokenTags: tags}, nil
 }
 
 func sourcesIn(head policyrev.Head) (map[string]*sourceMetadata, error) {
@@ -167,19 +222,19 @@ func (c *Current) older(head policyrev.Head) bool {
 	return c.base != nil && head.Revision < c.base.Head.Revision
 }
 
-// commit commits set over base, the head the load read before it started listing at start. A
-// load whose List the store did not hold is full: its commit confirms or commits the head and
-// validates it at start. A load whose List the store answered from its last result
-// (listAnswer.held) is not, since that answer is no listing of the store as it is now: it may
-// commit a difference its describes read fresh, and validates nothing.
-func (c *Current) commit(ctx context.Context, set *Set, base int64, start time.Time, full bool) (policyrev.Head, error) {
+// candidateOf is the candidate a load of set over base, the head the load read before it started
+// listing at start, commits. A load whose List the store did not hold is full: its commit confirms
+// or commits the head and validates it at start. A load whose List the store answered from its
+// last result (listAnswer.held) is not, since that answer is no listing of the store as it is now:
+// it may commit a difference its describes read fresh, and validates nothing.
+func (c *Current) candidateOf(set *Set, base int64, start time.Time, full bool) (policyrev.Candidate, error) {
 	candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 	if err != nil {
-		return policyrev.Head{}, err
+		return policyrev.Candidate{}, err
 	}
 	candidate.Base, candidate.Full = base, full
 	if full {
 		candidate.Started = start
 	}
-	return c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+	return candidate, nil
 }

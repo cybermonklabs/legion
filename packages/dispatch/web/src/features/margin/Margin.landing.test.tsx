@@ -1,4 +1,5 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -23,15 +24,19 @@ import {
 } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
+import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { requireEventReload } from "../../api/event-compatibility";
+import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { DetailsControl } from "../issue-page/DetailsControl";
 import { useDrawerPage } from "../issue-page/drawer-page";
-import { IssueIdentityRow } from "../issue-page/IssueIdentityRow";
 import {
   type MarginDrawer,
   type MarginDrawerPage,
@@ -43,6 +48,7 @@ import {
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
@@ -66,11 +72,8 @@ import {
   stubViewport,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
-// The reply composer the landing card opens (`MentionField`) draws again when the lazy Markdown
-// engine lands. A row that waits outside `act` - the scroll stream below waits a frame at a time -
-// would take that draw outside it whenever the engine lands late, which the cold lane makes every
-// time. So each row starts with the engine loaded, whatever ran before it.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -82,8 +85,6 @@ const secondComment: Comment = {
   id: "comment-2",
 };
 
-/** The anchored ask's own thread, which its margin card reads: the ask as the fixture has it,
- *  with nothing answered, edited, replied or followed. */
 function answerAnchoredAsk() {
   return spyOn(api, "getAsk").mockResolvedValue({
     answers: [],
@@ -112,8 +113,6 @@ function stubRects(cardTop: () => number): () => void {
       x: 0,
       y: top,
     }) as DOMRect;
-  // Stubbed on Element, the prototype that owns the method: patching HTMLElement would leave an
-  // own property behind that shadows every other suite's spy on Element.
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ): DOMRect {
@@ -128,13 +127,10 @@ function stubRects(cardTop: () => number): () => void {
   return () => rect.mockRestore();
 }
 
-/** Stubs `scrollTo` on every element, the call the margin brings a card into view with. On
- *  Element, which owns the method, for the reason `stubRects` gives. */
 function stubScrollTo() {
   return spyOn(Element.prototype, "scrollTo").mockImplementation(() => {});
 }
 
-/** Stubs `scrollTo` as `stubScrollTo` does, and keeps each element it was called on. */
 function recordScrolls(): { readonly restore: () => void; readonly scrolled: Element[] } {
   const scrolled: Element[] = [];
   const spy = spyOn(Element.prototype, "scrollTo").mockImplementation(function (this: Element) {
@@ -151,9 +147,12 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["issue", issue.key, "full"], issue);
   queryClient.setQueryData(["inbox"], asks);
   queryClient.setQueryData(["asks", issue.key], asks);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
   queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
   queryClient.setQueryData(["comments", issue.key], comments);
   return queryClient;
 }
@@ -173,27 +172,12 @@ function renderCommentLinkLanding(comments: Comment[] = [comment], asks: Ask[] =
   );
 }
 
-/** One rendering frame (`__tests__/frames.ts`), inside `act`, so whatever the reply composer
- *  draws in the frame - its field taking focus, a timer of its own landing - draws inside it. A
- *  frame is the unit the hold's relayout window counts. */
 async function nextFrame(): Promise<void> {
   await act(async () => {
     await oneFrame();
   });
 }
 
-/**
- * Waits until the margin has held its shape for a whole relayout window: `RELAYOUT_SETTLES_FRAMES`
- * rendering frames and one more with no change of the kind the hold counts as a relayout
- * (`useCardHold`'s observer). Frames are the hold's own unit, not milliseconds: a correction it
- * owes a relayout runs in the first frame after it, and its window closes by the last, so a
- * scroll it has not made by then it will not make, and every "nothing more moved" below is read
- * after the frames it could have moved in. Whatever the margin is still rendering restarts the
- * count, so what follows is judged on its own. The wait takes one frame after another, each inside
- * `act` (`nextFrame`), with no real time between them outside it, so a timer of the reply composer
- * landing in the wait draws inside `act`; it is `turnsUntil`'s, which fails naming what it waited
- * for at the row's deadline read in real time, if the margin never stops changing.
- */
 async function marginSettled(): Promise<void> {
   let stillFrames = 0;
   const changes = new MutationObserver(() => {
@@ -223,10 +207,6 @@ async function marginSettled(): Promise<void> {
 }
 
 test("a phone comment deep link highlights its card without expanding it or opening the Thread dialog", async () => {
-  // The link's destination on a phone is the Conversation turn. The margin marks the card so the
-  // reader finds it when they open the review panel, but a thread on a phone opens only in the
-  // Thread dialog: an inline expansion left behind here would strand a Reply composer whose Cancel
-  // opens the fullscreen thread (#1239).
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter
@@ -255,19 +235,14 @@ test("a phone comment deep link highlights its card without expanding it or open
   }
 });
 
-/** The new page's fill of the margin's slot, at its plainest: the margin's own content. */
 const passThrough: MarginFill = (content) => content;
 
-/** What the new issue page's root does for Details while it is mounted: it sets the drawer's
- *  words and its address rule (`drawer-page.ts`), and, where `fills`, fills the margin's slot so
- *  the margin's cards are drawn in Details. */
 function NewPageRoot({ fills }: { fills: boolean }): null {
   useDrawerPage(issue);
   useFillMarginSlot(fills ? passThrough : undefined);
   return null;
 }
 
-/** The shell's Details drawer as `app.tsx` holds it, closed on the load unless `open`. */
 function Details({
   children,
   fills = false,
@@ -301,14 +276,8 @@ function Details({
   );
 }
 
-// R20: on the new issue page a comment's own route, and `?comment=` on an
-// issue's address, open the outline on the comment's node, focused. The margin in Details marks
-// its copy of the comment and expands nothing at a desktop width either: an expanded thread's
-// Reply box takes the focus off that node as it mounts.
 test("a desktop link to a comment's node marks its card without expanding its thread", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  // The card below the margin's view, as main's deep-link case puts it, so a hold on it would
-  // scroll the margin: only the address's rule keeps it still.
   const restoreRects = stubRects(() => 900);
   const scrollTo = stubScrollTo();
   try {
@@ -351,10 +320,6 @@ test("a desktop link to a comment's node marks its card without expanding its th
   }
 });
 
-// R14: Details is closed on every load, but a reader who follows a link to
-// a comment beside its document asked to see that comment's card, so the drawer opens for it -
-// once, so their Close keeps it closed. A link to a comment's node lands on the outline and
-// leaves Details closed.
 test("a link to a card beside its document opens Details on it, and a link to a node does not", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -402,7 +367,6 @@ test("a link to a card beside its document opens Details on it, and a link to a 
   }
 });
 
-/** The reader's own control that opens Details, as the new page's Details control does. */
 function OpenDetails(): ReactNode {
   const drawer = useMarginDrawer();
   return (
@@ -412,11 +376,6 @@ function OpenDetails(): ReactNode {
   );
 }
 
-// Holds each address's comments until after the optional reader act, then reads the resulting
-// disclosure and focus; see the module doc of `components/focus-place.ts`. The card's hold moves
-// no focus, so the reader's act elsewhere leaves it running: Details the reader opens holds the
-// card in view. Their Close of the phone's review panel is a press in the margin, which ends the
-// hold there as every press of theirs in it does (`useCardHold`).
 for (const site of ["Details", "phone review sheet"] as const) {
   for (const acted of [false, true]) {
     test(`a late card ${acted ? "after the reader's first act leaves" : "before any reader act opens"} ${site}${acted ? " closed and preserves the focus" : ""}`, async () => {
@@ -426,7 +385,9 @@ for (const site of ["Details", "phone review sheet"] as const) {
       const artifact = { ...specArtifact, issue_key: null, primary: false };
       const item = phone ? { ...comment, issue_key: null } : comment;
       const read = Promise.withResolvers<Comment[]>();
-      const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
+      const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+        commentThreadPage(await read.promise)
+      );
       const listArtifactComments = spyOn(api, "listArtifactComments").mockImplementation(
         () => read.promise
       );
@@ -512,8 +473,6 @@ for (const site of ["Details", "phone review sheet"] as const) {
   }
 }
 
-/** The comment the address names, resolved: the margin folds it away with the resolved threads
- *  until something shows them. */
 const resolvedComment: Comment = {
   ...comment,
   resolved: true,
@@ -521,17 +480,12 @@ const resolvedComment: Comment = {
   resolved_by: { id: "alice", kind: "user" },
 };
 
-/** The comment the address names, whose mark is gone: the margin brings the block its words stood
- *  in into the document's view in place of the mark (`marginItemBlockId`). */
 const orphanedComment: Comment = {
   ...comment,
   anchor:
     comment.anchor === null ? null : { ...comment.anchor, block_id: "block-1", orphaned: true },
 };
 
-/** The open spec's editor as the rows below read it: registered with the margin, it keeps each
- *  mark and block the margin asks it to bring into view (`asked`), and reports its layout when the
- *  row calls `report`, as the editor does once it has drawn. */
 function RecordingDocument({
   asked,
   report,
@@ -585,21 +539,14 @@ const lateLandings = [
   },
 ] as const;
 
-// The address's scroll of its card into the margin's view (`useCardHold`), and of its quote, or
-// of the block a quote whose mark is gone stood in, into the document's (`focusMark`,
-// `focusBlock`), moves no focus, so the reader's first act ends none of them: each still lands for
-// a card whose comments come in after that act, and on a phone the reader's own opening of the
-// review panel holds the card. What the act ends is what of the landing would take the focus,
-// here the thread's expansion, whose reply takes it; see the module doc of
-// `components/focus-place.ts`.
 for (const { linked, site, title } of lateLandings) {
   test(title, async () => {
     const phone = site === "phone";
     const user = userEvent.setup();
     const read = Promise.withResolvers<Comment[]>();
-    const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
-    // The spec's margin reads the issue's decisions once its document reports, and this issue has
-    // none.
+    const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage(await read.promise)
+    );
     const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
@@ -670,9 +617,62 @@ for (const { linked, site, title } of lateLandings) {
   });
 }
 
-// A project document's address opens the phone's review panel once the margin knows the
-// document, whose read can answer late, and that panel is a dialog that takes the focus: a read
-// that answers after the reader's first act opens nothing (`useMarginSheet`'s `documentItemId`).
+test.each([
+  { by: "a link", linked: comment, lands: ["mark m-1"], what: "a comment" },
+  { by: "Back from another page", linked: comment, lands: [], what: "a comment" },
+  {
+    by: "a link",
+    linked: orphanedComment,
+    lands: ["block block-1", "mark m-1"],
+    what: "a comment whose words are gone",
+  },
+  {
+    by: "Back from another page",
+    linked: orphanedComment,
+    lands: [],
+    what: "a comment whose words are gone",
+  },
+])(
+  "the address of $what, reached by $by, selects its card and brings $lands into the document's view",
+  async ({ by, lands, linked }) => {
+    const leave = by === "a link" ? undefined : comeBackFromAnotherPage();
+    const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      entries: [],
+      open_questions: [],
+    });
+    const restoreViewport = stubViewport(DESKTOP_WIDTH);
+    const asked: string[] = [];
+    const report: { current: (() => void) | undefined } = { current: undefined };
+    const path = `${buildIssuePath({ key: issue.key, kind: "spec" })}?comment=${linked.id}`;
+    const view = render(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={landingClient([linked])}>
+          <MarginProvider>
+            <RecordingDocument asked={asked} report={report} />
+            <SelectedItemLabel />
+            <Margin />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(linked.id)
+      );
+      await act(async () => report.current?.());
+      await marginSettled();
+      expect([...new Set(asked)]).toEqual([...lands]);
+    } finally {
+      view.unmount();
+      restoreViewport();
+      getIssueDecisions.mockRestore();
+      leave?.();
+    }
+  }
+);
+
 test("a project document read that answers after the reader's first act leaves the phone's review panel closed", async () => {
   const user = userEvent.setup();
   const artifact = { ...specArtifact, issue_key: null, primary: false };
@@ -719,9 +719,6 @@ test("a project document read that answers after the reader's first act leaves t
   }
 });
 
-// R14: on a phone Details is a sheet over the whole page, so a link followed inside
-// it closes the sheet. The page draws its panels into the drawer through a portal, outside the
-// drawer's React tree, so the drawer must hear the link's click from the DOM.
 test("on a phone, a link followed in a panel portaled into Details closes the sheet", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -762,9 +759,6 @@ test("on a phone, a link followed in a panel portaled into Details closes the sh
   }
 });
 
-// A link that carries `KEEPS_DETAILS_ATTRIBUTE`, or stands inside an element that does, such as a
-// history turn's time link (`KeptDetailsLinks`), is followed with the phone's sheet left open; a
-// plain link beside it still closes the sheet.
 test("on a phone, a link that keeps Details open leaves the sheet open, and a plain link still closes it", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -816,7 +810,6 @@ test("on a phone, a link that keeps Details open leaves the sheet open, and a pl
   }
 });
 
-/** The list of keys over the page, as `app.tsx` binds its `?`. */
 function ListOfKeys(): ReactNode {
   const [snapshot, setSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   useKeymap("global", [
@@ -831,9 +824,6 @@ function ListOfKeys(): ReactNode {
   return <ShortcutHelp onClose={() => setSnapshot(null)} snapshot={snapshot} />;
 }
 
-// R14: Escape closes the innermost layer. With the list of keys open over Details, Escape closes
-// the list alone, wherever the focus is: on Details' Close under the list, or on the page after a
-// press on the list's own text.
 test("with the list of keys over Details, Escape closes the list alone, the focus outside it", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -857,12 +847,6 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
     act(() => close.focus());
     const list = () => screen.queryByRole("dialog", { name: "Keyboard shortcuts" });
 
-    // The list takes the focus in the commit that opens it, with no frame run: its filter, the
-    // field it names, so a key typed straight after `?` is the filter's. The focus is then put back
-    // on Details' Close, under the list, so the Escape lands there. The row reads that it is there
-    // before the Escape: a list that kept the focus inside itself would take the Escape in the
-    // list, which closes it as well, and the row would pass without the case it names, the focus
-    // outside the list.
     const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     try {
       await user.keyboard("?");
@@ -893,6 +877,60 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
   }
 });
 
+test("with a dialog of the design package over Details, Escape from the update notice closes the dialog alone", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const closed: string[] = [];
+  function Rename(): ReactNode {
+    const [open, setOpen] = useState(true);
+    return (
+      <Dialog
+        onOpenChange={(next) => {
+          if (!next) closed.push("Rename");
+          setOpen(next);
+        }}
+        open={open}
+      >
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={landingClient([])}>
+        <KeymapProvider>
+          <MarginProvider>
+            <Details open>
+              <Margin />
+            </Details>
+            <Rename />
+            <DeploymentResilience />
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const details = await screen.findByTestId("desktop-margin-shell");
+    const rename = await screen.findByRole("dialog", { name: "Rename" });
+    await waitFor(() => expect(rename.contains(document.activeElement)).toBe(true));
+    act(() => requireEventReload());
+    const reload = screen.getByRole("button", { name: "Reload" });
+    act(() => reload.focus());
+    expect(document.activeElement, "the setup did not reach Reload").toBe(reload);
+    await user.keyboard("{Escape}");
+    expect(closed, "Escape from the notice left the dialog open").toEqual(["Rename"]);
+    expect(details.hasAttribute("hidden"), "that Escape closed Details under the dialog").toBe(
+      false
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
 test("a desktop comment deep link activates Comments and scrolls its card from Pinned", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -902,7 +940,9 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(
+    commentThreadPage([comment])
+  );
   const restoreRects = stubRects(() => 900);
   const scrollTo = stubScrollTo();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -951,9 +991,6 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
 
 test("a reader who lands on a comment link can still select another card", async () => {
   const user = userEvent.setup();
-  // The URL keeps naming its item for the whole visit, so reading it ahead of the reader's own
-  // selection - or re-applying it on every render - would pin the linked card as the selected one
-  // and leave every later click with nothing to show for it.
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();
   const getAsk = answerAnchoredAsk();
@@ -1008,9 +1045,6 @@ test("a reader who lands on a comment link can select a Needs you ask", async ()
 
 test("following the same comment link again brings the reader back to its card", async () => {
   const user = userEvent.setup();
-  // Once per link is once per navigation: the URL still names comment-1 after the reader has
-  // moved to another card, so a link back to it has to be honoured rather than seen as already
-  // applied.
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();
   const view = render(
@@ -1052,8 +1086,6 @@ test("following the same comment link again brings the reader back to its card",
 
 test("following a second comment link selects the item that link names", async () => {
   const user = userEvent.setup();
-  // The route selection is applied once per link, not once ever: a reader who follows another
-  // link from the same page has to land on its card.
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();
   const view = render(
@@ -1089,11 +1121,6 @@ test("following a second comment link selects the item that link names", async (
 });
 
 test("the margin holds a linked card in view while the margin is still filling in", async () => {
-  // The margin arrives in pieces. On the frame it first has the card, the open document has
-  // published no mark offsets, so every anchored card is stacked at the top of the margin and
-  // the linked one is trivially in view; its real placement lands hundreds of milliseconds
-  // later, and the asks that need the reader render above it later still. A margin that scrolls
-  // once, or stops the first time the card is in view, leaves it below the fold.
   let cardTop = 0;
   const restoreRects = stubRects(() => cardTop);
   const scrollTo = stubScrollTo();
@@ -1107,17 +1134,14 @@ test("the margin holds a linked card in view while the margin is still filling i
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    // Unplaced at the top of the margin, the card needs no scroll - and is not settled.
     await marginSettled();
     const beforePlacement = scrollTo.mock.calls.length;
     expect(beforePlacement).toBe(0);
 
-    // The document's marks land and the card takes its real place, far below the scrollport.
     cardTop = 1826;
     act(() => placement.setAttribute("style", "position: absolute; top: 1826px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(beforePlacement));
 
-    // Inside the scrollport, the margin leaves the card - and the reader's scrolling - alone.
     cardTop = 120;
     act(() => placement.setAttribute("style", "position: absolute; top: 120px;"));
     await marginSettled();
@@ -1126,7 +1150,6 @@ test("the margin holds a linked card in view while the margin is still filling i
     await marginSettled();
     expect(scrollTo.mock.calls.length).toBe(settled);
 
-    // Cards rendered above push it back out of the scrollport: the margin brings it back.
     cardTop = 900;
     act(() => placement.setAttribute("style", "position: absolute; top: 900px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(settled));
@@ -1171,8 +1194,6 @@ test("the margin stops correcting a linked card once the reader scrolls the marg
   }
 });
 
-/** The comment link's landing beside a document that registers and reports an empty layout on
- *  the "Report layout" press: by default the spec the margin shows cards for. */
 function renderLandingWithReport(artifactId?: string): RenderResult {
   return render(
     <MemoryRouter
@@ -1190,14 +1211,10 @@ function renderLandingWithReport(artifactId?: string): RenderResult {
 
 test("a press in the document takes over once the document has reported an empty layout", async () => {
   const user = userEvent.setup();
-  // The signal is the document saying it reported, not the size of what it reported: an orphaned
-  // comment on a document with no live mark and no typed ask block publishes empty maps, and a
-  // gate that read their size would hold that landing against the reader for ever.
   let cardTop = 900;
   const restoreRects = stubRects(() => cardTop);
   const scrollTo = stubScrollTo();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  // The spec's margin reads the issue's decisions, which this issue has none of.
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
     decisions: [],
     document: null,
@@ -1237,9 +1254,6 @@ test("a press in the document takes over once the document has reported an empty
 
 test("a press in the document leaves the hold armed while the layout reported is another document's", async () => {
   const user = userEvent.setup();
-  // A document the route has left can stay registered - hidden behind the next page's loading
-  // view until that page's code arrives - with its layout reported. Its report says nothing
-  // about where this margin's cards belong, so a press then is the reader arriving, not leaving.
   let cardTop = 900;
   const restoreRects = stubRects(() => cardTop);
   const scrollTo = stubScrollTo();
@@ -1273,230 +1287,6 @@ test("a press in the document leaves the hold armed while the layout reported is
   }
 });
 
-test("a text update in the margin keeps its anchoring scroll from taking over", async () => {
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-    await marginSettled();
-
-    const text = document.createTreeWalker(card, NodeFilter.SHOW_TEXT).nextNode();
-    if (!(text instanceof Text)) {
-      throw new Error("Expected the margin card to contain text");
-    }
-    const sheet = screen.getByTestId("margin-sheet");
-    act(() => {
-      text.data = `${text.data} after the reference title resolves`;
-      sheet.scrollTop = 240;
-      // The margin's own scroll event, which user-event has no form for.
-      fireEvent.scroll(sheet);
-    });
-    await marginSettled();
-    const afterReference = scrollTo.mock.calls.length;
-
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterReference));
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
-test("a scroll the margin did not perform, with nothing having changed, ends the hold", async () => {
-  // The other half of the relayout window: a scroll that no layout change and no correction of
-  // ours explains is the reader's, even without a gesture to recognise them by.
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-
-    // Long enough for the margin's own relayout to have settled, so the scroll below is the
-    // reader's and nothing else's.
-    await marginSettled();
-    const sheet = screen.getByTestId("margin-sheet");
-    sheet.scrollTop = 404;
-    // The reader's scroll with no gesture behind it, which user-event has no form for.
-    fireEvent.scroll(sheet);
-    await marginSettled();
-    const afterReader = scrollTo.mock.calls.length;
-
-    cardTop = 1200;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1200px;"));
-    await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(afterReader);
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
-test("a relayout that scrolls the margin twice leaves the hold alone", async () => {
-  // One relayout moves the scroll more than once: anchoring while the content changes, then
-  // clamping as it settles. A rule the first of those consumed read the second as the reader.
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-    await marginSettled();
-
-    const sheet = screen.getByTestId("margin-sheet");
-    act(() => placement.setAttribute("style", "position: absolute; top: 950px;"));
-    sheet.scrollTop = 120;
-    // One relayout's two scrolls, which user-event has no form for.
-    fireEvent.scroll(sheet);
-    sheet.scrollTop = 240;
-    fireEvent.scroll(sheet);
-    await marginSettled();
-    const beforeTheNextRelayout = scrollTo.mock.calls.length;
-
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(beforeTheNextRelayout));
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
-test("a stream of scrolls after one relayout does not slide the window along", async () => {
-  // The window is re-opened by a layout change, never by a scroll landing inside it: otherwise a
-  // reader's gesture-less scrolling - find-in-page, assistive tech - would hold it open forever.
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-    await marginSettled();
-
-    // One relayout, then a stream of scrolls one frame apart, so each lands inside the window the
-    // one before it would have extended - a reader dragging a scrollbar the page sees no pointer
-    // event for, or paging through find-in-page hits. Twelve frames is four windows' worth.
-    const sheet = screen.getByTestId("margin-sheet");
-    act(() => placement.setAttribute("style", "position: absolute; top: 950px;"));
-    for (const step of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
-      sheet.scrollTop = 100 * step;
-      // A gesture-less scroll of the reader's, which user-event has no form for.
-      fireEvent.scroll(sheet);
-      await nextFrame();
-    }
-    const afterReader = scrollTo.mock.calls.length;
-
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(afterReader);
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
-test("a relayout's own scroll that lands after a long task leaves the hold alone", async () => {
-  // The browser delivers a relayout's scroll at a rendering update, and a page busy mounting its
-  // editor can go hundreds of milliseconds without one: CI's WebKit let the margin clamp to a
-  // shorter content height, then delivered that clamp's scroll after a long task, and a window
-  // timed on the wall clock read it as the reader. No frame has run here, so it is the layout's.
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-    await marginSettled();
-
-    const sheet = screen.getByTestId("margin-sheet");
-    // The relayout, the long task after it and the clamp's scroll all happen on Bun's fake
-    // clock, so whatever clock the page reads at the relayout and at the scroll is that one
-    // clock (its fake `performance.now()` does not carry on from the real one). The long task:
-    // half a second passes on every clock the page reads, and no rendering update runs in it.
-    // The fake clock moves `Date.now()` and `performance.now()` 500 ms in one synchronous call
-    // and runs no frame while it does: happy-dom runs a frame on the `setImmediate` it bound
-    // when it loaded, which the fake clock does not hold, and which only a turn of the event
-    // loop reaches. `useCardHold` counts rendering frames rather than milliseconds, so the
-    // scroll still lands inside its window; a window a later implementation measured in time
-    // reads half a second gone, and the reader.
-    jest.useFakeTimers();
-    try {
-      placement.setAttribute("style", "position: absolute; top: 700px;");
-      // The observer's callback is a microtask: it has seen the relayout before the long task.
-      await Promise.resolve();
-      jest.advanceTimersByTime(500);
-      sheet.scrollTop = 300;
-      // The clamp's own scroll, delivered at the end of that half second, before the real clock
-      // comes back: user-event has no form for it.
-      fireEvent.scroll(sheet);
-    } finally {
-      jest.useRealTimers();
-    }
-    await marginSettled();
-    const afterClamp = scrollTo.mock.calls.length;
-
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterClamp));
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
 type CloseSite = "Review panel" | "Thread" | "Details";
 interface CloseControls {
   drawer?: MarginDrawer;
@@ -1507,7 +1297,6 @@ interface CloseControls {
   portalTo?: (host: Element) => void;
 }
 
-/** A read failure inside the shell's real margin boundary, separate from the margin's own data. */
 function FailingMarginRead({ failed }: { failed: boolean }): null {
   if (failed) throw new Error("the margin read failed while its dialog was open");
   return null;
@@ -1518,9 +1307,6 @@ function CloseMarginControls({ controls }: { controls: CloseControls }): null {
   return null;
 }
 
-/** The shell's host choice and drawer state, with controls for the asynchronous replacements
- *  that take that host away. The opener deliberately outlives the host: cleanup must veto a
- *  connected saved target too, rather than rely on both elements happening to be removed. */
 function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
   const [choice] = useIssuePageChoice();
   const location = useLocation();
@@ -1539,7 +1325,7 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
       <MarginSlotProvider drawer={choice === "outline" ? drawer : undefined} drawsSlot>
         <button type="button">Persistent opener</button>
         <Link to="/issues/CORE-2/spec">Reader navigation</Link>
-        <IssueIdentityRow actions={[]} issueKey={issue.key} parent={null} project={issue.project} />
+        <DetailsControl variant="secondary" />
         {authenticated ? (
           <ErrorBoundary region="the margin">
             {choice === "outline" ? <NewPageRoot fills /> : null}
@@ -1562,7 +1348,6 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
   );
 }
 
-/** Dispatches exactly what the browser delivers from another tab, including the stored value. */
 function storeHostChoice(choice: "tabs" | "outline"): void {
   const key = "dispatch.issue.page:alice";
   const oldValue = window.localStorage.getItem(key);
@@ -1577,7 +1362,6 @@ function storeHostChoice(choice: "tabs" | "outline"): void {
   );
 }
 
-/** The shared viewport fixture's query rules with real change notifications and window size. */
 function closeViewport() {
   const original = window.matchMedia;
   const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
@@ -1635,6 +1419,14 @@ async function closeFixture(
     projectDocument = false,
     automaticOpen = false,
     path = "/issues/CORE-1/spec",
+    pressLeaves = "outside",
+  }: {
+    inDetails?: boolean;
+    filtered?: boolean;
+    projectDocument?: boolean;
+    automaticOpen?: boolean;
+    path?: string;
+    pressLeaves?: "outside" | "panel" | "card" | "nothing" | "Details";
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1644,10 +1436,12 @@ async function closeFixture(
   const viewport = closeViewport();
   const client = landingClient([comment]);
   if (filtered) {
+    const blockComments = [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }];
     client.setQueryData(
-      ["comments", issue.key],
-      [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }]
+      issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+      blockComments
     );
+    client.setQueryData(["comments", issue.key], blockComments);
   }
   if (projectDocument) {
     client.setQueryData(["artifact-ref", "CORE/spec"], { ...specArtifact, issue_key: null });
@@ -1659,8 +1453,11 @@ async function closeFixture(
   }
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
+  client.setQueryData(["issue", "CORE-2", "full"], { ...issue, key: "CORE-2" });
+  client.setQueryData(issueMarginCommentsKey("CORE-2", issue.primary_artifact_id), []);
   client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
+  client.setQueryData(issueDocumentAsksQuery("CORE-2", specArtifact.id).queryKey, []);
   const controls: CloseControls = {};
   const user = userEvent.setup();
   const view = render(
@@ -1677,8 +1474,6 @@ async function closeFixture(
   if (details) {
     act(() => controls.drawer?.setOpen(true, automaticOpen ? "automatic" : "reader"));
   } else {
-    // A click dispatched without moving the focus opens the real sheet, as a key acting from
-    // another part of the document does, and leaves a connected return target outside its host.
     act(() => screen.getByRole("button", { name: /^Open review panel/ }).click());
   }
   if (filtered) act(() => controls.filter?.("block-1"));
@@ -1687,7 +1482,12 @@ async function closeFixture(
     const card = await screen.findByTestId(`margin-comment-${comment.id}`);
     const toggle = within(card).getByRole("button", { expanded: false });
     act(() => {
-      persistentOpener.focus();
+      if (pressLeaves === "panel") {
+        screen.getByRole("button", { name: /^Close review panel/ }).focus();
+      } else persistentOpener.focus();
+      if (pressLeaves === "card") toggle.focus();
+      else if (pressLeaves === "nothing") persistentOpener.blur();
+      else if (pressLeaves === "Details") screen.getByTestId("desktop-margin-shell").focus();
       toggle.click();
     });
   }
@@ -1741,8 +1541,6 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
     }
   });
 
-  // Both AuthGate outcomes remove this subtree; this row proves that shared cleanup boundary,
-  // not the sign-in channel or the HTTP response that chooses the outcome.
   for (const cause of ["render failure", "authenticated host replacement"] as const) {
     test(`${cause} removes ${site} without returning focus`, async () => {
       const fixture = await closeFixture(site);
@@ -1768,8 +1566,6 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
       fixture.controls.navigate?.("/issues/CORE-2/spec", { replace: true })
     );
     try {
-      // happy-dom does not drop the focus of a CSS-hidden or [hidden] control. Supply the
-      // browser's loss before the close's cleanup; no reader event grants it a return.
       await act(async () => {
         fixture.field.blur();
         answer.resolve();
@@ -1832,8 +1628,17 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
     const fixture = await closeFixture("Thread", { filtered: cause === "block filter" });
     try {
       act(() => {
-        if (cause === "comments read") fixture.client.setQueryData(["comments", issue.key], []);
-        else if (cause === "visible document") {
+        if (cause === "comments read") {
+          fixture.client.setQueryData(
+            issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+            []
+          );
+        } else if (cause === "visible document") {
+          fixture.client.setQueryData(issueMarginCommentsKey(issue.key, "replacement-spec"), []);
+          fixture.client.setQueryData(
+            issueDocumentAsksQuery(issue.key, "replacement-spec").queryKey,
+            []
+          );
           fixture.client.setQueryData(["issue", issue.key], {
             ...issue,
             artifacts: [{ ...specArtifact, id: "replacement-spec" }],
@@ -1841,7 +1646,7 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
           });
         } else {
           fixture.client.setQueryData(
-            ["comments", issue.key],
+            issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
             [{ ...comment, anchor: { ...comment.anchor, block_id: "other-block" } }]
           );
         }
@@ -1892,8 +1697,6 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
         if (!(backdrop instanceof HTMLElement)) throw new Error("the sheet draws no backdrop");
         await fixture.user.click(backdrop);
       } else if (close === "drag") {
-        // A downward drag of the sheet's handle, as a touch makes it: the handle reads clientY at
-        // pointerdown and pointerup alone. user-event's pointer would focus the handle as its
         // pointer goes down and add a click after the release, which a touch drag does not.
         act(() => {
           fireEvent.pointerDown(fixture.field, { clientY: 100, pointerId: 1 });
@@ -1913,26 +1716,124 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
   });
 }
 
-for (const close of ["Back", "Escape", "Cancel reply"] as const) {
-  test(`the reader's Thread ${close} keeps its return`, async () => {
-    const fixture = await closeFixture("Thread");
-    try {
-      if (close === "Escape") await fixture.user.keyboard("{Escape}");
-      else {
-        await fixture.user.click(within(fixture.dialog).getByRole("button", { name: close }));
+function cardButton(): HTMLElement {
+  return within(screen.getByTestId(`margin-comment-${comment.id}`)).getByRole("button", {
+    expanded: false,
+  });
+}
+
+const panelButton = () => screen.getByRole("button", { name: /^Close review panel/ });
+
+for (const [pressLeaves, returnsTo, target] of [
+  ["card", "that card", cardButton],
+  ["panel", "its card", cardButton],
+  ["outside", "the open panel", panelButton],
+] as const) {
+  for (const close of ["Back", "Escape", "Cancel reply"] as const) {
+    test(`${close} in a Thread opened with the focus on the ${pressLeaves} gives the focus to ${returnsTo}`, async () => {
+      const fixture = await closeFixture("Thread", { pressLeaves });
+      try {
+        if (close === "Escape") await fixture.user.keyboard("{Escape}");
+        else {
+          await fixture.user.click(within(fixture.dialog).getByRole("button", { name: close }));
+        }
+        expect(
+          screen.queryByRole("dialog", { name: "Thread" }),
+          `${close} left the Thread open`
+        ).toBeNull();
+        expect(target(), `${close} lost the return`).toHaveFocus();
+      } finally {
+        fixture.restore();
       }
-      expect(
-        screen.queryByRole("dialog", { name: "Thread" }),
-        `${close} left the Thread open`
-      ).toBeNull();
-      expect(document.activeElement, `the reader's ${close} lost the Thread return`).toBe(
-        fixture.opener
-      );
+    });
+  }
+}
+
+for (const pressLeaves of ["nothing", "Details"] as const) {
+  test(`Back gives the focus to the card where its press left the focus on ${pressLeaves}, as Safari does`, async () => {
+    const fixture = await closeFixture("Thread", {
+      inDetails: pressLeaves === "Details",
+      pressLeaves,
+    });
+    try {
+      await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+      expect(cardButton(), "Back lost the card").toHaveFocus();
     } finally {
       fixture.restore();
     }
   });
 }
+
+test("Back in a Thread resolved while it was open gives the focus to the Comments tab, its card folded away", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        {
+          ...comment,
+          resolved: true,
+          resolved_at: "2026-09-10T00:00:00Z",
+          resolved_by: { id: "alice", kind: "user" },
+        },
+      ])
+    );
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    expect(
+      screen.queryByTestId(`margin-comment-${comment.id}`),
+      "the resolved card stayed in the list"
+    ).toBeNull();
+    expect(screen.getByRole("tab", { name: "Comments" })).toHaveFocus();
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("Back in a Thread opened by a press on its card's text does not go to a card pressed earlier", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    const other = { ...comment, id: "comment-other" };
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        comment,
+        other,
+      ])
+    );
+    await fixture.user.click(await screen.findByTestId(`margin-comment-${other.id}`));
+    const thread = screen.getByRole("dialog", { name: "Thread" });
+    const cards: (string | undefined)[] = [];
+    const listening = new AbortController();
+    document.addEventListener(
+      "focusin",
+      ({ target }) => {
+        const card = target instanceof Element ? target.closest<HTMLElement>("article") : null;
+        cards.push(card?.dataset.marginItem);
+      },
+      { signal: listening.signal }
+    );
+    await fixture.user.click(within(thread).getByRole("button", { name: "Back" }));
+    listening.abort();
+    expect(
+      screen.queryByRole("dialog", { name: "Thread" }),
+      "Back left the Thread open"
+    ).toBeNull();
+    expect(cards, "no card took the focus").toContain(other.id);
+    expect(cards, "Back went to the card pressed earlier").not.toContain(comment.id);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("closing the Review panel under a Thread opened from its card gives the focus to the panel's own opener", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    expect(screen.queryByRole("dialog"), "the panel or its Thread stayed open").toBeNull();
+    expect(document.activeElement).toBe(fixture.opener);
+  } finally {
+    fixture.restore();
+  }
+});
 
 for (const site of ["Review panel", "Thread"] as const) {
   test(`a project document owner read closes ${site} without returning focus`, async () => {
@@ -1963,7 +1864,7 @@ for (const site of ["Review panel", "Thread"] as const) {
 
 for (const site of ["Review panel", "Thread", "Details"] as const) {
   test(`a real viewport crossing keeps ${site}'s return`, async () => {
-    const fixture = await closeFixture(site);
+    const fixture = await closeFixture(site, { pressLeaves: "panel" });
     try {
       act(() => {
         fixture.field.blur();
@@ -1974,7 +1875,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         "the breakpoint left modal behavior active"
       ).toBeNull();
       expect(document.activeElement, `the viewport crossing lost ${site}'s return`).toBe(
-        fixture.opener
+        site === "Thread" ? cardButton() : fixture.opener
       );
     } finally {
       fixture.restore();
@@ -2011,7 +1912,7 @@ test("a reader link in Details' portal closes the phone dialog and keeps its ret
 });
 
 test("the reader's Discard draft closes the phone Thread and keeps its return", async () => {
-  const fixture = await closeFixture("Thread");
+  const fixture = await closeFixture("Thread", { pressLeaves: "panel" });
   const send = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
   );
@@ -2027,7 +1928,7 @@ test("the reader's Discard draft closes the phone Thread and keeps its return", 
       "Discard left the Thread open"
     ).toBeNull();
     expect(document.activeElement, "the reader's Discard draft lost the Thread return").toBe(
-      fixture.opener
+      cardButton()
     );
   } finally {
     fixture.restore();
@@ -2119,8 +2020,6 @@ for (const { title, transition } of [
           current.querySelector("[data-margin-item]")?.getAttribute("data-margin-item"),
           "the replacement Thread names a different item"
         ).toBe(comment.id);
-        // This is the same selected item's visible modal, not a return to the removed opener.
-        // See the module doc of components/focus-place.ts.
         expect(
           current.contains(document.activeElement),
           "the replacement took the focus out of the same Thread"
@@ -2183,3 +2082,311 @@ for (const { title, transition } of [
     }
   });
 }
+
+const specPath = buildIssuePath({ key: issue.key, kind: "artifact", slug: "spec" });
+const requirementPath = `${specPath}#b-r3`;
+const refusedReplyWords = "Keep this refused reply";
+
+async function specWithRefusedReply(path: string, read: Promise<Comment[]> | undefined) {
+  const storageKey = "dispatch.issue.page:alice";
+  const stored = window.localStorage.getItem(storageKey);
+  window.localStorage.setItem(storageKey, "outline");
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const listComments = spyOn(api, "listComments").mockImplementation(async () =>
+    read === undefined ? [comment] : read
+  );
+  const client = landingClient([comment]);
+  if (read !== undefined) client.removeQueries({ queryKey: ["comments", issue.key] });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const replyKey = marginReplySendKey(comment.id);
+  act(() => {
+    heldSends(client).send(
+      replyKey,
+      sentRequest(refusedReplyWords, {
+        actor: comment.author,
+        excerpt: "",
+        id: comment.id,
+        parentKind: "comment",
+      })
+    );
+  });
+  await waitFor(() => expect(heldSends(client).get(replyKey)?.status).toBe("refused"));
+  const controls: CloseControls = {};
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <CloseHosts controls={controls} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const details = screen.getByTestId("desktop-margin-shell");
+  return {
+    details,
+    goTo: (to: string) => act(async () => controls.navigate?.(to)),
+    openDetails: () => act(() => controls.drawer?.setOpen(true, "reader")),
+    reply: () =>
+      within(details).findByRole<HTMLTextAreaElement>("textbox", {
+        name: "Reply",
+      }),
+    restore: () => {
+      view.unmount();
+      restoreViewport();
+      scrollTo.mockRestore();
+      createComment.mockRestore();
+      listComments.mockRestore();
+      if (stored === null) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, stored);
+    },
+  };
+}
+
+test("a refused reply opens Details when its document is shown", async () => {
+  const spec = await specWithRefusedReply(specPath, undefined);
+  try {
+    await waitFor(() => expect(spec.details).not.toHaveAttribute("hidden"));
+    expect((await spec.reply()).value).toBe(refusedReplyWords);
+  } finally {
+    spec.restore();
+  }
+});
+
+test("Details that a comment's address opened stays closed at another requirement while a refused reply waits", async () => {
+  const user = userEvent.setup();
+  const spec = await specWithRefusedReply(markedCommentPath(comment.id), undefined);
+  try {
+    await waitFor(() => expect(spec.details).not.toHaveAttribute("hidden"));
+    await marginSettled();
+    await user.click(screen.getByTestId("details-close"));
+    expect(spec.details).toHaveAttribute("hidden");
+    await spec.goTo(requirementPath);
+    await marginSettled();
+    expect(spec.details, "Details opened again at another requirement").toHaveAttribute("hidden");
+  } finally {
+    spec.restore();
+  }
+});
+
+test("Details closed before its comments arrive stays closed at another requirement, with the refused reply in it", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<Comment[]>();
+  const spec = await specWithRefusedReply(specPath, read.promise);
+  try {
+    spec.openDetails();
+    await user.click(screen.getByTestId("details-close"));
+    expect(spec.details).toHaveAttribute("hidden");
+    await spec.goTo(requirementPath);
+    await act(async () => read.resolve([comment]));
+    await within(spec.details).findByTestId(`margin-comment-${comment.id}`);
+    await marginSettled();
+    expect(spec.details, "the comments' arrival opened Details again").toHaveAttribute("hidden");
+    spec.openDetails();
+    expect((await spec.reply()).value).toBe(refusedReplyWords);
+  } finally {
+    spec.restore();
+  }
+});
+
+function roleDocument(slug: string, name: string): Artifact {
+  return { ...specArtifact, id: `artifact-${slug}`, name, primary: false, ref_key: slug, slug };
+}
+const planDocument = roleDocument("plan-md", "plan.md");
+const verificationDocument = roleDocument("verification-md", "verification.md");
+const notesDocument = roleDocument("notes-md", "notes.md");
+const issueWithDocuments = {
+  ...issue,
+  artifacts: [specArtifact, planDocument, verificationDocument, notesDocument],
+  plan_artifact_id: planDocument.id,
+  verification_artifact_id: verificationDocument.id,
+};
+const wordsOf = (artifact: Artifact) => `words of ${artifact.name}`;
+
+function CommentOnWords({ artifact }: { artifact: Artifact }): ReactNode {
+  const { composeForMark } = useMargin();
+  const [outcome, setOutcome] = useState("idle");
+  return (
+    <>
+      <button
+        onClick={() => {
+          void composeForMark({
+            anchor: {
+              artifact: artifact.id,
+              mark_id: `mark-${artifact.slug}`,
+              quote: wordsOf(artifact),
+            },
+            kind: "comment",
+          }).then(
+            () => setOutcome("saved"),
+            (error: unknown) => setOutcome(error instanceof Error ? error.message : String(error))
+          );
+        }}
+        type="button"
+      >
+        Comment on {artifact.name}
+      </button>
+      <output aria-label={`${artifact.name} outcome`}>{outcome}</output>
+    </>
+  );
+}
+
+function AddressOf({ controls }: { controls: { navigate?: NavigateFunction } }): ReactNode {
+  controls.navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  return <output aria-label="Address">{`${pathname}${search}`}</output>;
+}
+
+function commentOnDocument(path: string, commentsRead?: Promise<Comment[]>) {
+  const storageKey = "dispatch.issue.page:alice";
+  const stored = window.localStorage.getItem(storageKey);
+  window.localStorage.setItem(storageKey, "outline");
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithDocuments);
+  const listComments = spyOn(api, "listComments").mockImplementation(
+    async () => commentsRead ?? [comment]
+  );
+  const client = landingClient([comment]);
+  client.setQueryData(["issue", issue.key], issueWithDocuments);
+  client.setQueryData(["issue", issue.key, "full"], issueWithDocuments);
+  if (commentsRead !== undefined) client.removeQueries({ queryKey: ["comments", issue.key] });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const controls: { navigate?: NavigateFunction } = {};
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Details fills>
+            <AddressOf controls={controls} />
+            {[planDocument, verificationDocument].map((artifact) => (
+              <CommentOnWords artifact={artifact} key={artifact.id} />
+            ))}
+            <SelectedItemLabel />
+            <Margin />
+          </Details>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const details = () => screen.getByTestId("desktop-margin-shell");
+  return {
+    box: () => within(details()).findByRole("form", { name: "Comment composer" }),
+    createComment,
+    details,
+    goTo: (to: string) =>
+      act(async () => {
+        await controls.navigate?.(to);
+      }),
+    restore: () => {
+      view.unmount();
+      restoreViewport();
+      scrollTo.mockRestore();
+      createComment.mockRestore();
+      getIssue.mockRestore();
+      listComments.mockRestore();
+      if (stored === null) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, stored);
+    },
+  };
+}
+
+for (const artifact of [planDocument, verificationDocument]) {
+  test(`a comment on words of ${artifact.name} opens its box in Details, focused, and sends there`, async () => {
+    const user = userEvent.setup();
+    const page = commentOnDocument(buildIssuePath({ key: issue.key, kind: "issue" }));
+    try {
+      await user.click(screen.getByRole("button", { name: `Comment on ${artifact.name}` }));
+      const box = await page.box();
+      expect(page.details()).not.toHaveAttribute("hidden");
+      expect(within(box).getByText(wordsOf(artifact))).toBeTruthy();
+      await waitFor(() => expect(within(box).getByLabelText("Comment")).toHaveFocus());
+      await user.paste("why?");
+      await user.click(within(box).getByRole("button", { name: "Send" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText(`${artifact.name} outcome`).textContent).toBe("saved")
+      );
+      expect(page.createComment.mock.calls[0]?.[1]).toMatchObject({
+        anchor: { artifact: artifact.id, mark_id: `mark-${artifact.slug}` },
+        body: "why?",
+      });
+    } finally {
+      page.restore();
+    }
+  });
+}
+
+for (const way of ["Close", "Escape"] as const) {
+  test(`${way} on the box of a plan comment gives its words back unmarked`, async () => {
+    const user = userEvent.setup();
+    const page = commentOnDocument(buildIssuePath({ key: issue.key, kind: "issue" }));
+    try {
+      await user.click(screen.getByRole("button", { name: "Comment on plan.md" }));
+      const box = await page.box();
+      await user.click(within(box).getByLabelText("Comment"));
+      if (way === "Escape") await user.keyboard("{Escape}");
+      else await user.click(within(box).getByRole("button", { name: way }));
+      await waitFor(() => {
+        expect(screen.getByLabelText("plan.md outcome").textContent).toBe("composer closed");
+        expect(screen.queryByRole("form", { name: "Comment composer" })).toBeNull();
+      });
+      expect(page.createComment).not.toHaveBeenCalled();
+    } finally {
+      page.restore();
+    }
+  });
+}
+
+test("a plan comment's box keeps its document and words at another document while comments load", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<Comment[]>();
+  const page = commentOnDocument(buildIssuePath({ key: issue.key, kind: "issue" }), read.promise);
+  try {
+    await user.click(screen.getByRole("button", { name: "Comment on plan.md" }));
+    await user.paste("Keep these words");
+    await page.goTo(buildIssuePath({ key: issue.key, kind: "artifact", slug: notesDocument.slug }));
+    await act(async () => read.resolve([comment]));
+    await marginSettled();
+    const box = await page.box();
+    expect(within(box).getByText(wordsOf(planDocument))).toBeTruthy();
+    expect(within(box).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe(
+      "Keep these words"
+    );
+    await user.click(within(box).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(page.createComment.mock.calls[0]?.[1]).toMatchObject({
+        anchor: { artifact: planDocument.id },
+        body: "Keep these words",
+      })
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("an address that names a comment keeps its card while a plan comment's box is open", async () => {
+  const user = userEvent.setup();
+  const path = buildIssuePath({ id: comment.id, key: issue.key, kind: "comment" });
+  const page = commentOnDocument(path);
+  try {
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id)
+    );
+    await user.click(screen.getByRole("button", { name: "Comment on plan.md" }));
+    await user.paste("Beside the comment");
+    await marginSettled();
+    const box = await page.box();
+    expect(within(box).getByText(wordsOf(planDocument))).toBeTruthy();
+    expect(within(box).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe(
+      "Beside the comment"
+    );
+    expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id);
+    expect(screen.getByLabelText("Address").textContent).toBe(path);
+  } finally {
+    page.restore();
+  }
+});

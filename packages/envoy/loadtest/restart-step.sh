@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
 # restart-step.sh: one load step, on the stack's own processes, whose listener is killed in the
-# middle of the window and started again, and the report of what the sessions then got (README.md,
-# "The listener restart").
+# middle of the window and started again, and the report of what the sessions then got.
 #
+#   restart-step.sh -h | --help
+#     print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   restart-step.sh <name> [--events 40] [--sessions 1000] [--requests 600] [--duration 300s]
 #     [--out <dir>] [--warm-at 60] [--kill-at 120] [--down 30] [--backlog-per 3]
-#     [--backlog-over 25s] [--warm-over 10s] [other run-step.sh flags]
+#     [--backlog-over 25s] [--warm-over 10s] [other run-step.sh flags, each with a value]
 #
-# --warm-at, --kill-at and --down are whole seconds; --duration, --backlog-over and --warm-over are
-# durations as Go reads them ("25s", "1m30s").
+# The step name comes first, as run-step.sh takes it. --events (writes per second), --sessions
+# (simulated sessions), --requests (GET requests per second) and --duration (the measured window)
+# go to the step's run-step.sh with these defaults, and --out names its step directory (default
+# $LOADTEST_ROOT/runs/<name>). Every other flag goes to run-step.sh as given, with the value after
+# it (`run-step.sh --help`). So the flags of run-step.sh that take no value, --replay, --heap-samples
+# and --probe, cannot be passed: each takes the next word as its value, or stops the script as the
+# last one. --warm-at, --kill-at and --down are whole seconds; --duration, --backlog-over and
+# --warm-over are durations as Go reads them ("25s", "1m30s").
 #
 # The step is a run-step.sh step under consumer delivery, as every step is: every session asks for
 # a consumer of its own. Counted from the window start:
 #
-#   --warm-at   one envelope per session (`loadgen backlog -per 1`), so every session has answered
-#               a frame done and holds a resume point, as a session running for a while does. With
-#               LOADTEST_NO_RESUME=1 this step is left out: no session holds a resume point, and
-#               its registrations carry none.
+#   --warm-at   one envelope per session over --warm-over (`loadgen backlog -per 1`), so every
+#               session has answered a frame done and holds a resume point, as a session running
+#               for a while does. With LOADTEST_NO_RESUME=1 this step is left out: no session
+#               holds a resume point, and its registrations carry none.
 #   --kill-at   the listener is SIGKILLed.
 #   +2 s        the backlog: --backlog-per envelopes to each session over --backlog-over, so every
 #               session has a backlog while the listener is down.
@@ -52,6 +59,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 
 [ $# -ge 1 ] || usage
@@ -96,23 +106,17 @@ LOGS=$ROOT/logs
 no_resume=false
 if [ "${LOADTEST_NO_RESUME:-}" = 1 ]; then no_resume=true; fi
 
-# backlog PER OVER OUT [ID-BASE]: publish PER envelopes to each session over OVER, as the stack's
-# own loadgen, and keep the summary in OUT.
 backlog() {
   local args=(-sessions "$sessions" -per "$1" -over "$2" -out "$3")
   if [ $# -ge 4 ]; then args+=(-id-base "$4"); fi
   "$stack" loadgen backlog "${args[@]}" >/dev/null
 }
 
-# sleep_until SECONDS: wait for that Unix time; a time already past waits not at all.
 sleep_until() {
   local left=$(($1 - $(date +%s)))
   if ((left > 0)); then sleep "$left"; fi
 }
 
-# kill_and_restart: SIGKILL the stack's listener, keep it down, start it again with the same
-# binary, arguments and environment, on LOADTEST_SERVER_CPUS as stack.sh starts it, and write
-# restart.json.
 kill_and_restart() {
   local pidf=$RUN/listener.pid pid port token envs cmd pin
   pid=$(cat -- "$pidf")
@@ -133,8 +137,6 @@ kill_and_restart() {
     attempts=$((attempts + 1))
     restart_ns=$(date +%s%N)
     rm -f -- "$pidf"
-    # stack.sh spawn's own start, so the pidfile names the listener and the lock (descriptor 9) is
-    # not inherited.
     # shellcheck disable=SC2016
     setsid -f env -i "${envs[@]}" /bin/sh -c 'echo "$$" >"$0.tmp" && mv -f -- "$0.tmp" "$0" && exec "$@"' \
       "$pidf" "${pin[@]}" "${cmd[@]}" >>"$LOGS/listener.out" 2>&1 </dev/null 9>&-
@@ -160,14 +162,11 @@ kill_and_restart() {
     >"$out/restart.json"
 }
 
-# end_step: on a failure of this script, end the step that is still running, so that it frees the
-# root's lock instead of measuring on alone. SIGTERM goes to `loadgen run`, not to run-step.sh, so
-# the step renders its tables, stops Dispatch and releases the lock as it does for any failed run.
 end_step() {
-  local rc=$?
+  local rc=$? pid
   if ((rc != 0)) && [ -n "${step:-}" ] && kill -0 "$step" 2>/dev/null; then
     note "ending the step: this script failed with $rc"
-    pkill -TERM -f "loadgen run -name $name -out $out" || true
+    for pid in $(pgrep -f "loadgen run -name $name -out $out" | sort -un); do kill -TERM "$pid" 2>/dev/null || true; done
     wait "$step" || true
   fi
 }
@@ -179,8 +178,6 @@ rc=0
 step=$!
 trap end_step EXIT
 
-# The window opens once the sessions have registered; meta.json carries its start from then on
-# (common.sh wait_for_window). A step that ends before it is reported from its not-run record.
 window=$(wait_for_window "$out" "$step") ||
   die "the step ended before its window opened (above); see $(not_run_record "$out")"
 window_start=$(date -d "$window" +%s)
@@ -202,7 +199,6 @@ backlog "$backlog_per" "$backlog_over" "$out/backlog.json"
 wait "$restart" || die "the listener was not restarted (above); the step is still running, see $out/run.log"
 wait "$step" || rc=$?
 if ((rc != 0)); then
-  # The step fails by design: the sampler sees the listener exit. Any other failure is this run's.
   [ -f "$out/summary.json" ] || die "the step exited $rc before it wrote summary.json; see $out/run.log"
   jq -e '[(.stack_exits // [])[].name] | length > 0 and all(. == "listener")' "$out/summary.json" >/dev/null ||
     die "the step exited $rc for something other than the listener this script killed: stack_exits $(jq -c '.stack_exits // []' "$out/summary.json"); see $out/run.log"

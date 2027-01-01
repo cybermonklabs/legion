@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, userStateQuery } from "../../api/queries";
@@ -21,8 +21,10 @@ import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import type { BlockItemKind } from "../refs/block-reference";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { ReferencedBy } from "../refs/ReferencedBy";
+import { citesFromIssueConversation } from "../refs/referenced-by-keys";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { referencedByControlName } from "./details-names";
@@ -35,28 +37,16 @@ import { FollowingReaderActsProvider } from "./reader-acts";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
-// On the new page the outline is the issue's conversation, so Details' list of what references
-// the issue leaves out what the issue's own asks, comments and messages cite of it, and its
-// control counts the rows the list shows.
-
 const REFERENCE = buildDispatchReference({ key: "CORE-1", kind: "issue" });
 const CREATED_AT = "2026-11-16T10:00:00Z";
 
-// Each reference says how long ago it was made ("3 days ago"), which reads the clock. Each case
-// runs at one fixed midday after `CREATED_AT`, so none reads the wall clock. `setSystemTime`
-// holds `Date` alone; the timers the cases wait on (React Query's, `waitFor`'s) run on the real
-// clock as before.
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
-// Excerpts of citing posts draw through the shared Markdown renderer, whose engine loads lazily.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
 
-/** A query client that already holds the summaries of the issues `WORDS` cites (CORE-1, CORE-2),
- *  as `ReferencedBy.test.tsx`'s `renderPanel` seeds them, so the renderer reads a bare key in a
- *  citing comment's excerpt without hitting the network. */
 function clientWithSummaries(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const [key, title] of [
@@ -87,8 +77,6 @@ const WORDS = {
   ownMessage: "CORE-1's own message cites it.",
 } as const;
 
-/** An edge of kind `mentions` from an ask, comment or message of `issueKey`, whose text cites
- *  CORE-1. */
 function itemEdge(issueKey: string, kind: BlockItemKind, id: string, text: string): GraphEdge {
   return {
     created_at: CREATED_AT,
@@ -108,13 +96,9 @@ function itemEdge(issueKey: string, kind: BlockItemKind, id: string, text: strin
 
 const OWN_COMMENT_REFERENCE = `dispatch://CORE-1/comment/${OWN_COMMENT}`;
 
-/** The one read of what references CORE-1: its own comment, a block of it, its own ask, its own
- *  message, and CORE-2's comment. */
 const READ: GraphReferences = {
   edges: [
     itemEdge("CORE-1", "comment", OWN_COMMENT, WORDS.ownComment),
-    // Block `b2` of CORE-1's own comment, as the graph lists a mention a block of a comment
-    // holds: its node is the block, naming no document, and its parent the comment.
     {
       created_at: CREATED_AT,
       direction: "in",
@@ -138,10 +122,28 @@ const READ: GraphReferences = {
   node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: REFERENCE }),
 };
 
-/** Expects `list` to draw the excerpt paragraph whose words, its spaces folded, are `words`, each
- *  issue it cites drawn as its status mark then its key, on one line, its title in the
- *  reference's accessible name alone: `cited` is each issue's key and title, in the order the
- *  excerpt cites them. */
+function surfaceRows(edges: readonly GraphEdge[], surface: string | undefined) {
+  return surface === "details"
+    ? edges.filter((edge) => !citesFromIssueConversation(edge, "CORE-1"))
+    : edges;
+}
+
+function answerPages(edges: readonly GraphEdge[], count: number) {
+  const page = spyOn(api, "getReferencedByPage").mockImplementation(
+    async ({ offset = 0, surface }) =>
+      referencedByPageAt(READ.node, surfaceRows(edges, surface), offset)
+  );
+  const counted = spyOn(api, "getReferencedByCount").mockResolvedValue({ count });
+  return {
+    count: counted,
+    page,
+    restore: () => {
+      page.mockRestore();
+      counted.mockRestore();
+    },
+  };
+}
+
 function expectExcerpt(
   list: HTMLElement,
   words: string,
@@ -163,13 +165,13 @@ function expectExcerpt(
   }
 }
 
-test("with page false an issue's own comment that references it is listed, and with page true it, a block of it, an own ask and an own message are left out while another issue's comment is kept", async () => {
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
+test("with page false the list reads the header surface and draws an issue's own comment that references it, and with page true it reads the details surface and draws the one source that answers, another issue's comment", async () => {
+  const reads = answerPages(READ.edges ?? [], 1);
   const client = clientWithSummaries();
   const panel = (page: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy page={page} reference={REFERENCE} />
+        <IssueReferencedBy page={page} reference={REFERENCE} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -177,28 +179,22 @@ test("with page false an issue's own comment that references it is listed, and w
 
   try {
     const list = await screen.findByRole("region", { name: "Referenced by" });
-    // The excerpt draws CORE-1 as its status mark and its key.
     await waitFor(() => expectExcerpt(list, WORDS.ownComment, [["CORE-1", "The target issue"]]));
     expect(within(list).getByRole("link", { name: "Comment · CORE-1" })).toHaveAttribute(
       "href",
       `/issues/CORE-1/comments/${OWN_COMMENT}`
     );
-    expect(within(list).getByRole("heading")).toHaveTextContent("Referenced by (5)");
+    expect(within(list).getByRole("heading").textContent).toBe("Referenced by");
 
     view.rerender(panel(true));
     const pageList = screen.getByRole("region", { name: "Referenced by" });
-    expect(pageList.textContent, "the page lists the issue's own comment").not.toContain(
-      "own comment cites it"
+    await waitFor(() =>
+      expect(
+        pageList.querySelectorAll(":scope > ul > li"),
+        "the page draws no source"
+      ).toHaveLength(1)
     );
-    expect(pageList.textContent, "the page lists a block of the issue's own comment").not.toContain(
-      "A block of"
-    );
-    expect(pageList.textContent, "the page lists the issue's own ask").not.toContain(
-      "own ask cites it"
-    );
-    expect(pageList.textContent, "the page lists the issue's own message").not.toContain(
-      "own message cites it"
-    );
+    expect(reads.page.mock.calls.map(([read]) => read.surface)).toEqual(["header", "details"]);
     const sources = pageList.querySelectorAll<HTMLElement>(":scope > ul > li");
     expect(sources).toHaveLength(1);
     const kept = within(sources[0] as HTMLElement);
@@ -206,16 +202,13 @@ test("with page false an issue's own comment that references it is listed, and w
       "href",
       `/issues/CORE-2/comments/${OTHER_COMMENT}`
     );
-    // CORE-2 and CORE-1 each as its status mark and its key.
     await waitFor(() =>
       expectExcerpt(sources[0] as HTMLElement, WORDS.otherComment, [
         ["CORE-2", "The citing issue"],
         ["CORE-1", "The target issue"],
       ])
     );
-    expect(within(pageList).getByRole("heading")).toHaveTextContent("Referenced by (1)");
-    // Every colour the list draws in Details is the page's: its link and its
-    // excerpt as much as its heading and its lines, so no element carries the application's.
+    expect(within(pageList).getByRole("heading").textContent).toBe("Referenced by");
     const applicationColours = new Set(
       [linkText, linkHoverText, textSecondaryOnSurface, textMutedOnSurface, borderDefault].flatMap(
         (classes) => classes.split(" ")
@@ -230,25 +223,18 @@ test("with page false an issue's own comment that references it is listed, and w
   } finally {
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    reads.restore();
   }
 });
 
-// In Details the Retry of a failed read of what references the issue is not disabled while it
-// reads: Chromium would drop its focus to the page (`chromium-focus-fixup.ts`). A keyboard
-// reader on the Retry of the list's failed first read stays on it while the read is out. Details
-// passes `retried` beside `page`, so the case does too. A second press while that read is out
-// joins it whatever the press asks, since the query holds no data to keep (TanStack's
-// `Query.fetch`), so no case counts its reads.
 test("Details' Referenced by Retry pressed by keyboard after the list's first read failed keeps the focus while it reads", async () => {
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
-    new Error("the references are down")
-  );
+  const reads = answerPages(READ.edges ?? [], 1);
+  reads.page.mockRejectedValue(new Error("the references are down"));
   const client = clientWithSummaries();
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy page reference={REFERENCE} retried={{ current: false }} />
+        <IssueReferencedBy page reference={REFERENCE} retried={{ current: false }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -258,9 +244,8 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
     restoreFocus = emulateChromiumFocusFixup();
-    // The read the Retry sends is held out until the case lets it land.
-    const again = Promise.withResolvers<GraphReferences>();
-    getReferences.mockImplementation(() => again.promise);
+    const again = Promise.withResolvers<ReferencedByPage>();
+    reads.page.mockImplementation(() => again.promise);
     retry.focus();
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
@@ -269,9 +254,8 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
       "Details' Referenced by Retry left the focus on the page while it read"
     ).toHaveFocus();
     await act(async () => {
-      again.resolve(READ);
+      again.resolve(referencedByPageAt(READ.node, surfaceRows(READ.edges ?? [], "details")));
     });
-    // The read drew the list: CORE-2's comment, each issue it cites as its status mark and its key.
     await waitFor(() =>
       expectExcerpt(list, WORDS.otherComment, [
         ["CORE-2", "The citing issue"],
@@ -283,14 +267,12 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
     restoreFocus?.();
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    reads.restore();
   }
 });
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
-/** Details as the details slot draws it (`slots/details.tsx`), on the cached issue, inside the
- *  Details drawer `drawer` (`IssueMargin.test.tsx`'s `renderDetails`). */
 function renderDetails(drawer: MarginDrawer) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
@@ -312,7 +294,7 @@ function renderDetails(drawer: MarginDrawer) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { unmount: view.unmount };
+  return { queryClient, unmount: view.unmount };
 }
 
 function CachedIssue({
@@ -341,9 +323,6 @@ function Details({ issue, state }: { issue: IssueDetails; state: UserState | und
   );
 }
 
-/** The reads open Details makes of the fixture's issue beside the references: the issue's own,
- *  answered with `details`, and every other read as `emptyDetailsReads` answers it, the reader's
- *  state holding the issue unread and unpinned. */
 function stubDetailsReads(details: IssueDetails): () => void {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(details);
   const reads = emptyDetailsReads();
@@ -353,61 +332,15 @@ function stubDetailsReads(details: IssueDetails): () => void {
   };
 }
 
-test("Details' Referenced by reads no count until its list is read, then the rows it lists", async () => {
-  const user = userEvent.setup();
-  const restore = stubDetailsReads({ ...issue, referenced_by_count: 5 });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
-  // The list's own read: the issue's reference with no kind. Details' Blocks reads the same
-  // reference for `blocked_by` alone while the drawer is open.
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === REFERENCE && options === undefined)
-      .length;
-  const drawer: MarginDrawer = {
-    closedByReader: () => false,
-    open: true,
-    setOpen: () => undefined,
-    setPage: () => undefined,
-  };
-  const { unmount } = renderDetails(drawer);
-
-  try {
-    const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
-    await waitFor(() =>
-      expect(getReferences).toHaveBeenCalledWith(REFERENCE, { kind: "blocked_by" })
-    );
-    expect(toggle).toHaveAccessibleName(referencedByControlName(undefined));
-    expect(listReads(), "Details read the list before the reader opened it").toBe(0);
-
-    await user.click(toggle);
-    expect(
-      await screen.findByRole("button", { name: referencedByControlName(1) }),
-      "Referenced by's control does not read the rows its list shows"
-    ).toBe(toggle);
-    expect(listReads()).toBe(1);
-    const list = screen.getByRole("region", { name: "Referenced by" });
-    expect(within(list).getByRole("link", { name: "Comment · CORE-2" })).toBeInTheDocument();
-  } finally {
-    unmount();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// On every other page an excerpt longer than three lines is clamped to them, with Show more to
-// open it. With `page`, Details draws each citing comment's excerpt whole, with no clamp and no
-// Show more, since a row of Details' references is no place the page shortens.
 test("with page each excerpt is drawn whole, with no clamp and no Show more, and without page it is clamped as before", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
   const excerpt = lines.join("\n");
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    ...READ,
-    edges: [itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)],
-  });
+  const reads = answerPages([itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)], 1);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const panel = (page: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy page={page} reference={REFERENCE} />
+        <IssueReferencedBy page={page} reference={REFERENCE} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -441,11 +374,10 @@ test("with page each excerpt is drawn whole, with no clamp and no Show more, and
   } finally {
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    reads.restore();
   }
 });
 
-/** The `n`th comment of CORE-2 that cites CORE-1, each a source of its own. */
 function otherIssueComment(n: number): GraphEdge {
   return itemEdge(
     "CORE-2",
@@ -455,8 +387,6 @@ function otherIssueComment(n: number): GraphEdge {
   );
 }
 
-/** Block `block` of CORE-3's notes, which cites CORE-1: the notes are one source, whose blocks
- *  are its rows. */
 function notesBlock(block: string): GraphEdge {
   return {
     created_at: CREATED_AT,
@@ -476,25 +406,19 @@ function notesBlock(block: string): GraphEdge {
   };
 }
 
-// Details draws what references the issue 20 rows at a time, with Show more under them saying how
-// many rows are left, and its control counts every row. The rows are one list across the sources
-// that cite the issue: a source's card the cut falls in draws its rows before the cut, and the
-// next press draws the rest of them, with the focus on the first row it drew; a press whose first
-// row opens a card moves the focus to that card's link, which names the source.
 test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
   const user = userEvent.setup();
-  const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
+  const restore = stubDetailsReads(issue);
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [
-      ...comments.slice(0, 19),
-      notesBlock("b1"),
-      notesBlock("b2"),
-      notesBlock("b3"),
-      ...comments.slice(19),
-    ],
-    node: READ.node,
-  });
+  const edges = [
+    ...comments.slice(0, 19),
+    notesBlock("b1"),
+    notesBlock("b2"),
+    notesBlock("b3"),
+    ...comments.slice(19),
+  ];
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({ edges, node: READ.node });
+  const reads = answerPages(edges, 45);
   const drawer: MarginDrawer = {
     closedByReader: () => false,
     open: true,
@@ -513,7 +437,9 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
     ).toBeInTheDocument();
     const list = screen.getByRole("region", { name: "Referenced by" });
     const rows = () => [...list.querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
-    expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20);
+    await waitFor(() =>
+      expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20)
+    );
     const notes = rows()[19]?.parentElement;
     expect(notes?.children, "the notes' card does not draw its rows before the cut").toHaveLength(
       1
@@ -523,7 +449,7 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
 
     act(() => more.focus());
     await user.keyboard("{Enter}");
-    expect(rows(), "Show more did not draw the next 20 rows").toHaveLength(40);
+    await waitFor(() => expect(rows(), "Show more did not draw the next 20 rows").toHaveLength(40));
     expect(notes?.children, "the notes' card did not draw the rest of its rows").toHaveLength(3);
     expect(more.textContent).toBe(showMoreName(5));
     expect(
@@ -533,7 +459,7 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
 
     act(() => more.focus());
     await user.keyboard("{Enter}");
-    expect(rows()).toHaveLength(45);
+    await waitFor(() => expect(rows()).toHaveLength(45));
     expect(more.isConnected, "Show more stayed once every row was drawn").toBe(false);
     const opened = rows()[40]?.parentElement?.parentElement;
     if (opened === null || opened === undefined) throw new Error("the list drew no 41st row");
@@ -544,6 +470,103 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
   } finally {
     unmount();
     getReferences.mockRestore();
+    reads.restore();
     restore();
   }
 });
+
+test.each(["Retry", "close and reopen"] as const)(
+  "Details' Referenced by recovers a failed next read with %s without skipping rows",
+  async (recovery) => {
+    const user = userEvent.setup();
+    const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
+    const edges = Array.from({ length: 45 }, (_, index) => otherIssueComment(index + 1));
+    const getReferences = spyOn(api, "getReferences").mockResolvedValue({ edges, node: READ.node });
+    const reads = answerPages(edges, 45);
+    const drawer: MarginDrawer = {
+      closedByReader: () => false,
+      open: true,
+      setOpen: () => undefined,
+      setPage: () => undefined,
+    };
+    const { queryClient, unmount } = renderDetails(drawer);
+    const restoreFocus = emulateChromiumFocusFixup();
+
+    try {
+      await user.click(
+        await screen.findByRole("button", { name: referencedByControlName(undefined) })
+      );
+      const toggle = await screen.findByRole("button", { name: referencedByControlName(45) });
+      const list = () => screen.getByRole("region", { name: "Referenced by" });
+      const rows = () => [...list().querySelectorAll<HTMLElement>("[data-reference-rows]")];
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      const more = within(list()).getByRole("button", { name: SHOW_MORE });
+      expect(more.textContent).toBe(showMoreName(25));
+      const second = Promise.withResolvers<ReferencedByPage>();
+      reads.page.mockImplementationOnce(() => second.promise);
+
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(reads.page.mock.calls.at(-1)?.[0].offset).toBe(20));
+      expect(more).toHaveAttribute("aria-disabled", "true");
+      expect(rows()).toHaveLength(20);
+      await act(async () => second.reject(new Error("the next page is down")));
+      const retry = await within(list()).findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(retry).toHaveFocus());
+      expect(rows()).toHaveLength(20);
+      expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+
+      await waitFor(() => expect(queryClient.isFetching({ queryKey: ["referenced-by"] })).toBe(0));
+      const recoveryReads = reads.page.mock.calls.length;
+      const again = Promise.withResolvers<ReferencedByPage>();
+      reads.page.mockImplementationOnce(() => again.promise);
+      if (recovery === "Retry") {
+        act(() => retry.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+        expect(retry).toHaveFocus();
+      } else {
+        await user.click(toggle);
+        expect(screen.queryByRole("region", { name: "Referenced by" })).toBeNull();
+        await user.click(toggle);
+        await waitFor(() => expect(reads.page.mock.calls.length).toBe(recoveryReads + 1));
+        expect(within(list()).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+        expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+      }
+      expect(rows()).toHaveLength(20);
+      await act(async () => again.resolve(referencedByPageAt(READ.node, edges, 20)));
+      if (recovery === "close and reopen") {
+        const resume = await within(list()).findByRole("button", { name: SHOW_MORE });
+        expect(resume.textContent).toBe(showMoreName(25));
+        expect(rows()).toHaveLength(20);
+        act(() => resume.focus());
+        await user.keyboard("{Enter}");
+      }
+      await waitFor(() => expect(rows()).toHaveLength(40));
+      expect(rows()[20]?.textContent).toContain("CORE-2's comment 21 cites CORE-1.");
+      expect(document.activeElement).toBe(
+        rows()[20]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
+      );
+      expect(within(list()).queryByRole("button", { name: "Retry" })).toBeNull();
+      const last = within(list()).getByRole("button", { name: SHOW_MORE });
+      expect(last.textContent).toBe(showMoreName(5));
+
+      await user.click(last);
+      await waitFor(() => expect(rows()).toHaveLength(45));
+      expect(rows()[40]?.textContent).toContain("CORE-2's comment 41 cites CORE-1.");
+      expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+      expect(document.activeElement).toBe(
+        rows()[40]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
+      );
+      const recovered = reads.page.mock.calls.slice(recoveryReads).map(([read]) => read.offset);
+      expect(recovered).toEqual([20, 40]);
+    } finally {
+      restoreFocus();
+      unmount();
+      queryClient.clear();
+      getReferences.mockRestore();
+      reads.restore();
+      restore();
+    }
+  }
+);

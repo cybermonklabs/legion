@@ -2,113 +2,82 @@ package docspeer
 
 import (
 	"bytes"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
-
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stubRoom is a websocket server that reads the peer's first frame, its sync step 1, and then
-// does what act says with the connection.
-func stubRoom(t *testing.T, act func(*gws.Conn)) string {
-	t.Helper()
-	upgrader := gws.Upgrader{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connection, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Errorf("upgrade: %v", err)
-			return
-		}
-		defer connection.Close()
-		if _, _, err := connection.ReadMessage(); err != nil {
-			t.Errorf("read the peer's sync step 1: %v", err)
-			return
-		}
-		act(connection)
-	}))
-	testcleanup.Add(t, server.Close)
-	return "ws" + strings.TrimPrefix(server.URL, "http")
-}
-
-// dial connects a peer to the room at url on document "doc" with a new copy of it, and closes the
-// peer when t ends. The dial's context is the shared wait's (testwait.Context), so a room that never
-// answers the upgrade fails the test at the give-up, naming the handshake's end.
-func dial(t *testing.T, url string) *Peer {
-	t.Helper()
-	peer, err := DialContext(testwait.Context(t), url, nil, "doc", crdt.New())
-	if err != nil {
-		t.Fatalf("dial the stub room: %v", err)
-	}
-	testcleanup.Add(t, peer.Close)
-	return peer
-}
-
-// docFrame is a Hocuspocus frame on document "doc", as the peer or the room sends it: the
-// document's name, kind, then what body writes.
-func docFrame(kind uint64, body func(*encoding.Encoder)) []byte {
-	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString("doc")
-		encoder.WriteVarUint(kind)
-		body(encoder)
-	})
-}
-
-// A frame the reader cannot apply stops it with the socket still open, and the peer says so: a
-// caller that sees Ended must not read that as a connection that ended.
-func TestAReaderThatCannotApplyAFrameGivesUpWithItsSocketOpen(t *testing.T) {
+func TestPeersRecordUpdatesOnlyOnRequest(t *testing.T) {
 	t.Parallel()
-	// The stub room's read of the peer's next frame, whatever it ends in: a read that fails sends
-	// its error, so the wait below ends either way and the failure is named.
-	type read struct {
-		message []byte
-		err     error
-	}
-	received := make(chan read, 1)
-	url := stubRoom(t, func(connection *gws.Conn) {
-		frame := docFrame(messageSync, func(encoder *encoding.Encoder) {
-			encoder.WriteRaw([]byte{0xff, 0xff, 0xff}) // no sync message decodes from this
+	source := crdt.New()
+	text := source.GetText("text")
+	update := func(value string) []byte {
+		return Transact(source, func(txn *crdt.Transaction) {
+			text.Insert(txn, text.Len(), value, nil)
 		})
-		if err := connection.WriteMessage(gws.BinaryMessage, frame); err != nil {
-			t.Errorf("send the frame: %v", err)
-			return
+	}
+	peer := &Peer{Doc: crdt.New()}
+	if err := peer.applySync(ygsync.EncodeUpdate(update("before")), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := peer.Doc.GetText("text").ToString(); got != "before" {
+		t.Fatalf("the ordinary peer applied %q, want before", got)
+	}
+	if got := peer.ReceivedUpdates(); len(got) != 0 {
+		t.Fatalf("the ordinary peer retained %d update frames, want none", len(got))
+	}
+
+	peer.RecordUpdates()
+	content := update(" recorded")
+	payload := ygsync.EncodeUpdate(content)
+	want := bytes.Clone(content)
+	for range 2 {
+		if err := peer.applySync(payload, nil); err != nil {
+			t.Fatal(err)
 		}
-		// No deadline of its own: the read ends on the peer's write, or on the peer's close at
-		// the test's end.
-		_, message, err := connection.ReadMessage()
-		received <- read{message: message, err: err}
+		peer.RecordUpdates()
+	}
+	clear(payload)
+	step2 := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarUint(ygsync.MsgSyncStep2)
+		encoder.WriteVarBytes(content)
 	})
-	peer := dial(t, url)
-	testwait.Receive(t, "the peer's reader to stop on the frame it cannot apply", peer.Ended)
-	gaveUp, err := peer.ReaderGaveUp()
-	if !gaveUp || err == nil || !strings.Contains(err.Error(), "sync frame it could not apply") {
-		t.Fatalf("ReaderGaveUp() = %t, %v; want true and the sync frame it could not apply", gaveUp, err)
+	if err := peer.applySync(step2, nil); err != nil {
+		t.Fatal(err)
 	}
-	if code := peer.CloseCode(); code != 0 {
-		t.Errorf("CloseCode() = %d, want 0: no connection ended", code)
+	if err := peer.applySync([]byte{ygsync.MsgUpdate}, nil); err == nil {
+		t.Fatal("the peer accepted an update with no content")
 	}
-	if dropped, _ := peer.DroppedWithoutCloseFrame(); dropped {
-		t.Error("DroppedWithoutCloseFrame() = true for a socket that is still open")
+	got := peer.ReceivedUpdates()
+	if len(got) != 2 {
+		t.Fatalf("the recording peer retained %d update frames, want two, including the duplicate but no sync reply or malformed frame", len(got))
 	}
-	if err := peer.AskForDocument(); err != nil {
-		t.Fatalf("write on the socket the reader gave up on: %v", err)
+	for index, frame := range got {
+		if !bytes.Equal(frame, want) {
+			t.Fatalf("recorded frame %d = %x, want %x after the input buffer was reused", index, frame, want)
+		}
 	}
-	got := testwait.Receive(t, "the room's read of the peer's write on the socket the reader gave up on", received)
-	if got.err != nil {
-		t.Fatalf("the room's read of the peer's write returned an error: %v", got.err)
+	clear(got[0])
+	got[1] = nil
+	again := peer.ReceivedUpdates()
+	if len(again) != 2 || !bytes.Equal(again[0], want) || !bytes.Equal(again[1], want) {
+		t.Fatalf("changing a returned snapshot changed the peer's retained frames: %x", again)
 	}
-	// AskForDocument sends a sync step 1 naming no state, in the peer's Hocuspocus frame.
-	want := docFrame(messageSync, func(encoder *encoding.Encoder) {
-		encoder.WriteRaw(ygsync.EncodeSyncStep1(crdt.New()))
-	})
-	if !bytes.Equal(got.message, want) {
-		t.Fatalf("the room read %x, want the peer's sync step 1 frame %x", got.message, want)
+	if got := peer.Doc.GetText("text").ToString(); got != "before recorded" {
+		t.Fatalf("the recording peer applied %q, want before recorded despite the duplicate", got)
+	}
+}
+
+//nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process.
+func TestOrdinaryPeersAllocateNothingForUpdateRecording(t *testing.T) {
+	peer := &Peer{}
+	content := []byte("an update frame")
+	if allocations := testing.AllocsPerRun(100, func() { peer.recordUpdate(content) }); allocations != 0 {
+		t.Fatalf("recording allocated %g times per ordinary-peer frame, want none", allocations)
+	}
+	if peer.received != nil {
+		t.Fatal("the ordinary peer retained update history")
 	}
 }

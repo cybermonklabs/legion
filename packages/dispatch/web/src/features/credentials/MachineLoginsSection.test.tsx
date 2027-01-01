@@ -38,8 +38,6 @@ const laptop: LauncherCredentialResp = {
   service: null,
   subject: null,
 };
-/** A service's login a person approved before services logged in with their own Kubernetes
- *  token, which someone other than the viewer approved: anyone signed in lists and revokes it. */
 const daemon: LauncherCredentialResp = {
   approved_by: "bob@example.com",
   credential_id: "cred-daemon",
@@ -53,7 +51,6 @@ const daemon: LauncherCredentialResp = {
   service: "legion-daemon",
   subject: null,
 };
-/** The devbox's previous login: expired, but a box it started still renews with its own key. */
 const stale: LauncherCredentialResp = {
   approved_by: "ada@example.com",
   credential_id: "cred-stale",
@@ -67,10 +64,6 @@ const stale: LauncherCredentialResp = {
   service: null,
   subject: null,
 };
-/** A person's pod login: the token login of a pod whose Kubernetes account the broker's
- *  BROKER_POD_OPERATORS maps to ada, the viewer. The broker sets its service, the login service
- *  the account logs in as, and its subject, and names ada as its person. Only ada's list holds it,
- *  and only she may revoke it. */
 const adaPod: LauncherCredentialResp = {
   approved_by: "",
   credential_id: "cred-ada-pod",
@@ -84,10 +77,6 @@ const adaPod: LauncherCredentialResp = {
   service: "person-ada",
   subject: "system:serviceaccount:people:ada",
 };
-/** The other kind of person's pod login: the token login of a pod of the role namespace
- *  engineering, which runs as the account every person's pod of that namespace shares, and whose
- *  owner label named ada at its login. No setting names its account, and the broker names ada as
- *  its person, so the row carries the same fields as `adaPod` and only ada may revoke it. */
 const adaRolePod: LauncherCredentialResp = {
   ...adaPod,
   credential_id: "cred-ada-role-pod",
@@ -110,9 +99,7 @@ function renderPage() {
 test("an expired login whose sessions still run is listed and marked so, and Revoke ends it", async () => {
   const user = userEvent.setup();
   let live = [devbox, stale];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
-    credentials: live,
-  }));
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     live = live.filter((login) => login.credential_id !== id);
   });
@@ -120,7 +107,7 @@ test("an expired login whose sessions still run is listed and marked so, and Rev
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const marked = await section.findByText("expired, sessions still running");
     const staleRow = marked.closest("tr") as HTMLElement;
     expect(within(staleRow).getByText("devbox.example.com")).toBeDefined();
@@ -142,8 +129,6 @@ test("an expired login whose sessions still run is listed and marked so, and Rev
   }
 });
 
-// A machine login's revoke ends every session it enrolled and with them their grants, so a page
-// showing Live grants beside the machine logins drops those grants without a reload.
 test("revoking a machine login refreshes Live grants", async () => {
   const user = userEvent.setup();
   let logins = [devbox];
@@ -159,12 +144,10 @@ test("revoking a machine login refreshes Live grants", async () => {
     record_id: null,
   };
   let grants = [grant];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
-    credentials: logins,
-  }));
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockImplementation(async () => ({
-    grants,
-  }));
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => logins);
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockImplementation(
+    async () => grants
+  );
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async () => {
     logins = [];
     grants = [];
@@ -181,7 +164,7 @@ test("revoking a machine login refreshes Live grants", async () => {
     );
     const liveGrants = within(await screen.findByRole("region", { name: "Live grants" }));
     expect(await liveGrants.findByText("WORKER_TOKEN")).toBeDefined();
-    const section = within(screen.getByRole("region", { name: "Machine logins" }));
+    const section = within(screen.getByRole("region", { name: "Live logins" }));
 
     await user.click(await section.findByRole("button", { name: "Revoke" }));
     await waitFor(() =>
@@ -202,11 +185,7 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
   jest.useFakeTimers();
   const user = userOnFakeClock();
   let live = [devbox, laptop];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
-    credentials: live,
-  }));
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
   const revokeAnswer = Promise.withResolvers<void>();
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     await revokeAnswer.promise;
@@ -216,7 +195,7 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const devboxRow = (await section.findByText("devbox.example.com")).closest("tr");
     expect(devboxRow).not.toBeNull();
     expect(section.getByText("laptop.example.com")).toBeDefined();
@@ -227,7 +206,6 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
         "Revoke the machine login for devbox.example.com? Every agent session it started loses its secrets at once, and the machine needs a new login.",
       ],
     ]);
-    // A mutation calls its function a few microtasks after the click; a timer runs after them all.
     await tick(0);
     expect(revokeMachineLogin).not.toHaveBeenCalled();
 
@@ -254,9 +232,7 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
 test("a service's login someone else approved is listed by its service and its approver, and its Revoke says its pods end", async () => {
   const user = userEvent.setup();
   let live = [daemon, devbox];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
-    credentials: live,
-  }));
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     live = live.filter((login) => login.credential_id !== id);
   });
@@ -264,7 +240,7 @@ test("a service's login someone else approved is listed by its service and its a
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const daemonRow = (await section.findByText("legion-daemon on cluster.example.com")).closest(
       "tr"
     );
@@ -294,25 +270,17 @@ test("a service's login someone else approved is listed by its service and its a
   }
 });
 
-// A broker older than token logins sends no `subject` and no `person` at all, so while Dispatch
-// deploys first, a service's login a person approved is shown with its approver and its plain
-// Revoke, never as a token login of `undefined`.
 test("a service's login from a broker that sends no subject is shown as one a person approved", async () => {
   const user = userEvent.setup();
-  // The route table declares `subject` and `person` on every machine login, because the broker
-  // Dispatch relays today sends both; a broker older than the fields sends no such keys at all,
-  // which is what this row is, so the keys are dropped from the value rather than set to anything.
   const fromOlderBroker: LauncherCredentialResp = { ...daemon };
   Reflect.deleteProperty(fromOlderBroker, "subject");
   Reflect.deleteProperty(fromOlderBroker, "person");
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: [fromOlderBroker],
-  });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([fromOlderBroker]);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const row = (await section.findByText("legion-daemon on cluster.example.com")).closest("tr");
     expect(within(row as HTMLElement).getByText("bob@example.com")).toBeDefined();
     expect(section.queryByText(/undefined/)).not.toBeInTheDocument();
@@ -338,15 +306,13 @@ test("a service's token login names its ServiceAccount, and its Revoke says what
     host: "legion-system/legion-daemon-legion",
     subject: "system:serviceaccount:legion-system:legion-daemon-legion",
   };
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: [tokenLogin],
-  });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([tokenLogin]);
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const row = (
       await section.findByText("legion-daemon on legion-system/legion-daemon-legion")
     ).closest("tr");
@@ -370,12 +336,6 @@ test("a service's token login names its ServiceAccount, and its Revoke says what
   }
 });
 
-// A person's pod login carries a service and a subject, as a service's token login does, and
-// its person besides: the viewer, whose list alone holds it and who alone may revoke it. So it
-// reads as the viewer's own pod, and never as a service's login that anyone signed in may
-// revoke, while a service's token login beside it still reads as the service's. Its row cannot
-// tell whether a setting maps its account to the viewer or a role namespace's pod label named
-// them, so neither row names a setting, and both read and revoke alike.
 test("a person's pod login reads as the viewer's own pod, and its Revoke says the pod logs in again", async () => {
   const user = userEvent.setup();
   const serviceToken: LauncherCredentialResp = {
@@ -385,15 +345,17 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
     host: "legion-system/legion-daemon-legion",
     subject: "system:serviceaccount:legion-system:legion-daemon-legion",
   };
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: [adaPod, adaRolePod, serviceToken],
-  });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([
+    adaPod,
+    adaRolePod,
+    serviceToken,
+  ]);
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
   try {
     renderPage();
-    const region = await screen.findByRole("region", { name: "Machine logins" });
+    const region = await screen.findByRole("region", { name: "Live logins" });
     const section = within(region);
     for (const pod of [adaPod, adaRolePod]) {
       const podRow = (await section.findByText(`${pod.host} (your pod)`)).closest(
@@ -429,9 +391,6 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
   }
 });
 
-// Two logins of one service from machines reporting one host name read alike but for their
-// credential ids, which every enrollment a login made names: each row shows its own, and Revoke on
-// the row a credential id picks ends that login and no other.
 test("two logins of one service on one host are told apart by their credential ids, and Revoke ends the one picked by its id", async () => {
   const user = userEvent.setup();
   const copy: LauncherCredentialResp = {
@@ -441,9 +400,7 @@ test("two logins of one service on one host are told apart by their credential i
     issued_at: "2026-10-03T10:00:00Z",
   };
   let live = [daemon, copy];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
-    credentials: live,
-  }));
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async (id) => {
     live = live.filter((login) => login.credential_id !== id);
   });
@@ -451,7 +408,7 @@ test("two logins of one service on one host are told apart by their credential i
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     expect(await section.findAllByText("legion-daemon on cluster.example.com")).toHaveLength(2);
     const copyRow = section.getByText("cred-copy").closest("tr") as HTMLElement;
     expect(within(copyRow).getByText("mallory@example.com")).toBeDefined();
@@ -474,9 +431,7 @@ test("two logins of one service on one host are told apart by their credential i
 test("a machine login approved on the page joins the list", async () => {
   const user = userEvent.setup();
   let live: LauncherCredentialResp[] = [];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => ({
-    credentials: live,
-  }));
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => live);
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue({
     dispatch_scopes: null,
     approver: "ada@example.com",
@@ -505,7 +460,7 @@ test("a machine login approved on the page joins the list", async () => {
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     expect(await section.findByText("No live machine logins.")).toBeDefined();
 
     await user.click(screen.getByLabelText("Code shown on the machine"));
@@ -523,21 +478,17 @@ test("a machine login approved on the page joins the list", async () => {
   }
 });
 
-// A sign-in's approved scopes name it in the list: a scope this build knows by its Settings words,
-// one it does not know as the word itself, and a sign-in that holds none as holding no scope.
 test("a Dispatch sign-in is marked with its approved scopes, an unknown one as its word", async () => {
   const signIns: LauncherCredentialResp[] = [
     { ...devbox, credential_id: "cred-dispatch", dispatch_scopes: ["person"] },
     { ...laptop, credential_id: "cred-newer", dispatch_scopes: ["person", "triage"] },
     { ...daemon, credential_id: "cred-none", dispatch_scopes: [], service: null },
   ];
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: signIns,
-  });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue(signIns);
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const row = (await section.findByText("Dispatch sign-in: Act as you")).closest("tr");
     expect(within(row as HTMLElement).getByText("devbox.example.com")).toBeDefined();
     const newer = section.getByText("Dispatch sign-in: Act as you, triage").closest("tr");
@@ -550,16 +501,12 @@ test("a Dispatch sign-in is marked with its approved scopes, an unknown one as i
   }
 });
 
-// The list's own words keep who may revoke which login, how a pod comes to be logged in as the
-// viewer, and that a revoked login's sessions lose their secrets, beside what a sign-in is.
 test("the list says who may revoke a login and what a revoke ends, beside what a sign-in is", async () => {
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: [devbox],
-  });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([devbox]);
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     for (const words of [
       "A pod logs in as you when the broker lets it act for you: the broker maps the pod's Kubernetes account to you, or the pod runs in the namespace of a role you hold and its owner label names you.",
       "Only you may revoke the logins of your machines and your pods, and your Dispatch sign-ins.",
@@ -580,8 +527,6 @@ test("the list says who may revoke a login and what a revoke ends, beside what a
   }
 });
 
-// A sign-in's reason tells it from another sign-in of the same host, and its Revoke asks about the
-// sign-in, not a machine login.
 test("a Dispatch sign-in's row names its reason, and its Revoke asks about the sign-in", async () => {
   const user = userEvent.setup();
   const signIn: LauncherCredentialResp = {
@@ -590,15 +535,13 @@ test("a Dispatch sign-in's row names its reason, and its Revoke asks about the s
     dispatch_scopes: ["person"],
     reason: "the release tool",
   };
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: [signIn],
-  });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([signIn]);
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const row = (await section.findByText("the release tool")).closest("tr") as HTMLElement;
     expect(within(row).getByText("Dispatch sign-in: Act as you")).toBeDefined();
     await user.click(within(row).getByRole("button", { name: "Revoke" }));

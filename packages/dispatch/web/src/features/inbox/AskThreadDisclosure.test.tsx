@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import type { AskRead } from "../../api/types";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -18,14 +19,12 @@ beforeAll(warmMarkdownRenderer);
 const QUESTION = "Does the ledger recover without moving the reader?";
 const QUOTE = `> ${QUESTION}\n\n`;
 
-/** The Conversation's selection keys, above the real collapsed ask card. */
 function QuotePage({ children }: { children: ReactNode }): ReactNode {
   useKeymapScope("issue");
   useSelectionBarKeys("issue");
   return children;
 }
 
-/** One finger's native touch events; user-event's pointer API sends no TouchEvent. */
 function retryTouch(
   retry: Element,
   type: "touchstart" | "touchend" | "touchmove",
@@ -54,7 +53,6 @@ function retryTouch(
   });
 }
 
-/** A cached ask whose background read fails, with its own Retry's answer held after Quote reply. */
 async function deferredQuote() {
   const user = userEvent.setup();
   const ask = answeredAsk({ question: QUESTION });
@@ -154,6 +152,64 @@ async function deferredQuote() {
   }
 }
 
+test("Write a reply says whether its box is open, and Enter held down opens it once", async () => {
+  const user = userEvent.setup();
+  const ask = answeredAsk({ question: QUESTION });
+  const cached = thread(ask);
+  const card = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={async () => cached}
+      initialThread={cached}
+      thread="collapsed"
+    />
+  );
+  try {
+    const toggle = await card.view.findByRole("button", { name: "Write a reply" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    act(() => toggle.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).not.toBeNull();
+    expect(toggle).toHaveFocus();
+  } finally {
+    act(cleanup);
+  }
+});
+
+test("where the page shows no tooltips, a failed read of the replies says what failed, and Retry is described by it", async () => {
+  const ask = answeredAsk({ question: QUESTION });
+  const card = (tooltips: boolean) => {
+    const drawn = (
+      <AskCard
+        ask={ask}
+        getAskThread={async () => {
+          throw new Error("Thread unavailable");
+        }}
+        thread="collapsed"
+      />
+    );
+    return renderCard(tooltips ? drawn : <NoTooltips>{drawn}</NoTooltips>).view;
+  };
+  const name = "Replies unavailable — retry";
+  try {
+    const page = card(false);
+    const retry = await page.findByRole("button", { name });
+    expect(page.getByText("Thread unavailable")).toBeVisible();
+    expect(retry).toHaveAccessibleDescription("Thread unavailable");
+    expect(retry).not.toHaveAttribute("title");
+    act(cleanup);
+    const elsewhere = card(true);
+    expect(await elsewhere.findByRole("button", { name })).toHaveAttribute(
+      "title",
+      "Thread unavailable"
+    );
+    expect(elsewhere.queryByText("Thread unavailable")).toBeNull();
+  } finally {
+    act(cleanup);
+  }
+});
+
 for (const by of ["pointer", "Enter", "Space", "touch"] as const) {
   test(`a reader who stays on Retry keeps the deferred quote landing after ${by}`, async () => {
     const pending = await deferredQuote();
@@ -175,8 +231,6 @@ for (const type of ["keydown", "pointerdown", "wheel", "touchstart"] as const) {
   test(`an outside ${type} before Retry never revives the deferred quote landing`, async () => {
     const pending = await deferredQuote();
     try {
-      // No focus move: this row isolates the reader-act gate from the focus-leaving gate. The
-      // page's keymap reads a keydown's `key`, so the act is a real KeyboardEvent.
       act(() => {
         window.dispatchEvent(
           type === "keydown" ? new KeyboardEvent(type, { key: "x" }) : new Event(type)
@@ -269,7 +323,6 @@ for (const loss of ["removed", "disabled", "hidden"] as const) {
         expect(document.activeElement).toBe(control);
         act(() => {
           pending.changeControl(loss);
-          // happy-dom does not implement every native focus fixup for disabled/hidden controls.
           control.blur();
         });
         expect(document.activeElement, "SETUP: the uncaused loss leaves body focus").toBe(

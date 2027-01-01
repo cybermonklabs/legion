@@ -40,12 +40,11 @@ type grantProtocolRig struct {
 	pods       podclient.Pods
 	pod, other podclient.Pod
 	db         *pgx.Conn
+	binary     string
 	env        []string
 }
 
-// newGrantProtocolRig drives the compiled broker, not an in-process API or a grant-response
-// stub. Its database, issuer, secrets and projected pod identities belong to this test alone.
-func newGrantProtocolRig(t *testing.T, judged bool) grantProtocolRig {
+func newGrantProtocolRig(t *testing.T, judged bool, binary string, extraEnv ...string) grantProtocolRig {
 	t.Helper()
 	database := storetest.URL(t)
 	issuer := oidctest.New(t)
@@ -76,13 +75,14 @@ func newGrantProtocolRig(t *testing.T, judged bool) grantProtocolRig {
 		"BROKER_SERVICE_LOGINS=" + grantService + "=" + grantLoginAccount,
 		"BROKER_SERVICES=" + grantService + "=" + grantAccount + " " + grantService + "=" + otherGrantAccount,
 	}
+	env = append(env, extraEnv...)
 	if judged {
 		model, dispatch := newCountingServer(t, `{}`), newCountingServer(t, `{}`)
 		env = append(env, "BROKER_JUDGE_MODEL_URL="+model.URL,
 			"BROKER_JUDGE_MODEL="+testJudgeModel, "BROKER_JUDGE_MODEL_AUDIENCE="+testJudgeAudience,
-			"BROKER_JUDGE_DISPATCH_URL="+dispatch.URL, "BROKER_JUDGE_DISPATCH_TOKEN_FILE="+judgeTokenFile(t))
+			"BROKER_JUDGE_DISPATCH_URL="+dispatch.URL, "BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE="+judgeTokenFile(t))
 	}
-	broker := startBroker(t, brokerOptions{Env: env})
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: env})
 	requireHealthy(t, broker.Addr)
 	pods := podclient.Pods{T: t, Base: "http://" + broker.Addr, Token: podclient.IssuerTokens(t, issuer, key, "grant-test")}
 	launcher := pods.LogIn(grantService, grantLoginAccount)
@@ -93,7 +93,7 @@ func newGrantProtocolRig(t *testing.T, judged bool) grantProtocolRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close(context.Background()) })
-	return grantProtocolRig{pods: pods, pod: pod, other: other, db: db, env: env}
+	return grantProtocolRig{pods: pods, pod: pod, other: other, db: db, binary: binary, env: env}
 }
 
 type protocolGrant struct {
@@ -124,7 +124,6 @@ func protocolGrantTimes(t *testing.T, db *pgx.Conn, id string) (created, expires
 	return
 }
 
-// protocolCounts reads how many request, grant and audit rows rig's database holds.
 func protocolCounts(t *testing.T, rig grantProtocolRig) [3]int {
 	t.Helper()
 	var n [3]int
@@ -134,9 +133,6 @@ func protocolCounts(t *testing.T, rig grantProtocolRig) [3]int {
 	return n
 }
 
-// protocolBroker starts another compiled broker over rig's database, its connection string
-// carrying params beside the rig's own and its environment env after the rig's, and answers pods
-// that call it.
 func protocolBroker(t *testing.T, rig grantProtocolRig, params url.Values, env ...string) podclient.Pods {
 	t.Helper()
 	database, err := url.Parse(rig.db.Config().ConnString())
@@ -148,16 +144,12 @@ func protocolBroker(t *testing.T, rig grantProtocolRig, params url.Values, env .
 		query[key] = values
 	}
 	database.RawQuery = query.Encode()
-	broker := startBroker(t, brokerOptions{Env: append(append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String()), env...)})
+	broker := startBroker(t, brokerOptions{Binary: rig.binary, Env: append(append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String()), env...)})
 	pods := rig.pods
 	pods.Base = "http://" + broker.Addr
 	return pods
 }
 
-// protocolHoldClock gives rig's isolated schema a now() of its own, held at the database's clock
-// when called, and starts a broker whose search_path puts that schema before pg_catalog, so the
-// broker's statements read the held time. It answers that time, a setter that moves it, and pods
-// that call that broker.
 func protocolHoldClock(t *testing.T, rig grantProtocolRig) (time.Time, func(time.Time), podclient.Pods) {
 	t.Helper()
 	var schema string
@@ -176,8 +168,6 @@ func protocolHoldClock(t *testing.T, rig grantProtocolRig) (time.Time, func(time
 	return fixed, setClock, protocolBroker(t, rig, url.Values{"search_path": {schema + ",pg_catalog"}})
 }
 
-// protocolSecretsFile writes a memory secrets file holding each name of tags, a name as a pod
-// asks for it (HOUR_KEY), with its tags' JSON object, and answers its path.
 func protocolSecretsFile(t *testing.T, tags map[string]string) string {
 	t.Helper()
 	entries := make([]string, 0, len(tags))
@@ -191,12 +181,10 @@ func protocolSecretsFile(t *testing.T, tags map[string]string) string {
 	return file
 }
 
-// This is a real HTTP consumer of the public bound reader, not a change to the CLI's no-ttl
-// behavior. An explicit request and one taking the default both learn the actual bound, ask
-// within it, and get a grant. The two judge refusals preserve the old text too.
 func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, true)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, true, binary, giveUp)
 	long := 7200
 	for _, row := range []struct {
 		name     string
@@ -214,7 +202,6 @@ func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			status, body := rig.pods.Send(rig.pod, podclient.Request{Names: row.names, LifetimeSeconds: row.lifetime})
-			// The old decoder still reads the same two fields and the same message.
 			var old struct {
 				Code  string `json:"code"`
 				Error string `json:"error"`
@@ -247,7 +234,8 @@ func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 
 func TestSuccessorRequestsAdvanceAndOrdinaryReuseIsUnchanged(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	g1 := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
 	ordinary := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
 	if ordinary.GrantID != g1.GrantID {
@@ -261,7 +249,6 @@ func TestSuccessorRequestsAdvanceAndOrdinaryReuseIsUnchanged(t *testing.T) {
 	if g2.GrantID == g1.GrantID || g3.GrantID == g1.GrantID || g3.GrantID == g2.GrantID || !end2.After(end1) || !end3.After(end2) || !start3.Before(end1) || revoked1 || revoked2 {
 		t.Fatal("G1 -> G2 -> G3 did not overlap and advance while keeping both predecessors live")
 	}
-	// The refined contract permits G3, not necessarily the first successor G2.
 	retry := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, g1.GrantID)
 	_, retryEnd, _ := protocolGrantTimes(t, rig.db, retry.GrantID)
 	if !retryEnd.After(end1) {
@@ -299,7 +286,8 @@ func TestSuccessorRequestsAdvanceAndOrdinaryReuseIsUnchanged(t *testing.T) {
 
 func TestAOneSecondGrantGetsAnOverlappingSuccessor(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	status, body := rig.pods.Send(rig.pod, podclient.Request{Names: []string{"SECOND_KEY"}})
 	bound := cipherclient.LifetimeBound(body)
 	if status != http.StatusBadRequest || bound == nil || bound.MaxLifetimeSeconds != 1 {
@@ -329,7 +317,8 @@ func TestAOneSecondGrantGetsAnOverlappingSuccessor(t *testing.T) {
 
 func TestReplacementHidesUnknownForeignRevokedAndExpiredGrants(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	foreign := protocolGranted(t, rig.pods, rig.other, "HOUR_KEY", 3600, "")
 	revoked := protocolGranted(t, rig.pods, rig.pod, "REVOKED_KEY", 3600, "")
 	if status, _ := rig.pods.Signed(rig.pod, http.MethodPost, "/v1/grants/"+revoked.GrantID+"/revoke", nil); status != http.StatusOK {
@@ -405,8 +394,6 @@ func protocolRead(t *testing.T, ctx context.Context, answers <-chan protocolResu
 	}
 }
 
-// protocolHoldNames takes, on rig's database, the names lock a request of rig.pod's for name
-// waits on, and answers the transaction that holds it.
 func protocolHoldNames(t *testing.T, ctx context.Context, rig grantProtocolRig, name string) pgx.Tx {
 	t.Helper()
 	tx, err := rig.db.Begin(ctx)
@@ -430,12 +417,6 @@ func protocolAwaitLocked(t *testing.T, ctx context.Context, tx pgx.Tx, want int)
 	})
 }
 
-// protocolAppBroker starts another compiled broker over rig's database that serves APP_KEY alone,
-// an agent-tier github-app secret of rig's service whose own profile reaches the account ada, and
-// answers an earlier client's github_app field for that service and that secret, and answers
-// pods that call it. A grant of it asks GitHub nothing: only a release mints. Its profiles file is
-// of generation 1, above the head rig's own broker committed at generation 0: a broker of the
-// head's generation under another configuration refuses to start (policyrev.Head.Admits).
 func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 	t.Helper()
 	value, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
@@ -450,10 +431,6 @@ func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 		"BROKER_GITHUB_APP_FIELD_REQUESTERS="+grantService, "BROKER_GITHUB_APP_FIELD_SECRETS=APP_KEY")
 }
 
-// Two successor requests of one grant that wait together on the names lock get one grant
-// between them, whether the grant has no target, a --target or an earlier client's github_app
-// narrowing: the one that waits second finds under the lock the grant the first wrote, which is
-// of its own target and github_app field, and reads for its reuse again.
 func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -467,7 +444,8 @@ func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newGrantProtocolRig(t, false)
+			binary, giveUp := brokerGivingUp(t)
+			rig := newGrantProtocolRig(t, false, binary, giveUp)
 			if row.app {
 				rig.pods = protocolAppBroker(t, rig)
 			}
@@ -484,7 +462,6 @@ func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 			successor := row.request
 			successor.Replaces = g1.GrantID
 			a, b := protocolStartRequest(t, ctx, rig, successor), protocolStartRequest(t, ctx, rig, successor)
-			// Both requests must miss pre-lock reuse before either may insert.
 			protocolAwaitLocked(t, ctx, tx, 2)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
@@ -526,7 +503,8 @@ func TestASuccessorHoldsOneConnectionUnderTheNamesLock(t *testing.T) {
 		{"checks a new candidate", true, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newGrantProtocolRig(t, false)
+			binary, giveUp := brokerGivingUp(t)
+			rig := newGrantProtocolRig(t, false, binary, giveUp)
 			ctx := testwait.Context(t)
 			application := "successor-one-connection-" + uuid.NewString()
 			rig.pods = protocolBroker(t, rig, url.Values{"pool_max_conns": {"1"}, "application_name": {application}})
@@ -543,8 +521,6 @@ func TestASuccessorHoldsOneConnectionUnderTheNamesLock(t *testing.T) {
 			if status, body := rig.pods.Signed(rig.pod, http.MethodPost, "/v1/grants/"+candidate.GrantID+"/values", nil); status != http.StatusOK {
 				t.Fatalf("the candidate's release = %d (body length %d); want a usable fixture grant", status, len(body))
 			}
-			// Equal ends keep this candidate out of the first lookup; restoring its end while
-			// the request waits makes only the lookup under the names lock discover it.
 			if _, err := rig.db.Exec(ctx, `update grants set expires_at=$2 where id=$1`, candidate.GrantID, firstEnd); err != nil {
 				t.Fatal(err)
 			}
@@ -618,7 +594,8 @@ func TestReplacementRechecksRevocationAndExpiryUnderTheNamesLock(t *testing.T) {
 		`update grants set revoked_at=clock_timestamp(), revoked_by='broker' where id=$1`,
 		`update grants set expires_at=clock_timestamp() where id=$1`,
 	} {
-		rig := newGrantProtocolRig(t, false)
+		binary, giveUp := brokerGivingUp(t)
+		rig := newGrantProtocolRig(t, false, binary, giveUp)
 		g1 := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, "")
 		ctx := testwait.Context(t)
 		tx := protocolHoldNames(t, ctx, rig, "CONCURRENT_KEY")
@@ -653,11 +630,10 @@ func TestReplacementRechecksRevocationAndExpiryUnderTheNamesLock(t *testing.T) {
 
 func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	grant := protocolGranted(t, rig.pods, rig.pod, "POLICY_KEY", 3600, "")
 	hour := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
-	// The second real broker serves this same database under a policy that no longer maps
-	// this pod's account to the service, and a lower max-grant for HOUR_KEY.
 	pods := protocolBroker(t, rig, nil, "BROKER_SERVICES="+grantService+"="+otherGrantAccount, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{
 		"POLICY_KEY": `{"owner":"example-grant-service","tier":"agent","max-grant":"1h"}`,
 		"HOUR_KEY":   `{"owner":"example-grant-service","tier":"agent","max-grant":"30m"}`,
@@ -680,10 +656,6 @@ func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T
 	}
 }
 
-// A successor is decided under the policy in force now, so a bound lowered since its grant refuses
-// it, with the new bound, though it asks for the replaced grant's own lifetime. The rig's judge
-// grants nothing, so the judge row's grant is made while its secret is one the judge does not
-// decide, at the lifetime its judge tag then allowed.
 func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -704,7 +676,8 @@ func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newGrantProtocolRig(t, true)
+			binary, giveUp := brokerGivingUp(t)
+			rig := newGrantProtocolRig(t, true, binary, giveUp)
 			before := protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{row.key: row.before}))
 			first := protocolGranted(t, before, rig.pod, row.key, row.seconds, "")
 			after := protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{row.key: row.after}))
@@ -726,7 +699,8 @@ func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
 
 func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	status, body := rig.pods.Send(rig.pod, podclient.Request{Names: []string{"SESSION_KEY"}})
 	var endless struct {
 		State           string `json:"state"`
@@ -769,12 +743,10 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	}
 }
 
-// The clock override belongs to this test's isolated database. Explicitly putting its schema
-// before pg_catalog makes the real insertGrant statement use that clock; no broker flag or cap
-// implementation is added. Computing a successor end separately from insertGrant fails this row.
 func TestOrdinaryAndSuccessorGrantsUseTheSameExpiryInsert(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false)
+	binary, giveUp := brokerGivingUp(t)
+	rig := newGrantProtocolRig(t, false, binary, giveUp)
 	first := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
 	fixed, setClock, pods := protocolHoldClock(t, rig)
 	fixed = fixed.Add(time.Second)

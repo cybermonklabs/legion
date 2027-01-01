@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -98,15 +99,6 @@ func TestAConfigurationConflictFailsStartup(t *testing.T) {
 	requireHealthy(t, first.Addr)
 }
 
-// The fixtures of TestTheBootServesUnderItsConfigurationsDigest, each the subject of an input the
-// boot reads from its configuration: otherPrefixSecret is stored under loaderOtherPrefix,
-// launcherSecret is owned by the service loaderLauncher, which BROKER_SERVICES does not register,
-// devBoundSecret lists the registered service loaderWorker among its requesters and stores an
-// account other than loaderDevAccount, projectSecret carries a dispatch-project tag,
-// uppercaseSecret has an uppercase name, appSecret is a shared github-app secret served
-// through its own profile, which loaderPerson's session asks for through the github_app field,
-// and azureSecret is the name an azure-login mint is asked for (its MintRequest's Source), a name
-// that is also a ServiceAccount's; no store holds it.
 const (
 	loaderOtherPrefix = "example/other-secrets/"
 	loaderWorker      = "worker"
@@ -120,14 +112,11 @@ const (
 	uppercaseSecret   = "UPPER_KEY"
 	appSecret         = "APP_KEY"
 	azureSecret       = "azure.acme.login"
+	loaderMintSource  = "minting-source@example-agent-identities.iam.gserviceaccount.com"
 )
 
-// otherPrefixID is the name in the store of otherPrefixSecret: its slug under loaderOtherPrefix.
 var otherPrefixID = loaderOtherPrefix + strings.TrimPrefix(policytest.ID(otherPrefixSecret), policytest.Prefix)
 
-// loaderSecrets is a store of the six stored secrets of the constants above (otherPrefixSecret,
-// launcherSecret, devBoundSecret, projectSecret, uppercaseSecret and appSecret), each as its input
-// needs it.
 func loaderSecrets() *memory.Store {
 	other := policytest.Secret(otherPrefixSecret, "shared", policy.TierAgent, "other")
 	other.Name = otherPrefixID
@@ -141,9 +130,6 @@ func loaderSecrets() *memory.Store {
 		policytest.TypeSecret(appSecret, "shared", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 }
 
-// configurationBoot is one boot of the broker from cfg on a database of its own, as main builds
-// it: the policy its loader's first load published (policyLoader), and the request machine over
-// that policy (newRequestMachine).
 type configurationBoot struct {
 	cfg     config.Config
 	st      *store.Store
@@ -151,9 +137,6 @@ type configurationBoot struct {
 	machine *requests.Machine
 }
 
-// bootConfiguration boots cfg over loaderSecrets, with appSecret's own profile as the profiles
-// file, and fails t unless the head the first load commits carries the digest of
-// cfg.PolicyConfiguration (policy.Configuration.Descriptor), which it answers beside the boot.
 func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, string) {
 	t.Helper()
 	st, secretStore := storetest.Open(t), loaderSecrets()
@@ -173,8 +156,6 @@ func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, stri
 	return configurationBoot{cfg: cfg, st: st, current: current, machine: newRequestMachine(cfg, st, current, secretStore, fresh, nil, nil, nil, nil, nil)}, digest
 }
 
-// servedOutcome is what the boot's policy does with the secret a session asks for as name, stored
-// under id: "served", the reason it is refused, or "absent".
 func servedOutcome(name, id string) func(*testing.T, configurationBoot) string {
 	return func(_ *testing.T, b configurationBoot) string {
 		set := b.current.Get()
@@ -188,14 +169,10 @@ func servedOutcome(name, id string) func(*testing.T, configurationBoot) string {
 	}
 }
 
-// mintOutcome is what the boot's google-service-account and anthropic-federation minters answer a
-// mint of devBoundSecret, each refused before any call is made: "unbound" where the configuration
-// binds no account to it, and "bound to <account>" where it binds one its stored value does not
-// name.
 func mintOutcome(t *testing.T, b configurationBoot) string {
 	var answers []string
 	for _, secretType := range []string{policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation} {
-		_, err := b.machine.Minters[secretType](t.Context(), secrets.MintRequest{Name: devBoundSecret, Source: devBoundSecret, Type: secretType, HumanTier: true, Value: policytest.TypeValue(secretType)})
+		_, err := b.machine.Minters[secretType].Mint(t.Context(), secrets.MintRequest{Name: devBoundSecret, Source: devBoundSecret, Type: secretType, HumanTier: true, Value: policytest.TypeValue(secretType)})
 		switch {
 		case errors.Is(err, secrets.ErrMintNotBound) && strings.Contains(err.Error(), "binds no Google service account"):
 			answers = append(answers, secretType+" unbound")
@@ -208,13 +185,8 @@ func mintOutcome(t *testing.T, b configurationBoot) string {
 	return strings.Join(answers, ", ")
 }
 
-// azureLoginOutcome is what the boot's azure-login minter answers an agent-tier mint of
-// azureSecret, refused before any file or cluster is read: "the projected token's secret" where
-// the configuration names azureSecret in BROKER_AZURE_LOGIN_SECRET, whose token only a human-tier
-// release gets, and "its own ServiceAccount" where it names none, so the minter asks for that
-// ServiceAccount's token and, with no BROKER_AZURE_ISSUER, refuses.
 func azureLoginOutcome(t *testing.T, b configurationBoot) string {
-	_, err := b.machine.Minters[policy.TypeAzureLogin](t.Context(), secrets.MintRequest{Name: azureSecret, Source: azureSecret, Type: policy.TypeAzureLogin, Value: policytest.TypeValue(policy.TypeAzureLogin)})
+	_, err := b.machine.Minters[policy.TypeAzureLogin].Mint(t.Context(), secrets.MintRequest{Name: azureSecret, Source: azureSecret, Type: policy.TypeAzureLogin, Value: policytest.TypeValue(policy.TypeAzureLogin)})
 	switch {
 	case errors.Is(err, secrets.ErrMintRefused) && strings.Contains(err.Error(), "requires the configured human-tier secret"):
 		return "the projected token's secret"
@@ -224,9 +196,15 @@ func azureLoginOutcome(t *testing.T, b configurationBoot) string {
 	return fmt.Sprint(err)
 }
 
-// gitHubFieldOutcome is the boot's request machine's answer to a session of loaderPerson asking
-// for appSecret through the github_app field (CreateNarrowed): "granted", or which of the field's
-// two lists refused it.
+// mintSourceOutcome is the account the boot's request machine holds as devBoundSecret's minting
+// source, the one a release of it reads the live token record of, or none.
+func mintSourceOutcome(_ *testing.T, b configurationBoot) string {
+	if source := b.machine.GoogleMintSources[devBoundSecret]; source != "" {
+		return source
+	}
+	return "none"
+}
+
 func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -251,7 +229,7 @@ func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := b.machine.CreateNarrowed(t.Context(), enrollment, compact, "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
+	req, err := b.machine.CreateNarrowed(t.Context(), ciphertest.Principal(t, b.machine, enrollment), compact, "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 	switch {
 	case err == nil && req.State == "granted":
 		return "granted"
@@ -263,15 +241,6 @@ func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	return fmt.Sprintf("%+v, %v", req, err)
 }
 
-// TestTheBootServesUnderItsConfigurationsDigest boots the broker as main does from config.Load's
-// configuration on a database of its own (bootConfiguration): the head its loader commits
-// carries the digest of cfg.PolicyConfiguration, and the policy, the minters and the request
-// machine answer as that configuration says. Each row then changes one input the boot reads, in
-// cfg.PolicyConfiguration alone, and boots again on a database of its own: the head carries the
-// changed configuration's digest, which is another, and what that input decides - a secret the
-// policy serves, the account the service-account minters are bound to, the github_app field's
-// answer, the secret the azure-login minter gives the broker's projected token - changes as the
-// changed configuration says.
 func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 	t.Parallel()
 	settings := map[string]string{
@@ -317,6 +286,10 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 			"the github_app field's answer for " + appSecret, gitHubFieldOutcome, "refused by the requesters", "refused by the secrets"},
 		{"azure_login_secret", func(c *policy.Configuration) { c.AzureLoginSecret = azureSecret },
 			"the azure-login minter's answer for " + azureSecret, azureLoginOutcome, "its own ServiceAccount", "the projected token's secret"},
+		{"service_account_mint_sources", func(c *policy.Configuration) {
+			c.GoogleMintSources = map[string]string{devBoundSecret: loaderMintSource}
+		},
+			"the request machine's minting source of " + devBoundSecret, mintSourceOutcome, "none", loaderMintSource},
 	}
 	boot, baseDigest := bootConfiguration(t, base)
 	for _, row := range rows {
@@ -337,5 +310,44 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 				t.Fatalf("with %s changed, the head carries the changed configuration's digest and %s is %s, want %s", row.input, row.subject, got, row.changed)
 			}
 		})
+	}
+}
+
+// TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource: the broker's own loader
+// (policyLoader) runs with BROKER_SERVICE_ACCOUNT_MINT_SOURCES as a member of its configuration,
+// so a name whose minting source is a one-live-token secret's account is refused at the first
+// load, and the configuration's digest differs from the one without it. The control: the same
+// configuration with no minting source serves the name.
+func TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource(t *testing.T) {
+	t.Parallel()
+	const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+	tagged := policytest.TypeSecret("GCP_TAGGED", loaderPerson, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+protected+`"}`)
+	tagged.Tags[policy.TagOneLiveToken] = "true"
+	reader := policytest.TypeSecret("GCP_READER", loaderPerson, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+target+`"}`)
+	digests := map[string]bool{}
+	for _, mintSources := range []map[string]string{nil, {"GCP_READER": protected}} {
+		var cfg config.Config
+		cfg.PolicyConfiguration = policy.Configuration{Prefix: policytest.Prefix, ServiceAccounts: map[string]string{"GCP_TAGGED": protected, "GCP_READER": target}, GoogleMintSources: mintSources}
+		_, digest, err := cfg.PolicyConfiguration.Descriptor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		digests[digest] = true
+		current, err := policy.NewCurrentOn(t.Context(), policyLoader(cfg, nil, memory.New(tagged, reader), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{}), time.Hour, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := current.Get()
+		_, served := set.Secrets["GCP_READER"]
+		refusal := set.Refused[policytest.ID("GCP_READER")]
+		if mintSources == nil && (!served || refusal.Reason != "") {
+			t.Errorf("with no minting source GCP_READER served = %t, refusal %+v; want it served", served, refusal)
+		}
+		if mintSources != nil && (served || refusal.Reason != policy.ReasonOneLiveTokenMintSource) {
+			t.Errorf("with GCP_READER minting through %s GCP_READER served = %t, refusal %+v; want %s", protected, served, refusal, policy.ReasonOneLiveTokenMintSource)
+		}
+	}
+	if len(digests) != 2 {
+		t.Errorf("the configurations with and without the minting source have %d configuration digests; want 2", len(digests))
 	}
 }

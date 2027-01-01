@@ -47,7 +47,7 @@ func queueEntriesOf(rows []queueEntryRow) []mergebot.QueueEntry {
 // they started.
 func (s *Store) DayEndedStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
-	return s.stagingList(ctx, `where s.repo=$1 and s.ended_at >= $2 and s.ended_at < $3 order by s.ended_at,s.id`, repo, from, to)
+	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.ended_at >= $2 and s.ended_at < $3 order by s.ended_at,s.id`, repo, from, to)
 }
 
 // DayStagingLeft answers departures of stagings started on the day. The tell joins
@@ -65,7 +65,7 @@ func (s *Store) DayEndedStagingLeft(ctx context.Context, repo string, day time.T
 // falls on the day.
 func (s *Store) stagingLeft(ctx context.Context, at, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	start, end := dayBounds(day)
-	rows, err := s.pool.Query(ctx, `select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,
+	rows, err := s.pool.Query(ctx, `select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.named_pull_requests,
   t.told_at is not null,coalesce(t.comment_id,'')
   from merge_bot_stagings s join merge_bot_staging_left l on l.repo=s.repo and l.staging=s.id
   left join merge_bot_tells t on t.repo=l.repo and t.staging=l.staging and t.number=l.number and t.head=l.head
@@ -76,7 +76,7 @@ func (s *Store) stagingLeft(ctx context.Context, at, repo string, day time.Time)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.StagingLeftTold, error) {
 		var l mergebot.StagingLeftTold
-		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Told, &l.CommentID)
+		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Named, &l.Told, &l.CommentID)
 		return l, err
 	})
 }

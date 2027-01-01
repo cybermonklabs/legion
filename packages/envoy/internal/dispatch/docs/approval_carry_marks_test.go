@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The check blocks of checksDocument: firstCheck and secondCheck are the attributes c-first and
-// c-second open with in the approved version, firstWords the words of c-first, and gainedMarks the
-// two marks a version adds to one of them, what the check reads and the program it reads.
 const (
 	firstCheck  = `surface="cli" run="go test ./first" when="before_merge"`
 	secondCheck = `surface="api" run="go test ./second" when="before_merge"`
@@ -25,21 +22,18 @@ const (
 	gainedMarks = ` subject="production" program="dispatch"`
 )
 
-// checksDocument is a document of two check blocks, as a Verification document holds them: c-first
-// opening with the attributes first and holding words, and c-second opening with second. Each
-// opening line writes its attributes in the order the block schema declares them, as pmdoc.Render
-// writes them, so a stored version of it reads back byte for byte.
+// carryVerdict judges a carry over every case, as decideCarry does for a person's approval.
+// decideCarry names its cases itself, because a parent's approval carries over fewer of them.
+func carryVerdict(input carryInput) (string, bool, error) {
+	return carryVerdictOver(input, carryCases[:])
+}
+
 func checksDocument(first, words, second string) string {
 	return "Checks\n\n" +
 		":::check{#c-first " + first + "}\n" + words + "\n:::\n\n" +
 		":::check{#c-second " + second + "}\nThe second check passes.\n:::\n"
 }
 
-// seededChecksDocument creates markdown as a document, whose version 1 it is, starts a service
-// that settles only when the test asks (stagedAhead) and carries by the carry's rules alone
-// (formKept), and seeds the document's live text with the same markdown. It runs no settlement,
-// so an ask block the document holds has no row for the carry to read yet
-// (seededCheckAndAskDocument settles one).
 func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -47,6 +41,7 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -55,15 +50,6 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 	return database, service, artifactID
 }
 
-// An edit that only adds subject or program where the approved check lacked that mark does not
-// reword the check. Alice approves version 1 of a document of two check blocks; the live tree takes
-// one edit, and the agent names version 2 from it, which runs the carry. Her approval carries where
-// each check gains only marks it lacked and keeps each mark it held, with nothing else changed, and
-// the carried review records version 1, the one she approved (carries_version). It does not carry
-// where a mark she approved changes or goes, where the check's words or another attribute change
-// beside the marks, or where another block's words change. Each version is held to the row's text
-// byte for byte, so each row decides on the edit it names. A mark is held where the block holds
-// the attribute, an empty program included, as the daemon reads it.
 func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	t.Parallel()
 	const reworded = "The first check passes twice."
@@ -123,21 +109,89 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	}
 }
 
-// checkAndAskDocument is a document of one check block, c-first, which holds neither mark, and one
-// ask block, region, as regionSpec holds it.
+const (
+	renamedRun   = `surface="cli" run="go test ./first -run TestRenamed" when="before_merge"`
+	queueNote    = "Queue the pull request once both checks pass.\n"
+	queueSection = "## Queue\n\nQueue the pull request once both checks pass.\n\nKeep it queued across drafts.\n"
+)
+
+func runsDocument(before, first, words, second, after string) string {
+	return "Checks\n\n" + before +
+		":::check{#c-first " + first + "}\n" + words + "\n:::\n\n" +
+		":::check{#c-second " + second + "}\nThe second check passes.\n:::\n" + after
+}
+
+func TestAnApprovalCarriesOverAnEditOfHowItsWorkRuns(t *testing.T) {
+	t.Parallel()
+	const reworded = "The first check passes twice."
+	queueFirst := runsDocument(queueNote+"\n", firstCheck, firstWords, secondCheck, "")
+	sectionFirst := runsDocument(queueSection+"\n", firstCheck, firstWords, secondCheck, "")
+	for _, row := range []struct {
+		name     string
+		approved string
+		version  string
+		carries  bool
+	}{
+		{"a check's run names a renamed test", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, secondCheck, ""), true},
+		{"both checks' runs change", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, `surface="api" run="go test ./second -run TestMoved" when="before_merge"`, ""), true},
+		{"the queue instructions move below the checks", queueFirst, runsDocument("", firstCheck, firstWords, secondCheck, "\n"+queueNote), true},
+		{"a queue section, its heading and two paragraphs, moves below the checks", sectionFirst, runsDocument("", firstCheck, firstWords, secondCheck, "\n"+queueSection), true},
+		{"a run changes and the queue instructions move", queueFirst, runsDocument("", renamedRun, firstWords, secondCheck, "\n"+queueNote), true},
+		{"the run and the check's words change", queueFirst, runsDocument(queueNote+"\n", renamedRun, reworded, secondCheck, ""), false},
+		{"the run changes and the check gains a negative control", queueFirst, runsDocument(queueNote+"\n", renamedRun+` negative_control="Break it and watch this fail."`, firstWords, secondCheck, ""), false},
+		{"the run and when change", queueFirst, runsDocument(queueNote+"\n", `surface="cli" run="go test ./first -run TestRenamed" when="after_merge"`, firstWords, secondCheck, ""), false},
+		{"the run and surface change", queueFirst, runsDocument(queueNote+"\n", `surface="browser" run="go test ./first -run TestRenamed" when="before_merge"`, firstWords, secondCheck, ""), false},
+		{"the run changes and the check gains a mark", queueFirst, runsDocument(queueNote+"\n", renamedRun+gainedMarks, firstWords, secondCheck, ""), true},
+		{"a run changes and a third check is added", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, secondCheck, "\n:::check{#c-third "+secondCheck+"}\nThe third check passes.\n:::\n"), false},
+		{"a run changes and the second check is removed", queueFirst, "Checks\n\n" + queueNote + "\n:::check{#c-first " + renamedRun + "}\n" + firstWords + "\n:::\n", false},
+		{"the queue instructions are reworded", queueFirst, runsDocument("Queue the pull request once every check passes.\n\n", firstCheck, firstWords, secondCheck, ""), false},
+		{"a queue paragraph is added", queueFirst, runsDocument(queueNote+"\nKeep it queued across drafts.\n\n", firstCheck, firstWords, secondCheck, ""), false},
+		{"the queue instructions are removed", queueFirst, runsDocument("", firstCheck, firstWords, secondCheck, ""), false},
+		{"the queue instructions move and are held twice", queueFirst, runsDocument(queueNote+"\n", firstCheck, firstWords, secondCheck, "\n"+queueNote), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service, artifactID := seededChecksDocument(t, row.approved)
+			if stored := storedVersionMarkdown(t, database, artifactID, 1); stored != row.approved {
+				t.Fatalf("version 1 = %q, want the approved text %q byte for byte", stored, row.approved)
+			}
+			approveStoredVersion(t, database, artifactID, 1, "alice")
+
+			edited, err := pmdoc.Parse(row.version)
+			if err != nil {
+				t.Fatalf("parse the version's text: %v", err)
+			}
+			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return edited })
+			if named := namedVersionByTheAgent(t, service, artifactID, "Named by the agent"); named != 2 {
+				t.Fatalf("the latest version is %d after the named version, want 2", named)
+			}
+			if stored := storedVersionMarkdown(t, database, artifactID, 2); stored != row.version {
+				t.Fatalf("version 2 = %q, want the row's text %q byte for byte", stored, row.version)
+			}
+
+			reviews, approvals := carriedReviews(t, database, artifactID)
+			if !row.carries {
+				if reviews != 1 || approvals != 0 {
+					t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone and no event", reviews, approvals)
+				}
+				return
+			}
+			if reviews != 2 || approvals != 1 {
+				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version 2", reviews, approvals)
+			}
+			requireCarriesVersion(t, database, artifactID, 2, 1)
+		})
+	}
+}
+
 const checkAndAskDocument = "Checks\n\n" +
 	":::check{#c-first " + firstCheck + "}\n" + firstWords + "\n:::\n\n" +
 	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 
-// seededCheckAndAskDocument is seededChecksDocument over checkAndAskDocument, returned once
-// settlement has indexed the ask block as an ask of the document, the row the carry reads
-// (asksAgreeWithTheirNodes). That settlement runs at once (SettleNow), and it is the last one
-// before the test's cleanup, as seededRegionDocument's is: no settlement versions an answer on its
-// own before the test names a version.
 func seededCheckAndAskDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database, service, artifactID := seededChecksDocument(t, checkAndAskDocument)
-	service.SettleNow(artifactID)
+	armSettlement(service, artifactID)
 	testwait.Until(t, "settlement to index the block", func() (int, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where block_artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&rows); err != nil {
@@ -148,7 +202,6 @@ func seededCheckAndAskDocument(t *testing.T) (*store.Store, *Service, string) {
 	return database, service, artifactID
 }
 
-// requireCarriesVersion checks which original approved version a carried review records.
 func requireCarriesVersion(t *testing.T, database *store.Store, artifactID string, version, want int) {
 	t.Helper()
 	var carries *int
@@ -165,9 +218,6 @@ func requireCarriesVersion(t *testing.T, database *store.Store, artifactID strin
 	}
 }
 
-// Adding one mark and then the other carries the approval twice, in either order: each carried
-// review records version 1, the one alice approved (carries_version), and version 3 holds both
-// marks.
 func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -214,14 +264,7 @@ func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 	}
 }
 
-// Alice approves a document of an unmarked check block and an ask block. The agent names one
-// version after the check gains both marks and one after alice answers the ask, in either order,
-// and her approval carries to each: each carried review records the version she approved
-// (carries_version), and its reason opens on that version (carriedReasonPrefix). The first reason
-// ends on the changes since that approval (carriedReasonEnd), and the second names the version
-// the approval was carried to, the one its changes are since (carriedChainReasonEnd). The last
-// version holds both marks and the ask block's state, answerer and time, which a version keeps of
-// an answer (keptAskState).
+// If this test fails because it is brittle, delete it.
 func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T) {
 	t.Parallel()
 	gainMarks := func(t *testing.T, service *Service, artifactID string) {

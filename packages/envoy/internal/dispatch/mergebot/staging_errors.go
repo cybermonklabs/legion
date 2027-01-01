@@ -19,8 +19,6 @@ func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	return p.N, p.Run
 }
 
-// All anchors are persisted database times. Later recovery pushes receive their
-// own send budget, not the age of the CI run they replace.
 func stagingStallReason(s Staging, now time.Time) string {
 	if s.SHA == "" || len(s.Pushes) == 0 {
 		if now.Sub(s.StartedAt) >= StagingStallAfter {
@@ -54,5 +52,5 @@ func (b *Bot) stagingWorkerError(ctx context.Context, s Staging, err error) (boo
 		return false, fmt.Errorf("stale_stack names non-member #%d: %w", stale.Number, err)
 	}
 	n, run := stagingPushPosition(s.Pushes)
-	return b.endStaging(ctx, s, n, run, StagingLeaves, []StagingLeft{stagingLeft(s, m, LeftStaleStack, run, "")}, nil)
+	return b.endStaging(ctx, s, n, run, StagingLeaves, []StagingLeft{stagingLeft(s, m, LeftStaleStack, run, "", []int{})}, nil)
 }

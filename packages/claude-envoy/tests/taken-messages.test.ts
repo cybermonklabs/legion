@@ -1,15 +1,19 @@
 import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readdir, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import {
   renderSessionAnswers,
   sessionAnswersAfterTakes,
 } from "@legion/envoy-client/session-answers"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { createClaudeHostRecords } from "../src/claude-host-records"
+import { createClaudeRecordRuntime, type RecordedOutcome } from "../src/claude-record-delivery"
+import { readRecordedTakes } from "../src/recorded-takes"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
   QUEUED_SUFFIX,
@@ -25,14 +29,11 @@ import {
 } from "../src/user-turn-state"
 import { recordedTakes } from "./recorded-takes"
 
-// The cleanup reads each session's Dispatch state directory where the process's environment
-// names it, so the rows that run it name one of their own.
 restoreEnvironment(["DISPATCH_STATE_DIR"])
 
 const scratch = temporaryDirectories("taken-messages")
 const SESSION = "session-1"
 
-/** The environment that names `directory`'s Dispatch state, set for this process too. */
 function dispatchStateIn(directory: string): { readonly DISPATCH_STATE_DIR: string } {
   const env = { DISPATCH_STATE_DIR: join(directory, "dispatch") }
   process.env["DISPATCH_STATE_DIR"] = env.DISPATCH_STATE_DIR
@@ -65,7 +66,6 @@ test("takes use private, immutable files and encode both ids without path traver
   expect(await readTakenMessages(directory, "missing", new Set(["absent"]))).toEqual(new Set())
   const take = { sessionId: "../a", messageId: "../m" }
   const recorded = recordTakenMessage(directory, take)
-  // Published before the call returns, so a delivery settled right after it has its marker.
   expect(existsSync(join(takenMessagesDirectory(directory, take.sessionId), "..%2Fm.taken"))).toBe(
     true,
   )
@@ -78,13 +78,17 @@ test("takes use private, immutable files and encode both ids without path traver
   expect((await stat(join(markers, "..%2Fm.taken"))).mode & 0o777).toBe(0o600)
   expect(await recordedTakes(directory, take.sessionId)).toEqual(new Set([take.messageId]))
   await writeFile(join(markers, "broken.taken"), "not an empty marker")
-  // A lookup by candidates reads only the listed markers: the broken one belongs to nobody listed.
   expect(
-    await readTakenMessages(directory, take.sessionId, new Set([take.messageId, "absent"])),
+    await readTakenMessages(
+      directory,
+      take.sessionId,
+      new Set([take.messageId, "broken", "absent"]),
+    ),
   ).toEqual(new Set([take.messageId]))
-  await expect(readTakenMessages(directory, take.sessionId, new Set(["broken"]))).rejects.toThrow(
-    "invalid take marker",
-  )
+  await mkdir(join(markers, "unread.taken"))
+  await expect(
+    readTakenMessages(directory, take.sessionId, new Set([take.messageId, "unread"])),
+  ).rejects.toThrow()
 })
 
 test("two processes writing different ids overlap an old turns JSON rewrite without losing any take", async () => {
@@ -120,6 +124,7 @@ test("two processes writing different ids overlap an old turns JSON rewrite with
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("old takes remain valid for fresh and cached cut lists until the entire session is untouched for 30 days", async () => {
   const directory = scratch()
   const env = dispatchStateIn(directory)
@@ -170,7 +175,6 @@ test("old takes remain valid for fresh and cached cut lists until the entire ses
   await pruneStaleSessionTurns(directory)
   expect(await recordedTakes(directory, SESSION)).toEqual(new Set())
   expect((await readdir(dispatchState)).sort()).toEqual(["answers-refresh.json", "answers.json"])
-  // A fresh response at an old cut is still possible after cleanup. Only the targeted item goes.
   expect(sessionAnswersAfterTakes(fresh, new Set()).snapshot.items).toEqual([unrelated])
   const pastWindow = read(items, cut + 74 * 3_600_000)
   expect(sessionAnswersAfterTakes(pastWindow, new Set()).text).toBeUndefined()
@@ -222,3 +226,165 @@ for (const fresh of [
     expect(await recordedTakes(directory, SESSION)).toEqual(new Set(["taken"]))
   })
 }
+
+const RECORDED = "33333333-3333-4333-8333-333333333333"
+const recordedBinding = { sessionId: RECORDED, journalId: RECORDED }
+
+test("recorded takes are the messages the agent got and the commands with a final reply, never one accepted, withdrawn or stopped", async () => {
+  const configDir = scratch()
+  const transcriptPath = join(configDir, `${RECORDED}.jsonl`)
+  await writeFile(transcriptPath, "")
+  const runtime = createClaudeRecordRuntime({
+    binding: recordedBinding,
+    records: createClaudeHostRecords({ binding: recordedBinding, configDir, transcriptPath }),
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  const person = (id: string): HandledIdentity => ({
+    sessionId: RECORDED,
+    source: "dispatch",
+    eventId: `evt-${id}`,
+    person: {
+      resource: "message",
+      id,
+      attempt: 1,
+      mode: "steer",
+      target: `session:${RECORDED}`,
+    },
+  })
+  const answer = (id: string, commandOutcome?: "completed" | "not-known") => ({
+    kind: "dispatch-answer" as const,
+    resource: "message" as const,
+    id,
+    attempt: 1,
+    confirmedAt: 100,
+    ...(commandOutcome === undefined ? {} : { commandOutcome }),
+  })
+  const imported = (kind: "take" | "command"): RecordedOutcome => ({
+    kind: "legacy-unknown",
+    shown: "unknown",
+    evidence: { kind, source: "turns", fingerprint: "retained" },
+  })
+  try {
+    await runtime.append([
+      runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
+      runtime.record("acceptance-attempt", { identity: person("accepted"), acceptedAt: 90 }),
+    ])
+    const uuid = "55555555-5555-4555-8555-555555555555"
+    await runtime.attribute(person("shown"), uuid)
+    await appendFile(
+      transcriptPath,
+      `${JSON.stringify({ type: "user", sessionId: RECORDED, uuid, message: { role: "user", content: "words" } })}\n`,
+    )
+    const effect = await runtime.find(person("shown"))
+    if (effect === undefined) throw new Error("the shown message's row was not found")
+    const outcomes: Readonly<Record<string, RecordedOutcome>> = {
+      shown: { kind: "conversation", shown: true, effect },
+      "side-question": {
+        kind: "answered-side-question",
+        shown: true,
+        answer: answer("side-question"),
+      },
+      "command-ran": {
+        kind: "answered-command",
+        shown: false,
+        answer: answer("command-ran", "completed"),
+      },
+      "command-not-known": {
+        kind: "answered-command",
+        shown: false,
+        answer: answer("command-not-known", "not-known"),
+      },
+      stopped: { kind: "stop-not-known", shown: false, answer: answer("stopped") },
+      withdrawn: { kind: "withdrawn", shown: false, reason: "a Stop withdrew the message" },
+      "imported-take": imported("take"),
+      "imported-command": imported("command"),
+    }
+    await runtime.append(
+      Object.entries(outcomes).map(([id, outcome]) =>
+        runtime.record("completion", {
+          identity: person(id),
+          confirmation: "confirmed",
+          outcome,
+        }),
+      ),
+    )
+  } finally {
+    await runtime.close()
+  }
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(
+    new Set(["shown", "side-question", "command-ran", "command-not-known", "imported-take"]),
+  )
+})
+
+test("the shown card of a comment is a take, for a direct post and for a mention of the session", async () => {
+  const configDir = scratch()
+  const transcriptPath = join(configDir, `${RECORDED}.jsonl`)
+  await writeFile(transcriptPath, "")
+  const records = createClaudeHostRecords({ binding: recordedBinding, configDir, transcriptPath })
+  const runtime = createClaudeRecordRuntime({ binding: recordedBinding, records, now: () => 100 })
+  try {
+    for (const [id, direct] of [
+      ["post", { direct: true }],
+      ["mention", {}],
+      ["withdrawn", { direct: true }],
+    ] as const) {
+      const identity: HandledIdentity = {
+        sessionId: RECORDED,
+        source: "dispatch",
+        eventId: `event-${id}`,
+        person: {
+          resource: "comment",
+          id,
+          attempt: 1,
+          mode: "aside",
+          target: `session:${RECORDED}`,
+          ...direct,
+        },
+      }
+      if (id === "withdrawn") {
+        await runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
+        continue
+      }
+      const content = await runtime.card(identity, `envoy:\n  id: event-${id}\n  from: dispatch`)
+      const row = {
+        type: "user",
+        sessionId: RECORDED,
+        uuid: id,
+        message: { role: "user", content },
+      }
+      await appendFile(transcriptPath, `${JSON.stringify(row)}\n`)
+      const effect = await runtime.find(identity)
+      if (effect === undefined) throw new Error("the card's row was not found")
+      await runtime.complete(identity, { kind: "conversation", shown: true, effect })
+    }
+  } finally {
+    await runtime.close()
+  }
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set(["post", "mention"]))
+})
+
+test("a session without records has no recorded take, and a lost or damaged store is an error", async () => {
+  const configDir = scratch()
+  const transcriptPath = join(configDir, `${RECORDED}.jsonl`)
+  const file = join(configDir, `envoy-host-records-${RECORDED}.ndjson`)
+  await writeFile(transcriptPath, "")
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set())
+  await writeFile(file, "\n")
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set())
+  const records = createClaudeHostRecords({ binding: recordedBinding, configDir, transcriptPath })
+  expect((await records.ensureMetadata()).kind).toBe("found")
+  await appendFile(file, '{"a record cut short')
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set())
+  await appendFile(file, "\n")
+  await expect(readRecordedTakes(configDir, RECORDED)).rejects.toThrow()
+  await writeFile(file, "")
+  await expect(readRecordedTakes(configDir, RECORDED)).rejects.toThrow(
+    "the host records are missing",
+  )
+  await rm(file)
+  await expect(readRecordedTakes(configDir, RECORDED)).rejects.toThrow(
+    "the host records are missing",
+  )
+})

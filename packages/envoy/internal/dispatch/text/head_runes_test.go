@@ -2,8 +2,6 @@ package text
 
 import "testing"
 
-// HeadRunes answers what cutting the whole value's []rune conversion answers, for a value under,
-// at and over the limit, with runes of several widths and bytes that are no UTF-8.
 func TestHeadRunesCutsAsARuneConversion(t *testing.T) {
 	whole := func(value string, limit int) string {
 		runes := []rune(value)

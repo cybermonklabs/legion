@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -15,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// namedPartiesText is an answer's text that names an agent and a role, as the dashboard writes
-// their mentions.
 const namedPartiesText = "REST first. [@Planner](dispatch://agent/session-planner) and [@Reviewer](dispatch://role/reviewer) take it."
 
-// answeredEvent is one ask.answered event of an ask as the event log holds it: whether it is a
-// restore, the answer's text, and the parties it records (model.AskAnsweredEventPayload's
-// named_targets), present false where the payload carries no such field.
 type answeredEvent struct {
 	restored bool
 	text     string
@@ -29,7 +25,6 @@ type answeredEvent struct {
 	present  bool
 }
 
-// answeredEvents is every ask.answered event of askID, oldest first.
 func answeredEvents(t *testing.T, database *store.Store, askID string) []answeredEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -62,14 +57,6 @@ func answeredEvents(t *testing.T, database *store.Store, askID string) []answere
 	return found
 }
 
-// A person's edit that brings back the block of an answered ask a settlement retracted
-// restores the answer, and the ask.answered that restore appends (restoreRetractedAsk, marked
-// restored) records no party: the answer route recorded the agent and the role its text names
-// with the answer, which the outbox sent it to then, and the restore tells no party again. The
-// answer is written as the answer route writes it, its event recording those parties. Settlement
-// leaves an answered row as it is when its block leaves, so the retraction is the one a release
-// before that rule wrote, whose answer survives only in events, seeded as api's
-// TestListMyAnswersCollapsesRestoredAnswerEvents seeds it.
 func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -97,7 +84,7 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 		t.Fatalf("begin the answer: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, askID, encoded); err != nil {
+	if _, err := tx.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, askID, encoded); err != nil {
 		t.Fatalf("answer the ask: %v", err)
 	}
 	answered := model.Ask{ID: askID, IssueKey: issueKey, ArtifactID: ownerArtifact, State: "answered", Answer: &answer}
@@ -130,15 +117,12 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 		t.Fatalf("the answered ask whose block left reads state %q, want answered", state)
 	}
 	if _, err := service.store.Pool.Exec(ctx, `
-		update asks
-		set state = 'resolved', answer = null,
-		    resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		      'kind', 'retracted',
 		      'reason', 'removed from the document in version 3',
 		      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
 		      'at', now()
-		    )
-		where id = $1
+		    ))
 	`, askID); err != nil {
 		t.Fatalf("seed the earlier release's retraction: %v", err)
 	}
@@ -169,10 +153,6 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 	}
 }
 
-// A carried approval answers the open approval request in its reviewer's name
-// (answerApprovalAsk), with the carry's reason as the answer's text, and records no party that
-// text names: only the answer route reads the parties of an answer. The reason here names an agent
-// and a role, which no reason the carry writes does, so the row holds for any text.
 func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -185,15 +165,12 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	queued, ledger := queueWrites(ctx, tx)
-	open, err := OpenApprovalAsk(queued, tx, artifactID)
-	if err != nil || open == nil || open.ID != askID {
-		t.Fatalf("read the open request = %+v, %v; want ask %s", open, err, askID)
-	}
-	if err := answerApprovalAsk(queued, tx, events.NewBroker(), artifactID, open, model.Actor{Kind: "user", ID: "alice"},
-		namedPartiesText, "", testOrigins, func(model.Event) {}); err != nil {
+	alice, words := model.Actor{Kind: "user", ID: "alice"}, namedPartiesText
+	carried := asks.NowCarried(model.AskAnswer{User: alice.ID, Selected: []string{ApprovalOptionApprove}, Text: &words, At: time.Now().UTC()}, alice)
+	if _, err := settleAsk(queued, tx, events.NewBroker(), artifactID, askID, carried); err != nil {
 		t.Fatalf("carry the approval: %v", err)
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		t.Fatalf("write the carry: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

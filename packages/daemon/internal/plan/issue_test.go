@@ -23,11 +23,9 @@ func TestQualifiedWorkflowBindingsAreReadButNeverExecuted(t *testing.T) {
 	}
 	after := read.Tasks[0]
 	after.IssueRef = "dispatch://ACME-3"
-	if got := ChangedTasks(read, Plan{Tasks: []Task{after}}); !slices.Equal(got, []string{"child"}) {
-		t.Fatalf("changed = %v", got)
-	}
-	if RunningChange(read, Plan{Tasks: []Task{after}}, "child") == nil {
-		t.Fatal("changed a running task's workflow")
+	_, changes := CompareTasks(read, Plan{Tasks: []Task{after}}, nil)
+	if !slices.Equal(changes.Changed, []string{"child"}) {
+		t.Fatalf("changed = %v", changes.Changed)
 	}
 
 	blocks = append([]Block{{ID: "top", Type: TaskBlockType, Text: "Build."}}, blocks...)

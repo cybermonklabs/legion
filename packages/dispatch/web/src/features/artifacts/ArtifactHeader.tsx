@@ -1,9 +1,16 @@
+import { Button, COMPACT_SECONDARY } from "@legion/design/ui";
 import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import type { BarActionProps } from "../../components/BarAction";
+import { CopyButton } from "../../components/CopyButton";
+import { CONTROL, controlIn } from "../../components/control-names";
+import { heldPress, refusedFor } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
+import { MoreMenu } from "../../components/MoreMenu";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -13,9 +20,8 @@ import {
   inputClasses,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
+  pressClearance,
+  textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -26,9 +32,10 @@ import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   CLOSED_ISSUE_DELETE_REFUSAL,
+  CLOSED_ISSUE_NAME_VERSION_REFUSAL,
   CLOSED_ISSUE_RENAME_REFUSAL,
   CorrectTitle,
   correctionIsOffered,
@@ -37,21 +44,63 @@ import {
 } from "./DocumentWayBack";
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
+import { useVersionPages } from "./useVersionPages";
+import type { Comparison } from "./VersionComparison";
+import { VersionMenu, versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
 
-export function versionLabel(version: Version): string {
-  // A version's summary, as its writer gave it: the reading list's `artifact-version-summary`.
-  return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
+function versionShown(
+  versions: readonly Version[],
+  version: number | undefined
+): Version | undefined {
+  return version === undefined ? versions[0] : versions.find(({ number }) => number === version);
 }
 
-/** A copy of `versions` ordered latest first, the order every version list and picker shows. */
-export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
-  return [...(versions ?? [])].sort((left, right) => right.number - left.number);
+function download(href: string): void {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = "";
+  link.click();
+}
+
+function VersionFacts({
+  artifact,
+  version,
+}: {
+  readonly artifact: Artifact;
+  readonly version: Version;
+}): ReactNode {
+  const { created_at: savedAt, number, sha256, size } = version;
+  const fileHash = artifact.kind === "doc" ? undefined : sha256;
+  return (
+    <p
+      className={`${fileHash === undefined ? "mt-2 md:mt-1" : "mt-4 md:mt-2"} flex min-w-0 flex-wrap items-center gap-x-1 text-sm ${textMutedOnSurface}`}
+    >
+      {size === undefined ? null : <span>{formatArtifactBytes(size)} · </span>}
+      <span>
+        Version {number} {artifact.kind === "doc" ? "saved" : "uploaded"} <Timestamp at={savedAt} />
+        {fileHash === undefined ? null : " · "}
+      </span>
+      {fileHash === undefined ? null : (
+        <span className="flex items-center" title={fileHash}>
+          SHA-256 {fileHash.slice(0, 8)}…
+          <CopyButton
+            // biome-ignore lint/plugin/literal-style: the copy button's press area may not make this line taller
+            className="-my-2 md:-my-1"
+            label="Copy the whole SHA-256"
+            value={fileHash}
+            what="SHA-256"
+          />
+        </span>
+      )}
+    </p>
+  );
 }
 
 export function ArtifactHeader({
   artifact,
   children,
+  comparison,
   highlight,
   nameTiming,
   isClosed = false,
@@ -63,9 +112,8 @@ export function ArtifactHeader({
 }: {
   artifact: Artifact;
   children: ReactNode;
+  comparison?: Comparison;
   highlight: boolean;
-  /** The Element Timing mark of the artifact's name, where it is the page's first screen: on a
-   *  document's page whose document holds no words. */
   nameTiming?: string | undefined;
   isClosed?: boolean;
   onShowDiffChange?(next: boolean): void;
@@ -76,25 +124,48 @@ export function ArtifactHeader({
 }): ReactNode {
   const [highlighted, setHighlighted] = useState(highlight);
   const navigate = useAddressNavigate();
-  const versions = versionsNewestFirst(toolbar?.versions ?? artifact.versions);
-  const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
-  // The list's value for the version shown: `""` is the current document, as the route says.
-  const shown = version === undefined ? "" : String(version);
+  const seed = useMemo(
+    () => toolbar?.versions ?? versionsNewestFirst(artifact.versions),
+    [toolbar?.versions, artifact.versions]
+  );
   const [versionsOpen, setVersionsOpen] = useState(false);
-  // An artifact of an agent's conversation (a picture sent in a direct message) belongs to no
-  // issue or project; its page is under the agent's session.
+  const { afterOptions, onScrollEnd, versions } = useVersionPages(
+    artifact.id,
+    toolbar?.versionCount,
+    seed,
+    versionsOpen
+  );
+  const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
+  const shown = version === undefined ? "" : String(version);
+  const shownVersion = versionShown(versions, version);
+  const downloadUrl =
+    shownVersion === undefined
+      ? undefined
+      : artifactVersionUrl(artifact.id, shownVersion.number, { download: true });
   const agentRoute = documentRoute(artifact);
   const agentSession = agentRoute.kind === "agent-artifact" ? agentRoute.session : undefined;
-  // The document the route names, or `undefined` once the header is gone: the issue's page and a
-  // project document's page draw this header for the document their route names. A delete lands
-  // when Dispatch answers it, by when the reader may have moved on, so its way back reads this
-  // rather than the document the header drew when Delete was pressed (`onRemoved`).
   const drawn = useRef<string | undefined>(undefined);
+  const inMenu = useMediaQuery(PHONE_VIEWPORT_QUERY) && comparison !== undefined && !isClosed;
+  const [correction, setCorrection] = useState<{
+    readonly artifactId: string;
+    readonly title: string;
+  }>();
+  const titleDraft = correction?.artifactId === artifact.id ? correction.title : undefined;
+  const correctTitleTo = (title: string | undefined) =>
+    setCorrection((latest) =>
+      title !== undefined
+        ? { artifactId: artifact.id, title }
+        : latest?.artifactId === artifact.id
+          ? undefined
+          : latest
+    );
+  const controls = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     drawn.current = artifact.id;
     return () => {
       drawn.current = undefined;
+      setCorrection(undefined);
     };
   }, [artifact.id]);
 
@@ -108,22 +179,151 @@ export function ArtifactHeader({
     return () => window.clearTimeout(timeout);
   }, [highlight]);
 
-  // One button, placed by the branch below: it leads the row's non-wrapping box where there is
-  // no version to diff, and sits before that box where there is one. It is held, not disabled,
-  // while the version it names is saving: the naming dialog gives the focus back to it as it
-  // closes, in the commit before the page learns that the save has ended (`isNamingVersion`), and
-  // a disabled button there would drop that focus onto the page's body.
   const nameVersion =
     toolbar === undefined ? null : (
-      <button
-        className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-        disabled={isClosed}
-        {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
-        type="button"
+      <Button
+        onClick={heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion).onClick}
+        pending={toolbar.isNamingVersion}
+        {...refusedFor(isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined)}
+        variant="secondary-compact"
       >
-        Name version
-      </button>
+        {toolbar.isNamingVersion ? "Naming…" : "Name version"}
+      </Button>
     );
+
+  const diffToggle =
+    comparison !== undefined || version === undefined ? null : (
+      <Button onClick={() => onShowDiffChange?.(!showDiff)} variant="secondary-compact">
+        {showDiff ? "Show version" : "Diff vs current"}
+      </Button>
+    );
+
+  const openVersion = (picked: number | undefined) => {
+    if (picked === version) {
+      if (comparison?.pair !== undefined) comparison.toggle();
+      return;
+    }
+    navigate(
+      agentSession === undefined && artifact.issue_key !== null
+        ? buildIssuePath({
+            key: artifact.issue_key,
+            kind: "artifact",
+            slug: artifact.slug,
+            version: picked,
+          })
+        : buildReferencePath(documentRoute(artifact, picked)),
+      { replace: false }
+    );
+  };
+
+  const versionPicker = showVersionPicker ? (
+    <div
+      className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
+    >
+      <span aria-hidden="true">Version</span>
+      {comparison === undefined ? (
+        <MultiSelect
+          afterOptions={afterOptions}
+          emptyMessage="No version matches that."
+          label="Version"
+          mode="single"
+          onOpenChange={setVersionsOpen}
+          onPick={(value) => openVersion(value === "" ? undefined : Number(value))}
+          onScrollEnd={onScrollEnd}
+          open={versionsOpen}
+          optionDetail={(value) =>
+            toolbar?.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+              ? "Approved"
+              : undefined
+          }
+          optionLabel={(value) =>
+            value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
+          }
+          options={["", ...versions.map((item) => String(item.number))]}
+          searchLabel="Search versions"
+          triggerClassName={`min-h-11 min-w-0 max-w-56 rounded-md border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
+          value={shown}
+        />
+      ) : (
+        <VersionMenu
+          approvedVersion={toolbar?.approvedVersion}
+          hasCurrent
+          label="Version"
+          onOpenChange={setVersionsOpen}
+          onPick={openVersion}
+          open={versionsOpen}
+          triggerClassName="max-w-48"
+          value={version}
+          versions={versions}
+        />
+      )}
+    </div>
+  ) : null;
+
+  const connectionDot =
+    toolbar === undefined ? null : (
+      <ConnectionDot
+        artifactId={artifact.id}
+        connection={toolbar.connection}
+        pending={toolbar.pending}
+      />
+    );
+
+  const correctTitle =
+    toolbar === undefined || !correctionIsOffered(artifact) ? null : (
+      <CorrectTitle
+        artifact={artifact}
+        draft={titleDraft}
+        key={`correction:${artifact.id}`}
+        menuOpener={
+          inMenu
+            ? () =>
+                controls.current === null ? null : controlIn(controls.current, CONTROL.moreMenu)
+            : undefined
+        }
+        onDraftChange={correctTitleTo}
+        refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
+      />
+    );
+
+  const removeDocument =
+    toolbar === undefined || !removalIsOffered(artifact) ? null : (
+      <RemoveDocument
+        artifact={artifact}
+        key={artifact.id}
+        onRemoved={(removed) => {
+          if (drawn.current === removed.id) {
+            navigate(buildReferencePath(documentRoute(removed)), { replace: false });
+          }
+        }}
+        refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
+      />
+    );
+
+  const comparisonAction =
+    comparison === undefined || versions.length < 2
+      ? undefined
+      : {
+          label: comparison.pair === undefined ? "Compare" : "Close comparison",
+          onPress: comparison.toggle,
+        };
+  const menuActions: BarActionProps[] = [
+    ...(downloadUrl === undefined
+      ? []
+      : [{ label: "Download", onPress: () => download(downloadUrl) }]),
+    ...(comparisonAction === undefined ? [] : [comparisonAction]),
+    ...(correctTitle === null || titleDraft !== undefined
+      ? []
+      : [{ label: "Correct title", onPress: () => correctTitleTo(artifact.name) }]),
+    ...(toolbar === undefined
+      ? []
+      : [
+          {
+            label: toolbar.isNamingVersion ? "Naming…" : "Name version",
+            onPress: () => toolbar.requestNamedVersion(),
+          },
+        ]),
+  ];
 
   return (
     <section className="space-y-4">
@@ -136,8 +336,6 @@ export function ArtifactHeader({
       >
         <div className="min-w-0">
           {agentSession !== undefined ? (
-            // The agent whose conversation owns the artifact, by its current name, linked to that
-            // conversation. A long title wraps rather than widening the header.
             <p
               className={`flex min-h-11 min-w-0 flex-wrap items-center gap-x-1 text-sm font-semibold ${textSecondaryOnSurface}`}
             >
@@ -156,145 +354,84 @@ export function ArtifactHeader({
               Project {artifact.project}
             </Link>
           ) : null}
-          {/* `items-start` keeps the copy button beside the first line of a title that wraps. The
-              button (44 px, 32 px from `md`) is taller than one `text-lg` line (28 px), so a
-              negative margin of half the difference centres its icon on that first line. */}
+          {}
           <div className="flex min-w-0 items-start gap-1">
             <h2
               className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
               {...{ elementtiming: nameTiming }}
-              // Drawn anew once marked: Element Timing reports only a mark present at the paint.
               key={nameTiming === undefined ? "unmarked" : "marked"}
             >
               {artifact.name}
             </h2>
-            <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
+            <CopyRefButton
+              // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
+              className="-my-2 md:-my-0.5"
+              route={documentRoute(artifact, version)}
+            />
           </div>
+          {comparison === undefined || shownVersion === undefined ? null : (
+            <VersionFacts artifact={artifact} version={shownVersion} />
+          )}
           {artifact.approval === undefined ? null : (
-            <div className="mt-1">
-              {/* Keyed by the document, as the correction and the removal below are: the chip
-                  holds the review it made and the change-request dialog, with the reason typed
-                  into it and what became of its last request, all of it this document's alone. */}
-              <ApprovalChip artifact={artifact} key={artifact.id} variant="header" />
+            <div className="mt-1 any-pointer-coarse:mt-2 xl:any-pointer-coarse:mt-4">
+              {}
+              <ApprovalChip
+                artifact={artifact}
+                key={artifact.id}
+                pageVersion={comparison?.toVersion ?? version}
+                variant="header"
+              />
             </div>
           )}
         </div>
         {showVersionPicker || toolbar !== undefined ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            {showVersionPicker ? (
-              // The words beside the list are its trigger's name, which a screen reader hears
-              // from the trigger itself.
-              <div
-                className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
-              >
-                <span aria-hidden="true">Version</span>
-                <MultiSelect
-                  emptyMessage="No version matches that."
-                  label="Version"
-                  mode="single"
-                  onOpenChange={setVersionsOpen}
-                  onPick={(value) => {
-                    // The version shown already is no move, as a `<select>` set to the value it
-                    // holds fires nothing.
-                    if (value === shown) return;
-                    // Both path builders read `version: undefined` as the unversioned route.
-                    const picked = value === "" ? undefined : Number(value);
-                    // Pushed rather than replaced, as picking a version always has been: Back
-                    // returns the reader to the version they came from. The list put the focus
-                    // on its trigger before this pick, and the header the new route draws is the
-                    // same one, so the focus is on the trigger at the version picked.
-                    navigate(
-                      agentSession !== undefined
-                        ? buildReferencePath(documentRoute(artifact, picked))
-                        : artifact.issue_key === null
-                          ? buildProjectPath({
-                              kind: "document",
-                              project: artifact.project,
-                              slug: artifact.slug,
-                              version: picked,
-                            })
-                          : buildIssuePath({
-                              key: artifact.issue_key,
-                              kind: "artifact",
-                              slug: artifact.slug,
-                              version: picked,
-                            }),
-                      { replace: false }
-                    );
-                  }}
-                  open={versionsOpen}
-                  optionLabel={(value) =>
-                    value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
-                  }
-                  options={["", ...versions.map((item) => String(item.number))]}
-                  searchLabel="Search versions"
-                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
-                  value={shown}
-                />
+          <div
+            className={`flex min-w-0 flex-wrap items-center gap-3 ${inMenu ? "w-full" : ""}`}
+            ref={controls}
+          >
+            {inMenu ? (
+              <div className="flex w-full min-w-0 items-center gap-3">
+                {versionPicker}
+                {menuActions.length === 0 ? null : <MoreMenu actions={menuActions} />}
+                {connectionDot}
               </div>
-            ) : null}
+            ) : (
+              versionPicker
+            )}
+            {inMenu || comparison === undefined ? null : (
+              <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
+                {downloadUrl === undefined ? null : (
+                  <a
+                    className={COMPACT_SECONDARY}
+                    download=""
+                    href={downloadUrl}
+                    title={`Download version ${shownVersion?.number}`}
+                  >
+                    Download
+                  </a>
+                )}
+                {comparisonAction === undefined ? null : (
+                  <Button onClick={comparisonAction.onPress} variant="secondary-compact">
+                    {comparisonAction.label}
+                  </Button>
+                )}
+              </div>
+            )}
             {toolbar === undefined ? null : (
-              // Two boxes. The outer one wraps, because at 320 px the actions are wider than the
-              // header card. The inner one does not: the dot says whether this page is live on
-              // the document these actions write to, so it shares that box with the action
-              // beside it — the diff button on a version view, Name version where there is none
-              // — and travels with it instead of wrapping onto a line of its own.
-              <div className="flex flex-wrap items-center gap-3">
-                {!correctionIsOffered(artifact) ? null : (
-                  // Keyed by the document, as Delete is below: the form holds the title typed
-                  // into it and what became of its last Save, both that document's alone. The
-                  // key names the control too: Delete beside it is keyed by the same document,
-                  // and siblings are told apart by their keys.
-                  <CorrectTitle
-                    artifact={artifact}
-                    key={`correction:${artifact.id}`}
-                    refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
-                  />
+              <div
+                className={
+                  inMenu ? "contents" : `flex flex-wrap items-center gap-3 ${pressClearance}`
+                }
+              >
+                {correctTitle}
+                {removeDocument}
+                {inMenu || diffToggle === null ? null : nameVersion}
+                {inMenu ? null : (
+                  <div className="flex items-center gap-3">
+                    {diffToggle ?? nameVersion}
+                    {connectionDot}
+                  </div>
                 )}
-                {!removalIsOffered(artifact) ? null : (
-                  // Keyed by the document: a page draws this header for one document after
-                  // another as its route moves, and the control holds the delete it made -
-                  // `Deleting…`, a refusal and its Retry - so each document is drawn with a
-                  // Delete of its own, never under another document's refusal with that
-                  // document's delete as its Retry.
-                  <RemoveDocument
-                    artifact={artifact}
-                    key={artifact.id}
-                    onRemoved={(removed) => {
-                      // The route stays on the document's own address, where its owner's read no
-                      // longer holds it, so the page says the document is not there, with the
-                      // line to the edits this browser kept of it. A version route is normalised
-                      // away first: no version of a removed document is read. That is the way
-                      // back only while the route is still the removed document's (`drawn`): a
-                      // delete that lands after the reader moved on leaves them on the page they
-                      // moved to. Pushed, as this move always was, so Back returns to the address
-                      // the reader deleted the document from.
-                      if (drawn.current === removed.id) {
-                        navigate(buildReferencePath(documentRoute(removed)), { replace: false });
-                      }
-                    }}
-                    refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
-                  />
-                )}
-                {version === undefined ? null : nameVersion}
-                <div className="flex items-center gap-3">
-                  {version === undefined ? (
-                    nameVersion
-                  ) : (
-                    <button
-                      className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-                      onClick={() => onShowDiffChange?.(!showDiff)}
-                      type="button"
-                    >
-                      {showDiff ? "Show version" : "Diff vs current"}
-                    </button>
-                  )}
-                  <ConnectionDot
-                    artifactId={artifact.id}
-                    connection={toolbar.connection}
-                    pending={toolbar.pending}
-                  />
-                </div>
               </div>
             )}
           </div>
@@ -308,20 +445,16 @@ export function ArtifactHeader({
 export function ArtifactBlobView({
   artifact,
   elementTiming,
+  factsInHeader = false,
   version,
 }: {
   artifact: Artifact;
-  /** The Element Timing mark of what the view draws first: the image, the download link of a
-   *  file, or the line that says there is no such version. */
   elementTiming?: string;
+  factsInHeader?: boolean;
   version: number | undefined;
 }): ReactNode {
   const timing = { elementtiming: elementTiming };
-  const latest = versionsNewestFirst(artifact.versions)[0];
-  const selected =
-    version === undefined
-      ? latest
-      : (artifact.versions ?? []).find((item) => item.number === version);
+  const selected = versionShown(versionsNewestFirst(artifact.versions), version);
 
   if (selected === undefined) {
     return version === undefined ? (
@@ -338,29 +471,33 @@ export function ArtifactBlobView({
   return (
     <section aria-label={`${artifact.name} version ${selected.number}`} className="space-y-3">
       <FileView artifact={artifact} elementTiming={elementTiming} version={selected} />
-      <dl className="grid grid-cols-2 gap-3 text-sm">
-        <div>
-          <dt className={textMutedOnCanvas}>Version</dt>
-          <dd className={`font-medium ${textPrimaryOnCanvas}`}>{selected.number}</dd>
-        </div>
-        <div>
-          <dt className={textMutedOnCanvas}>Size</dt>
-          <dd className={`font-medium ${textPrimaryOnCanvas}`}>
-            {formatArtifactBytes(selected.size)}
-          </dd>
-        </div>
-      </dl>
-      <p className={`text-sm ${textMutedOnCanvas}`}>
-        Uploaded <Timestamp at={selected.created_at} />
-      </p>
-      <a
-        className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
-        download=""
-        href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
-        {...(artifact.kind === "image" ? {} : timing)}
-      >
-        Download version {selected.number}
-      </a>
+      {factsInHeader ? null : (
+        <>
+          <dl className="grid grid-cols-2 gap-3 text-sm">
+            <div>
+              <dt className={textMutedOnCanvas}>Version</dt>
+              <dd className={`font-medium ${textPrimaryOnCanvas}`}>{selected.number}</dd>
+            </div>
+            <div>
+              <dt className={textMutedOnCanvas}>Size</dt>
+              <dd className={`font-medium ${textPrimaryOnCanvas}`}>
+                {formatArtifactBytes(selected.size)}
+              </dd>
+            </div>
+          </dl>
+          <p className={`text-sm ${textMutedOnCanvas}`}>
+            Uploaded <Timestamp at={selected.created_at} />
+          </p>
+          <a
+            className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
+            download=""
+            href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
+            {...(artifact.kind === "image" ? {} : timing)}
+          >
+            Download version {selected.number}
+          </a>
+        </>
+      )}
     </section>
   );
 }

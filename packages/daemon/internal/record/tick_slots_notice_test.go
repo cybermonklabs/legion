@@ -7,11 +7,8 @@ import (
 	"time"
 )
 
-// A slots reading rides the controller's tick notice and no other notice: the tick is the turn
-// that posts the day's report, and the reading is the one the state's `admission.slots` gives. A
-// tick carrying one is written and read back whole, through the validator every outbox payload
-// passes; another controller notice and an architect notice carrying one are refused, by name.
 func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
+	t.Parallel()
 	oldest := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 	reading := SlotsReading{InUse: 1, Cap: 2, Working: StateCount{Count: 1, Oldest: &oldest},
 		BelowFirstWaiting: &BelowFirstWaiting{First: "ACME-2"}}
@@ -35,7 +32,7 @@ func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
 		payload OutboxPayload
 		reason  string
 	}{
-		{"a todo wake", "ACME-2", ControllerNotice{Kind: TodoNotice, Slots: &reading}, "carries a slots reading only when it is a tick"},
+		{"a pod-wait-held wake", "ACME-2", ControllerNotice{Kind: PodWaitHeldNotice, Slots: &reading}, "carries a slots reading only when it is a tick"},
 		{"an architect notice", "ACME-1", Notice{Kind: "held", Slots: &reading}, "only the controller's tick notice does"},
 	} {
 		if _, err := NewOutboxRow(refused.issue, refused.payload, oldest); err == nil || !strings.Contains(err.Error(), refused.reason) {

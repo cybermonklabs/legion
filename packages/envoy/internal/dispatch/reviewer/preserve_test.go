@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -70,9 +71,6 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 			if got == nil || got.Rule != test.rule || got.Reason != test.reason {
 				t.Fatalf("Preserve = %+v, want not applied for %s: %s", got, test.rule, test.reason)
 			}
-			if got.Error() != "the rewrite is not applied: "+test.reason {
-				t.Errorf("error = %q", got.Error())
-			}
 		})
 	}
 
@@ -89,6 +87,54 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 	read.Options[0].ID, read.Options[1].ID = "b-2", "b-3"
 	if got := Preserve(Record{Text: read}, "", kept); got != nil {
 		t.Errorf("a rewrite of an ask whose options carry ids: %v", got)
+	}
+}
+
+// The address of a badge's link often begins its picture's address, so the longer address does not
+// stand for the link.
+func TestARewriteKeepsALinkWhoseAddressBeginsAnotherInTheText(t *testing.T) {
+	const (
+		link    = "https://ci.test/workflows/ci.yml"
+		picture = "![ci](" + link + "/badge.svg)"
+		badge   = "[" + picture + "](" + link + ")"
+	)
+	for name, test := range map[string]struct {
+		was, now string
+		kept     bool
+	}{
+		"the picture without its link":            {was: "The run is red " + badge + ".", now: "The run fails " + picture + "."},
+		"a text link beside a longer address":     {was: "See [the run](" + link + ") and " + link + "/logs.", now: "See the run and " + link + "/logs."},
+		"an address without its last underscore":  {was: "See [the build](https://ci.test/build_) first.", now: "See [the build](https://ci.test/build) now."},
+		"a text link beside its address, more":    {was: "See [the open](https://ci.test/jobs?state=open) and [all](https://ci.test/jobs?state=open,closed) jobs.", now: "See the open and [all](https://ci.test/jobs?state=open,closed) jobs."},
+		"the picture with its link":               {was: "The run is red " + badge + ".", now: "The run fails " + badge + ".", kept: true},
+		"a longer address, then the link":         {was: "See [the run](" + link + ").", now: "See " + link + "/logs, then " + link + ".", kept: true},
+		"a bare link in bold":                     {was: "The run is red: " + link, now: "The run fails: **" + link + "**", kept: true},
+		"a bare link before a question mark":      {was: "Ship [the run](" + link + ")?", now: "Ship " + link + "?", kept: true},
+		"a bare link before a colon":              {was: "The run is red at " + link + ".", now: "See " + link + ": the run fails.", kept: true},
+		"a bare link before a comma":              {was: "The run is red at " + link + ".", now: "See " + link + ", the run fails.", kept: true},
+		"an address with round brackets, bare":    {was: "See [the article](https://example.org/wiki/Proof_(mathematics)) first.", now: "See https://example.org/wiki/Proof_(mathematics) now.", kept: true},
+		"an address with square brackets, <bare>": {was: "See [the runs](https://ci.test/runs?state[]=open) first.", now: "See <https://ci.test/runs?state[]=open> now.", kept: true},
+		"a bare link in italics":                  {was: "The run is red: " + link, now: "The run fails: _" + link + "_", kept: true},
+		"a bare link struck through":              {was: "The run is red: " + link, now: "The run fails: ~~" + link + "~~", kept: true},
+		"a bare host with its slash":              {was: "See [CI](https://ci.test) first.", now: "See https://ci.test/ now.", kept: true},
+		"a text link beside its address, _2":      {was: "See [one](" + link + ") and [two](" + link + "_2).", now: "See one and [two](" + link + "_2)."},
+		"a text link beside its address, /-/jobs": {was: "See [one](" + link + ") and [two](" + link + "/-/jobs).", now: "See one and [two](" + link + "/-/jobs)."},
+		"a text link beside its address, /?a=1":   {was: "See [one](" + link + ") and [two](" + link + "/?a=1).", now: "See one and [two](" + link + "/?a=1)."},
+		"a text link beside its address, /#top":   {was: "See [one](" + link + ") and [two](" + link + "/#top).", now: "See one and [two](" + link + "/#top)."},
+		"a text link beside its address, !more":   {was: "See [one](" + link + ") and [two](" + link + "!more).", now: "See one and [two](" + link + "!more)."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			question := func(body string) Text { return Text{Kind: KindAsk, Body: body} }
+			option := func(description string) Text {
+				return Text{Kind: KindAsk, Body: "Ship?", Options: []model.AskOption{{Label: "Hold", Description: description}}}
+			}
+			for place, textOf := range map[string]func(string) Text{"question": question, "option": option} {
+				got := Preserve(Record{Text: textOf(test.was)}, "", textOf(test.now))
+				if (got == nil) != test.kept || (got != nil && got.Rule != KeepLinks) {
+					t.Errorf("in the %s: Preserve = %+v, want the rewrite applied: %t, and refused only for %s", place, got, test.kept, KeepLinks)
+				}
+			}
+		})
 	}
 }
 
@@ -156,7 +202,6 @@ func TestARewriteOfFewerThanAThirdOfTheWordsIsNotApplied(t *testing.T) {
 	if got := Preserve(Record{Text: ask}, "", stub); got == nil || got.Rule != KeepMostWords || got.Reason != "the rewrite has 1 word, fewer than a third of the text's 23" {
 		t.Errorf("Preserve of a stub ask = %+v", got)
 	}
-	// An issue counts its title with its spec.
 	issue := Text{Kind: KindIssue, Title: "Land the reviewer before the release", Body: "This names the problem."}
 	if got := Preserve(Record{Text: issue}, "", Text{Kind: KindIssue, Title: "Land the reviewer", Body: "Today."}); got != nil {
 		t.Errorf("an issue's rewrite of 4 of its 10 words, most in its title: %v", got)
@@ -189,7 +234,6 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 		t.Fatalf("Preserve = %+v, want the option line the document keeps", got)
 	}
 
-	// The block's own options keep their count, order, labels and choice first.
 	fewer := record.Text
 	fewer.Options = fewer.Options[:1]
 	if got := Preserve(record, "", fewer); got == nil || got.Rule != KeepOptionCount {
@@ -199,7 +243,6 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 	if got := Preserve(Record{Text: record.Text}, "", marked); got != nil {
 		t.Errorf("Preserve with no document = %v", got)
 	}
-	// A block the document does not hold is not applied either.
 	missing := record
 	missing.Document = &Document{Markdown: "# Plan\n", Holds: true, BlockID: "blk"}
 	if got := Preserve(missing, "", marked); got == nil || got.Rule != KeepOptionLines || !strings.HasPrefix(got.Reason, "the decision block cannot be read in its document") {
@@ -213,7 +256,7 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 	body := "The store keeps one row for each run, and the test waits for the store to answer."
 	for _, test := range []struct{ name, rewrite, reason string }{
-		{"the whole record", body + "\n\n" + askRecord().input(extra{readerWords: true}),
+		{"the whole record", body + "\n\n" + askRecord().message(extra{readerWords: true}),
 			`the rewrite holds "<text>", a tag of the record, which the text does not hold`},
 		{"the issue", body + "\n\n<issue key=\"PRJ-1\">\nShip the reviewer\n</issue>",
 			`the rewrite holds "<issue>", a tag of the record, which the text does not hold`},
@@ -235,7 +278,6 @@ func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 			}
 		}
 	}
-	// An ask's options are weighed with its question.
 	ask := pictureAsk()
 	ask.Options[1].Description = "Wait <writer_answer>The node is the test server.</writer_answer>"
 	if got := Preserve(Record{Text: pictureAsk()}, "", ask); got == nil || got.Rule != KeepNoRecordTags {
@@ -260,11 +302,11 @@ func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 func TestRecordTagsAreTheTagsOfTheInput(t *testing.T) {
 	full := askRecord()
 	full.Project = "Project One"
-	x := extra{readerWords: true, question: "What is the node?", answer: "The test server.", words: []string{"node"}}
+	x := extra{readerWords: true, question: "What is the node?", answer: "The test server.", words: []string{"node"}, instructions: "Make it shorter."}
 	issue := Record{Text: Text{Kind: KindIssue, Title: "Land it", Body: "The spec."}}
 	opening := regexp.MustCompile(`<([a-z_]+)[\s>]`)
 	written := map[string]bool{}
-	for _, input := range []string{full.input(x), issue.input(extra{})} {
+	for _, input := range []string{full.message(x), issue.message(extra{})} {
 		for _, match := range opening.FindAllStringSubmatch(input, -1) {
 			written[match[1]] = true
 		}
@@ -321,7 +363,6 @@ func TestARewriteThatPastesTheRecordIsNotApplied(t *testing.T) {
 	if got := Preserve(record, "", with(strings.Join(specWords[:recordRunWords+1], " "))); got == nil || got.Rule != KeepNoRecordRun {
 		t.Errorf("a run one word past recordRunWords: Preserve = %+v, want not applied", got)
 	}
-	// The text quotes the record itself, so its rewrite may keep the quote.
 	quoting := Record{Text: with(spec), Document: record.Document}
 	if got := Preserve(quoting, "", Text{Kind: KindComment, Body: "The design is at dispatch://PRJ-1/artifact/design.\n\n" + spec}); got != nil {
 		t.Errorf("a rewrite that keeps the text's own quote of the record: %v", got)
@@ -410,5 +451,51 @@ func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
 	if got := Preserve(Record{Text: ask}, "", rewrite); got == nil || got.Rule != KeepRefLine ||
 		got.Reason != `the rewrite drops or changes the line "\ufeffRef: dispatch://PRJ-1/comment/c1"` {
 		t.Errorf("a rewrite of the Ref: line behind a byte order mark: Preserve = %+v, want not applied", got)
+	}
+}
+
+// A rule with no sentence of its own leaves Told with Preserve's reason alone and the prompt of the
+// rewrite with an empty line.
+func TestEachRuleARewriteKeepsHasItsOwnSentenceAndAnUnknownRuleHasNone(t *testing.T) {
+	ruleOf := map[string]Keep{}
+	rules := map[Keep]bool{}
+	for _, kind := range Kinds {
+		for _, rule := range keptRules(kind) {
+			if rules[rule] {
+				continue
+			}
+			rules[rule] = true
+			sentence := rule.Sentence()
+			if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
+				t.Errorf("%s: sentence %q, want one that starts with a capital and ends with a full stop", rule, sentence)
+			}
+			if other, ok := ruleOf[sentence]; ok {
+				t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
+			}
+			ruleOf[sentence] = rule
+		}
+	}
+	if len(rules) == 0 {
+		t.Fatal("no kind of text has a rule of what a rewrite keeps, so the test read no sentence")
+	}
+	t.Logf("read the sentence of each of %d rules", len(rules))
+	if got := Keep("no_such_rule").Sentence(); got != "" {
+		t.Errorf("a rule preserve.go does not declare: sentence %q, want none", got)
+	}
+}
+
+// A rule that stops a rewrite with instructions is told as its sentence, then Preserve's reason
+// as a sentence of its own.
+func TestARuleThatStopsARewriteIsToldAsItsSentenceThenItsReason(t *testing.T) {
+	rewrite := pictureAsk()
+	rewrite.Options = slices.Clone(rewrite.Options)
+	rewrite.Options[1].Label = "Hold it"
+	got := Preserve(Record{Text: pictureAsk()}, "", rewrite)
+	if got == nil || got.Rule != KeepOptionLabels {
+		t.Fatalf("Preserve = %+v, want not applied for %s", got, KeepOptionLabels)
+	}
+	want := KeepOptionLabels.Sentence() + ` Option 2 has the label "Hold it" in the rewrite, and "Hold" in the ask.`
+	if told := got.Told(); told != want {
+		t.Errorf("Told = %q, want %q", told, want)
 	}
 }

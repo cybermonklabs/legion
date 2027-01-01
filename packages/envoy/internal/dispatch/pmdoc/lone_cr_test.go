@@ -12,19 +12,6 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// A lone carriage return, one no line feed follows, ends a line in CommonMark, in the browser
-// editor and in the server's display read, and stored text can still hold one. The tests here hold
-// every reader of stored text in this package (loneCRReaders) to reading such a text as it reads
-// the same text with each lone CR written as a line feed, except where that line-feed reading is
-// one the reader refuses: such a text reads as it did before, its lone CRs text, so that no stored
-// text a reader takes is refused once lone CRs end lines. A CR LF reads as it always has.
-//
-// They mint block ids from a counter restarted for each read (SetBlockIDGenerator), so two readings
-// of one tree carry the same ids; the generator is the whole process's, so these tests do not run
-// in parallel.
-
-// loneCRAsLineFeed is text with each lone CR written as a line feed and each CR LF kept. A lone CR
-// and a line feed are one byte each, so every offset into text is the same offset into the result.
 func loneCRAsLineFeed(text string) string {
 	if !holdsLoneCR(text) {
 		return text
@@ -38,7 +25,6 @@ func loneCRAsLineFeed(text string) string {
 	return string(out)
 }
 
-// withoutLoneCRs is text with each lone CR taken out and each CR LF kept, so it holds no lone CR.
 func withoutLoneCRs(text string) string {
 	var out strings.Builder
 	for index := range len(text) {
@@ -59,26 +45,19 @@ func holdsLoneCR(text string) bool {
 	return false
 }
 
-// loneCRReading is what one reader answers for one text: its refusal, its tree, and the offsets
-// it gives into the text, each where the reader gives it.
 type loneCRReading struct {
 	err     error
 	tree    *Node
 	starts  []int
-	outline *Outline
 	kinds   []ast.NodeKind
 	card    DecisionCard
 	isCard  bool
 	found   bool
-	// noKinds is blockKinds reading no block: its parse refused the markdown, or the markdown holds
-	// none, which blockKinds answers alike.
 	noKinds bool
 }
 
 func (r loneCRReading) refused() bool { return r.err != nil || r.noKinds }
 
-// same reports whether r and other are one reading: the same refusal, the same tree with the same
-// block ids, and the same offsets.
 func (r loneCRReading) same(other loneCRReading) bool {
 	if (r.err == nil) != (other.err == nil) || r.err != nil && r.err.Error() != other.err.Error() {
 		return false
@@ -86,19 +65,13 @@ func (r loneCRReading) same(other loneCRReading) bool {
 	if (r.tree == nil) != (other.tree == nil) || r.tree != nil && !r.tree.EqualWithBlockIDs(other.tree) {
 		return false
 	}
-	if !slices.Equal(r.starts, other.starts) || (r.outline == nil) != (other.outline == nil) {
-		return false
-	}
-	if r.outline != nil && (!slices.Equal(r.outline.Headings, other.outline.Headings) ||
-		!slices.Equal(r.outline.TypedBlocks, other.outline.TypedBlocks)) {
+	if !slices.Equal(r.starts, other.starts) {
 		return false
 	}
 	return r.noKinds == other.noKinds && slices.Equal(r.kinds, other.kinds) &&
 		r.isCard == other.isCard && r.found == other.found && r.card == other.card
 }
 
-// String is the reading written out whole: a refusal by the errors it is and its text, a tree as
-// its JSON with its block ids, and each offset.
 func (r loneCRReading) String() string {
 	if r.err != nil {
 		return fmt.Sprintf("refused %s: %v", loneCRErrorKinds(r.err), r.err)
@@ -114,9 +87,6 @@ func (r loneCRReading) String() string {
 	}
 	if r.starts != nil {
 		fmt.Fprintf(&out, " starts %v", r.starts)
-	}
-	if r.outline != nil {
-		fmt.Fprintf(&out, "outline %+v", *r.outline)
 	}
 	switch {
 	case r.noKinds:
@@ -134,8 +104,6 @@ func (r loneCRReading) String() string {
 	return out.String()
 }
 
-// loneCRErrorKinds names each of this package's errors err is, so that two refusals compare by
-// what they are as well as by their text.
 func loneCRErrorKinds(err error) string {
 	var names []string
 	for _, kind := range []struct {
@@ -156,13 +124,11 @@ func loneCRErrorKinds(err error) string {
 	return "[" + strings.Join(names, " ") + "]"
 }
 
-// loneCRReader is one reader of stored text, by name.
 type loneCRReader struct {
 	name string
 	read func(markdown string) loneCRReading
 }
 
-// of is the reader's reading of markdown, a panic it lets out recorded as an ErrPanic refusal.
 func (reader loneCRReader) of(markdown string) (reading loneCRReading) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -172,10 +138,6 @@ func (reader loneCRReader) of(markdown string) (reading loneCRReading) {
 	return reader.read(markdown)
 }
 
-// loneCRReaders is every reader of stored text that reads it as it stands: the document parse, the
-// read-back of a rendering with the package's ids and with the caller's, the parse that places
-// each top-level block, the outline of a rendering, the writer's reading of a line's block kinds
-// (blockKinds), and the first decision card a body draws.
 func loneCRReaders() []loneCRReader {
 	return []loneCRReader{
 		{name: "Parse", read: func(markdown string) loneCRReading {
@@ -196,13 +158,6 @@ func loneCRReaders() []loneCRReader {
 			SetBlockIDGenerator(counterBlockIDs())
 			tree, starts, err := ParseWithSourceStarts(markdown)
 			return loneCRReading{tree: tree, starts: starts, err: err}
-		}},
-		{name: "RenderingOutline", read: func(markdown string) loneCRReading {
-			outline, err := RenderingOutline(markdown)
-			if err != nil {
-				return loneCRReading{err: err}
-			}
-			return loneCRReading{outline: &outline}
 		}},
 		{name: "blockKinds", read: func(markdown string) loneCRReading {
 			kinds := blockKinds(markdown)
@@ -226,9 +181,6 @@ func loneCRReaderNamed(t *testing.T, name string) loneCRReader {
 	return loneCRReader{}
 }
 
-// loneCRContainer is where a construct's lines stand: before is the markdown ahead of the
-// container, first opens its first line, rest each later line, and blank stands for a blank line
-// inside it.
 type loneCRContainer struct {
 	name                       string
 	before, first, rest, blank string
@@ -243,11 +195,8 @@ var loneCRContainers = []loneCRContainer{
 	{name: "a list item in a quote", first: "> - ", rest: ">   ", blank: ">"},
 }
 
-// loneCRRequiredContainers are the containers each construct is read in by every reader.
 var loneCRRequiredContainers = []string{"the top level", "a list item", "a quote", "a footnote"}
 
-// loneCRConstructs are the blocks a lone CR is written in, each by its lines; a construct written
-// two ways is read in every container either way.
 var loneCRConstructs = []struct {
 	name, shape string
 	lines       []string
@@ -267,7 +216,6 @@ var loneCRConstructs = []struct {
 	{"a directive's content", "after a paragraph", []string{"a", "", ":::callout{#c1 kind=\"note\" title=\"T\"}", "a", "b", ":::"}},
 }
 
-// loneCREndings are how a construct's lines end: at is the line ending of line, of lines.
 var loneCREndings = []struct {
 	name string
 	at   func(line, lines int) string
@@ -299,12 +247,8 @@ var loneCREndings = []struct {
 	}},
 }
 
-// loneCRLead is text of a U+0000 and characters of several bytes, which a construct is read after
-// too, so that every offset past it counts the caller's bytes.
 const loneCRLead = "\x00é日\x00"
 
-// loneCRPlaceText is construct's lines in container, each ended as ending says, and a heading after
-// a blank line, so that a block stands past the construct.
 func loneCRPlaceText(container loneCRContainer, lines []string, ending func(line, lines int) string) string {
 	var out strings.Builder
 	out.WriteString(container.before)
@@ -322,9 +266,6 @@ func loneCRPlaceText(container loneCRContainer, lines []string, ending func(line
 	return out.String()
 }
 
-// The lines, the prefixes and the line endings generatedLoneCRTexts writes texts of: text, each
-// block's opening and the lines inside one, markers a lone CR can end a line before, a U+0000,
-// text of several bytes to a character, and a lone CR's own reference.
 var (
 	loneCRPieces = []string{
 		"a", "b c", "é日本\x00x", "# h", "## h", "- i", "* i", "1. i", "> q", ">", "    code", "```", "~~~",
@@ -336,8 +277,6 @@ var (
 	loneCRLineEnds = []string{"\r", "\r", "\r", "\n", "\n", "\r\n", "\r\r", "\n\n", "\r\n\r"}
 )
 
-// generatedLoneCRTexts is count texts of two to eight lines, each holding a lone CR, from a seeded
-// generator, so every run reads the same texts.
 func generatedLoneCRTexts(count int) []string {
 	random := rand.New(rand.NewPCG(13, 10))
 	texts := make([]string, 0, count)
@@ -355,15 +294,11 @@ func generatedLoneCRTexts(count int) []string {
 	return texts
 }
 
-// loneCRCase is one text holding a lone CR: place is the construct and container it stands in,
-// empty for a text written some other way, and generated marks a text written by rule.
 type loneCRCase struct {
 	name, place, markdown string
 	generated             bool
 }
 
-// loneCRCases is every text the lone-CR tests read: each construct in each container with each
-// line ending, alone and after loneCRLead, the generated texts, and the texts written out here.
 func loneCRCases() []loneCRCase {
 	var cases []loneCRCase
 	for _, construct := range loneCRConstructs {
@@ -414,7 +349,6 @@ func loneCRCases() []loneCRCase {
 	return cases
 }
 
-// loneCRListAndQuote is a list item and a quote, each holding a paragraph a lone CR breaks.
 const loneCRListAndQuote = "- a\rb\n\n> c\rd\n"
 
 const loneCRExamples = 5
@@ -427,15 +361,6 @@ func loneCRClip(text string) string {
 	return text[:most] + fmt.Sprintf("… (%d bytes)", len(text))
 }
 
-// Every reader of stored text reads a text holding a lone CR as it reads the same text with each
-// lone CR written as a line feed: the same tree with the same block ids, the same block starts, the
-// same outline and the same block kinds. A lone CR is one byte, as a line feed is, so no offset
-// moves. The texts are a paragraph, a heading, a code span, a fenced and an indented code block, a
-// table row and a typed block's content, each at the top level and in a list item, a quote and a
-// footnote definition, with lone CRs alone and among CR LFs and line feeds, after a U+0000 and
-// multibyte text and not, and texts generated from the lines blocks open on. A text whose
-// line-feed reading a reader refuses is not compared here: such a text reads as it did with its
-// lone CRs read as text (TestLoneCRFallbackKeepsAcceptedTexts, TestLoneCRCompatibility).
 func TestLoneCRReadersMatchLineFeeds(t *testing.T) {
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 	cases := loneCRCases()
@@ -497,8 +422,6 @@ func TestLoneCRReadersMatchLineFeeds(t *testing.T) {
 		}
 	}
 
-	// A list item and a quote, each holding a lone CR in its paragraph, are one block each, at the
-	// starts the same text with line feeds has.
 	SetBlockIDGenerator(counterBlockIDs())
 	doc, starts, err := ParseWithSourceStarts(loneCRListAndQuote)
 	if err != nil {
@@ -514,14 +437,6 @@ func TestLoneCRReadersMatchLineFeeds(t *testing.T) {
 	}
 }
 
-// loneCRFallbackRow is a text whose lone CR, read as a line ending, makes a line the readers refuse,
-// such as a leaf directive's: each reader the row names takes the text as it did with its lone CRs
-// read as text. readers names them, nil for the tree and outline readers: blockKinds reads such a
-// line's kind, and FindDecisionCard refuses nothing. blocks is how many top-level
-// blocks the tree holds, last the last of them by type with each text it holds (loneCRTreeText),
-// the lone CRs in that text, and lastFrom the text that block starts at. spends names the budget a
-// row spends most of, so that a reading of the line-feed text that spends the budget the fallback
-// then reads on is refused; "" for a row that spends little.
 type loneCRFallbackRow struct {
 	name, markdown string
 	readers        []string
@@ -559,14 +474,13 @@ func loneCRFallbackRows() []loneCRFallbackRow {
 		{
 			name:     "a leaf directive after a lone CR, past a table whose padding spends most of a read-back's budget",
 			markdown: tablePaddingBomb(250) + "\nx\r::y\n",
-			readers:  []string{"ParseRendering", "ParseRenderingWithBlockIDs", "RenderingOutline"},
+			readers:  []string{"ParseRendering", "ParseRenderingWithBlockIDs"},
 			blocks:   2, last: `paragraph("x\r::y")`, lastFrom: "x\r::y",
 			spends: "a read-back's table padding",
 		},
 	}
 }
 
-// loneCRTreeText is node by its type, with each text it holds quoted and its children after it.
 func loneCRTreeText(node *Node) string {
 	if node.Type == "text" {
 		return strconv.Quote(node.Text)
@@ -581,12 +495,6 @@ func loneCRTreeText(node *Node) string {
 	return node.Type + "(" + strings.Join(children, ", ") + ")"
 }
 
-// A text that holds a lone CR, whose line-feed reading makes a line a reader refuses - a leaf, text
-// or malformed directive, a typed block's opening line continuing a paragraph, a link reference
-// definition - is taken by that reader, read as it was before lone CRs ended lines: its lone CRs
-// are text. Two rows spend most of a budget, a write's and a read-back's table padding, so a
-// fallback that reads on with what the line-feed reading spent is refused where it must take
-// the text.
 func TestLoneCRFallbackKeepsAcceptedTexts(t *testing.T) {
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 	for _, row := range loneCRFallbackRows() {
@@ -619,32 +527,20 @@ func TestLoneCRFallbackKeepsAcceptedTexts(t *testing.T) {
 						t.Errorf("%s places the blocks of %.80q at %v, want the last at %d", reader.name, row.markdown, reading.starts, want)
 					}
 				}
-				if reading.outline != nil && (len(reading.outline.Headings) > 0 || len(reading.outline.TypedBlocks) > 0) {
-					t.Errorf("%s outlines %.80q as %+v, want no heading and no typed block", reader.name, row.markdown, *reading.outline)
-				}
 			}
 		})
 	}
 }
 
-// crlfHeading is a heading of an outline as a CR LF text holds it: the markdown from its line's
-// start to its `#`, and its line from its `#` to its CR LF.
-type crlfHeading struct{ prefix, line string }
-
-// crlfRows are texts whose lines end in CR LF alone, each with the top-level blocks every reader
-// reads, where ParseWithSourceStarts places them in the stored bytes and what the text holds from
-// each, and the headings RenderingOutline places.
 var crlfRows = []struct {
 	name, markdown string
 	types          []string
 	starts         []int
 	opens          []string
-	headings       []crlfHeading
 }{
 	{
 		name: "a paragraph and a heading", markdown: "a\r\n\r\n# h\r\n",
 		types: []string{"paragraph", "heading"}, starts: []int{0, 5}, opens: []string{"a\r\n", "# h\r\n"},
-		headings: []crlfHeading{{"", "# h"}},
 	},
 	{
 		name: "a list between paragraphs", markdown: "First.\r\n\r\n- a\r\n- b\r\n\r\nLast.",
@@ -653,13 +549,9 @@ var crlfRows = []struct {
 	{
 		name: "a heading in a list item after U+0000 and multibyte text", markdown: "\x00é\r\n\r\n- # h\r\n\r\n## é日\r\n",
 		types: []string{"paragraph", "bullet_list", "heading"}, starts: []int{0, 7, 16}, opens: []string{"\x00é\r\n", "- # h", "## é日"},
-		headings: []crlfHeading{{"- ", "# h"}, {"", "## é日"}},
 	},
 }
 
-// A CR LF ends a line as it always has, and every offset a reader gives counts the stored bytes, a
-// CR LF as the two it is: a reader that wrote each CR LF as a line feed before it read would place
-// every block after the first CR LF a byte early for each one before it.
 func TestCRLFOffsetsCountTheStoredBytes(t *testing.T) {
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 	for _, row := range crlfRows {
@@ -686,28 +578,10 @@ func TestCRLFOffsetsCountTheStoredBytes(t *testing.T) {
 					t.Errorf("%q from block %d's start %d is %q, want it to open with %q", row.markdown, index, start, row.markdown[start:], row.opens[index])
 				}
 			}
-			outline, err := RenderingOutline(row.markdown)
-			if err != nil {
-				t.Fatalf("RenderingOutline(%q): %v", row.markdown, err)
-			}
-			headings := []crlfHeading{}
-			for _, at := range outline.Headings {
-				if at.LineStart < 0 || at.LineStart > at.Start || at.Start > len(row.markdown) {
-					t.Fatalf("RenderingOutline(%q) places a heading's line at %d and its `#` at %d, outside the text", row.markdown, at.LineStart, at.Start)
-				}
-				line, _, _ := strings.Cut(row.markdown[at.Start:], "\r\n")
-				headings = append(headings, crlfHeading{row.markdown[at.LineStart:at.Start], line})
-			}
-			if !slices.Equal(headings, row.headings) {
-				t.Errorf("RenderingOutline(%q) places headings %+v, want %+v", row.markdown, headings, row.headings)
-			}
 		})
 	}
 }
 
-// The upload's list and quote keep the ranges of the stored character references, not the
-// shorter ranges their decoded CR characters would occupy. The CLI accepts this spelling only
-// when the writer keeps it, and the block API must cut the bytes that spelling stores.
 func TestStoredCarriageReturnEntitiesKeepBlockRanges(t *testing.T) {
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 	const stored = "- a&#13;b\n\n> c&#13;d\n"

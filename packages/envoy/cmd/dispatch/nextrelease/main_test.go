@@ -18,7 +18,6 @@ const (
 	second = "create table second (id integer);\n"
 )
 
-// store writes a store directory whose migrations directory holds 0001_first and 0002_second.
 func store(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -33,16 +32,11 @@ func store(t *testing.T) string {
 	return dir
 }
 
-// want is N+1's text of the file name holding text, written here from the row's rule rather than
-// read back from the code under test: the text, the edit's comment and the replaces line that names
-// the file's sha256.
 func want(name, text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return text + "\n-- an edit of release N+1\n-- replaces: " + name + " sha256:" + hex.EncodeToString(sum[:]) + "\n"
 }
 
-// Each set gets a directory of its own, named by its files joined with commas, holding N+1's text
-// of each, and the pre-merge check accepts each edit against the tree's files.
 func TestEachSetGetsTheEditedTextOfEachOfItsFiles(t *testing.T) {
 	t.Parallel()
 	dir, out := store(t), t.TempDir()
@@ -82,7 +76,7 @@ func TestEachSetGetsTheEditedTextOfEachOfItsFiles(t *testing.T) {
 			t.Fatalf("%s: the edited files do not load: %v", set, err)
 		}
 		var report strings.Builder
-		check := pgmigrate.CheckEdits("dispatch", pgmigrate.StatementRule, baseSet, headSet)
+		check := pgmigrate.CheckEdits("dispatch", baseSet, headSet)
 		check.Write(&report)
 		if len(check.Refusals) != 0 || check.Declared != len(files) {
 			t.Errorf("%s: the pre-merge check declares %d of %d edits, refuses %d:\n%s", set, check.Declared, len(files), len(check.Refusals), report.String())
@@ -90,7 +84,28 @@ func TestEachSetGetsTheEditedTextOfEachOfItsFiles(t *testing.T) {
 	}
 }
 
-// A file the store does not hold, and a call without a store, an out or a set, are refused.
+func TestASetNamesEachBaselineThatCoversAnEditedFile(t *testing.T) {
+	t.Parallel()
+	dir, out := store(t), t.TempDir()
+	ordinary, err := pgmigrate.Load(os.DirFS(dir), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := pgmigrate.Baseline{From: strings.Repeat("a", 40), Release: strings.Repeat("b", 40), Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}}.Header() + first
+	if err := os.WriteFile(filepath.Join(dir, "migrations", "0003_baseline.up.sql"), []byte(baseline), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if code := run([]string{"--store", dir, "--out", out, "0001_first.up.sql", "0002_second.up.sql"}, &stderr); code != 0 {
+		t.Fatalf("run exited %d: %s", code, stderr.String())
+	}
+	for set, listed := range map[string]string{"0001_first.up.sql": "0003_baseline.up.sql\n", "0002_second.up.sql": ""} {
+		if got, err := os.ReadFile(filepath.Join(out, set+".left-out")); err != nil || string(got) != listed {
+			t.Errorf("%s.left-out = %q, %v; want %q", set, got, err, listed)
+		}
+	}
+}
+
 func TestARunWithoutItsInputsIsRefused(t *testing.T) {
 	t.Parallel()
 	dir := store(t)

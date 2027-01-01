@@ -13,16 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 )
 
-// onePasswordE2ELive is false in this build: the onepassword e2e store is one onepasswordtest.Fake
-// in this process. Under -tags onepasswordlive it is the test vault
-// (secret_e2e_onepassword_live_test.go).
 const onePasswordE2ELive = false
 
-// onePasswordE2ERig is an e2e rig whose broker reads the 1Password store over one
-// onepasswordtest.Fake, which holds the rig's two fixtures under testOnePasswordPrefix, a title
-// prefix the store takes (WithSecretsPrefix), with the store's own reread budget, as the live run's
-// broker has it, and the CLI's 1Password writer signed in through op as rigOperator to the same
-// fake.
 func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.Rig, e2eStore, *testStores) {
 	t.Helper()
 	fake := &onepasswordtest.Fake{}
@@ -36,7 +28,6 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 		ciphertest.WithSecretsPrefix(testOnePasswordPrefix), ciphertest.WithRereadBudget(onepassword.RereadBudget))...)
 	stores := newTestStores(t)
 	onepasswordtest.Use(t, &stores.onepassword, fake, onepassword.OpAccount{Email: rigOperator})
-	// titled is every item of the vault whose title is the one a session asks for as name.
 	titled := func(name string) []onepassword.Item {
 		var items []onepassword.Item
 		for _, item := range fake.Items() {

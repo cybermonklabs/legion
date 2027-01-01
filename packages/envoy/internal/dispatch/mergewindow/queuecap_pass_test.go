@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -17,15 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// newCapHarness is the harness with pull requests #1 (ACME-1 at board rank 0035), #2 (ACME-2 at
-// 0025, the highest) and #3 (ACME-3 at 0045), each on main with a change of its own, approved and
-// settled, and setting, which gives the evaluator the queue caps DISPATCH_MERGE_WINDOW_QUEUE_CAPS's
-// value names. The recorded base-branch required checks include the exact name merge-window, so
-// a configured cap applies.
 func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]string, func(string)) {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	base := h.Origin.SHA("main")
 	heads := map[int]string{}
 	for n, issue := range map[int]string{1: "ACME-1", 2: "ACME-2", 3: "ACME-3"} {
@@ -64,13 +60,13 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Pass()
-	unread := "Not judged: the merge queue of o/r"
-	w.require(t, "before a read of the queue", create(heads[1], "failure", unread), create(heads[2], "failure", unread), create(heads[3], "failure", unread))
+	unread := func(n int) string { return fmt.Sprintf("Not judged: #%d waits for the merge queue of o/r", n) }
+	w.require(t, "before a read of the queue", create(heads[1], "action_required", unread(1)), create(heads[2], "action_required", unread(2)), create(heads[3], "action_required", unread(3)))
 
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
-		retitle(heads[1], capTitle(1, 1)), retitle(heads[3], capTitle(3, 1)))
+		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
 
 	group := h.Enqueue(2)
 	h.Pass()
@@ -90,13 +86,14 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	w.require(t, "the cap raised to 3", create(heads[1], "success", freeTitle(1)), create(heads[3], "success", freeTitle(3)))
 }
 
-// A patch of a wait's numbers never spends the half of either post bound kept for creates: it
-// reserves an attempt only while the installation's attempts of the last minute and hour stay under
-// CapWaitPostsPerMinute and CapWaitPostsPerHour. With a backlog of attempts in this repository and
-// another that leaves one attempt under the hour's share, the pass still creates every run it needs
-// and patches #2's run to its queued title, both on the whole of each bound, and patches one waiting
-// head, the one whose numbers were posted longest ago, not the first by head; the other's patch
-// waits until the backlog leaves the hour, then posts.
+// An ordinary patch, a patch of a wait's numbers or a title patch that keeps its run's conclusion,
+// never spends the half of either post bound kept for creates: it reserves an attempt only while
+// the installation's attempts of the last minute and hour stay under CapWaitPostsPerMinute and
+// CapWaitPostsPerHour. With a backlog of attempts in another repository that leaves no attempt of
+// the hour's half once the pass's create has posted, the pass still creates the merge group's run
+// on the whole bound, and patches nothing: neither #2's run to its queued title, which a title
+// patch on the whole bound would have posted, nor the waits' numbers. Once the backlog leaves the
+// hour, all three patches post.
 func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -106,21 +103,64 @@ func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	h.Pass()
 	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
 		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
-	now := h.Clock.Now()
-	backlog(t, h, 2)
-	stale, fresh := heads[1], heads[3]
-	if stale < fresh {
-		stale, fresh = fresh, stale
-	}
-	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_verdicts set posted_at = $2 where head_sha = $1`, stale, now.Add(-10*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	backlog(t, h, 0)
 	group := h.Enqueue(2)
 	h.Pass()
-	w.require(t, "creates beside a full patch backlog", retitle(heads[2], queuedTitle(2)), create(group, "success", mergeGroupTitle), patch(stale))
+	w.require(t, "creates beside a full half", create(group, "success", mergeGroupTitle))
 	h.Clock.Advance(time.Minute + time.Second)
 	h.Pass()
-	w.require(t, "the backlog out of the hour", patch(fresh))
+	w.require(t, "the backlog out of the hour", retitle(heads[2], queuedTitle(2)), patch(heads[1]), patch(heads[3]))
+}
+
+// An ordinary patch reserves within the half however long it waits: with the installation's
+// attempts of the last hour held at the half bound by another repository, #2's title patch and the
+// waits' numbers, refused when #2 enters the queue, post neither 59 nor 61 minutes on, and all
+// post once the backlog leaves the hour.
+func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h, w, heads, setting := newCapHarness(t)
+	setting("o/r=1")
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
+		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
+	half := func(from int) {
+		t.Helper()
+		if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved, creates_run)
+			select 'installation:1', $1, 'o/other', lpad(to_hex(n), 40, '0'), false, false from generate_series($3::int, $3::int + $2::int - 1) n`,
+			h.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	half(1)
+	group := h.Enqueue(2)
+	h.Pass()
+	w.require(t, "#2 in the queue, the half full", create(group, "success", mergeGroupTitle))
+	readNow := func() {
+		t.Helper()
+		if n := h.Exec(`
+			with read_repository as (
+				update merge_window_repositories set read_at = $2 where repo = $1 returning repo
+			)
+			update merge_window_queues q set read_at = $2 from read_repository r where q.repo = r.repo`,
+			mergewindowtest.Repo, h.Clock.Now()).RowsAffected(); n != 1 {
+			t.Fatalf("advanced the observation time of %d recorded queues, want one", n)
+		}
+	}
+	h.Clock.Advance(59 * time.Minute)
+	half(1 + mergewindow.CapWaitPostsPerHour)
+	readNow()
+	h.Pass()
+	w.require(t, "59 minutes on, the half still full")
+	h.Clock.Advance(2 * time.Minute)
+	readNow()
+	h.Pass()
+	w.require(t, "61 minutes on, the half still full")
+	h.Clock.Advance(50 * time.Minute)
+	readNow()
+	h.Pass()
+	w.require(t, "the backlog out of the hour", retitle(heads[2], queuedTitle(2)), patch(heads[1]), patch(heads[3]))
 }
 
 // A run the window adopts from a lost create is posted, for the order of a wait's numbers, when the
@@ -155,7 +195,7 @@ func TestAnAdoptedRunIsPostedWhenThePassAdoptsIt(t *testing.T) {
 
 // A queue stay's patch keeps the run published at its head, title and all, but it is no patch of
 // a wait's numbers even where that run is a wait for the queue cap: it posts on the whole of each
-// bound, before the patches of a wait's numbers, as any other patch does. Here #1 waits for the
+// bound, before every patch on the half (change.halfBound). Here #1 waits for the
 // cap and is enqueued, and a read of the queue then finds an entry that names no pull request, so
 // #1's head keeps its wait's run and gets a stay's patch, while #3, whose run was posted longer
 // ago, gets a patch of its wait's numbers. With a backlog that leaves the share of a wait's patches
@@ -190,10 +230,6 @@ func TestTheEvaluatorPostsTheStayPatchOfAWaitsRunOnTheWholeBound(t *testing.T) {
 	}
 }
 
-// backlog fills the installation's attempts of the last hour so that, after creates more attempts
-// of the pass to come, the share of a wait's patches leaves exactly one. It was posted a minute
-// short of an hour ago, so it leaves the hour a minute from now, well within the bound on GitHub's
-// facts, which the next pass still needs read.
 func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
 	t.Helper()
 	now := h.Clock.Now()
@@ -209,10 +245,6 @@ func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
 	}
 }
 
-// twoRepositories is the harness judging two repositories, o/r with #1 and #2 and o/s with #3, #4
-// and #5 once opened. Their rules require merge-window, and each has a cap of 1 over a queue of
-// one entry, read, so every pull request waits. Each window is o/r's facts with its own pull
-// requests and its own queue; loading, where set, runs as a repository's window is loaded.
 type twoRepositories struct {
 	h       *mergewindowtest.Harness
 	w       *writes
@@ -224,7 +256,7 @@ type twoRepositories struct {
 func newTwoRepositories(t *testing.T) *twoRepositories {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	h.Origin.Serve(t, "o/s")
 	repos := []string{mergewindowtest.Repo, "o/s"}
 	x := &twoRepositories{h: h, w: &writes{h: h}, heads: map[int]string{}, queues: map[string][]mergewindow.QueueEntry{
@@ -255,8 +287,6 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 	return x
 }
 
-// open opens pull request #n on main with a change of its own, its issue ACME-n at board rank
-// M<n>, below each issue opened before it, approved and settled.
 func (x *twoRepositories) open(n int) {
 	key := fmt.Sprintf("ACME-%d", n)
 	base := x.h.Origin.SHA("main")
@@ -267,7 +297,6 @@ func (x *twoRepositories) open(n int) {
 	x.h.Settle(n, x.heads[n])
 }
 
-// grow adds an entry to each repository's queue.
 func (x *twoRepositories) grow(repos ...string) {
 	for _, repo := range repos {
 		x.queues[repo] = append(x.queues[repo], mergewindow.QueueEntry{Number: 92, Head: headOf(92), Position: len(x.queues[repo]) + 1})
@@ -341,11 +370,11 @@ func TestTheEvaluatorReadsTheCheckTokenAgainBeforeARepositorysPatches(t *testing
 
 // The evaluator logs that the App cannot write check runs once for a repository until a pass of it
 // starts with its check token, whichever mint finds Checks write gone. Here o/r's pass starts with
-// its token, and while o/s is judged the clock comes within a minute of that token's end and the
-// App loses Checks write, so the mint before o/r's patches (renew) is the one that finds it gone,
-// and logs. A minute later the next pass's mint at o/r's start finds it gone too, and logs nothing
-// more. The evaluator takes a client of its own then, as another process's would be, since the
-// first one keeps the grant it read before.
+// its token, and while o/r is judged, after the pass has grouped its repositories, the clock comes
+// within a minute of that token's end and the App loses Checks write, so the mint before o/r's
+// patches (renew) is the one that finds it gone, and logs. A minute later the next pass's mint at
+// o/r's start finds it gone too, and logs nothing more. The evaluator takes a client of its own
+// then, as another process's would be, since the first one keeps the grant it read before.
 func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -365,14 +394,11 @@ func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.
 	}
 	h.Pass()
 	x.grow(mergewindowtest.Repo)
-	x.loading = func(repo string) {
-		if repo == "o/s" {
-			h.Clock.Advance(59*time.Minute + 30*time.Second)
-			h.GitHub.SetChecksPermission("read")
-			h.Evaluator.GitHub = h.GitHubClient()
-			x.loading = nil
-		}
-	}
+	x.onceJudged(mergewindowtest.Repo, func() {
+		h.Clock.Advance(59*time.Minute + 30*time.Second)
+		h.GitHub.SetChecksPermission("read")
+		h.Evaluator.GitHub = h.GitHubClient()
+	})
 	h.Pass()
 	if logs := noChecksWrite(); logs != 1 {
 		t.Fatalf("the pass whose mint before o/r's patches found Checks write gone logged %d errors naming it for o/r, want one:\n%s", logs, logged.String())
@@ -388,11 +414,11 @@ func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.
 // the start of a pass: no replica mints it inside the stored mint retry time, not even one that
 // judged the repository with its cached token. Here, fifty minutes after the pass that minted o/r's
 // token, another replica with no token of its own is refused a mint of it, and GitHub names an
-// hour. In the next pass the clock comes within a minute of that token's end while o/s is read, so
-// o/r's patches need a new token: the pass mints none, and the patches wait for the stored retry
-// time, when they post with a new one. Negative control: renew minting through repoToken at once,
-// as it did before, mints o/r's token inside the other replica's retry time and posts the patches,
-// and the test fails.
+// hour. In the next pass the clock comes within a minute of that token's end while o/r is judged,
+// after the pass has grouped its repositories, so o/r's patches need a new token: the pass mints
+// none, and the patches wait for the stored retry time, when they post with a new one. Negative
+// control: renew minting through repoToken at once, as it did before, mints o/r's token inside the
+// other replica's retry time and posts the patches, and the test fails.
 func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -402,8 +428,6 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	created := w.require(t, "every pull request waiting", create(heads[1], "failure", capTitle(1, 1)), create(heads[2], "failure", capTitle(2, 1)),
 		create(heads[3], "failure", capTitle(3, 1)), create(heads[4], "failure", capTitle(4, 1)))
 	first := created[slices.IndexFunc(created, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == heads[1] })].Token
-	// readNow stores a complete read of the window at the clock's time, so that no pass here is at
-	// the give-way bound, whose one mint is the start of a pass's alone.
 	readNow := func() {
 		t.Helper()
 		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
@@ -424,18 +448,13 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	}
 
 	x.grow(mergewindowtest.Repo)
-	x.loading = func(repo string) {
-		if repo == "o/s" {
-			h.Clock.Advance(9*time.Minute + 30*time.Second)
-			x.loading = nil
-		}
-	}
+	x.onceJudged(mergewindowtest.Repo, func() { h.Clock.Advance(9*time.Minute + 30*time.Second) })
 	before := h.GitHub.CheckMints(mergewindowtest.Repo)
 	h.Pass()
 	if mints := h.GitHub.CheckMints(mergewindowtest.Repo) - before; mints != 0 {
 		t.Fatalf("the renewal of o/r's token before its patches made %d Checks write mints inside the other replica's mint retry time, want none", mints)
 	}
-	w.require(t, "o/r's queue grown again while o/s is read")
+	w.require(t, "o/r's queue grown again while o/r is judged")
 	retryAt, mintRetryAt, _ := mintState(t, h)
 	requireTime(t, "o/r's mint retry time after the held renewal", mintRetryAt, *retry)
 	requireTime(t, "o/r's retry time after the held renewal", retryAt, *retry)
@@ -460,7 +479,7 @@ func TestTheEvaluatorPostsAFreeingRunBeforeHoldsThatRevokeNothing(t *testing.T) 
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
 	heads := map[int]string{}
@@ -518,10 +537,9 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	w.require(t, "#3 in the queue", create(heads[3], "success", queuedTitle(3)), create(group, "success", mergeGroupTitle),
 		create(heads[2], "failure", capTitle(2, 1)), create(heads[1], "failure", capTitle(1, 1)))
 	pushed := h.Commit(heads[3], "ACME-3 edits its file again", map[string]string{"ACME-3.txt": "again\n"})
-	// The approval's refresh reads the queue, so it comes before the push, whose move then waits.
 	h.Approve(3, pushed)
-	h.Settle(3, pushed)
 	h.PushUnread(3, pushed)
+	h.Settle(3, pushed)
 	h.Pass()
 	w.require(t, "#3 pushed, approved and settled before a read of the queue", create(pushed, "failure", capTitle(3, 1)))
 }
@@ -583,7 +601,7 @@ func TestQueueCapEvaluatorTracksRequiredCheckChanges(t *testing.T) {
 	w.require(t, "the check is not required", create(heads[1], "success", freeTitle(1)),
 		create(heads[2], "success", freeTitle(2)), create(heads[3], "success", freeTitle(3)))
 
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "the check becomes required", create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))

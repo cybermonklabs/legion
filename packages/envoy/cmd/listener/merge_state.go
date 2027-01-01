@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -14,19 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// mergeStateSubscribers answers mergestate's question, which sessions are subscribed to a pull
-// request's topics, from the interest registry of every machine. The webhook routes open
-// before the registry (main), so until set gives it one no pull request has a subscriber: a delivery
-// then owes no read, and the listener's scan finds each subscribed pull request with no record once
-// the registry is up. A stopped row's session is gone, so its kept topics owe no read until the
-// session registers again.
 type mergeStateSubscribers struct {
 	registry atomic.Pointer[store.Registry]
 	renames  ghrename.Renames
-	// aliases maps each configured former name, spelled as its subjects are, to the current name
-	// lowercased: a subject is case-sensitive and a GitHub name is not. set fills it before it
-	// publishes the registry, which every reader loads first.
-	aliases map[[2]string][2]string
+	aliases  map[[2]string][2]string
 }
 
 func (s *mergeStateSubscribers) set(registry *store.Registry) {
@@ -42,8 +34,6 @@ func (s *mergeStateSubscribers) set(registry *store.Registry) {
 	s.registry.Store(registry)
 }
 
-// Sessions lists the sessions whose interest names p by its number and matches its merge-state
-// topic (mergestate.NamesPullRequest), sorted.
 func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
 	registry := s.registry.Load()
 	if registry == nil {
@@ -74,8 +64,6 @@ func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
 	return slices.Compact(sessions)
 }
 
-// Subscriptions lists every pull request a session's interest names by its number, with its
-// sessions, in the order of the first interest that names each.
 func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, error) {
 	registry := s.registry.Load()
 	if registry == nil {
@@ -117,7 +105,6 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 	return out, nil
 }
 
-// MovedRepository maps a persisted canonical former name, not a case-sensitive NATS subject.
 func (s *mergeStateSubscribers) MovedRepository(p mergestate.PullRequest) (mergestate.PullRequest, bool) {
 	for _, pair := range s.renames.Pairs() {
 		if strings.EqualFold(pair.Former, p.Owner+"/"+p.Repo) {
@@ -128,32 +115,82 @@ func (s *mergeStateSubscribers) MovedRepository(p mergestate.PullRequest) (merge
 	return mergestate.PullRequest{}, false
 }
 
-// The optional merge-state store must not keep webhook routes from serving during startup.
-// Once it opens, refresh subscribed records before starting publication to cover earlier triggers.
 type mergeStateReadiness struct {
-	listener atomic.Pointer[mergestate.Listener]
+	listener       atomic.Pointer[mergestate.Listener]
+	missed         atomic.Bool
+	opened         chan struct{}
+	requireDurable bool
+}
+
+func newMergeStateReadiness(requireDurable bool) *mergeStateReadiness {
+	return &mergeStateReadiness{opened: make(chan struct{}), requireDurable: requireDurable}
 }
 
 func (s *mergeStateReadiness) Observe(ctx context.Context, event string, body map[string]any) error {
+	s.missed.Store(true)
 	if listener := s.listener.Load(); listener != nil {
 		return listener.Observe(ctx, event, body)
+	}
+	if s.requireDurable && (event == "push" || event == "pull_request") {
+		return errors.New("merge-state store is not open")
 	}
 	return nil
 }
 
-func (s *mergeStateReadiness) run(ctx context.Context, listener *mergestate.Listener, open func(context.Context) error, logger *slog.Logger) {
-	delay := time.Second
-	for {
-		err := open(ctx)
-		if err == nil {
-			// Record new deliveries before refreshing, so none can fall between the two steps.
-			s.listener.Store(listener)
-			err = listener.RefreshSubscribed(ctx)
+func (s *mergeStateReadiness) open(ctx context.Context, listener *mergestate.Listener, open func(context.Context) error, logger *slog.Logger) {
+	defer close(s.opened)
+	if retryMergeState(ctx, open, logger) {
+		s.listener.Store(listener)
+		if s.missed.Load() {
+			retryMergeState(ctx, listener.RefreshSubscribed, logger)
 		}
-		if err == nil {
-			logger.Info("listener merge state ready")
-			listener.Run(ctx)
+	}
+}
+
+func (s *mergeStateReadiness) startPushes(ctx context.Context, client mergestate.Watched) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-s.opened
+		listener := s.listener.Load()
+		if listener == nil {
 			return
+		}
+		watching, stopWatching := context.WithCancel(context.WithoutCancel(ctx))
+		watched := make(chan struct{})
+		go func() {
+			defer close(watched)
+			listener.WatchPushes(watching, client)
+		}()
+		listener.RunPushes(ctx)
+		stopWatching()
+		<-watched
+	}()
+	return done
+}
+
+func (s *mergeStateReadiness) run(ctx context.Context, logger *slog.Logger) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-s.opened:
+	}
+	listener := s.listener.Load()
+	if listener == nil {
+		return
+	}
+	if retryMergeState(ctx, listener.RefreshSubscribed, logger) {
+		logger.Info("listener merge state ready")
+		listener.Run(ctx)
+	}
+}
+
+func retryMergeState(ctx context.Context, attempt func(context.Context) error, logger *slog.Logger) bool {
+	delay := time.Second
+	for ctx.Err() == nil {
+		err := attempt(ctx)
+		if err == nil {
+			return true
 		}
 		if ctx.Err() == nil {
 			logger.Warn("merge-state store unavailable; existing webhooks remain open", "error", err, "retry_after", delay)
@@ -162,9 +199,10 @@ func (s *mergeStateReadiness) run(ctx context.Context, listener *mergestate.List
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return
+			return false
 		case <-timer.C:
 		}
 		delay = min(2*delay, time.Minute)
 	}
+	return false
 }

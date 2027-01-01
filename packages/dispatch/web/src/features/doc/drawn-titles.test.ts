@@ -2,12 +2,11 @@ import { expect, test } from "bun:test";
 
 import type { Actor, ReferenceTarget } from "../../api/types";
 import { plainReferenceNames, referenceSeed } from "../priorities/description-titles";
+import { parseNodeReference } from "../refs/routes";
+import { drawnTarget } from "./drawn-titles";
 
 const alice: Actor = { id: "alice", kind: "user" };
 
-/** What the priorities read answers for a description's references (`description_references`),
- *  each member as GET /api/v1/reference-targets answers one: one of each kind the seed answers,
- *  and the kinds it leaves to the editor's own reads. */
 const MEMBERS: readonly ReferenceTarget[] = [
   {
     gone: false,
@@ -73,15 +72,13 @@ test("a read that answers no reference seeds nothing, so each is drawn as its wo
   expect(referenceSeed([])).toBeUndefined();
 });
 
-// An issue draws as its status mark and its key, named by its key, its status's words and its
-// title, as the editor's own read of it draws it - whether the text writes its address or its
-// bare key, since the read answered the key as an issue's.
 test("an issue the read answers draws as its status and key, by its address and by its bare key", () => {
   const { answer } = seed();
   const issue = {
     href: "dispatch://CORE-2",
     label: "CORE-2, In progress, Fix the thing",
     length: undefined,
+    path: "/issues/CORE-2",
     status: "in_progress",
     title: "CORE-2",
   };
@@ -89,34 +86,32 @@ test("an issue the read answers draws as its status and key, by its address and 
   expect(answer("CORE-2")).toEqual(issue);
 });
 
-// The read answered that the issue does not exist: the editor draws the words its author wrote,
-// and reads it no more (null, not undefined).
 test("an issue the read answers gone draws as its words, and is read no more", () => {
   const { answer } = seed();
   expect(answer("dispatch://CORE-9")).toBeNull();
   expect(answer("CORE-9")).toBeNull();
 });
 
-// A post written as its address reads as its citation, its author named as the names store
-// names an actor, with the mark of an edit or the deleted line, as the editor's reads name it.
 test("an ask and a comment the read answers draw as their citations, edited and deleted marked", () => {
   const { answer } = seed();
   expect(answer("dispatch://CORE-1/ask/ask-1")).toEqual({
     href: "dispatch://CORE-1/ask/ask-1",
     length: undefined,
+    path: "/issues/CORE-1/asks/ask-1",
     title: "CORE-1 · question by alice",
   });
   expect(answer("dispatch://CORE-1/comment/c-1")).toEqual({
     href: "dispatch://CORE-1/comment/c-1",
     length: undefined,
+    path: "/issues/CORE-1/comments/c-1",
     title: "CORE-1 · comment by alice · edited",
   });
   expect(answer("dispatch://CORE-1/comment/c-2")).toEqual({
     href: "dispatch://CORE-1/comment/c-2",
     length: undefined,
+    path: "/issues/CORE-1/comments/c-2",
     title: "CORE-1 · comment by alice · Deleted by alice",
   });
-  // A block of a deleted comment has no words left to name it by: it draws as its address.
   expect(answer("dispatch://CORE-1/comment/c-2#b-p1")).toBeNull();
 });
 
@@ -125,17 +120,17 @@ test("a whole document the read answers draws as its name, or as the deleted lin
   expect(answer("dispatch://CORE-1/artifact/design")).toEqual({
     href: "dispatch://CORE-1/artifact/design",
     length: undefined,
+    path: "/issues/CORE-1/artifacts/design",
     title: "design.md",
   });
   expect(answer("dispatch://CORE-1/artifact/old")).toEqual({
     href: "dispatch://CORE-1/artifact/old",
     length: undefined,
+    path: "/issues/CORE-1/artifacts/old",
     title: "Deleted by alice",
   });
 });
 
-// A block of a document is named by its own text, which the editor reads itself, and a reference
-// the read did not answer is the editor's to read too: undefined, never null, so it is read.
 test("a document's block and a reference the read did not answer are left to the editor's reads", () => {
   const { answer } = seed();
   expect(answer("dispatch://CORE-1/artifact/design#b-intro")).toBeUndefined();
@@ -143,21 +138,19 @@ test("a document's block and a reference the read did not answer are left to the
   expect(answer("CORE-5")).toBeUndefined();
 });
 
-// The text drawn before the editor is built takes the same answers, and the editor's own reader.
 test("the titles a text is drawn with before its editor take the same answers and reader", () => {
-  const { answer, titles } = seed();
-  expect(titles.targets.get("dispatch://CORE-1/ask/ask-1")).toEqual(
-    answer("dispatch://CORE-1/ask/ask-1")
-  );
+  const { titles } = seed();
+  expect(titles.targets.get("dispatch://CORE-1/ask/ask-1")).toEqual({
+    href: "dispatch://CORE-1/ask/ask-1",
+    length: undefined,
+    path: "/issues/CORE-1/asks/ask-1",
+    title: "CORE-1 · question by alice",
+  });
   expect(titles.targets.get("CORE-9")).toBeNull();
   expect(titles.mentions.get("dispatch://agent/s1")).toBeUndefined();
   expect(titles.scan("See CORE-2 here.")).toEqual([{ end: 10, key: "CORE-2", start: 4 }]);
 });
 
-// A closed row's one-line excerpt reads each reference the read answered by the name the seed
-// draws for it, by its own address, and reads none of them itself: an issue by its title and
-// status, a post by its citation, a document by its name; one answered gone, and a block of a
-// deleted post, by its words (null). A document's block is left out, for the line to read.
 test("a one-line excerpt reads the references the read answered by the seed's names", () => {
   expect(plainReferenceNames(undefined)).toBeUndefined();
   expect(plainReferenceNames([])).toBeUndefined();
@@ -197,4 +190,22 @@ test("a one-line excerpt reads the references the read answered by the seed's na
     },
     "dispatch://CORE-9": null,
   });
+});
+
+test("a drawn address keeps the tab its author wrote, and one that writes an id short takes the whole id", () => {
+  const whole = "0910c380-c038-4585-a4ef-a9b213993f8a";
+  const drawn = (words: string, reference: string) => {
+    const route = parseNodeReference(reference);
+    if (route === undefined) throw new Error(`no route: ${reference}`);
+    return drawnTarget(
+      { address: true, length: undefined, mention: false, reference, route, words },
+      { known: true, pointer: "CORE-1", status: "todo", title: "Ship the release" }
+    )?.href;
+  };
+  expect(drawn("dispatch://CORE-1/plan", "dispatch://CORE-1")).toBe("dispatch://CORE-1/plan");
+  for (const short of ["0910c380", "0910c380-c038", "0910C380"]) {
+    expect(drawn(`dispatch://CORE-1/message/${short}`, `dispatch://CORE-1/message/${whole}`)).toBe(
+      `dispatch://CORE-1/message/${whole}`
+    );
+  }
 });

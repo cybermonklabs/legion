@@ -1,25 +1,28 @@
+/** The keys that lead out of a text whose Tab is typing, as `armsListTabExit` hears them. */
+export const WAY_OUT_OF_A_TEXT = "Control+M, then Tab";
+
 const armed = new WeakMap<HTMLElement, () => void>();
 const nativeTabs = new WeakSet<Event>();
 
-/** Cancels a pending exit when its editor is destroyed or replaced. */
 export function cancelListTabExit(target: HTMLElement | null): void {
   if (target !== null) armed.get(target)?.();
 }
 
-/** Whether this key arms the keyboard exit: Control+M, with no Alt, Meta or Shift. */
+/** Hears Control+M by the letter, and by the key's place only on a layout without Latin letters, so
+ *  that a layout which puts M elsewhere keeps its own M. */
 export function armsListTabExit(
-  event: Pick<KeyboardEvent, "altKey" | "ctrlKey" | "key" | "metaKey" | "shiftKey">
+  event: Pick<KeyboardEvent, "altKey" | "code" | "ctrlKey" | "key" | "metaKey" | "shiftKey">
 ): boolean {
+  const key = event.key.toLowerCase();
   return (
     event.ctrlKey &&
     !event.altKey &&
     !event.metaKey &&
     !event.shiftKey &&
-    event.key.toLowerCase() === "m"
+    (key === "m" || (event.code === "KeyM" && !/^[ -~]$/.test(key)))
   );
 }
 
-/** Allows only the next non-modifier key, if it is Tab, to use native focus movement. */
 export function armListTabExit(target: HTMLElement): void {
   cancelListTabExit(target);
   const document = target.ownerDocument;
@@ -53,13 +56,11 @@ export function armListTabExit(target: HTMLElement): void {
       nativeTabs.add(event);
   };
   armed.set(target, cancel);
-  // Capture sees a key even when a reference picker or a later editor keymap takes it.
   document.addEventListener("keydown", nextKey, true);
   target.addEventListener("blur", cancel);
   window?.addEventListener("blur", cancel);
 }
 
-/** Whether this native key event is the one-shot keyboard exit. */
 export function isListTabExit(event: Event): boolean {
   return nativeTabs.has(event);
 }

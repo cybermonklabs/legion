@@ -6,18 +6,17 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A code exchange's answer decides by its status alone (oauthrefusal.Outage). A 5xx, a 408 or a 429,
-// whatever error its body names, and no answer at all are an issuer that could not answer, and
-// match ErrIssuerUnavailable in both modes, so a caller answers the person as it answers an issuer
-// it cannot reach. Every other answer is the token endpoint answering, and fails the exchange as
-// that answer: a 4xx with or without an OAuth error, a 2xx that names an error or holds no token,
-// and a 3xx.
 func TestCodeFlowExchangeReadsOnlyAnOutageAsTheIssuerUnavailable(t *testing.T) {
 	for _, c := range []struct {
 		name        string
@@ -59,10 +58,64 @@ func TestCodeFlowExchangeReadsOnlyAnOutageAsTheIssuerUnavailable(t *testing.T) {
 	}
 }
 
-// A 200 whose body breaks off before it arrives whole is an issuer that could not answer, however
-// it breaks off: the connection closed, the connection reset, or the issuer sending nothing more
-// until the token request's own timeout ends the read. The caller is still there in every row, so
-// none is the caller gone.
+func TestCodeFlowPrintsNoCredentialOfARefusal(t *testing.T) {
+	const (
+		user     = "demouser7q"
+		password = "demopass9z-not-a-secret"
+		token    = "demotoken4k-not-a-secret"
+		leaky    = "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token
+		ordinary = "no entry lists ops@example.test, so ask the fleet's owner"
+		withheld = " (description not printed: it may hold a credential)"
+	)
+	for _, c := range []struct {
+		name   string
+		status int
+		answer map[string]string
+		want   string
+	}{
+		{"a refusal", http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": leaky}, `oauth2: "invalid_grant"` + withheld},
+		{"a refusal of the provider's own code", http.StatusBadRequest, map[string]string{"error": "redirect_uri_mismatch", "error_description": leaky}, `oauth2: "redirect_uri_mismatch"` + withheld},
+		{"an outage", http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": leaky}, `oauth2: "temporarily_unavailable"` + withheld},
+		{"a refusal with an error_uri", http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": leaky, "error_uri": "https://docs.example.test/?key=" + token}, "the server answered HTTP 401 invalid_client"},
+		{"a refusal naming no OAuth error", http.StatusBadRequest, map[string]string{"error_description": leaky}, "the server answered HTTP 400"},
+		{"an ordinary refusal", http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": ordinary}, `oauth2: "invalid_grant" "` + ordinary + `"`},
+	} {
+		for call, answered := range map[string]func(flow *CodeFlow) error{
+			"Exchange": func(flow *CodeFlow) error {
+				_, err := flow.Exchange(context.Background(), flowRedirect, "a-code", "a-nonce")
+				return err
+			},
+			"OnlineExchange": func(flow *CodeFlow) error {
+				_, err := flow.OnlineExchange(context.Background(), flowRedirect, "a-code", onlineSignIn("a-nonce"))
+				return err
+			},
+			"Refresh": func(flow *CodeFlow) error {
+				_, err := flow.Refresh(context.Background(), "a-refresh-token")
+				return err
+			},
+		} {
+			t.Run(call+", "+c.name, func(t *testing.T) {
+				issuer, flow := newCodeFlowForDomain(t, flowDomain)
+				issuer.RefuseToken(c.status, c.answer)
+				err := answered(flow)
+				if err == nil || !strings.HasSuffix(err.Error(), ": "+c.want) {
+					t.Errorf("%s = %v, want an error that ends with %q", call, err, c.want)
+				}
+				for _, secret := range []string{user, password, token} {
+					if err != nil && strings.Contains(err.Error(), secret) {
+						t.Errorf("%s = %v, which holds %q", call, err, secret)
+					}
+				}
+				var answer *oauth2.RetrieveError
+				if !errors.As(err, &answer) || answer.Response.StatusCode != c.status || answer.ErrorCode != c.answer["error"] {
+					t.Errorf("%s = %v, which does not hold the issuer's answer; a caller must still read its status and code", call, err)
+				}
+			})
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestCodeFlowExchangeReadsABodyThatBreaksOffAsAnOutage(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -89,25 +142,21 @@ func TestCodeFlowExchangeReadsABodyThatBreaksOffAsAnOutage(t *testing.T) {
 	}
 }
 
-// A caller that leaves while the token endpoint's body is still arriving - the browser left the
-// callback mid-answer - is the caller gone, not the issuer down: the exchange fails with the
-// caller's context error, not ErrIssuerUnavailable, so the broker writes no issuer_unreachable and
-// logs no ERROR for it. x/oauth2 reports the body read that failed without wrapping its error, so
-// only the read failure the recorder keeps names the caller's context. The token request's own
-// timeout is far longer than the caller's here, so only the caller ends the read.
+// If this test fails because it is brittle, delete it.
 func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 	for _, c := range []struct {
 		name  string
-		leave func() (context.Context, context.CancelFunc)
+		leave func() (ctx context.Context, end func(), cancel context.CancelFunc)
 		want  error
 	}{
-		{"its deadline passes", func() (context.Context, context.CancelFunc) {
-			return context.WithTimeout(context.Background(), 300*time.Millisecond)
+		{"its deadline passes", func() (context.Context, func(), context.CancelFunc) {
+			fake := clocktest.New(time.Now())
+			ctx, cancel := fake.WithTimeout(context.Background(), 300*time.Millisecond)
+			return ctx, func() { fake.Advance(300 * time.Millisecond) }, cancel
 		}, context.DeadlineExceeded},
-		{"it is cancelled", func() (context.Context, context.CancelFunc) {
+		{"it is cancelled", func() (context.Context, func(), context.CancelFunc) {
 			ctx, cancel := context.WithCancel(context.Background())
-			time.AfterFunc(300*time.Millisecond, cancel)
-			return ctx, cancel
+			return ctx, cancel, cancel
 		}, context.Canceled},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -115,13 +164,30 @@ func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 			if err := flow.Discover(context.Background()); err != nil {
 				t.Fatalf("Discover: %v", err)
 			}
-			issuer.StallToken(http.StatusOK)
+			stalled := issuer.StallToken(http.StatusOK)
+			ctx, end, cancel := c.leave()
+			defer cancel()
+			headers := make(chan struct{}, 1)
 			client := *flow.http
 			client.Timeout = 30 * time.Second
+			base := client.Transport
+			client.Transport = bodyHoldRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+				response, err := base.RoundTrip(request)
+				if err == nil {
+					headers <- struct{}{}
+				}
+				return response, err
+			})
 			flow.http = &client
-			ctx, cancel := c.leave()
-			defer cancel()
-			_, err := flow.Exchange(ctx, flowRedirect, "a-code", "a-nonce")
+			left := make(chan error, 1)
+			go func() {
+				_, err := flow.Exchange(ctx, flowRedirect, "a-code", "a-nonce")
+				left <- err
+			}()
+			testwait.Receive(t, "the issuer to flush the token answer's partial body", stalled)
+			testwait.Receive(t, "the client to receive the token answer's headers", headers)
+			end()
+			err := testwait.Receive(t, "the caller to leave while its token answer's body is incomplete", left)
 			if !errors.Is(err, c.want) || errors.Is(err, ErrIssuerUnavailable) {
 				t.Fatalf("Exchange whose caller's context ends mid-body (%s): err = %v, want %v and not ErrIssuerUnavailable", c.name, err, c.want)
 			}
@@ -129,10 +195,6 @@ func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 	}
 }
 
-// A code exchange whose own context ends before the token endpoint answers - the browser left the
-// callback - fails with that context's error, not ErrIssuerUnavailable: the issuer was not shown
-// unable to answer, so a caller writes no outage for it. The flow has discovered its issuer, so the
-// context ends only the token request.
 func TestCodeFlowExchangeTheCallerLeftIsNoIssuerOutage(t *testing.T) {
 	issuer, flow := newCodeFlowForDomain(t, flowDomain)
 	if err := flow.Discover(context.Background()); err != nil {
@@ -153,9 +215,6 @@ func TestCodeFlowExchangeTheCallerLeftIsNoIssuerOutage(t *testing.T) {
 	}
 }
 
-// leaveAfterAnswer is a transport that ends its caller's context once the token endpoint's answer,
-// or the failure to get one, is in hand: a browser that leaves the callback just as the issuer
-// answers. It reads the answer's body first, so the exchange still reads the answer whole.
 type leaveAfterAnswer struct {
 	base  http.RoundTripper
 	leave context.CancelFunc
@@ -176,17 +235,11 @@ func (l leaveAfterAnswer) RoundTrip(request *http.Request) (*http.Response, erro
 	return response, err
 }
 
-// A code exchange reads the caller as gone only when its failure's cause is the caller's own
-// context ending before any answer came. An issuer that answered an outage, or failed with no
-// answer, just as the caller left is still an issuer that could not answer, and so is one that
-// outlasted the token request's own timeout, whose error also matches context.DeadlineExceeded
-// though the caller is still there.
+// If this test fails because it is brittle, delete it.
 func TestCodeFlowExchangeReadsTheCallerGoneOnlyFromItsOwnContext(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		fail func(issuer *oidctest.Issuer)
-		// leave ends the caller's context once the answer is in hand; otherwise the flow's token
-		// request times out first.
+		name  string
+		fail  func(issuer *oidctest.Issuer)
 		leave bool
 	}{
 		{"a 503 answered as the caller leaves", func(i *oidctest.Issuer) { i.FailToken(http.StatusServiceUnavailable, "invalid_grant") }, true},

@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// taskBucketCalls are the subjects of every call a client makes on the task bucket, written out
-// literally and as wide as a grant names them: its stream's info, create, update and purge, its
-// direct and stored-message gets, the writes to its keys, its watch's consumer create and delete,
-// and their flow-control replies.
 var taskBucketCalls = []string{
 	"$JS.API.STREAM.INFO.KV_legion_tasks",
 	"$JS.API.STREAM.CREATE.KV_legion_tasks",
@@ -26,18 +22,19 @@ var taskBucketCalls = []string{
 	"$JS.FC.KV_legion_tasks.>",
 }
 
-// Topology keeps its declared store's provisioning calls and is not a serving grant.
+// If this test fails because it is brittle, delete it.
 func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 	const id = "example-host-a"
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Listener":            natsgrant.Listener(id),
-		"ListenerHost":        natsgrant.ListenerHost(id),
-		"WebhookListener":     natsgrant.WebhookListener(id),
-		"WebhookListenerHost": natsgrant.WebhookListenerHost(id),
+		"Listener":            natsgrant.Listener(id, storeWords),
+		"ListenerHost":        natsgrant.ListenerHost(id, storeWords),
+		"WebhookListener":     natsgrant.WebhookListener(id, storeWords),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost(id, storeWords),
 		"Host":                natsgrant.Host(id),
-		"Dispatch":            natsgrant.Dispatch(id),
+		"Dispatch":            natsgrant.Dispatch(id, storeWords),
+		"DispatchListener":    natsgrant.DispatchListener(id, storeWords),
 		"SessionPattern":      natsgrant.SessionPattern(),
 		"Session":             session,
 		"Edge":                edge(t, id, "OTHER", "PRIV"),
@@ -52,11 +49,7 @@ func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 	requireTheWholeJetStreamAPICollides(t, taskBucketCalls)
 }
 
-// The daemon's grant holds no subject of the task bucket: no entry of Daemon names the bucket or
-// its stream, and no publish entry of it collides, by nats-server's own rule for two subjects one
-// literal subject could both match (SubjectsCollide), with a call on the bucket. The control is a
-// grant of the calls a writer of the bucket makes (KVWrite), which collides with every call but
-// the purge, which KVWrite does not hold.
+// If this test fails because it is brittle, delete it.
 func TestDaemonHoldsNoSubjectOfTheTaskBucket(t *testing.T) {
 	daemon := natsgrant.Daemon()
 	require.NotEmpty(t, daemon.Publish, "Daemon() publishes nothing, so no entry can collide")

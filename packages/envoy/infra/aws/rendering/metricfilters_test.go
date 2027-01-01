@@ -6,21 +6,11 @@ import (
 	"unicode/utf8"
 )
 
-// Every alarm's description stays within CloudWatch's 1,024 characters for a log group name as
-// long as a WebhookListener's validate takes (MaxListenerLogGroupName): PutMetricAlarm refuses a
-// longer AlarmDescription, and Pulumi mocks accept any length, so a description past it would fail
-// only at a real apply. CheckListenerLogGroup refuses a name that makes any alarm's description,
-// counted in characters as CloudWatch counts, too long, so the longest name it takes must be at
-// least MaxListenerLogGroupName characters. The reconnect-hooks-stalled alarm's description is the
-// longest: for a name of 512 characters, the most CloudWatch takes, it is 1,421 characters and the
-// apply's alarm create would fail. The control is the longest name CheckListenerLogGroup takes
-// padded by one character, which pads that description past the limit and is refused, naming the
-// alarm.
-func TestTheStalledHooksAlarmDescriptionFitsCloudWatchForTheLongestLogGroup(t *testing.T) {
-	var stalled LogSignal
+func TestListenerAlarmDescriptionsFitCloudWatchForTheLongestLogGroup(t *testing.T) {
+	var limiting LogSignal
 	for _, s := range ListenerLogSignals {
-		if s.alarm == "reconnect-hooks-stalled" {
-			stalled = s
+		if utf8.RuneCountInString(s.Description("")) > utf8.RuneCountInString(limiting.Description("")) {
+			limiting = s
 		}
 	}
 	longest := 0
@@ -32,10 +22,10 @@ func TestTheStalledHooksAlarmDescriptionFitsCloudWatchForTheLongestLogGroup(t *t
 			longest, MaxListenerLogGroupName, MaxAlarmDescription)
 	}
 	padded := strings.Repeat("g", longest+1)
-	if n := utf8.RuneCountInString(stalled.Description(padded)); n <= MaxAlarmDescription {
-		t.Fatalf("control: the reconnect-hooks-stalled description for a %d-character name is %d characters, not past %d", len(padded), n, MaxAlarmDescription)
+	if n := utf8.RuneCountInString(limiting.Description(padded)); n <= MaxAlarmDescription {
+		t.Fatalf("control: the %s description for a %d-character name is %d characters, not past %d", limiting.alarm, len(padded), n, MaxAlarmDescription)
 	}
-	if err := CheckListenerLogGroup(padded); err == nil || !strings.Contains(err.Error(), "reconnect-hooks-stalled") {
-		t.Fatalf("control: CheckListenerLogGroup of a %d-character name = %v; want a refusal naming the reconnect-hooks-stalled alarm", len(padded), err)
+	if err := CheckListenerLogGroup(padded); err == nil || !strings.Contains(err.Error(), limiting.alarm) {
+		t.Fatalf("control: CheckListenerLogGroup of a %d-character name = %v; want a refusal naming the %s alarm", len(padded), err, limiting.alarm)
 	}
 }

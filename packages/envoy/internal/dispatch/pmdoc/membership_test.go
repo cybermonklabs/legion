@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -10,14 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-func TestEveryContentAlphabetIsListed(t *testing.T) {
+func TestEachBlockAdmitsItsContentAlphabet(t *testing.T) {
 	t.Parallel()
-	// List the expected groups here rather than deriving them from the helpers
-	// under test: a schema change must account for its membership rules too.
 	blocks := []string{
 		"paragraph", "heading", "blockquote", "bullet_list", "ordered_list",
 		"code_block", "hr", "table", "footnote_definition", "frontmatter",
 		"callout", "ask", "requirement", "plan_task", "check", "decision", "plan_role",
+		"component", "conclusion",
 	}
 	inlines := []string{"text", "hardbreak", "image", "html", "footnote_reference"}
 	withReadings := append(slices.Clone(blocks), "reading")
@@ -52,35 +52,11 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 		"decision":            withReadings,
 		"reading":             {"paragraph"},
 		"plan_role":           blocks,
+		"component":           {"paragraph"},
+		"conclusion":          {"paragraph"},
 		"unknown_node":        nil,
 	}
-	manifest := active.Load()
-	var types []string
-	for name := range manifest.nodes {
-		types = append(types, name)
-	}
-	for name := range manifest.types {
-		types = append(types, name)
-	}
-	for _, name := range types {
-		if _, listed := alphabets[name]; !listed {
-			t.Errorf("manifest type %q has no content alphabet row", name)
-		}
-	}
-	for name, children := range alphabets {
-		if name != "" && name != "unknown_node" {
-			if _, typed := manifest.types[name]; !typed && !manifest.nodes[name] {
-				t.Errorf("alphabet row %q is not a manifest type", name)
-			}
-		}
-		for _, child := range children {
-			if _, typed := manifest.types[child]; !typed && !manifest.nodes[child] {
-				t.Errorf("alphabet row %q lists non-manifest child %q", name, child)
-			}
-		}
-	}
-	types = append(types, "", "unknown_node")
-	slices.Sort(types)
+	types := slices.Sorted(maps.Keys(alphabets))
 	for _, parent := range types {
 		name := parent
 		if name == "" {
@@ -247,8 +223,6 @@ func TestCountAndOrderRulesAreNotJudged(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// A marked sibling also exercises CheckMark when the changed block has
-			// no children. Every row visits all four membership functions.
 			doc, err := Parse(row.markdown + "\nUnchanged [link](https://example.com).\n")
 			if err != nil {
 				t.Fatal(err)

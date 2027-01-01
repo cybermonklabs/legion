@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
@@ -12,8 +13,6 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { readRecents, useRecordRecents } from "./recents";
 
-/** How many times the hook's host has drawn. The host is the shell, which draws the whole page
- *  under it each time. */
 const shell = { draws: 0 };
 
 function Shell(): ReactNode {
@@ -27,7 +26,6 @@ afterEach(() => {
   window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
 });
 
-/** The shell at `path`, signed in as alice, with `seed` putting the page's reads in the cache. */
 function renderShell(path: string, seed: (queryClient: QueryClient) => void) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -50,7 +48,6 @@ function renderShell(path: string, seed: (queryClient: QueryClient) => void) {
   };
 }
 
-/** A version of a document, as the document's answer and its issue's document list carry it. */
 function version(number: number) {
   return {
     authors: [{ id: "alice", kind: "user" as const }],
@@ -62,9 +59,7 @@ function version(number: number) {
   };
 }
 
-// Every event of an issue reads the issue again, and the answer moves its sequence and its time
-// at least; a document's new version moves that document's list of versions too. The shell keeps
-// the title alone for the person's recent items, so only a new title draws it again.
+// If this test fails because it is brittle, delete it.
 test("a new answer of the issue read draws the shell again only when it brings a new title", async () => {
   const issue = issueDetails();
   const key = issueQuery(issue.key).queryKey;
@@ -102,8 +97,7 @@ test("a new answer of the issue read draws the shell again only when it brings a
   }
 });
 
-// A project document's read takes a new answer at each of its versions. The shell keeps the
-// document's name alone, so only a new name draws it again.
+// If this test fails because it is brittle, delete it.
 test("a new answer of a project document's read draws the shell again only when it brings a new name", async () => {
   const notes: Artifact = {
     ...artifact("artifact-notes", "notes"),
@@ -136,4 +130,105 @@ test("a new answer of a project document's read draws the shell again only when 
   } finally {
     page.done();
   }
+});
+
+test("a Threads address the tree draws records its issue's page, and one today's page refuses records nothing", async () => {
+  const issue = issueDetails();
+  const path = `/issues/${issue.key}/threads/4c9f3e12-1111-4222-8333-444444444444`;
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const ruled = renderShell(path, (queryClient) =>
+    queryClient.setQueryData(issueQuery(issue.key).queryKey, issue)
+  );
+  try {
+    await waitFor(() =>
+      expect(readRecents("alice")).toEqual([
+        { label: `${issue.key} ${issue.title}`, path: `/issues/${issue.key}` },
+      ])
+    );
+  } finally {
+    ruled.done();
+  }
+
+  window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
+  window.localStorage.setItem("dispatch.conversation.page:alice", "today");
+  const refused = renderShell(path, (queryClient) =>
+    queryClient.setQueryData(issueQuery(issue.key).queryKey, issue)
+  );
+  try {
+    await act(async () => {});
+    expect(readRecents("alice")).toEqual([]);
+  } finally {
+    refused.done();
+  }
+});
+
+function holdIssueRead() {
+  const read = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockImplementation(() => read.promise);
+  return { getIssue, read };
+}
+
+type HeldRead = ReturnType<typeof holdIssueRead>["read"];
+
+async function recordedWhileHeld(path: string): Promise<unknown> {
+  const held = holdIssueRead();
+  const page = renderShell(path, () => {});
+  try {
+    await waitFor(() => expect(held.getIssue).toHaveBeenCalled());
+    await act(async () => {});
+    return readRecents("alice");
+  } finally {
+    page.done();
+    held.getIssue.mockRestore();
+    window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
+  }
+}
+
+test("a plain Threads address read cold records its issue only once the issue read answers and the rule draws Threads there; a refused or failed read records nothing", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const top = issueDetails();
+  const child: IssueDetails = { ...top, parent: "CORE-0" };
+  const path = `/issues/${top.key}/threads`;
+  const outcomes: Record<string, unknown> = {};
+  for (const [name, settle] of [
+    ["no parent", (read: HeldRead) => read.resolve(top)],
+    ["a child", (read: HeldRead) => read.resolve(child)],
+    ["a failed read", (read: HeldRead) => read.reject(new Error("the read failed"))],
+  ] as const) {
+    const held = holdIssueRead();
+    const page = renderShell(path, () => {});
+    try {
+      await waitFor(() => expect(held.getIssue).toHaveBeenCalled());
+      await act(async () => {});
+      const before = readRecents("alice");
+      await act(async () => {
+        settle(held.read);
+        await held.read.promise.catch(() => undefined);
+      });
+      await act(async () => {});
+      outcomes[name] = { after: readRecents("alice"), before };
+    } finally {
+      page.done();
+      held.getIssue.mockRestore();
+      window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
+    }
+  }
+  expect(outcomes).toEqual({
+    "a child": { after: [], before: [] },
+    "a failed read": { after: [], before: [] },
+    "no parent": {
+      after: [{ label: `${top.key} ${top.title}`, path: `/issues/${top.key}` }],
+      before: [],
+    },
+  });
+});
+
+test("an issue's page, and a Threads address behind ?threads=1, record the issue before its read answers", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const key = issueDetails().key;
+  const recorded = [{ label: key, path: `/issues/${key}` }];
+  expect({
+    issue: await recordedWhileHeld(`/issues/${key}`),
+    threads: await recordedWhileHeld(`/issues/${key}/threads?threads=1`),
+  }).toEqual({ issue: recorded, threads: recorded });
 });

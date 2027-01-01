@@ -12,28 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The owner names the task its sign-off and its move back are of: of a plan with two tasks at
-// acceptance (a and b each at their owner's acceptance in `implementer acceptance:owner tester`, c
-// implementing, and d, which needs all three, waiting), a sign-off that names no task is refused
-// TASK_REQUIRED, naming a and b, and one that names c, which implements, or z, which the plan does
-// not hold, TASK_NOT_AT_PHASE; none moves anything. The sign-off of a moves a to its tester and
-// leaves b at its acceptance. With b alone at acceptance, a move back of a, now testing, is refused
-// TASK_NOT_AT_PHASE, and a move back that names no task moves b back to its implementer while a
-// tests; a sign-off that names no task with one of two tasks at acceptance moves that one task.
-// The sign_off route's judgement (SignOffRefusal), which it reads before it writes anything in
-// Dispatch, reads the named task as the fact does: of the same plan, one that names no task is
-// refused TASK_REQUIRED, one that names c TASK_NOT_AT_PHASE, and the sign-off of a is refused
-// nothing and accepts nothing, since a's acceptance comes before its tester.
-//
-// Of a plan of one task, a sign-off at acceptance moves the task whether or not it names the task,
-// a sign-off that names no task outside acceptance is refused SIGNOFF_OUTSIDE_ACCEPTING as on the
-// base, and one that names a task not at acceptance (or absent from the plan) is refused
-// TASK_NOT_AT_PHASE and moves nothing.
-//
-// The fault it catches is an owner's call that acts on whichever task the issue's own phase reads
-// (its control: signOff acting on the issue's own phase, implementing while c implements, so the
-// call that names no task is refused SIGNOFF_OUTSIDE_ACCEPTING, not TASK_REQUIRED), and so is a
-// judgement that reads that phase in place of the named task.
 func TestASignOffNamesItsTask(t *testing.T) {
 	t.Parallel()
 	accepting := []string{"implementer", "acceptance:owner", "tester"}
@@ -89,28 +67,27 @@ func TestASignOffNamesItsTask(t *testing.T) {
 			planTask{id: "b", steps: accepting, agents: []claim.Agent{"implementer-2", "", "test-c"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "d", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
-		judge := func(task string) (*intake.Refusal, bool) {
+		judge := func(task string) *intake.Refusal {
 			t.Helper()
 			fact := rootsSignOff(t, pool, engine, root.Key)
 			fact.Task = task
 			var refusal *intake.Refusal
-			var accepts bool
 			if err := pgx.BeginTxFunc(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 				var err error
-				refusal, accepts, err = engine.SignOffRefusal(context.Background(), tx, fact)
+				refusal, err = engine.SignOffRefusal(context.Background(), tx, fact)
 				return err
 			}); err != nil {
 				t.Fatalf("judge the sign-off of task %q read-only: %v", task, err)
 			}
-			return refusal, accepts
+			return refusal
 		}
 		for _, tc := range []struct{ task, code string }{{"", "TASK_REQUIRED"}, {"c", "TASK_NOT_AT_PHASE"}} {
-			if refusal, accepts := judge(tc.task); refusal == nil || refusal.Code != tc.code || accepts {
-				t.Fatalf("the judgement of a sign-off of task %q = %+v, accepts %v; want %s, accepts false", tc.task, refusal, accepts, tc.code)
+			if refusal := judge(tc.task); refusal == nil || refusal.Code != tc.code {
+				t.Fatalf("the judgement of a sign-off of task %q = %+v, want %s", tc.task, refusal, tc.code)
 			}
 		}
-		if refusal, accepts := judge("a"); refusal != nil || accepts {
-			t.Fatalf("the judgement of the sign-off of a = %+v, accepts %v; want none, accepts false: a's acceptance comes before its tester", refusal, accepts)
+		if refusal := judge("a"); refusal != nil {
+			t.Fatalf("the judgement of the sign-off of a = %+v, want none", refusal)
 		}
 	})
 
@@ -161,8 +138,6 @@ func TestASignOffNamesItsTask(t *testing.T) {
 		mustTake(t, "a sign-off naming its one task", apply("sign-off-named", signOff))
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(3))
 
-		// Outside accepting: no task named is refused SIGNOFF_OUTSIDE_ACCEPTING as on the base;
-		// naming the task itself is refused TASK_NOT_AT_PHASE.
 		outside := rootsSignOff(t, pool, engine, root.Key)
 		mustRefuse(t, "a sign-off outside accepting naming no task", apply("sign-off-outside-none", outside),
 			"SIGNOFF_OUTSIDE_ACCEPTING", "LEGION-208 is in phase testing, not accepting; this sign-off changed nothing")

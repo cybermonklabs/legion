@@ -147,7 +147,6 @@ test("the same open ask is found again on the next judgement, so it is reused an
   const stubs: Stubs = {
     asks: {
       ACME: [
-        // The newer ask comes first, so only the sort makes the older one win.
         askRow("01930000-0000-7000-8000-000000000002", "Review acme/app#1 again?", {
           issue: "ACME-5",
           created_at: "2026-12-11T00:00:00Z",

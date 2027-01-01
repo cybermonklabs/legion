@@ -1,33 +1,3 @@
-/**
- * The live editor reads each fixture of the task form as its live-policy tree, and a plain-text
- * paste of each changes that tree by the paste's own steps alone.
- *
- * The fixtures are each corpus file whose name opens with `task-` (the task form, its blank-line
- * families and near misses, literal and escaped boxes, emptied tasks, headings that open with a
- * box, a box after an empty list item and a box at the end of the input) and each file of the near
- * set (`testdata/task-form-near/`). For each, pmdoc's generator records `pm_json`, the headless
- * engine's tree, which Go's reader is held to, and the current live-policy tree
- * (`testdata/task-form-live.json`).
- * The header of pmdoc/gen/task-form-live.ts states the live policies and raw-capture tie.
- *
- * 1. The live editor's own parse (`parserCtx`, tests/live-paste.ts) reads each fixture as its
- *    live-policy tree, every attribute included, and each block it leaves without an id takes the
- *    generator's next id, as `pm_json`'s blocks do.
- * 2. A plain-text paste of the fixture's text, through the editor's own paste handler, is the paste
- *    of its live-policy tree, step by step: the editor's parser answers that tree for the text, and
- *    the paste's own steps, unchanged - `withHardBreaks`, the `DOMSerializer` and
- *    `DOMParser.parseSlice` round trip, `Slice.maxOpen` and `replaceSelection` - make the same
- *    trees out of both, with each block id the editor stamps taken from one counter. What each step
- *    changes is held to the record the generator writes with the same steps
- *    (`testdata/task-form-paste.json`).
- * 3. The pasted document keeps the fixture's reading, read from `pm_json` and from no paste: each
- *    list item's box state and the type of each block it holds, each ordered list's first number,
- *    and each text block's words with their marks and its inline atoms. Stage 2 runs the same steps
- *    on both of its sides, so a step that lost a box's state would lose it on both; this stage
- *    would not. A word here ends at white space and at a hard break, both of which stage 2 holds
- *    exactly.
- */
-
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { DocumentJSON } from "../src/document-json";
@@ -44,28 +14,23 @@ import {
   withLiveReader,
 } from "./live-paste";
 
-/** Where the generator writes its tables, beside the corpus. */
 const TESTDATA = new URL("../../envoy/internal/dispatch/pmdoc/testdata/", import.meta.url);
 
-/** The generator's table `name`. */
 function table<T>(name: string): T {
   return JSON.parse(readFileSync(new URL(name, TESTDATA), "utf8"));
 }
 
-/** One file and the headless engine's tree of it (`fixtures.json`, `task-form-near.json`). */
 interface Fixture {
   readonly name: string;
   readonly markdown: string;
   readonly pm_json: DocumentJSON;
 }
 
-/** A fixture's live-policy tree (`task-form-live.json`). */
 interface LiveFixture {
   readonly name: string;
   readonly live_pm_json?: DocumentJSON;
 }
 
-/** What the generator recorded of a fixture's paste (`task-form-paste.json`). */
 interface PasteRecord {
   readonly name: string;
   readonly differences: readonly PasteDifference[];
@@ -80,7 +45,6 @@ const live = new Map(liveTable.fixtures.map((entry) => [entry.name, entry] as co
 const pasteTable = table<{ fixtures: PasteRecord[] }>("task-form-paste.json");
 const records = new Map(pasteTable.fixtures.map((record) => [record.name, record] as const));
 
-/** `make`'s answer, made the first time a row asks for it. */
 function once<T>(make: () => Promise<T>): () => Promise<T> {
   let made: Promise<T> | undefined;
   return () => {
@@ -89,7 +53,6 @@ function once<T>(make: () => Promise<T>): () => Promise<T> {
   };
 }
 
-/** The live editor's reading of each fixture, all read by one editor. */
 function readEachFixture(): Promise<Map<string, LiveReading>> {
   return withLiveReader(serverBlockSchema, (read) => {
     const readings = new Map<string, LiveReading>();
@@ -99,7 +62,6 @@ function readEachFixture(): Promise<Map<string, LiveReading>> {
 }
 const liveReadings = once(readEachFixture);
 
-/** The names of the schema's text blocks. */
 const textblockNames = once(async () => {
   const { schema } = await createHeadlessProof({ blockSchema: serverBlockSchema });
   const names = new Set<string>();
@@ -109,8 +71,6 @@ const textblockNames = once(async () => {
   return names;
 });
 
-/** Runs `paste` with each block id the editor stamps taken from one counter, so that two pastes
- *  that stamp alike stamp the same ids. */
 async function withCountedIds(paste: () => Promise<PasteOutcome>): Promise<PasteOutcome> {
   let stamped = 0;
   setBlockIdGenerator(() => `pasted-${++stamped}`);
@@ -121,7 +81,6 @@ async function withCountedIds(paste: () => Promise<PasteOutcome>): Promise<Paste
   }
 }
 
-/** A paste of a fixture's text, and a paste of its live-policy tree where it has one. */
 interface Pastes {
   readonly actual: PasteOutcome;
   readonly expected?: PasteOutcome;
@@ -137,23 +96,16 @@ async function pasteBoth(fixture: Fixture, tree: DocumentJSON | undefined): Prom
   return { actual, expected };
 }
 
-/** A word of a text block with the marks it carries, or an inline node that is neither text nor a
- *  hard break, with its `value` (an HTML atom's characters). */
 type Token =
   | { readonly word: string; readonly marks: readonly string[] }
   | { readonly atom: string; readonly value: unknown };
 
-/** What a reader reads in a document (stage 3 of the file's head). */
 interface Reading {
-  /** Each list item, in document order: its box's state and the type of each block it holds. */
   readonly items: { readonly checked: unknown; readonly blocks: readonly string[] }[];
-  /** The first number of each ordered list, in document order. */
   readonly starts: unknown[];
-  /** Each text block, in document order: its type, and its words and inline atoms. */
   readonly texts: { readonly type: string; readonly tokens: readonly Token[] }[];
 }
 
-/** The words and inline atoms of the text block `block`. */
 function tokensOf(block: DocumentJSON): Token[] {
   const tokens: Token[] = [];
   for (const child of block.content ?? []) {
@@ -169,7 +121,6 @@ function tokensOf(block: DocumentJSON): Token[] {
   return tokens;
 }
 
-/** What a reader reads in `doc`, whose text blocks are the nodes `textblocks` names. */
 function readingOf(doc: DocumentJSON, textblocks: ReadonlySet<string>): Reading {
   const reading: Reading = { items: [], starts: [], texts: [] };
   const visit = (node: DocumentJSON): void => {

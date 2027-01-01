@@ -1,0 +1,14 @@
+# nats-level-max-pending-too-high: the hub chart renders max_pending above 64 MiB.
+# package: ./infra/gcp/
+# must fail: TestClusteredHubChartPassesTheClosedLimitCheck
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -336,7 +336,7 @@
+ 		"cluster":   clusteredHubCluster(s),
+ 		"jetstream": jetstream,
+ 		"monitor":   pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+-		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
++		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf), "max_pending": pulumi.Int(128*1024*1024)},
+ 	}
+ 	if websocket != nil {
+ 		config["websocket"] = websocket

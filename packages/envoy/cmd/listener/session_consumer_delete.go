@@ -1,28 +1,3 @@
-// The delete of a session's consumer: the one body every delete this listener makes goes
-// through (deleteConsumer, tryDelete), the rewrite of the session's entry after its repair created
-// the consumer again (rewriteAfterDelete), the goroutine a deregistration hands its own delete to
-// (deleteAfterAnswer), the shutdown's wait for those goroutines (awaitDeletes), and the names of
-// the consumers the next interval deletes by name (failedDeletes, retryFailedDeletes). Two kinds
-// of name are kept: one whose delete failed, on every listener (tryDelete), and, on a listener
-// that runs the sweep's passes and has held the session consumers' grant, one whose session's
-// record another listener deleted, as this listener's session copy observed (keepObserved). The
-// fields that wait counts and holds off (deleteMu, deletes, deletesOff) and the names (failed)
-// stay where the type they belong to is declared (sessionDelivery, session_delivery.go).
-//
-// Four callers reach the delete, and each gives it the consumer's info when it holds one:
-//   - the deregistration, through deleteAfterAnswer, off the goroutine that answered the client
-//     (deleteSessionHandler, api.go), holding no info;
-//   - the sweep's pass over the stream's consumer list, which holds the info its own list answered
-//     (sessionConsumerSweep.pass, session_consumer_sweep.go);
-//   - the session reaper, for each record a pass deleted, holding no info
-//     (session.SessionReaper.DeleteConsumer, wired in main.go);
-//   - the retry by name of each name kept (retryFailedDeletes), holding no info.
-//
-// Each delete confirms under the session's lock that the session bucket holds no record of the
-// session, records the consumer's resume floor and removes the consumer in one bus call
-// (bus.SessionConsumers.Delete), and gives the consumer back at that floor to a session that
-// registered meanwhile (repairRegistered, session_delivery.go).
-
 package main
 
 import (
@@ -34,59 +9,29 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// consumerDelete is what one delete of a session's consumer came to (tryDelete).
 type consumerDelete uint8
 
 const (
-	// consumerDeleted: the consumer is gone, by this delete or before it.
 	consumerDeleted consumerDelete = iota
-	// consumerHeld: the session bucket holds a record of the session, so the consumer is the
-	// registration's and stands.
 	consumerHeld
-	// consumerUnread: the session's record could not be read from the bucket's leader, so the
-	// consumer stands; its name is kept for the retry by name (failedDeletes).
 	consumerUnread
-	// consumerFailed: the delete call itself failed, so the consumer may stand; its name is kept
-	// for the retry by name.
 	consumerFailed
-	// consumerRefused: the server refused the delete for want of a grant, which starts or extends
-	// the refusal episode (sessionDelivery.grantRefusal); no name is kept.
 	consumerRefused
-	// consumerNotTried: no call was made, because the listener has no session-consumer
-	// connection or a refusal episode stands (grantRefused); no name is kept.
 	consumerNotTried
 )
 
-// failedDeletes is the session consumers the next interval deletes by name, by session id, and so
-// by consumer name (bus.SessionConsumerName). It keeps two kinds. One is a consumer whose delete
-// failed: a delete by the reaper, a clean stop, a sweep pass or the retry itself, on any listener,
-// whose read of the session's record did not answer or whose delete call failed (tryDelete). The
-// other, on a listener that runs the sweep's passes and has held the session consumers' grant, is
-// the consumer of a session whose record's delete or purge this listener's session copy observed
-// and did not make (keepObserved): the listener that made it may have deleted no consumer, as one
-// whose user may not manage session consumers does not, and the record's end arms no list. Each
-// interval of the sweep's loop deletes those names (retryFailedDeletes), with no list of the
-// stream's consumers, on every listener, the edge included, which runs no sweep pass and keeps
-// names of the first kind alone: a consumer no delete reached would otherwise wait for the
-// server's inactive threshold, which records no resume floor. A delete the server refused for
-// want of a grant keeps no name. An observed delete keeps one only on a listener that has shown it
-// holds the grant, by a session consumer call the server answered (consumerGrantHeld), and not while a
-// refusal episode stands (grantRefused). A listener whose user may not manage session consumers,
-// Dispatch's or a host's, observes every record delete of the fleet, and its retry drops at most
-// one name each episode, since the server refuses the first try and the episode that refusal
-// starts stops the rest: the names it kept would grow for the life of the process. The listeners
-// that hold the grant try those consumers.
 type failedDeletes struct {
-	mu  sync.Mutex
-	ids map[string]struct{}
+	mu   sync.Mutex
+	ids  map[string]struct{}
+	owed map[string]uint64
 }
 
-// keep keeps sessionID's name for the next interval's retry.
 func (f *failedDeletes) keep(sessionID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -96,15 +41,37 @@ func (f *failedDeletes) keep(sessionID string) {
 	f.ids[sessionID] = struct{}{}
 }
 
-// forget drops sessionID's name: its consumer is gone, or a record of the session stands behind
-// it, or the server refused its delete for want of a grant.
 func (f *failedDeletes) forget(sessionID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.ids, sessionID)
+	delete(f.owed, sessionID)
 }
 
-// take removes and returns at most n of the names kept, nil when none is.
+func (f *failedDeletes) keepOwed(sessionID string, owed uint64) {
+	if owed == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.owed == nil {
+		f.owed = map[string]uint64{}
+	}
+	f.owed[sessionID] = owed
+}
+
+func (f *failedDeletes) forgetOwed(sessionID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.owed, sessionID)
+}
+
+func (f *failedDeletes) owedOf(sessionID string) uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.owed[sessionID]
+}
+
 func (f *failedDeletes) take(n int) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -122,29 +89,14 @@ func (f *failedDeletes) take(n int) []string {
 	return taken
 }
 
-// retryFailedDeletes deletes, by name, the consumer of each session whose name was kept since the
-// last interval (failedDeletes) - one whose delete failed, and one whose record another listener
-// deleted (keepObserved) - at most sessionConsumerSweepCap of them, as a pass deletes at most that
-// many, through the same delete every caller makes (tryDelete): under the session's lock, after
-// the bucket's leader confirms it holds no record of the session, recording the consumer's resume
-// floor and giving the consumer back to a session that registered meanwhile. It lists nothing. A
-// name whose delete fails again is kept again. One whose session's record now stands is dropped,
-// since that consumer is the registration's, and so is one whose consumer is gone already, which
-// the bus delete answers deleted with no error (bus.SessionConsumers.Delete): an observed delete
-// whose own listener deleted the consumer costs one try and no more. Every listener runs it at
-// each interval of the sweep's loop (startSessionConsumerSweep), the edge included.
-//
-// While a refusal episode stands it makes no call and keeps every name, as the pass does
-// (grantRefused). A delete the server refuses drops that name and starts the episode, and the
-// names this run has not reached yet are kept for the next interval.
-func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDeps) {
+func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDeps, term termFence) {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return
 	}
 	names := m.failed.take(sessionConsumerSweepCap)
+	defer m.looks.keepThroughDelete(names...)()
 	for i, sessionID := range names {
-		if ctx.Err() != nil || m.tryDelete(ctx, d, sessionID, nil) == consumerNotTried {
-			// The ones not tried, this one among them, wait for the next interval.
+		if ctx.Err() != nil || m.tryDelete(ctx, d, sessionID, nil, term) == consumerNotTried {
 			for _, left := range names[i:] {
 				m.failed.keep(left)
 			}
@@ -153,16 +105,6 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 	}
 }
 
-// keepObserved keeps sessionID's name for the next interval's retry by name (failedDeletes,
-// retryFailedDeletes): this listener's session copy observed a delete or purge of the session's
-// record that this listener did not make (session.SessionRegistry.OnDelete). The listener that
-// made it may have deleted no consumer - one whose user may not manage session consumers has that
-// delete refused, which keeps no name - and the record's end arms no list of the sweep, so without
-// this the consumer would wait out the server's inactive threshold and go with no resume floor.
-// A listener that runs the sweep's passes hooks it (startSessionConsumerSweep). It keeps a name
-// only once the server has answered a session consumer call (consumerGrantHeld), and not
-// while a refusal episode stands (grantRefused), as failedDeletes says: a listener with no
-// session-consumer connection, or whose user may not manage session consumers, keeps none.
 func (m *sessionDelivery) keepObserved(sessionID string) {
 	if m == nil || m.consumers == nil || m.grantRefused() || !m.consumerGrantHeld() {
 		return
@@ -170,17 +112,6 @@ func (m *sessionDelivery) keepObserved(sessionID string) {
 	m.failed.keep(sessionID)
 }
 
-// awaitDeletes stops starting consumer deletes off a handler's goroutine and waits, within ctx,
-// for those already running (deleteAfterAnswer). The shutdown calls it once the HTTP server has
-// stopped and before it drains the session-consumer connection those deletes run on, so a
-// deregistration that answered a moment before the stop still frees its session's slot of the
-// stream's consumer cap. A delete still running when ctx ends is left where it is and said so:
-// the connection's drain ends it, and nothing on this listener reaches again a consumer it did not
-// delete, since the name a failed delete keeps (failedDeletes) ends with this process. The
-// deregistration deleted the session's record already, so a listener that runs the sweep's passes
-// and holds the session consumers' grant observed that delete and deletes the consumer by name at
-// its next interval (keepObserved, retryFailedDeletes), and the server's inactive threshold
-// removes it where no such listener runs.
 func (m *sessionDelivery) awaitDeletes(ctx context.Context) {
 	if m == nil {
 		return
@@ -193,22 +124,6 @@ func (m *sessionDelivery) awaitDeletes(ctx context.Context) {
 	}
 }
 
-// deleteAfterAnswer deletes sessionID's consumer (deleteConsumer) off the goroutine that asked
-// for it, so a deregistration answers its caller first: a handler holds its written response
-// until it returns, and this work waits on the session's lock with no bound of its own and then
-// makes the bucket read that confirms the session is gone, the delete, which records the
-// consumer's resume floor, and the repair's own calls, which together can outlast the attempt
-// the client gave the request (LISTENER_CALL_TIMEOUT_MS, 5 s) after a KV delete that may already
-// have spent sendRequestBudget. ctx is the caller's context with its cancellation dropped
-// (context.WithoutCancel), since the registration is gone whatever the caller does next.
-//
-// The shutdown waits for every delete started here before it drains the connection they run on
-// (awaitDeletes). One that is not started because the listener is stopping is logged rather
-// than lost silently: nothing on this listener reaches that consumer again. The registration's
-// record is deleted already, so a listener that runs the sweep's passes and holds the session
-// consumers' grant observed that delete and deletes the consumer by name at its next interval
-// (keepObserved, retryFailedDeletes), and the server's inactive threshold removes it where no such
-// listener runs.
 func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps, sessionID string) {
 	if m == nil || m.consumers == nil {
 		return
@@ -224,7 +139,7 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 	m.deleteMu.Unlock()
 	go func() {
 		defer m.deletes.Done()
-		m.deleteConsumer(ctx, d, sessionID, nil)
+		m.deleteConsumer(ctx, d, sessionID, nil, nil)
 	}()
 }
 
@@ -236,8 +151,13 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // the consumer is gone (tryDelete answers what else became of it); a failure is logged, not
 // returned, since the deregistration that asked for it answers the same either way. A delete
 // whose read of the session's record did not answer, or whose delete call failed, keeps the
-// consumer's name, and the next interval deletes it by that name with no list
-// (failedDeletes, retryFailedDeletes), on every listener.
+// consumer's name for a retry by name with no list in the holder-owned sweep loop
+// (failedDeletes, retryFailedDeletes).
+//
+// A delete that brought no answer can still have been made, and the retry then finds no consumer.
+// So what the consumer owed its session is kept with the name, and the retry that finds none counts
+// it as expired, once. A retry that finds the session registered again counts nothing: the session
+// resumes at the floor the delete recorded and gets those messages.
 //
 // Under the session's lock the bucket is read again (listenerDeps.sessions), and only
 // nats.ErrKeyNotFound - no record for the session at all - lets the delete through. A record
@@ -251,12 +171,12 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // listener's, and neither half carries it alone. The lock: the subscribe path holds it from its
 // consumer call through the write of its entry (register, api.go), so a registration in flight
 // is either not started here, or finished by the time this reads. The read: it is the leader
-// of the session bucket's stream that answers it (session.SessionRegistry.RefreshFromLeader),
-// not the direct get every other read of that bucket makes, because on a replicated bucket a
-// direct get is answered by whichever copy is near enough to current, and a copy that has not
-// applied the registration's own write answers not found for a session that is live. Without
-// both halves a clean stop answered session.EntryDeleted on the entry a relaunch replaced
-// would take the live relaunch's consumer, and its relay would pause on
+// of the session bucket's stream that answers it (session.SessionRegistry.RefreshNewestFromLeader),
+// not the direct get session.SessionRegistry.Refresh makes,
+// because on a replicated bucket a direct get is answered by whichever copy is near enough to
+// current, and a copy that has not applied the registration's own write answers not found for a
+// session that is live. Without both halves a clean stop answered session.EntryDeleted on the
+// entry a relaunch replaced would take the live relaunch's consumer, and its relay would pause on
 // bus.ErrSessionConsumerNotFound until the session registered again.
 //
 // Against anything outside this process the lock settles nothing, and the bucket read is what
@@ -273,7 +193,10 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // The floor the repair uses is the floor the delete recorded, and it is one value because one
 // call records it and answers it (bus.SessionConsumers.Delete): the consumer it was read from
 // is gone, so nothing moves that floor again, and the consumer that comes back comes back where
-// the session's own resume record says it stopped. A delete that recorded nothing - a session
+// the session's own resume record says it stopped. The floor counts only for a record that names
+// the consumer it was read from (registeredTarget): this delete goes by name, so it can take a
+// consumer that a registration on another listener created after that read, at a start at or below
+// the floor, and that session is owed what it asked for again. A delete that recorded nothing - a session
 // id that names no consumer, a consumer the stream no longer held with no pending start behind
 // it - answers 0, and the repair then starts at the start the session's record names alone,
 // which is that session's own answer and never above its floor (registeredTarget).
@@ -315,47 +238,42 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
 // been logged already. Such a delete, and one the server refuses, keeps no name (failedDeletes).
-func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) bool {
-	return m.tryDelete(ctx, d, sessionID, listed) == consumerDeleted
+func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, term termFence) bool {
+	return m.tryDelete(ctx, d, sessionID, listed, term) == consumerDeleted
 }
 
-// tryDelete is deleteConsumer answering what the delete came to (consumerDelete), for the sweep's
-// pass, which arms its next list on a consumer it left standing, and for the retry by name, which
-// keeps the names it could not try. It keeps the name of a consumer whose delete failed and drops
-// the name of one it deleted, of one whose session's record stands, and of one the server refused
-// to delete for want of a grant.
-func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) consumerDelete {
+func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, term termFence) consumerDelete {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
 	}
-	// The wait for the session's lock has no bound of its own - a registration's write of its
-	// entry or a relay restart holds it - so the budget for this delete's own calls starts once
-	// the lock is held, as a relay restart times its calls from its turn and its lock
-	// (sessionRelays.restart). A budget taken before the wait could be spent in it, and the
-	// read below would then fail for a delay that cost the server nothing, leaving the consumer
-	// to the retry. The budget runs on the session delivery's clock (sessionDelivery.clk), the
-	// real clock in production.
+	defer m.looks.keepThroughDelete(sessionID)()
 	unlock := m.locks.lock(sessionID)
 	defer func() { unlock() }()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
-	// Every call made under the lock is made under a context marked so (bus.WithLockHeld): a read
-	// made while the main connection is down answers the loss at once, unsent, rather than waiting
-	// for the connection with the lock held, and the wait for it is made with the lock released
-	// (relockAfterReconnect), under the unmarked ctx.
 	locked := bus.WithLockHeld(ctx)
-	// A create of the session's consumer in flight (consumerCreate) is waited for, within its own
-	// bound, before the bucket is read: a delete that read the bucket first could find the record
-	// gone, delete nothing, and leave the consumer the create then lands behind it. The create
-	// signals its end before its landing needs the session's lock (awaitCreate), and that landing,
-	// which takes the lock after this delete, finds the session gone and does nothing (land).
+	evidence := m.expiryRelays().watchStop(sessionID)
+	defer func() {
+		evidence.release()
+		m.settleLateAnswers(locked, sessionID, evidence)
+	}()
 	m.awaitCreate(ctx, sessionID)
 	for {
-		switch _, err := d.sessions.RefreshFromLeader(locked, sessionID); {
-		case errors.Is(err, nats.ErrKeyNotFound):
-			// The session is gone, so no registration of it is left to make the create a start
-			// is kept for (keptCreate).
+		_, absent, err := d.sessions.RefreshNewestFromLeader(locked, sessionID)
+		registered := err == nil
+		if errors.Is(err, nats.ErrKeyNotFound) {
 			m.forgetKept(sessionID)
+			if m.beforeConsumerDelete != nil {
+				m.beforeConsumerDelete(sessionID)
+			}
+			registered, err = m.keepSettledPosition(locked, d.sessions.RefreshFromLeader, sessionID, evidence)
+		}
+		switch {
+		case registered:
+			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
+				slog.String("session_id", sessionID))
+			m.failed.forget(sessionID)
+			return consumerHeld
 		case m.relockAfterReconnect(ctx, sessionID, &unlock, err):
 			continue
 		case err != nil:
@@ -363,16 +281,36 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			m.failed.keep(sessionID)
 			return consumerUnread
-		default:
-			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
+		}
+		if m.looks.remembers(sessionID) {
+			listed = nil
+		}
+		deleteCtx, stopTerm, current := term.hold(locked)
+		if !current {
+			m.logger.Info("session consumer kept: this pod's receive term is over, or another pod may hold the machine's lease; the sweep of the pod holding it next deletes the consumer",
 				slog.String("session_id", sessionID))
-			m.failed.forget(sessionID)
-			return consumerHeld
+			return consumerNotTried
 		}
-		if m.beforeConsumerDelete != nil {
-			m.beforeConsumerDelete(sessionID)
+		deleted, answered, err := m.consumers.DeleteAnswered(deleteCtx, sessionID, listed)
+		cutOff := cutByTerm(err, deleteCtx, ctx)
+		stopTerm()
+		m.looks.look(sessionID, consumerLook{by: lookDelete, steps: deleted.Steps})
+		m.settleLateAnswers(locked, sessionID, evidence)
+		switch {
+		case deleted.Deleted:
+			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
+			endedByLapse(sessionID, absent)
+		case err != nil:
+			m.failed.keepOwed(sessionID, deleted.Owed)
+		default:
+			m.outcomes.expired(sessionID, expirySessionGone, m.failed.owedOf(sessionID))
 		}
-		floor, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		if cutOff {
+			m.logger.Info("session consumer delete cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the delete was over; a call it had already sent can still land",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			m.failed.keep(sessionID)
+			return consumerFailed
+		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue
 		}
@@ -389,20 +327,16 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if answered {
 			m.granted()
 		}
-		// The repair. A record the bucket holds now that this session's consumer is gone was
-		// written by a registration that landed between the read above and this delete, and that
-		// registration was answered 200 with consumer delivery, so the consumer comes back on the
-		// filter and the start the record and the bucket's newest row ask for (registeredTarget),
-		// at the floor the delete recorded. A repair whose connection was lost is made again on
-		// the new connection, and the delete is not: the consumer is gone already. A repair that
-		// created the consumer on any of its tries leaves the rewrite of the entry to this delete.
 		if m.beforeDeleteRepair != nil {
 			m.beforeDeleteRepair(sessionID)
 		}
 		created := false
 		for {
-			repair := m.repairRegistered(locked, d, sessionID, floor, repairAfterDelete)
+			repair := m.repairRegistered(locked, d, sessionID, repairFloor{seq: deleted.Floor, created: deleted.CreatedAt}, repairAfterDelete)
 			created = created || repair.created
+			if repair.gone {
+				m.looks.forget(sessionID)
+			}
 			if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
 				break
 			}
@@ -417,25 +351,39 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	}
 }
 
-// rewriteAfterDelete writes sessionID's entry back unchanged once this listener's repair after a
-// delete created its consumer again, so the listener that answers the session, whose
-// compare-and-swap at the revision it keeps is then lost, registers it in full and names the
-// consumer's new start (session.SessionRegistry.RewriteUnchanged, each compare-and-swap counted
-// on envoy_session_consumer_repair_rewrites_total as it is sent). It runs after the repair's
-// fence has ended, so a fence that ended settled has read the row again before the first attempt.
-//
-// A refusal means another write of the entry landed between the attempt's read and its write,
-// which may be that listener's own write at the revision it kept, and a lost answer cannot show
-// whether the unchanged bytes landed, so each is read and written again at once; an attempt
-// whose read failed is made again too. It ends when a write lands with its answer, when the entry
-// is gone, since nothing then keeps the session, or when ctx, the delete's own budget, ends, each
-// failed attempt writing its line. A rewrite that has not landed when ctx ends, at its deadline
-// or at the stop's cancel of the key-value loops' context, goes to the listener's pending
-// rewrites (sessionRewrites), which go on trying it on a context of their own, and which the
-// ordered stop waits for before the main client's drain. So does one whose attempt failed
-// because the connection is closed (nats.ErrConnectionClosed): no attempt on it can land, and
-// trying again at once would spin until ctx ends, a line for each attempt, where the pending
-// rewrites try again on their backoff.
+func endedByLapse(sessionID string, absent bool) {
+	if absent {
+		eventline.NewSessionEnd(sessionID, eventline.SessionEndLapsed).Write()
+	}
+}
+
+type finishedDeletes struct {
+	ctx        context.Context
+	delivery   *sessionDelivery
+	sessions   *session.SessionRegistry
+	running    sync.WaitGroup
+	beforeRead func(sessionID string)
+}
+
+func newFinishedDeletes(ctx context.Context, m *sessionDelivery, sessions *session.SessionRegistry) *finishedDeletes {
+	return &finishedDeletes{ctx: ctx, delivery: m, sessions: sessions}
+}
+
+func (f *finishedDeletes) finished(sessionID string, owed uint64) {
+	f.delivery.outcomes.expired(sessionID, expirySessionGone, owed)
+	f.running.Add(1)
+	go func() {
+		defer f.running.Done()
+		if f.beforeRead != nil {
+			f.beforeRead(sessionID)
+		}
+		ctx, cancel := clock.WithShownTimeout(f.delivery.clk(), f.ctx, sessionConsumerCallTimeout)
+		defer cancel()
+		_, absent, err := f.sessions.RefreshNewestFromLeader(ctx, sessionID)
+		endedByLapse(sessionID, absent && errors.Is(err, nats.ErrKeyNotFound))
+	}()
+}
+
 func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDeps, sessionID string) {
 	for ctx.Err() == nil {
 		_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
@@ -443,7 +391,7 @@ func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDep
 			return
 		}
 		logRewriteFailed(m.logger, sessionID, outcome, err)
-		if errors.Is(err, nats.ErrConnectionClosed) {
+		if errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrRequestLostWithConnection) {
 			break
 		}
 	}

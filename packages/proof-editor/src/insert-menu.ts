@@ -1,4 +1,5 @@
 import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
+import { createFileInput } from "@legion/design/dom";
 import type { Ctx } from "@milkdown/kit/ctx";
 import { type EditorState, Plugin } from "@milkdown/kit/prose/state";
 import { isInTable } from "@milkdown/kit/prose/tables";
@@ -9,6 +10,7 @@ import {
   EditorMenu,
   insertControl,
   type MenuChoice,
+  onMenuControlResize,
   positionMenuControl,
   registerMenuShortcut,
 } from "./editor-menu";
@@ -32,7 +34,6 @@ const BLOCK_LABELS: Record<InsertBlock, string> = {
 
 interface Place {
   id: string;
-  /** The Insert button and its key open the menu on an empty line, a slash its query. */
   trigger: "slash" | "button" | "key";
 }
 
@@ -41,6 +42,7 @@ class InsertMenu {
   private readonly input: HTMLInputElement;
   private readonly choices: readonly MenuChoice[];
   private readonly unregisterShortcut: () => void;
+  private readonly stopWatchingSize: () => void;
   private opened: (Place & { menu: EditorMenu }) | undefined;
   private chosenLine: string | null = null;
 
@@ -49,14 +51,11 @@ class InsertMenu {
     private readonly box: HTMLElement,
     ctx: Ctx
   ) {
-    this.button = insertControl(box, "Insert", "M10 4v12M4 10h12");
+    this.button = insertControl(box, "Insert", "plus");
     this.button.addEventListener("click", () => {
       if (!this.button.hidden) this.open("button");
     });
-    this.input = box.ownerDocument.createElement("input");
-    this.input.type = "file";
-    this.input.accept = PICTURE_ACCEPT;
-    this.input.hidden = true;
+    this.input = createFileInput(box.ownerDocument, { accept: PICTURE_ACCEPT });
     this.input.addEventListener("change", this.change);
     box.append(this.input);
     this.choices = [
@@ -73,6 +72,7 @@ class InsertMenu {
     view.dom.addEventListener("focus", this.update);
     view.dom.addEventListener("blur", this.update);
     this.update();
+    this.stopWatchingSize = onMenuControlResize(view, this.button, this.update);
   }
 
   open(trigger: Place["trigger"]): boolean {
@@ -100,7 +100,6 @@ class InsertMenu {
     if (!empty) return slashQuery($head)?.toLowerCase();
   }
 
-  /** Whether the Insert button or its key opened the menu, still open on the empty line. */
   isOpenOnEmptyLine(): boolean {
     const { opened } = this;
     return !!opened?.menu.isOpen && opened.trigger !== "slash" && this.query(opened) === "";
@@ -145,7 +144,6 @@ class InsertMenu {
     view.focus();
   }
 
-  /** A pick that opens a chooser starts it on the line without the menu's query. */
   private clearSlashQuery(opened: Place): void {
     if (opened.trigger !== "slash") return;
     const { view } = this;
@@ -198,6 +196,7 @@ class InsertMenu {
   destroy(): void {
     this.opened?.menu.close();
     this.unregisterShortcut();
+    this.stopWatchingSize();
     this.chosenLine = null;
     this.view.dom.removeEventListener("focus", this.update);
     this.view.dom.removeEventListener("blur", this.update);
@@ -223,8 +222,6 @@ export const insertMenuPlugin = $prose((ctx) => {
         if (text === "/") {
           view.dispatch(insert());
         } else if (controller.isOpenOnEmptyLine() && /^\p{L}+$/u.test(text)) {
-          // A letter typed into the menu that the Insert button or its key opened starts its
-          // query, which the line shows as a slash query.
           view.dispatch(view.state.tr.insertText(`/${text}`, from, to));
         } else {
           return false;

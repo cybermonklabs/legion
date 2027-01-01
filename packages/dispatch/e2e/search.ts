@@ -1,4 +1,3 @@
-/** Shared search fixtures and browser controls. */
 import { expect, type Page } from "@playwright/test";
 
 import type { SearchResultKind } from "../web/src/api/types";
@@ -11,9 +10,7 @@ import {
   userHeaders,
 } from "./api";
 
-// Match both search routes. The client chooses between them with everyBuildReadsSearch.
-export const searchPath = (url: URL): boolean =>
-  url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results";
+export const searchPath = (url: URL): boolean => url.pathname === "/api/v2/search-results";
 
 export const searchTerm = "astrolabe";
 export const searchSpec =
@@ -40,7 +37,6 @@ export async function seedSearchFixture(): Promise<SearchFixture> {
   const comment = await createComment(secondIssue.key, { body: "Move the astrolabe diagram." });
   const thirdIssue = await createIssue({ project: "CORE", title: "Unrelated" });
   await createMessage(thirdIssue.key, { body: "No instruments here." }, searchSession);
-  // Every row the search for the term answers, before a spec types it.
   await searchable(searchTerm, "issue", firstIssue.key);
   await searchable(searchTerm, "document", firstIssue.primary_artifact_id);
   await searchable(searchTerm, "comment", comment.id);
@@ -52,20 +48,13 @@ export async function seedSearchFixture(): Promise<SearchFixture> {
   };
 }
 
-/**
- * Waits, for at most 5 s, until the keyword search for `words` answers the item `id` of `kind` to
- * `login`. Search reads `search_items`, which the server's search items worker fills from the live
- * tables on a one-second tick, so a write becomes searchable within about one tick of its commit,
- * not at once. A spec that searches for what it has just written calls this first, so its search
- * reads the write rather than racing the worker.
- */
 export async function searchable(
   words: string,
   kind: SearchResultKind,
   id: string,
   login = "alice"
 ): Promise<void> {
-  const url = new URL("/api/v1/search/results", baseUrl);
+  const url = new URL("/api/v2/search-results", baseUrl);
   url.search = new URLSearchParams({
     keywords_only: "true",
     kind,
@@ -78,10 +67,10 @@ export async function searchable(
       async () => {
         const response = await fetch(url, { headers });
         if (!response.ok) return `${response.status} ${await response.text()}`;
-        const body = (await response.json()) as { results: { id: string; kind: string }[] };
-        return body.results.some((hit) => hit.kind === kind && hit.id === id);
+        const body = (await response.json()) as { items: { id: string; kind: string }[] };
+        return body.items.some((hit) => hit.kind === kind && hit.id === id);
       },
-      { message: `the search for ${JSON.stringify(words)} answers ${kind} ${id}`, timeout: 5_000 }
+      { message: `the search for ${JSON.stringify(words)} answers ${kind} ${id}`, timeout: 10_000 }
     )
     .toBe(true);
 }

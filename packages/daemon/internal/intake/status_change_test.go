@@ -2,41 +2,19 @@ package intake
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// The files under testdata/dispatch-events are real Dispatch events: each is the answer of one
-// GET of an issue's event log, read on 2026-11-20 with the deployment's Dispatch token, <KEY>
-// being the issue's key in that deployment:
-//
-//	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>/events?after=11&limit=6"
-//	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>/events?after=21&limit=6"
-//	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>/events?after=40&limit=1"
-//
-// This repository is public, so each answer went through the filter below before it was kept,
-// and then through `bunx biome format --write`. The filter keeps each event's envelope and its
-// actor's kind and id as Dispatch served them. It removes the text a person or an agent wrote
-// (titles, bodies, document diffs and summaries), the names of people and of repositories, and
-// the machine and directory of each session. StatusChangeOf reads none of those fields.
-//
-//	jq 'map((if .actor.origin then .actor.origin |= {host, session_title} else . end)
-//	  | .payload |= with_entries(select(.key | IN("key", "project", "number", "parent", "ancestors",
-//	    "status", "changed", "closed_at", "last_seq", "labels", "blocked_by", "rank", "priority",
-//	    "claim", "created_at", "updated_at", "id", "issue_key", "artifact_id", "name"))))'
-//
-// The captures came from a real Dispatch, and their project key was then replaced with the
-// neutral ACME in every string, as AGENTS.md asks, so each issue keeps its number and every other
-// byte of each event is as the filter left it.
 const dispatchEventsDir = "testdata/dispatch-events"
 
-// The sessions that wrote the captured events: the architect of ACME-3021's parent, the two
-// controller sessions of the project, and the architect of ACME-2766's parent.
 const (
 	capturedParentArchitect  = "01a1b4c8-6677-7524-b42e-6cff930d6286"
 	capturedController       = "01a1bcac-dd96-74fc-9a20-4fc75e8968ca"
@@ -45,8 +23,6 @@ const (
 	capturedDaemonOfTheIssue = "legion-daemon:ACME"
 )
 
-// readDispatchEvents is the event log a file under testdata/dispatch-events holds, one raw event
-// for each element, as dispatch.Client.EventsAfter hands the events to its caller.
 func readDispatchEvents(t *testing.T, name string) []json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dispatchEventsDir, name))
@@ -60,14 +36,6 @@ func readDispatchEvents(t *testing.T, name string) []json.RawMessage {
 	return events
 }
 
-// StatusChangeOf reads each event Dispatch writes as the set-back's check needs it: a session's
-// close, the daemon's set-back and the controller's close each change the status. A message, a
-// comment, a document version and an issue.updated that moved blocked_by alone do not, though
-// each one moves the sequence. Each event gives its own sequence and the actor Dispatch names.
-// The daemon's set-back names the session that dispatch.DaemonSession gives for the issue, so it
-// alone reads as the daemon's own event (DaemonActor), which the check passes over. A write of the
-// status the issue already shows changes nothing in Dispatch, which then writes no changed list,
-// and the reader takes it as no change.
 func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 	t.Parallel()
 	session := func(id string) dispatch.Actor { return dispatch.Actor{Kind: "session", ID: id} }
@@ -75,12 +43,10 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 		typ     string
 		changed bool
 		actor   dispatch.Actor
-		// daemon says whether the event is the daemon's own.
-		daemon bool
+		daemon  bool
 	}
 	for _, log := range []struct {
-		file string
-		// first is the sequence of the log's first event, and want what each event reads, in order.
+		file  string
 		first int64
 		want  []read
 	}{
@@ -129,7 +95,6 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 	}
 
 	t.Run("a write of the status the issue already shows", func(t *testing.T) {
-		// Event #41 with no changed list: the event Dispatch writes for a write that moved no field.
 		var event map[string]any
 		if err := json.Unmarshal(readDispatchEvents(t, "acme-2766-after-40.json")[0], &event); err != nil {
 			t.Fatalf("decode event #41: %v", err)
@@ -149,8 +114,49 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 	})
 }
 
-// An event the reader cannot decode is an error, so the set-back's check never takes a log it
-// cannot read for a log with no status change in it.
+func TestControllerStatusAuthorSurvivesLiveAndHistoryReads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, actor, changed, role string
+		want                       claim.Role
+	}{
+		{"controller status", "session-controller", "status", "controller", claim.RoleController},
+		{"unmarked status", "session-controller", "status", "", ""},
+		{"non-status edit", "session-controller", "title", "controller", ""},
+		{"the daemon's own session", dispatch.DaemonSession("LEGION-208"), "status", "controller", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := json.RawMessage(fmt.Sprintf(`{"type":"issue.updated","issue_key":"LEGION-208","seq":2,
+				"actor":{"kind":"session","id":%q},
+				"payload":{"key":"LEGION-208","status":"backlog","changed":[%q],"status_role":%q}}`, tc.actor, tc.changed, tc.role))
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			var unread []string
+			live, err := decodeDispatchEvent(event, &unread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			history, err := StatusChangeOf(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantMove int64
+			if tc.want != "" {
+				wantMove = 2
+			}
+			if got := live.(DispatchIssue); got.Requester != tc.want || got.StatusMoveSeq != wantMove {
+				t.Errorf("live requester = %q at move %d, want %q at move %d", got.Requester, got.StatusMoveSeq, tc.want, wantMove)
+			}
+			if history.Requester != tc.want {
+				t.Errorf("history requester = %q, want %q", history.Requester, tc.want)
+			}
+		})
+	}
+}
+
 func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -168,92 +174,48 @@ func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
 	}
 }
 
-// FirstStatusChange answers, over each captured log, the first event that changed the status and
-// that the daemon made (byDaemon), or that someone else made, passing over every event that
-// changed nothing and every change of the other side. A log with no such change answers nil.
-func TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor(t *testing.T) {
-	t.Parallel()
-	session := func(id string) dispatch.Actor { return dispatch.Actor{Kind: "session", ID: id} }
-	byDaemon := func(seq int64) *StatusChange {
-		return &StatusChange{Seq: seq, Changed: true, Actor: session(capturedDaemonOfTheIssue), DaemonActor: true}
-	}
-	byOther := func(seq int64, id string) *StatusChange {
-		return &StatusChange{Seq: seq, Changed: true, Actor: session(id)}
-	}
-	for _, tc := range []struct {
-		name string
-		file string
-		// from drops the log's first events, as a read after a later sequence would.
-		from     int
-		byDaemon bool
-		want     *StatusChange
-	}{
-		{name: "the daemon's set-back after a session's close", file: "acme-3021-after-11.json", byDaemon: true, want: byDaemon(14)},
-		{name: "a session's close before the daemon's set-back", file: "acme-3021-after-11.json", want: byOther(13, capturedParentArchitect)},
-		{name: "the controller's close after the daemon's set-back", file: "acme-3021-after-11.json", from: 3, want: byOther(17, capturedController)},
-		{name: "no change of the daemon's after its set-back", file: "acme-3021-after-11.json", from: 3, byDaemon: true},
-		{name: "the daemon's set-back after a later controller's close", file: "acme-2766-after-21.json", byDaemon: true, want: byDaemon(24)},
-		{name: "a later controller's close", file: "acme-2766-after-21.json", want: byOther(23, capturedLaterController)},
-		{name: "no change of the daemon's in a log that moved blocked_by alone", file: "acme-2766-after-40.json", byDaemon: true},
-		{name: "no change of another actor's in a log that moved blocked_by alone", file: "acme-2766-after-40.json"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := FirstStatusChange(readDispatchEvents(t, tc.file)[tc.from:], tc.byDaemon)
-			if err != nil {
-				t.Fatalf("read the log: %v", err)
-			}
-			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
-				t.Fatalf("FirstStatusChange(%s from #%d, byDaemon %v) = %+v, want %+v", tc.file, tc.from, tc.byDaemon, got, tc.want)
-			}
-		})
-	}
-
-	for _, daemon := range []bool{true, false} {
-		t.Run(fmt.Sprintf("an empty log, byDaemon %v", daemon), func(t *testing.T) {
-			if got, err := FirstStatusChange(nil, daemon); got != nil || err != nil {
-				t.Fatalf("FirstStatusChange(nil, %v) = %+v, %v; want nil, nil", daemon, got, err)
-			}
-		})
-	}
-}
-
-// An event FirstStatusChange cannot read before the change it looks for is StatusChangeOf's
-// error, for either side, so no caller takes a log it cannot read for one with no change in it.
-// A change met before such an event is answered, since the walk stops there.
-func TestFirstStatusChangeRefusesAnEventItCannotDecode(t *testing.T) {
-	t.Parallel()
-	unreadable := json.RawMessage(`{not json`)
-	for _, daemon := range []bool{true, false} {
-		t.Run(fmt.Sprintf("byDaemon %v", daemon), func(t *testing.T) {
-			events := append([]json.RawMessage{unreadable}, readDispatchEvents(t, "acme-3021-after-11.json")...)
-			if got, err := FirstStatusChange(events, daemon); got != nil || err == nil || !strings.Contains(err.Error(), "decode Dispatch event") {
-				t.Fatalf("FirstStatusChange over an unreadable first event = %+v, %v; want nil and StatusChangeOf's error", got, err)
-			}
-			events = append(readDispatchEvents(t, "acme-3021-after-11.json"), unreadable)
-			if got, err := FirstStatusChange(events, daemon); err != nil || got == nil || got.DaemonActor != daemon {
-				t.Fatalf("FirstStatusChange over a log whose unreadable event comes after its changes = %+v, %v; want the first change, byDaemon %v", got, err, daemon)
-			}
-		})
-	}
-}
-
-// statusLogEvent is an issue event of type typ at seq whose labelled issue stands in status under
-// title, as the person wrote it.
 func statusLogEvent(seq int, typ, status, title string) json.RawMessage {
 	return logEvent(seq, typ, "user", fmt.Sprintf(`{"key":"LEGION-755","status":%q,"title":%q,"labels":["legion"]}`, status, title))
 }
 
-// approvalLogEvent is a person's approval at seq of version 1 of the issue's document art-1.
 func approvalLogEvent(seq int) json.RawMessage {
 	return logEvent(seq, "artifact.approved", "user", `{"artifact_id":"art-1","version":1}`)
 }
 
-// The status changed after an approval at seq when an issue event after it (issue.created,
-// issue.updated or issue.closed) carries another status than the issue event before it, and
-// statusChangedAfter is the first such event's sequence. A rename keeps the status, so it is no
-// change, and a todo and a park again after the approval is a change at the todo, though the
-// status ends where it stood. Events of other kinds count for nothing. With no issue event at or
-// before seq, only a change between the later ones counts.
+// TestNewestParkUpToReadsTheStatusTheIssueWasCreatedAt: an issue created at triage stands parked from
+// its creation, so its move to backlog is a move between two parked statuses and no park (Dispatch's
+// stopCauseOf), as existingHoldOf reads the log. An issue created at todo and moved to backlog is the
+// control: that move is the park.
+func TestNewestParkUpToReadsTheStatusTheIssueWasCreatedAt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, created string
+		want          int64
+	}{
+		{name: "created at triage, then moved to backlog", created: "triage"},
+		{name: "control: created at todo, then moved to backlog", created: "todo", want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			events := []json.RawMessage{
+				statusLogEvent(1, "issue.created", tc.created, "an issue"),
+				logEvent(2, "issue.updated", "user", `{"key":"LEGION-755","status":"backlog","title":"an issue","labels":["legion"],"changed":["status"]}`),
+			}
+			park, _, err := NewestParkUpTo(events, "", 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got int64
+			if park != nil {
+				got = park.Seq
+			}
+			if got != tc.want {
+				t.Errorf("NewestParkUpTo of an issue %s = a park at %d, want %d (0 is none)", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -341,15 +303,84 @@ func TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus(t *testing.T
 	}
 }
 
-// A log the daemon cannot read cannot say the status stayed: statusChangedAfter returns the walk's
-// error (TestWalkIssueEventsRefusesAnEventItCannotDecode), here for an issue event with no payload,
-// so the preparation fails and the approval is delivered again rather than applied as though
-// nothing changed.
 func TestStatusChangedAfterRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	const want = "decode Dispatch issue payload of event 2 of 2"
 	_, err := statusChangedAfter([]json.RawMessage{approvalLogEvent(9), payloadlessLogEvent(10, "issue.updated")}, 9)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("statusChangedAfter error = %v, want one containing %q", err, want)
+	}
+}
+
+// An issue event past the scan's upper bound whose payload is no JSON object stops no scan of the
+// events up to that bound: Dispatch's event reads answer events past the reading the caller holds.
+func TestStatusReachedBetweenDecodesNoEventPastItsUpperBound(t *testing.T) {
+	t.Parallel()
+	event := func(seq int64, payload string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"ACME-1","seq":%d,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"payload":%s}`,
+			seq, seq, payload))
+	}
+	events := []json.RawMessage{event(3, `{"status":"triage"}`), event(4, `{"status":"todo"}`), event(5, `"not an object"`)}
+	if reached, err := StatusReachedBetween(events, 2, 4, "todo"); err != nil || reached != 4 {
+		t.Fatalf("StatusReachedBetween(after 2, up to 4, todo) = %d, %v; want 4 and no error", reached, err)
+	}
+	if reached, err := StatusReachedBetween(events, 2, 3, "todo"); err != nil || reached != 0 {
+		t.Fatalf("StatusReachedBetween(after 2, up to 3, todo) = %d, %v; want 0 and no error: events 4 and 5 are past the bound", reached, err)
+	}
+	if _, err := StatusReachedBetween(events, 2, 5, "done"); err == nil {
+		t.Fatal("StatusReachedBetween(after 2, up to 5, done) read past the malformed event at 5 within its bound, want its decode error")
+	}
+}
+
+// The scan reads each event's sequence before it decodes the event. It decodes no event at or before
+// its lower bound, and it ends at the first event past its upper bound, so a malformed event at the
+// lower bound, or one after the first event past the upper bound, stops no scan.
+func TestStatusReachedBetweenEndsAtTheFirstEventPastItsUpperBound(t *testing.T) {
+	t.Parallel()
+	event := func(seq int64, status string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"ACME-1","seq":%d,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"payload":{"status":%q}}`,
+			seq, seq, status))
+	}
+	for _, tc := range []struct {
+		name    string
+		events  []json.RawMessage
+		reached int64
+	}{
+		{name: "a malformed event at the lower bound", reached: 3,
+			events: []json.RawMessage{json.RawMessage(`{"id":2,"issue_key":"ACME-1","seq":2,"type":7}`), event(3, "todo")}},
+		{name: "a malformed event after the first event past the upper bound",
+			events: []json.RawMessage{event(3, "triage"), event(5, "todo"), json.RawMessage(`{"id":6,"issue_key":"ACME-1","seq":"six"}`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if reached, err := StatusReachedBetween(tc.events, 2, 4, "todo"); err != nil || reached != tc.reached {
+				t.Fatalf("StatusReachedBetween(after 2, up to 4, todo) = %d, %v; want %d and no error", reached, err, tc.reached)
+			}
+		})
+	}
+}
+
+// A scan that cannot decode an event within its bounds names the event's place in Dispatch's answer
+// and its sequence, and wraps the decode error. An event whose sequence it cannot read has no sequence.
+func TestStatusReachedBetweenNamesTheEventItCannotDecode(t *testing.T) {
+	t.Parallel()
+	triage := json.RawMessage(`{"id":3,"issue_key":"ACME-1","seq":3,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"payload":{"status":"triage"}}`)
+	for _, tc := range []struct {
+		name  string
+		event json.RawMessage
+		seq   int64
+	}{
+		{name: "an event whose type is no string", event: json.RawMessage(`{"id":4,"issue_key":"ACME-1","seq":4,"type":7}`), seq: 4},
+		{name: "an event whose sequence is no number", event: json.RawMessage(`{"id":4,"issue_key":"ACME-1","seq":"four","type":"issue.updated"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := StatusReachedBetween([]json.RawMessage{triage, tc.event}, 2, 4, "todo")
+			var logErr *dispatch.EventLogError
+			var typeErr *json.UnmarshalTypeError
+			if !errors.As(err, &logErr) || logErr.Event != 2 || logErr.Seq != tc.seq || !errors.As(err, &typeErr) {
+				t.Fatalf("StatusReachedBetween error = %#v; want an EventLogError for event 2 at sequence %d that wraps the JSON type error", err, tc.seq)
+			}
+		})
 	}
 }

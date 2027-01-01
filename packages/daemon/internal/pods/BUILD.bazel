@@ -15,12 +15,9 @@ go_library(
 
 go_test(
     name = "pods_test",
-    srcs = ["idle_decline_test.go"],
-    deadline = 900,  # keep
+    size = "small",
+    srcs = ["live_test.go"],
     embed = [":pods"],
     tags = ["x86_64"],
-    deps = [
-        "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/supervise",
-    ],
+    deps = ["//packages/daemon/internal/supervise"],
 )

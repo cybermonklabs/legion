@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { MultiSelect } from "../../components/MultiSelect";
 import { useCachedAgentText } from "../refs/AgentName";
@@ -10,19 +10,16 @@ interface AgentRecipientListProps {
   readonly onChange: (selected: string[]) => void;
   readonly selected: readonly string[];
   readonly triggerClassName?: string;
+  readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
-/**
- * The searchable list of agent sessions to send to, drawn first by the Inbox's `ComposeDialog`.
- * It reads the live registry and keeps a picked session in the list under its last title if the
- * registry stops listing it, so the reader can still see and change that pick.
- */
 export function AgentRecipientList({
   disabled,
   label,
   onChange,
   selected,
   triggerClassName,
+  triggerRef,
 }: AgentRecipientListProps): ReactNode {
   const { agents, isError, isPending, refetch } = useAgentRows();
   const text = useCachedAgentText();
@@ -52,8 +49,6 @@ export function AgentRecipientList({
       onChange={onChange}
       onOpenChange={(next) => {
         setOpen(next);
-        // The list reads the registry again as it opens, inside the shell poller's 15 s,
-        // so a session started or ended since the last poll is listed as it is now.
         if (next) void refetch();
       }}
       open={open}
@@ -62,6 +57,7 @@ export function AgentRecipientList({
       searchLabel="Search agents"
       selected={selected}
       triggerClassName={triggerClassName}
+      triggerRef={triggerRef}
     />
   );
 }

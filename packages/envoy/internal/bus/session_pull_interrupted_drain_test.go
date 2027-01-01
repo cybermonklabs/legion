@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -9,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A confirmed unsubscribe does not confirm that nats.go delivered the messages it
-// already held. Closing that connection must not make an interrupted drain succeed.
 func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -28,10 +28,8 @@ func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testin
 		}
 		flushed <- end
 	})
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(3))
 
-	// Hold receive before any real message reaches pull.queue. The subscription's
-	// pending count proves that nats.go still holds deliveries when the link closes.
 	pull.mu.Lock()
 	defer pull.mu.Unlock()
 	for i := range 3 {

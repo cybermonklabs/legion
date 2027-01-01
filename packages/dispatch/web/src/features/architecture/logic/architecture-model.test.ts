@@ -4,6 +4,7 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssue,
+  ArchitectureTreeIssueRef,
 } from "../../../api/types";
 import {
   componentPath,
@@ -19,6 +20,7 @@ function component(
   overrides: Partial<ArchitectureTreeComponent> & { id: string }
 ): ArchitectureTreeComponent {
   return {
+    dependencies: [],
     depends_on: [],
     done: 0,
     external: false,
@@ -161,7 +163,6 @@ test("splitWork orders unfinished issues by lifecycle status then newest activit
 });
 
 test("splitWork orders activity within one second by time, not by the timestamp strings", () => {
-  // As text `…00.12Z` sorts after `…00.123456Z`, the later time.
   const { done, open } = splitWork([
     issue({ key: "A", updated_at: "2026-09-17T00:00:00.12Z" }),
     issue({ key: "B", updated_at: "2026-09-17T00:00:00.123456Z" }),
@@ -185,7 +186,7 @@ test("componentPath walks from the root to the component", () => {
 test("placeChild finds a child in this component, another component, or the side lists", () => {
   const web = component({ id: "web", issues: [issue({ key: "CORE-2", parent: "CORE-1" })] });
   const server = component({ id: "server", issues: [issue({ key: "CORE-3" })] });
-  const model = {
+  const model: ArchitectureTree = {
     ...tree([web, server]),
     not_architectural: [
       { inherited_from: null, key: "CORE-4", reason: "hiring", status: "todo", title: "Hire" },
@@ -204,8 +205,8 @@ describe("predictTree (the optimistic move)", () => {
   const dispatch = component({ id: "dispatch", parent: "legion" });
   const web = component({ id: "web", parent: "dispatch" });
   const server = component({ id: "server", parent: "dispatch" });
-  const loose = { key: "CORE-9", status: "done", title: "Loose" };
-  const base = {
+  const loose: ArchitectureTreeIssueRef = { key: "CORE-9", status: "done", title: "Loose" };
+  const base: ArchitectureTree = {
     ...tree([legion, dispatch, web, server]),
     totals: {
       components_without_work: 4,

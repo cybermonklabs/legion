@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// guardedRange is a half-open Yjs client-clock range. Client ids retain all their bits when
-// written to bigint, as doc_retired_clients does; clocks fit Yjs's safe-integer bound.
 type guardedRange struct {
 	client crdt.ClientID
 	clock  uint64
@@ -43,13 +41,18 @@ func rangeColumns(ranges []guardedRange) (clients, clocks, lengths []int64) {
 	return
 }
 
-// guardedCuts resolves a marker to the smallest retained row at or above its recorded version,
-// inside the snapshot that reads that row. Compaction deliberately does not use the cuts: its
-// raw fold keeps the marked bytes, and the marker then resolves to the retained fold-point row.
 type guardedCuts struct {
 	rows  map[int64]map[crdt.ClientID][]crdt.ClockRange
 	parts map[int64][]byte
+	uncut uncutRows
 }
+
+type uncutRows bool
+
+const (
+	refuseUncutRows uncutRows = false
+	passUncutRows   uncutRows = true
+)
 
 func (c *guardedCuts) add(version int64, client int64, clock, length int64) {
 	if c.rows == nil {
@@ -61,19 +64,15 @@ func (c *guardedCuts) add(version int64, client int64, clock, length int64) {
 	addClockRange(c.rows[version], client, clock, length)
 }
 
-// addClockRange adds the range a marker's bigint columns hold to ranges, under its client.
 func addClockRange(ranges map[crdt.ClientID][]crdt.ClockRange, client, clock, length int64) {
 	id := crdt.ClientID(uint64(client))
 	ranges[id] = append(ranges[id], crdt.ClockRange{Clock: uint64(clock), Len: uint64(length)})
 }
 
-// refusedSuffix is the range of a refused client's clocks from clock to the end of the clock
-// space, every struct of that client a refusal removes.
 func refusedSuffix(clock uint64) []crdt.ClockRange {
 	return []crdt.ClockRange{{Clock: clock, Len: yjsClockEnd - clock}}
 }
 
-// cutRanges is crdt.CutUpdateV1 of update by ranges, with cut nil when it holds no struct.
 func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept, cut []byte, err error) {
 	kept, cut, err = crdt.CutUpdateV1(update, ranges)
 	if err != nil {
@@ -85,15 +84,17 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 	return kept, cut, nil
 }
 
-func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
-	rows, err := q.Query(ctx, `
-		select retained.version, g.client, g.clock, g.length
-		from doc_guarded_ranges g
+const retainedGuardsSQL = `doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
 			where artifact_id = g.artifact_id and version >= g.version
 			order by version limit 1
-		) retained
+		) retained`
+
+func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
+	rows, err := q.Query(ctx, `
+		select retained.version, g.client, g.clock, g.length
+		from `+retainedGuardsSQL+`
 		where g.artifact_id = $1 and g.version <= $2 and retained.version <= $2
 	`, room, through)
 	if err != nil {
@@ -114,10 +115,6 @@ func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through 
 	return &cuts, nil
 }
 
-// rowMarkersSQL is the JSON array of the [client, clock, length] triples of room $1's guarded
-// ranges that name the doc_updates row aliased stored, null for none: each range whose smallest
-// retained row at or above its version is that row, as readGuardedCuts resolves it. A reader of
-// single rows selects it beside each row it reads, in the same statement (splitGuardedBlob).
 const rowMarkersSQL = `(
 		select jsonb_agg(array[g.client, g.clock, g.length])
 		from doc_guarded_ranges g
@@ -128,120 +125,139 @@ const rowMarkersSQL = `(
 		  )
 	)`
 
-// split is one row's kept and guarded bytes; guarded is nil when the row's markers name nothing.
 func (c *guardedCuts) split(version int64, update []byte) (kept, guarded []byte, err error) {
 	if c == nil || len(c.rows[version]) == 0 {
 		return update, nil, nil
 	}
 	kept, guarded, err = cutRanges(update, c.rows[version])
 	if err != nil {
-		return nil, nil, fmt.Errorf("cut the guarded ranges from document update %d: %w", version, err)
+		return nil, nil, fmt.Errorf("%w: cut the guarded ranges from document update %d: %w", ErrDocumentUnloadable, version, err)
 	}
 	return kept, guarded, nil
 }
 
 func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	kept, guarded, err := c.split(version, update)
+	if err != nil && c.uncut == passUncutRows {
+		return update, nil
+	}
 	if err != nil || guarded == nil {
 		return kept, err
 	}
 	if c.parts == nil {
 		c.parts = make(map[int64][]byte)
 	}
-	// A fold can replay its source. Retain each row's cut once, not once per replay.
 	c.parts[version] = guarded
 	return kept, nil
 }
 
-func (c *guardedCuts) guarded() ([]byte, error) {
+func (c *guardedCuts) guarded(ctx context.Context) ([]byte, error) {
 	if c == nil || len(c.parts) == 0 {
 		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	parts := make([][]byte, 0, len(c.parts))
 	for _, version := range slices.Sorted(maps.Keys(c.parts)) {
 		parts = append(parts, c.parts[version])
 	}
-	return mergeUpdates(parts)
+	merged, err := mergeUpdates(parts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: merge its guarded parts: %w", ErrDocumentUnloadable, err)
+	}
+	return merged, nil
 }
 
-// guardedLoadResult keeps raw guarded bytes beside, not inside, a room's kept state. A cold
-// admission judges them on a scratch document but passes the raw pair to the live room, whose
-// OnRoomReady landing must be persisted after its observers exist.
+func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
+	guarded, err := c.guarded(ctx)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return joinGuardedPart(doc, guarded)
+}
+
+func joinGuardedPart(doc *crdt.Doc, guarded []byte) error {
+	if err := restoreGuardedScratch(doc, guarded); err != nil {
+		return fmt.Errorf("%w: restore its guarded part: %w", ErrDocumentUnloadable, err)
+	}
+	return nil
+}
+
 type guardedLoadResult struct {
-	persistence.LoadResult
+	StoredLoad
 	guarded []byte
 }
 
 type guardedLoadKey struct{}
 
-// loadRoomHistory loads room with its guarded bytes beside the kept state. The context carries a
-// sink of its own for those bytes, never a field of the result: whatever keeps that context after
-// the load would otherwise keep the loaded history reachable with it, as a losing socket preload's
-// must not be (TestALosingPreloadIsReleasedAtOnce). The sink is emptied once read.
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
 	sink := new([]byte)
-	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
+	result, err := store.LoadRoom(context.WithValue(ctx, guardedLoadKey{}, sink), room)
 	guarded := *sink
 	*sink = nil
-	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
+	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
-// stateWithGuarded is a read-only materialization, not a durable landing. Legacy, unmarked bytes
-// are applied unjudged. Only the marked bytes enter the guarded queue and membership check.
-func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
+func stateWithGuarded(ctx context.Context, state, guarded []byte, maxPending int) ([]byte, error) {
 	if len(guarded) == 0 {
 		return state, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	doc := newCappedDocumentCopy(maxPending)
 	defer doc.Destroy()
 	if err := decodeStoredState(doc, state); err != nil {
+		return nil, fmt.Errorf("%w: decode the state its guarded part joins: %w", ErrDocumentUnloadable, err)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := joinGuardedPart(doc, guarded); err != nil {
 		return nil, err
 	}
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }
 
-// AppendGuardedUpdate stores newly guarded page structs and their markers in one transaction.
-// The append reads refusals only after acquiring the same durable room lock as RefuseGuarded.
-func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
+// The append reads refusals only after acquiring the same durable room lock as RefuseGuarded. It
+// answers, beside the version, the refused suffixes that read found the update holds a struct of,
+// each client with the first clock of its refused suffix, sorted by client, which the append cut
+// out (cutRefusedGuards): a version of 0 with suffixes is an update the cut left nothing of. The
+// caller learns from them the refusals another process committed, which no message tells this one.
+func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error) {
 	ranges, err := insertedRanges(update)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, guarded: ranges}}, false)
+	var cut [][2]uint64
+	guarded := unplacedUpdate(ctx, update)
+	guarded.guarded, guarded.refusedCut = ranges, &cut
+	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{guarded}, false)
+	return version, cut, err
 }
 
-// cutRefusedGuards runs under the append's durable room lock, in a statement after that lock's
-// acquisition. A refusal that committed first can therefore never be undone by a held append.
 func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates []BrowserUpdate) ([]BrowserUpdate, error) {
 	if !slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return len(update.guarded) > 0 }) {
 		return updates, nil
 	}
-	rows, err := q.Query(ctx, `select client, from_clock from doc_refused_clients where artifact_id = $1`, room)
-	if err != nil {
-		return nil, fmt.Errorf("read the document's refused clients under its lock: %w", err)
+	from, err := readRefusedSuffixes(ctx, q, room)
+	if err != nil || len(from) == 0 {
+		return updates, err
 	}
-	refused := make(map[crdt.ClientID][]crdt.ClockRange)
-	for rows.Next() {
-		var client, from int64
-		if err := rows.Scan(&client, &from); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read the document's refused clients: %w", err)
-		}
-		refused[crdt.ClientID(uint64(client))] = refusedSuffix(uint64(from))
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the document's refused clients: %w", err)
-	}
-	if len(refused) == 0 {
-		return updates, nil
+	refused := make(map[crdt.ClientID][]crdt.ClockRange, len(from))
+	for id, clock := range from {
+		refused[id] = refusedSuffix(clock)
 	}
 	kept := make([]BrowserUpdate, 0, len(updates))
 	for _, update := range updates {
 		if len(update.guarded) > 0 {
+			if update.refusedCut != nil {
+				*update.refusedCut = refusedSuffixesIn(from, update.guarded)
+			}
 			update.Update, _, err = crdt.CutUpdateV1(update.Update, refused)
 			if err != nil {
 				return nil, fmt.Errorf("cut a refused part before storing a guarded update: %w", err)
@@ -259,7 +275,6 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 	return kept, nil
 }
 
-// yjsClockEnd is the exclusive end of the clock space ygo's decoder accepts (2^53).
 const yjsClockEnd uint64 = 1 << 53
 
 const insertGuardedRangesStatement = `
@@ -268,9 +283,6 @@ const insertGuardedRangesStatement = `
 	from unnest($3::bigint[], $4::bigint[], $5::bigint[]) as ranges(client, clock, length)
 	on conflict do nothing`
 
-// deleteLandedRangesStatement subtracts the landed ranges, retaining any not-yet-landed part of
-// a marker. Range subtraction also handles disjoint landings within one marker. Both append
-// paths queue it with the landing's own row and the rewrites landedGuardRewrites makes.
 const deleteLandedRangesStatement = `
 	with landed as (
 		select client, range_agg(int8range(clock, clock + length, '[)')) as spans
@@ -287,8 +299,6 @@ const deleteLandedRangesStatement = `
 	from removed r join landed l on l.client = r.client
 	cross join lateral unnest(int8multirange(int8range(r.clock, r.clock + r.length, '[)')) - l.spans) piece`
 
-// landedGuardRowsStatement reads, for each marker a landing overlaps, the landed part of it and
-// the smallest stored row at or above the marker's version, the row whose bytes hold that part.
 const landedGuardRowsStatement = `
 	with landed as (
 		select client, int8range(clock, clock + length, '[)') as span
@@ -306,13 +316,18 @@ const landedGuardRowsStatement = `
 	where g.artifact_id = $1::uuid
 	order by retained.version`
 
-// landedGuardRewrites moves an accepted landing's bytes out of the rows that guarded them, in
-// the transaction that stores the landing, under its durable room lock: the stored history then
-// holds each landed struct once, in the landing's row. A reader of either build replays the
-// guarded row as a skip, so the landing's own row is where the content changes, as its class
-// says; the stored-order check would otherwise find the change one row early, when the
-// predecessor's row drains the unmarked guarded copy. A rewrite changes the row's xmin, so a
-// compaction that read the row first drops its write. The marker deletion follows the rewrites.
+func throughTheEnds(landed []guardedRange) []guardedRange {
+	ends := make(map[crdt.ClientID]uint64)
+	for _, span := range landed {
+		ends[span.client] = max(ends[span.client], span.clock+span.length)
+	}
+	ranges := make([]guardedRange, 0, len(ends))
+	for client, end := range ends {
+		ranges = append(ranges, guardedRange{client: client, length: end})
+	}
+	return ranges
+}
+
 func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, landed []guardedRange) ([]writeStatement, error) {
 	if len(landed) == 0 {
 		return nil, nil
@@ -359,6 +374,7 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, land
 			what: "move a landed guarded part out of its stored row",
 		})
 	}
+	clients, clocks, lengths = rangeColumns(throughTheEnds(landed))
 	statements = append(statements, writeStatement{
 		sql:  deleteLandedRangesStatement,
 		args: []any{room, clients, clocks, lengths},
@@ -367,47 +383,69 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, land
 	return statements, nil
 }
 
-// RefuseGuarded durably removes the refused clients' suffixes from every stored blob, under the
-// same advisory lock as their appends. Only a client's first inserter rewrites or reports it.
-// Rewriting a folded row changes xmin, invalidating any compaction that read it before this.
-func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) ([]crdt.ID, error) {
+// same advisory lock as their appends. Only a client's first inserter rewrites or reports it (won).
+// Rewriting a folded row changes xmin, invalidating any compaction that read it before this. It
+// also answers, for every client of items, the suffix doc_refused_clients holds for it once this
+// call has inserted, whether this call or an earlier one won it: the refusal a room of this
+// process applies to that client's later frames (refuseGuardedLater). No clock of items moves it into
+// what the stored document holds (heldClocks), and what a refused part repeats of that leaves its row
+// with its marker.
+func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) (won, refused []crdt.ID, err error) {
 	tx, err := p.pool().Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("begin refusing a guarded document part: %w", err)
+		return nil, nil, fmt.Errorf("begin refusing a guarded document part: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var won []crdt.ID
 	from := refusedClocks(items)
+	held, err := heldClocks(ctx, tx, room, from)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, client := range slices.Sorted(maps.Keys(from)) {
-		clock := from[client]
+		clock := max(from[client], held[client])
 		result, err := tx.Exec(ctx, `
 			insert into doc_refused_clients (artifact_id, client, from_clock, cause)
 			values ($1, $2, $3, $4) on conflict do nothing
 		`, room, int64(uint64(client)), int64(clock), fmt.Sprint(cause))
 		if err != nil {
-			return nil, fmt.Errorf("record the document's refused client: %w", err)
+			return nil, nil, fmt.Errorf("record the document's refused client: %w", err)
 		}
 		if result.RowsAffected() > 0 {
 			won = append(won, crdt.ID{Client: client, Clock: clock})
 		}
 	}
 	if len(won) > 0 {
+		var repeated []guardedRange
+		for _, id := range won {
+			if end := held[id.Client]; end > 0 && end == id.Clock {
+				repeated = append(repeated, guardedRange{client: id.Client, length: end})
+			}
+		}
+		separate, err := landedGuardRewrites(ctx, tx, room, repeated)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, statement := range separate {
+			if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", statement.what, err)
+			}
+		}
 		ranges := make(map[crdt.ClientID][]crdt.ClockRange, len(won))
 		for _, id := range won {
 			ranges[id.Client] = refusedSuffix(id.Clock)
 			if _, err := tx.Exec(ctx, `
 				delete from doc_guarded_ranges where artifact_id = $1 and client = $2 and clock >= $3
 			`, room, int64(uint64(id.Client)), int64(id.Clock)); err != nil {
-				return nil, fmt.Errorf("delete refused document markers: %w", err)
+				return nil, nil, fmt.Errorf("delete refused document markers: %w", err)
 			}
 			if _, err := tx.Exec(ctx, `
 				update doc_guarded_ranges set length = $3 - clock
 				where artifact_id = $1 and client = $2 and clock < $3 and clock + length > $3
 			`, room, int64(uint64(id.Client)), int64(id.Clock)); err != nil {
-				return nil, fmt.Errorf("trim a refused document marker: %w", err)
+				return nil, nil, fmt.Errorf("trim a refused document marker: %w", err)
 			}
 		}
 		rows, err := tx.Query(ctx, `
@@ -416,7 +454,7 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 			union all select 'snapshot', version, name, state from doc_snapshots where artifact_id = $1
 		`, room)
 		if err != nil {
-			return nil, fmt.Errorf("read document blobs to remove a refused part: %w", err)
+			return nil, nil, fmt.Errorf("read document blobs to remove a refused part: %w", err)
 		}
 		type rewrite struct {
 			kind, name string
@@ -429,15 +467,15 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 			var update []byte
 			if err := rows.Scan(&write.kind, &write.version, &write.name, &update); err != nil {
 				rows.Close()
-				return nil, fmt.Errorf("read a document blob to remove a refused part: %w", err)
+				return nil, nil, fmt.Errorf("read a document blob to remove a refused part: %w", err)
 			}
 			if len(update) == 0 {
-				continue // A prune checkpoint can store no rolled-back state.
+				continue
 			}
 			kept, cut, err := cutRanges(update, ranges)
 			if err != nil {
 				rows.Close()
-				return nil, fmt.Errorf("remove a refused part from a stored document blob: %w", err)
+				return nil, nil, fmt.Errorf("remove a refused part from a stored document blob: %w", err)
 			}
 			if cut != nil {
 				write.kept = kept
@@ -446,7 +484,7 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("read document blobs to remove a refused part: %w", err)
+			return nil, nil, fmt.Errorf("read document blobs to remove a refused part: %w", err)
 		}
 		for _, write := range writes {
 			var err error
@@ -459,14 +497,88 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 				_, err = tx.Exec(ctx, `update doc_snapshots set state = $3 where artifact_id = $1 and name = $2`, room, write.name, write.kept)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("rewrite a document blob without its refused part: %w", err)
+				return nil, nil, fmt.Errorf("rewrite a document blob without its refused part: %w", err)
 			}
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit refusing a guarded document part: %w", err)
+	if refused, err = storedRefusals(ctx, tx, room, from); err != nil {
+		return nil, nil, err
 	}
-	return won, nil
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, fmt.Errorf("commit refusing a guarded document part: %w", err)
+	}
+	return won, refused, nil
+}
+
+func heldClocks(ctx context.Context, q store.Queryer, room string, refused map[crdt.ClientID]uint64) (map[crdt.ClientID]uint64, error) {
+	rows, err := q.Query(ctx, `
+		select stored.update, `+rowMarkersSQL+`
+		from doc_updates stored
+		where stored.artifact_id = $1
+		  and stored.version <= coalesce((select ceiling from doc_checkpoints where artifact_id = $1), stored.version)
+	`, room)
+	if err != nil {
+		return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+	}
+	defer rows.Close()
+	stored := crdt.NewIDSet()
+	for rows.Next() {
+		var update, markers []byte
+		if err := rows.Scan(&update, &markers); err != nil {
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+		}
+		kept, _, err := splitGuardedBlob(update, markers)
+		if err != nil {
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+		}
+		content, err := crdt.ContentIDsFromUpdateV1(kept)
+		if err != nil {
+			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+		}
+		for client := range refused {
+			for _, span := range content.Inserts.Ranges(client) {
+				stored.Add(client, span.Clock, span.Len)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the edits that the document holds: %w", err)
+	}
+	held := make(map[crdt.ClientID]uint64)
+	for client := range refused {
+		if spans := stored.Ranges(client); len(spans) > 0 && spans[0].Clock == 0 {
+			held[client] = spans[0].Len
+		}
+	}
+	return held, nil
+}
+
+func storedRefusals(ctx context.Context, q store.Queryer, room string, from map[crdt.ClientID]uint64) ([]crdt.ID, error) {
+	clients := make([]int64, 0, len(from))
+	for _, client := range slices.Sorted(maps.Keys(from)) {
+		clients = append(clients, int64(uint64(client)))
+	}
+	rows, err := q.Query(ctx, `
+		select client, from_clock from doc_refused_clients
+		where artifact_id = $1 and client = any($2::bigint[])
+		order by client
+	`, room, clients)
+	if err != nil {
+		return nil, fmt.Errorf("read the document's refused clients: %w", err)
+	}
+	defer rows.Close()
+	var refused []crdt.ID
+	for rows.Next() {
+		var client, clock int64
+		if err := rows.Scan(&client, &clock); err != nil {
+			return nil, fmt.Errorf("read the document's refused clients: %w", err)
+		}
+		refused = append(refused, crdt.ID{Client: crdt.ClientID(uint64(client)), Clock: uint64(clock)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the document's refused clients: %w", err)
+	}
+	return refused, nil
 }
 
 func refusedClocks(items []crdt.ID) map[crdt.ClientID]uint64 {
@@ -475,8 +587,6 @@ func refusedClocks(items []crdt.ID) map[crdt.ClientID]uint64 {
 	return clocks
 }
 
-// lowerRefusedClocks lowers each client's clock in into to the smallest clock of items it holds,
-// adding a client items name that into lacks.
 func lowerRefusedClocks(into map[crdt.ClientID]uint64, items []crdt.ID) {
 	for _, id := range items {
 		if before, found := into[id.Client]; !found || id.Clock < before {

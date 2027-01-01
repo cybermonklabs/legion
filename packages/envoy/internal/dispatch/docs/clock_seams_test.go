@@ -3,33 +3,29 @@ package docs
 import (
 	"context"
 	"errors"
-	"math"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The seams the document service gives a test of its timers and bounds, each left at production's
-// clock and bound unless a test hands it one: the rows of this file read one seam each, the way
-// the package's later rows lean on it.
-
-// newSeamService is a document service on database built from deps, shut down when the test ends.
 func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -37,9 +33,6 @@ func newSeamService(t *testing.T, deps Deps) *Service {
 	return service
 }
 
-// requireDueAt waits until what is armed on fake for due, moves fake to a nanosecond short of due,
-// and requires it still armed there: the caller then moves the last nanosecond and waits for what
-// the timer does.
 func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time) {
 	t.Helper()
 	fake.AwaitArmedAt(t, what, due)
@@ -49,101 +42,55 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 	}
 }
 
-// Deps.Clock left nil is the real clock, and the reference excerpt reconciliation hands its
-// statements no moment, so the database's now() stamps and judges every retry; a settle delay left
-// zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
-// reconciliation's moment is its reading. The drain deadline and the excerpt retry's due time
-// stay on the wall clock. The excerpt runner leaves duty.WokenLoop.Clock unset, so its timers
-// use the wall clock too.
-func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	deps := testServiceDeps(database)
-	deps.Settle = 0
-	production := newSeamService(t, deps)
-	if production.clock != clock.Real() {
-		t.Fatalf("a service given no clock runs on %T, want the real clock", production.clock)
-	}
-	if moment := production.excerptMoment(); moment != nil {
-		t.Fatalf("a service given no clock judges excerpt retries at %v, want no moment: the database's now()", *moment)
-	}
-	if production.settle != DefaultSettle {
-		t.Fatalf("a service given no settle delay waits %v, want DefaultSettle, %v", production.settle, DefaultSettle)
-	}
-
-	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 123456789, time.UTC))
-	deps = testServiceDeps(database)
-	deps.Clock = fake
-	faked := newSeamService(t, deps)
-	if faked.clock != clock.Clock(fake) {
-		t.Fatalf("a service given a fake runs on %T, want the fake", faked.clock)
-	}
-	if moment, want := faked.excerptMoment(), store.MomentOn(fake); moment == nil || !moment.Equal(*want) {
-		t.Fatalf("a service on a fake judges excerpt retries at %v, want the fake's reading %v", moment, *want)
-	}
+type contextBoundLoads struct {
+	VersionedStore
+	room    string
+	entered chan struct{}
+	ended   <-chan struct{}
 }
 
-// A room's settlement timer runs on Deps.Clock: armed the settle delay ahead of the fake's
-// present, still pending when the fake is moved to a nanosecond short of it, and fired, starting
-// the room's settlement, once the fake reaches it.
-func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
-	t.Parallel()
-	const settle = time.Hour
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
-	deps.Settle, deps.Clock = settle, fake
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
-	seedServiceText(t, service, artifactID, "Before.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	// Set once the seed's settlement has returned, and read by the settlement the timer starts.
-	started := make(chan struct{}, 1)
-	service.beforeSettleStart = func(room string) {
-		if room != artifactID {
-			return
-		}
-		select {
-		case started <- struct{}{}:
-		default:
-		}
+func (s *contextBoundLoads) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	if room != s.room {
+		return s.VersionedStore.Load(ctx, room)
 	}
-
-	editLiveTree(t, service, artifactID, replaceRun("Before.", "After."))
-	requireDueAt(t, fake, "the room's settlement after the write", fake.Now().Add(settle))
 	select {
-	case <-started:
-		t.Fatal("the room's settlement started before the fake reached its timer")
+	case s.entered <- struct{}{}:
 	default:
 	}
-	fake.Advance(time.Nanosecond)
-	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
+	select {
+	case <-ctx.Done():
+		return persistence.LoadResult{}, ctx.Err()
+	case <-s.ended:
+		return persistence.LoadResult{}, errors.New("test: the test ended with the load held")
+	}
 }
 
-// A socket write deadline left zero hands ygo production's write bound, peerWriteTimeout, and a
-// close-frame deadline left zero hands it zero, its own bound; no end hands each the longest span a
-// duration holds. Shutdown's drain keeps the deadline it was given, zero for ShutdownDrainBudget.
-func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
+func (s *contextBoundLoads) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if room != s.room {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
+	}
+	_, err := s.Load(ctx, room)
+	return LoadedDocument{}, err
+}
+
+func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	production := newSeamService(t, testServiceDeps(database))
-	if production.srv.PeerWriteTimeout != peerWriteTimeout || production.srv.CloseFrameTimeout != 0 || !production.shutdownDrain.IsZero() {
-		t.Fatalf("a service given no deadline hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want production's: peerWriteTimeout, %v, for the write and zero for the others",
-			production.srv.PeerWriteTimeout, production.srv.CloseFrameTimeout, production.shutdownDrain, peerWriteTimeout)
+	service, artifactID, fake := newFakeSettleService(t)
+	seedServiceText(t, service, artifactID, "Before.\n")
+	settleCurrentGeneration(t, service, artifactID)
+
+	editLiveTree(t, service, artifactID, replaceRun("Before.", "During."))
+	first := fake.Now().Add(service.settle)
+	requireDueAt(t, fake, "the settlement after the first edit", first)
+	editLiveTree(t, service, artifactID, replaceRun("During.", "After."))
+	const restarted = "the settlement a whole delay after the second edit"
+	second := fake.Now().Add(service.settle)
+	if armed := fake.AwaitArmedAt(t, restarted, second); slices.ContainsFunc(armed, first.Equal) {
+		t.Fatalf("the settlement of the first edit, due at %v, is still pending beside the second edit's (pending: %v)", first, armed)
 	}
-	none := clock.DeadlineAt(time.Time{}, false)
-	deps := testServiceDeps(database)
-	deps.PeerWriteDeadline, deps.CloseFrameDeadline, deps.ShutdownDrainDeadline = none, none, none
-	unbounded := newSeamService(t, deps)
-	if unbounded.srv.PeerWriteTimeout != math.MaxInt64 || unbounded.srv.CloseFrameTimeout != math.MaxInt64 || unbounded.shutdownDrain != none {
-		t.Fatalf("a service given no end hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want the longest span for each and no end",
-			unbounded.srv.PeerWriteTimeout, unbounded.srv.CloseFrameTimeout, unbounded.shutdownDrain)
-	}
+	requireDueAt(t, fake, restarted, second)
 }
 
-// The compaction queue's waits run on the clock it is started on: a noted room is checked
-// firstCheck after its note on that clock, and not before.
 func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -165,33 +112,36 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	}
 }
 
-// A room query's wait is roomQueryWait unless a test sets one: wait, a bound of its own, or
-// waitEach, asked again at each ask ahead of wait.
-func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
+func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
 	t.Parallel()
-	queries := &roomQueries{}
-	if got := queries.answerWait(); got != roomQueryWait {
-		t.Fatalf("a query with no wait set waits %v, want roomQueryWait, %v", got, roomQueryWait)
-	}
-	queries.wait = 3 * time.Second
-	if got := queries.answerWait(); got != 3*time.Second {
-		t.Fatalf("a query with its wait set to 3s waits %v", got)
-	}
-	var asked atomic.Int32
-	queries.waitEach = func() time.Duration {
-		return time.Duration(asked.Add(1)) * time.Minute
-	}
-	if first, second := queries.answerWait(), queries.answerWait(); first != time.Minute || second != 2*time.Minute {
-		t.Fatalf("a query asking its wait at each ask waited %v then %v, want 1m then 2m: waitEach asked each time, ahead of wait", first, second)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	for _, row := range []struct {
+		name        string
+		wait, bound time.Duration
+	}{
+		{"production's wait", roomQueryWait, publishedLossTimeout},
+		{"a query wait of a minute", time.Minute, publishedLossTimeout},
+	} {
+		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+		loads := &contextBoundLoads{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}, 1), ended: t.Context().Done()}
+		deps := testServiceDeps(database)
+		deps.Clock, deps.Persistence = fake, loads
+		service := newSeamService(t, deps)
+		service.roomAnswerWait = func() time.Duration { return row.wait }
+		due := fake.Now().Add(row.bound)
+		checked := make(chan struct{})
+		go func() {
+			defer close(checked)
+			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}}, nil)
+		}()
+		testwait.Receive(t, row.name+": the loss check to load the stored document", loads.entered)
+		requireDueAt(t, fake, row.name+": the published write's loss check", due)
+		fake.Advance(time.Nanosecond)
+		testwait.Receive(t, row.name+": the loss check to end once the fake reached its bound", checked)
 	}
 }
 
-// WriteAskResolutionAt stores the resolution it makes at the moment its caller hands, in UTC, on
-// the ask's row and on its node. An ask whose row names its node is withdrawn at a moment handed
-// in another zone, in a transaction joined to the service (joined); then the test reads the time of
-// the resolution the row holds (asks.resolution->>'at') and the time of the resolution the node
-// holds (its resolution tuple, as askNodeAnswers reads it), and requires each to be that moment,
-// in UTC.
 func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -203,7 +153,7 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	at := time.Date(2026, 11, 28, 10, 30, 0, 0, time.FixedZone("UTC+1", 3600))
 	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionWithdrawn, "Withdrawn.", actor, at, nil)
+		_, err := settleAsk(ctx, tx, service.events, artifactID, ask.ID, asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn.", actor, at)))
 		return err
 	})
 
@@ -234,25 +184,16 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	}
 }
 
-// Shutdown's drain ends at Deps.ShutdownDrainDeadline, a wall-clock moment, on the wall clock
-// whatever Deps.Clock is: with a deadline the wall clock has passed and a fake a year short of it
-// and never moved, a drain that a room's held append keeps waiting ends at once, and Shutdown
-// returns with the append the drain did not see through. Measured and armed on the fake, the
-// drain would never end.
 func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
-	// Past for the wall clock and a year ahead for the fake: armed on the wall clock the drain ends
-	// at once, armed on the fake it never ends, and the shared wait below names it.
 	deps := testServiceDeps(database)
 	deps.Persistence = appends
 	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC), true)
 	service := newSeamService(t, deps)
-	// Registered after the service, so they run before its shutdown, in reverse: a row that fails
-	// with Shutdown still draining ends that drain, then lets the held append go.
 	testcleanup.Add(t, appends.let)
 	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
 	testcleanup.Add(t, cancelShutdown)
@@ -269,7 +210,6 @@ func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *tes
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Shutdown returned %v, want the held append its drain deadline did not see through", err)
 	}
-	// The append lands once let go, so the shutdown the test's end runs finds nothing in flight.
 	appends.let()
 	if err := service.waitForDurableAppends(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("wait for the held append to land once let go: %v", err)

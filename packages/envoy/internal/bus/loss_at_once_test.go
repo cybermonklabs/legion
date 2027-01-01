@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -11,59 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A session consumer call made while its connection is down answers ErrRequestLostWithConnection at
-// once, rather than waiting for the reconnect before it sends anything: its caller holds the
-// session's lock (a registration's create, a relay restart, a delete) or the shared stream read, and
-// releases it before it waits for the connection (Reconnected). Once the connection is back the
-// call answers.
-// The order is what the row decides, not a time: each call answers the loss while its own context
-// (ownWait) is still running and the connection is still down, where a call that waited for the
-// reconnect would answer only once that context fired, the proxy being restored only after.
-//
-// The control is the same row at 2b8a5d7cbb: each call waited for the reconnect inside its own
-// budget (requestConfirmed's and Pull's ensureConnWithContext), so with the connection still down
-// it answered its own deadline's error, with whatever its caller held held all that time.
 func TestASessionConsumerCallWhileTheConnectionIsDownAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	lossAtOnceRow(t, "ses_loss_at_once", false)
 }
 
-// A session consumer call made while its connection is closed - nats.go has closed it and no
-// replacement is connected yet, the client still running - answers ErrRequestLostWithConnection at
-// once too, unsent, rather than dialling the replacement first: its caller holds what the row above
-// names, and the dial lasts until a server answers, up to ten attempts a second apart
-// (connectWithContext), so it is made by the caller's retry with nothing held (Reconnected, which
-// dials a closed connection). Each kind of request the client's calls make under a session's lock
-// or a relay's turn has a row: the shared stream read, a consumer create or update, a fenced filter
-// write, the list the sweep and the relays read, a pull, and a delete, whose first request is its
-// info read. Once the connection is back Reconnected dials the replacement and reports true only
-// then, so no retry spins on the closed connection, and the call answers.
-//
-// The proxy refuses every dial from its cut on, and the connection is closed after the cut, so no
-// replacement can connect until the row restores the proxy. The answer each call gives is the one
-// connForRequest gives at once, a connectionLost with no cause of nats.go's own; a dial through the
-// cut proxy answers its context's deadline, or, after its ten attempts, a connectionLost carrying
-// nats.go's ErrNoServers as its cause (lostIfClosed), and either fails the row.
-//
-// The control is this row with connForRequest's `!conn.IsClosed()` restored, as at b5dc181071:
-// each call dials the replacement through the cut proxy, with its caller's lock held, and the
-// first, the stream read, answers `context deadline exceeded` when its read's own 5 s bound
-// (sessionStreamReadWait) ends.
 func TestASessionConsumerCallWhileTheConnectionIsClosedAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	lossAtOnceRow(t, "ses_loss_at_once_closed", true)
 }
 
-// lossAtOnceRow makes every session consumer call of sessionID while the connection is down, its
-// proxy cut and, when closeIt is true, the connection closed after the cut, and requires each to
-// answer ErrRequestLostWithConnection at once, unsent and with no cause of nats.go's own, while its
-// own context runs and the client is not connected. It then restores the proxy and requires
-// Reconnected to report the client connected, on a replacement where the connection was closed,
-// and the stream read made then to answer. The create before the cut, which the row does not make
-// to see a loss, is made again once the connection is back where it sent nothing
-// (madeAgainOnceBack), within the row's own context (ownWait), as the calls after the restore
-// are: the client reads its connection within ConnLockWait before each request (connForRequest),
-// which a loaded runner can read down for a connection that is up.
 func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	t.Helper()
 	url := testnats.URL(t)
@@ -108,9 +67,9 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 		{"the stream read", func(ctx context.Context) error { _, err := consumers.StreamID(ctx); return err }},
 		{"a consumer create or update", func(ctx context.Context) error { _, err := consumers.Ensure(ctx, sessionID, filter, 0); return err }},
 		{"a filter write", func(ctx context.Context) error { return consumers.UpdateFilter(ctx, sessionID, filter) }},
-		{"a consumer list", func(ctx context.Context) error { _, err := consumers.ListSessionConsumers(ctx); return err }},
+		{"a consumer list", func(ctx context.Context) error { _, _, err := consumers.ListSessionConsumers(ctx); return err }},
 		{"a pull", func(ctx context.Context) error {
-			pull, err := consumers.Pull(ctx, sessionID, start.Name)
+			pull, err := consumers.Pull(ctx, sessionID, start.Name, nil)
 			if err == nil {
 				pull.Stop()
 			}
@@ -142,8 +101,6 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	if !Reconnected(ctx, lost) {
 		t.Fatal("Reconnected did not report the connection back once the proxy was restored")
 	}
-	// nats.go's own status, which Reconnected waits for: client.Connected's flag moves only once the
-	// reconnect's callback has run, after nats.go reads the connection connected.
 	if !natsReadsConnected(consumers.client) {
 		t.Fatal("Reconnected reported the connection back and the client is not connected")
 	}

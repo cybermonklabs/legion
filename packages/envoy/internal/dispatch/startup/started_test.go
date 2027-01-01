@@ -7,11 +7,12 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,17 +148,41 @@ func (p *recordingPublisher) envelopes() []contracts.Envelope {
 	return append([]contracts.Envelope(nil), p.published...)
 }
 
+// connect sets whether the publisher reports a live connection.
+func (p *recordingPublisher) connect(connected bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.disconnected = !connected
+}
+
 // register registers a server process serving commit, and deregisters it when the test ends
 // unless the test has.
 func register(t *testing.T, database *store.Store, commit string) *processes.Registration {
+	t.Helper()
+	return registerOn(t, database, commit, nil)
+}
+
+// registerStopped registers a process serving commit whose heartbeat ticks on a clock nothing
+// moves, so its row stays as the registration wrote it, as a process killed without
+// deregistering leaves its row.
+func registerStopped(t *testing.T, database *store.Store, commit string) *processes.Registration {
+	t.Helper()
+	return registerOn(t, database, commit, clocktest.New(time.Now()))
+}
+
+// registerOn is register with the registration's heartbeat on heartbeats, the real clock where
+// it is nil.
+func registerOn(t *testing.T, database *store.Store, commit string, heartbeats *clocktest.Fake) *processes.Registration {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys("startup-test-key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
-		Commit: commit, SigningKeys: keys.Fingerprints(),
-	})
+	instance := processes.Instance{Commit: commit, SigningKeys: keys.Fingerprints()}
+	if heartbeats != nil {
+		instance.Clock = heartbeats
+	}
+	registration, err := processes.Register(context.Background(), database.Pool, instance, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %q: %v", commit, err)
 	}
@@ -347,7 +372,7 @@ func TestAnUnstampedBuildIsNeverAnnounced(t *testing.T) {
 // announcement or ran before the row committed, so the other makes one more pass: it begins once
 // the row has committed, since the held publish read it, and while that publish is in flight. Only
 // then is the publish released and the holder's pass awaited. Each process then passes once more,
-// as Run would at its next Interval, with the lock free and the announcement published, so a later
+// as Run would at its next wake, with the lock free and the announcement published, so a later
 // pass that announces the build again or publishes it a second time fails requireEnvelopes, which
 // wants one row and one envelope.
 func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
@@ -458,7 +483,7 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 	announcer := New(serving(database.Pool, publisher, c1))
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	bound := clocktest.New(start)
-	announcer.publishClock = bound
+	announcer.clock = bound
 	passed := make(chan struct{})
 	go func() {
 		defer close(passed)
@@ -488,8 +513,8 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 const fixturePath = "../../../../daemon/internal/intake/testdata/dispatch/server-started.json"
 
 // The envelope of announcement 7 of commit 0f1e2d3… at a fixed time, of a build that says what this
-// one says it emits (the step and plan events, and no field added to an existing event), is, field
-// for field, the shared fixture.
+// one says it emits (the step and plan events, handoff.recorded's waits_for and result.recorded's
+// request_id, attempt_id and ran), is, field for field, the shared fixture.
 func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(fixturePath)
@@ -507,5 +532,41 @@ func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	}
 	if !reflect.DeepEqual(built, fixture) {
 		t.Fatalf("built envelope = %+v\nwant the fixture %+v", built, fixture)
+	}
+}
+
+// A whole pass's read of whether any announcement is unpublished (passRead) is served by the partial
+// index of the unpublished rows (server_build_announcements_unpublished), so it costs the same
+// however many announcements the table holds: one a release, and none is ever deleted. With 2,000
+// published announcements analyzed, the plan of its statement names the index.
+func TestTheUnpublishedReadIsServedByItsPartialIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	for _, statement := range []string{
+		`insert into server_build_announcements (commit, published_at) select 'c' || n, now() from generate_series(1, 2000) n`,
+		`analyze server_build_announcements`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	rows, err := database.Pool.Query(ctx, `explain `+passRead, processes.LiveWindow.Seconds())
+	if err != nil {
+		t.Fatalf("explain the read of the announcements: %v", err)
+	}
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("read the plan: %v", err)
+		}
+		plan = append(plan, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the plan: %v", err)
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "server_build_announcements_unpublished") {
+		t.Fatalf("the read of the announcements does not read server_build_announcements_unpublished:\n%s", strings.Join(plan, "\n"))
 	}
 }

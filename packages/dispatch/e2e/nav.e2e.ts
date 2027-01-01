@@ -1,16 +1,10 @@
 /** @stack real the sidebar's badges are counts the server computes over the issues and asks the row
  *  seeds, and the row asserts the exact set of requests the page makes of that server */
 import { createAsk, createIssue, createProject } from "./api";
+import { apiPath } from "./api-path";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { asUser } from "./users";
-
-/**
- * What the navigation shows in the two configurations the `iphone` project is part of. The row
- * below is read on a desktop and in the phone drawer, and a stubbed row runs in one
- * configuration only - `stub` or `stub-phone`, never both - so it stays here. The rest of this
- * family, the phone badge among it, is in `nav.stub.e2e.ts`.
- */
 
 const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
 
@@ -40,21 +34,13 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  // The sidebar must never fan out per issue. The one sanctioned per-issue request on the
-  // Inbox is an ask card's `GET /issues/{key}/subscribers` (`AskRecipients`, for `Reaches N`),
-  // which the card makes once the popover beside its asker's name is opened: the card's, not
-  // the navigation's, so the recorder leaves it out.
   const issueRequests: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (request.method() === "GET" && url.pathname === "/api/v1/issues") {
-      issueRequests.push(url.search);
-    }
-    if (
-      request.method() === "GET" &&
-      url.pathname.startsWith("/api/v1/issues/") &&
-      !url.pathname.endsWith("/subscribers")
-    ) {
+    const path = apiPath(url.pathname);
+    if (request.method() !== "GET" || path === undefined) return;
+    if (path === "issues") issueRequests.push(url.search);
+    else if (/(^|\/)issues(\/|$)/.test(path) && !path.endsWith("/subscribers")) {
       issueRequests.push(url.pathname);
     }
   });
@@ -66,17 +52,11 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     }
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await expect(navigation.getByRole("link", { name: "Inbox" })).toContainText("3");
-    await expect(navigation.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+    await expect(navigation.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
     await expect(navigation.locator('a[href="/projects/CORE"]')).toContainText("2");
     await expect(navigation.locator('a[href="/projects/OPS"]')).toContainText("1");
     await expect(navigation.getByRole("link", { name: "Settings" })).toBeVisible();
     await expect(navigation.getByRole("link", { name: /^(CORE|OPS)-\d+/ })).toHaveCount(0);
-    // The Inbox makes no per-issue read of its own either: the list is one `GET /inbox`, and
-    // the reading pane (INFRA-575) draws the selected question from the row it already holds.
-    // Only a question written as a decision block has its issue read, for the one field the
-    // live document is handed - whether the issue is closed (`DecisionBody` in
-    // `ReadingPane.tsx`). These three are ordinary questions, so the pane reads no issue and
-    // the navigation's one read stands alone.
     await expect.poll(() => issueRequests).toEqual(["?pinned=true"]);
     await page.screenshot({ path: testInfo.outputPath("projects-sidebar.png"), fullPage: true });
   } finally {
@@ -84,8 +64,6 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 2: a project's name with no break in it wraps
-// inside its rail entry, so the rail never scrolls sideways and the entry's count keeps its place.
 test("a project name with no break in it wraps inside its rail entry", async ({ browser }) => {
   const name = `Platform${"Infrastructure".repeat(5)}`;
   await createProject({ key: "LONG", name });
@@ -109,8 +87,6 @@ test("a project name with no break in it wraps inside its rail entry", async ({ 
     await context.close();
   }
 });
-// @firefox: the engine makes a box that scrolls a Tab stop of its own,
-// holding controls or not.
 // SLOW(>=2s): seeding sixteen projects to overflow the sidebar and walking every Tab stop on /.
 test("the sidebar navigation box makes no unnamed Tab stop @firefox", async ({ browser }) => {
   await Promise.all(

@@ -9,38 +9,26 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
-// pi-envoy writes a roleClaimEntry for a successful claim unless the session is stopping or
-// the newest record on the branch already matches the claim of the launch role. The entry data
-// is {role, session_id, client_instance_id} (packages/pi-envoy/extensions/envoy.ts:3674-3692).
-// This reader uses only role.
 const roleClaimEntry = "envoy-role-claim"
 
 const headBytes = 64 << 10
 
 type Description struct {
-	// Title and TitleSource are the title Oh My Pi shows (its title slot's, else the header's),
-	// empty when it has none.
-	Title       string
-	TitleSource string
-	// ID, Timestamp and Cwd come from the session header.
-	ID        string
-	Timestamp string
-	Cwd       string
-	// ParentSession is the header's parentSession. The pinned Oh My Pi sets it when it creates a
-	// subagent transcript (task/executor.ts:4857-4866 and SessionManager.open). It also sets it
-	// when forking (SessionManager.fork and forkFrom), branching (createBranchedSession), or
-	// moving to a sibling (session-manager.ts:3891-3904). This field alone does not identify a subagent.
+	Title         string
+	TitleSource   string
+	ID            string
+	Timestamp     string
+	Cwd           string
 	ParentSession string
-	// RoleClaim is the role token the session's last envoy-role-claim entry names, empty when it
-	// has none or that entry handed the role back.
-	RoleClaim string
+	RoleClaim     string
 }
 
-// Describe reads a session's content for its Description: the title slot and header from its first
-// records, and the role claim entries from every record. A line that is not JSON is skipped, as Oh
-// My Pi skips it.
 func Describe(content []byte) Description {
 	var d Description
 	_ = describe(&d, contentLines(content), false)
@@ -153,8 +141,6 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 			d.RoleClaim = *custom.Data.Role
 		}
 	}
-	// The title slot, when the file has one, is the title: an empty one clears the header's
-	// (session-loader.ts applyTitleSlot).
 	if hasSlot {
 		d.Title, d.TitleSource = slotTitle, slotSource
 	} else {
@@ -163,101 +149,60 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 	return nil
 }
 
-// parseTitleSlot reads the fixed-width first line Oh My Pi keeps a session's title in
-// (session-title-slot.ts). It returns false for a line that is not a title slot.
 func parseTitleSlot(line []byte) (title, source string, ok bool) {
-	var slot struct {
-		Type      string  `json:"type"`
-		V         int     `json:"v"`
-		Title     *string `json:"title"`
-		Source    *string `json:"source"`
-		UpdatedAt *string `json:"updatedAt"`
-		Pad       *string `json:"pad"`
-	}
-	if json.Unmarshal(line, &slot) != nil || slot.Type != "title" || slot.V != 1 || slot.Title == nil || slot.UpdatedAt == nil || slot.Pad == nil {
+	var slot map[string]json.RawMessage
+	if json.Unmarshal(line, &slot) != nil {
 		return "", "", false
 	}
-	if slot.Source != nil {
-		if *slot.Source != "auto" && *slot.Source != "user" {
+	var v float64
+	kind, isTitle := jsonString(slot["type"])
+	if !isTitle || kind != "title" || len(slot["v"]) == 0 || json.Unmarshal(slot["v"], &v) != nil || v != 1 {
+		return "", "", false
+	}
+	title, hasTitle := jsonString(slot["title"])
+	_, hasUpdatedAt := jsonString(slot["updatedAt"])
+	_, hasPad := jsonString(slot["pad"])
+	if !hasTitle || !hasUpdatedAt || !hasPad {
+		return "", "", false
+	}
+	if raw, named := slot["source"]; named {
+		if source, ok = jsonString(raw); !ok || (source != "auto" && source != "user") {
 			return "", "", false
 		}
-		source = *slot.Source
 	}
-	return *slot.Title, source, true
+	return title, source, true
 }
 
-type Titled struct {
-	Path string
-	Description
+type Listed struct {
+	Path               string
+	Title, TitleSource string
+	Titled             bool
 }
 
-// Titles lists every session the table holds with its title and header: the title from the row's
-// title column, where Oh My Pi keeps a title it sets under SQL storage, or, when that is NULL (a
-// row Import wrote), from the title slot or header of the content's head; the header from the
-// content's head, read as Read reads a session, the row's content and then its parts in offset
-// order, since Oh My Pi's own full write leaves the row's content empty and keeps the whole
-// session in its parts (Replace). Titles does not read role claims. Describe over the session's
-// whole content reads them. A database without the session tables returns no sessions.
-func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
-	var titled []Titled
+func List(ctx context.Context, conn *Conn) ([]Listed, error) {
+	var listed []Listed
 	err := inTransaction(ctx, conn, true, func(p pinned) error {
-		titled = nil // A retried try starts over (inTransaction).
-		// start_offset counts bytes, so parts at or past headBytes cannot contribute to the head.
-		// SQL substr counts characters for text. The buffer below keeps only the first headBytes
-		// bytes across the row and its parts.
-		rows, err := p.query(ctx,
-			"SELECT path, title, title_source, head FROM ("+
-				"SELECT path, title, title_source, 0 AS kind, 0::bigint AS start_offset, substr(content, 1, $1) AS head FROM public.omp_session_files "+
-				"UNION ALL "+
-				"SELECT p.path, f.title, f.title_source, 1, p.start_offset, substr(p.content, 1, $1) "+
-				"FROM public.omp_session_files_parts p JOIN public.omp_session_files f ON f.path = p.path WHERE p.start_offset < $1"+
-				") pieces ORDER BY path, kind, start_offset", headBytes)
+		listed = nil
+		rows, err := p.query(ctx, "SELECT path, title, title_source FROM public.omp_session_files WHERE path NOT LIKE $1 ORDER BY path", KeeperMetadataPrefix+"%")
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		var head bytes.Buffer
-		var path string
-		var title, source *string
-		started := false
-		finishRow := func() error {
-			if !started {
-				return nil
-			}
-			var d Description
-			if err := describe(&d, contentLines(head.Bytes()), true); err != nil {
+		for rows.Next() {
+			var session Listed
+			var title, source *string
+			if err := rows.Scan(&session.Path, &title, &source); err != nil {
 				return err
 			}
 			if title != nil {
-				d.Title, d.TitleSource = *title, ""
-				if source != nil {
-					d.TitleSource = *source
-				}
+				session.Title, session.Titled = *title, true
 			}
-			titled = append(titled, Titled{Path: path, Description: d})
-			return nil
+			if source != nil {
+				session.TitleSource = *source
+			}
+			listed = append(listed, session)
 		}
-		for rows.Next() {
-			var rowPath, piece string
-			var rowTitle, rowSource *string
-			if err := rows.Scan(&rowPath, &rowTitle, &rowSource, &piece); err != nil {
-				return err
-			}
-			if !started || rowPath != path {
-				if err := finishRow(); err != nil {
-					return err
-				}
-				head.Reset()
-				path, title, source, started = rowPath, rowTitle, rowSource, true
-			}
-			if remaining := headBytes - head.Len(); remaining > 0 {
-				head.WriteString(piece[:min(len(piece), remaining)])
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return finishRow()
+		return rows.Err()
 	})
 	if tableMissing(err) {
 		return nil, nil
@@ -265,5 +210,87 @@ func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
-	return titled, nil
+	return listed, nil
+}
+
+func DescribeHead(ctx context.Context, conn *Conn, path string) (d Description, ok bool, err error) {
+	var head []byte
+	err = inTransaction(ctx, conn, true, func(p pinned) error {
+		head, ok = nil, false
+		there, err := tablesThere(ctx, p)
+		if err != nil || !there.files {
+			return err
+		}
+		if err := p.queryRow(ctx, "SELECT EXISTS (SELECT FROM public.omp_session_files WHERE path = $1)", path).Scan(&ok); err != nil || !ok {
+			return err
+		}
+		head, err = readHead(ctx, p, path, headBytes, there.parts)
+		return err
+	})
+	if err != nil {
+		return Description{}, false, fmt.Errorf("read the head of session %s: %w", path, err)
+	}
+	if ok {
+		_ = describe(&d, contentLines(head), true)
+	}
+	return d, ok, nil
+}
+
+func headerLine(head []byte) (line []byte, complete bool) {
+	first, rest, cut := bytes.Cut(head, []byte("\n"))
+	if !cut {
+		return nil, false
+	}
+	if _, _, slot := parseTitleSlot(first); !slot {
+		return first, true
+	}
+	line, _, complete = bytes.Cut(rest, []byte("\n"))
+	return line, complete
+}
+
+var surrogatesInPairs = regexp.MustCompile(`^"(?s:[^\\]|\\[^u]|\\u(?:[^dD]...|[dD][0-7]..)|\\u[dD][89abAB]..\\u[dD][c-fC-F]..)*"$`)
+
+func headerID(head []byte) (id string, ok bool) {
+	line, complete := headerLine(head)
+	if !complete {
+		return "", false
+	}
+	var header map[string]json.RawMessage
+	if json.Unmarshal(line, &header) != nil {
+		return "", false
+	}
+	if kind, isString := jsonString(header["type"]); !isString || kind != "session" {
+		return "", false
+	}
+	named, isString := jsonString(header["id"])
+	if !isString || !surrogatesInPairs.Match(header["id"]) {
+		return "", false
+	}
+	return rowKey(named)
+}
+
+const maxRowKeyUnits = 255
+
+func rowKey(id string) (key string, ok bool) {
+	units := 0
+	for _, r := range id {
+		units += utf16.RuneLen(r)
+	}
+	if id == "" || units > maxRowKeyUnits || strings.Contains(id, "\x00") || !utf8.ValidString(id) {
+		return "", false
+	}
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, id), true
+}
+
+func jsonString(raw json.RawMessage) (string, bool) {
+	var s string
+	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+		return "", false
+	}
+	return s, true
 }

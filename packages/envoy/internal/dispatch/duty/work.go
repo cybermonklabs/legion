@@ -5,43 +5,19 @@ import (
 	"sync"
 )
 
-// Work counts the background work an owner runs and waits for none to be left, and, once the
-// owner stops it, refuses work that would begin after. Its zero value is ready.
-//
-// It is not a sync.WaitGroup: work may begin while Wait waits, from any count, zero included, and
-// Wait waits for that work too. A WaitGroup forbids an Add that races a Wait from zero, and the
-// owners that count here start work at shutdown (a request still in flight when the server stops
-// waiting for its HTTP drain starts its keyed run then). A Wait therefore reads the count again
-// each time idle closes, and returns only once it reads none running.
-//
-// An owner that must refuse work once its shutdown begins calls Stop, after which Begin and Go
-// refuse and count nothing. Close is Stop then Wait, for an owner whose stop no other mutex
-// guards. An owner whose workers need its own mutex while the wait runs calls Stop under that
-// mutex, releases it, and then calls Wait: Close under the mutex would wait for workers that
-// cannot end until it is released.
 type Work struct {
-	mu sync.Mutex
-	// stopped is set by Stop: every later Begin is refused.
+	mu      sync.Mutex
 	stopped bool
-	// running is how many units of work have begun and not yet ended.
 	running int
-	// idle is the channel a waiter blocks on while work runs: made by the first waiter of a run of
-	// work (busy), so work no one waits for makes none, and closed and dropped when running falls
-	// to zero.
-	idle chan struct{}
+	idle    chan struct{}
 }
 
-// Begin counts n units of work as running, all or none, and answers true; once Stop has run it
-// answers false and counts nothing, so the caller starts none of them. Each unit it counts ends
-// with one Done. It may run while Wait waits, from zero included, and that Wait waits for these
-// units too. It panics on an n below zero.
 func (w *Work) Begin(n int) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.beginLocked(n)
 }
 
-// beginLocked is Begin's step; the caller holds w.mu.
 func (w *Work) beginLocked(n int) bool {
 	if n < 0 {
 		panic("duty: Work.Begin of a negative count")
@@ -53,16 +29,12 @@ func (w *Work) beginLocked(n int) bool {
 	return true
 }
 
-// Done ends one unit of work that Begin counted; the count falling to zero lets every Wait
-// return. It panics when no unit is running, since a Done that Begin did not count is a
-// programming error.
 func (w *Work) Done() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.doneLocked()
 }
 
-// doneLocked is Done's step; the caller holds w.mu.
 func (w *Work) doneLocked() {
 	if w.running == 0 {
 		panic("duty: Work.Done with no work running")
@@ -74,32 +46,80 @@ func (w *Work) doneLocked() {
 	}
 }
 
-// Go runs f on a goroutine of its own, counted from before it starts until it returns, and
-// answers true; once Stop has run it answers false and runs nothing.
-func (w *Work) Go(f func()) bool {
-	if !w.Begin(1) {
+func (w *Work) Go(first func(), rest ...func()) bool {
+	if !w.Begin(1 + len(rest)) {
 		return false
 	}
-	go func() {
-		defer w.Done()
-		f()
-	}()
+	w.launch(first)
+	for _, work := range rest {
+		w.launch(work)
+	}
 	return true
 }
 
-// Wait returns once no work runs. Work may begin while it waits, from any count, zero included,
-// and it waits for that work too. It does not stop admission: work may begin after it returns,
-// unless the owner called Stop.
+// GoHeld starts work for a caller that runs on a place w already counts, and counts it on a place
+// of its own. Stop does not refuse it, since the work it belongs to was admitted before. It panics
+// where w counts nothing.
+func (w *Work) GoHeld(work func()) {
+	w.mu.Lock()
+	if w.running == 0 {
+		w.mu.Unlock()
+		panic("duty: Work.GoHeld with no work running")
+	}
+	w.running++
+	w.mu.Unlock()
+	w.launch(work)
+}
+
+func (w *Work) launch(work func()) {
+	go func() {
+		defer w.Done()
+		work()
+	}()
+}
+
+// Reserve holds one place on w's count for work the caller starts later with the reservation's
+// Go, or gives back with its Release. It answers false, holding nothing, once w is stopped. A Go
+// on a held place is never refused, so a caller that reserves before it commits never commits
+// work that a later Stop drops.
+func (w *Work) Reserve() (*Reservation, bool) {
+	if !w.Begin(1) {
+		return nil, false
+	}
+	return &Reservation{work: w}, true
+}
+
+// Reservation is one place on a Work's count that Reserve holds. One goroutine uses it.
+type Reservation struct {
+	work *Work
+	used bool
+}
+
+// Go starts work on the reserved place, which the work's return gives back.
+func (r *Reservation) Go(work func()) {
+	if r.used {
+		panic("duty: a Reservation started or released twice")
+	}
+	r.used = true
+	r.work.launch(work)
+}
+
+// Release gives the reserved place back unused. After Go it does nothing, so a caller can defer
+// it beside the Go of its success path.
+func (r *Reservation) Release() {
+	if r.used {
+		return
+	}
+	r.used = true
+	r.work.Done()
+}
+
 func (w *Work) Wait() {
 	for idle := w.busy(); idle != nil; idle = w.busy() {
 		<-idle
 	}
 }
 
-// WaitContext is Wait that answers ctx.Err() once ctx ends first, and nil once no work runs. It
-// reads the count before it reads ctx, so with no work running it answers nil at once even on a
-// context that has already ended, and a caller may read whether work runs by calling it with an
-// ended context. It starts no goroutine, so none is left behind when ctx ends.
 func (w *Work) WaitContext(ctx context.Context) error {
 	for idle := w.busy(); idle != nil; idle = w.busy() {
 		if err := ctx.Err(); err != nil {
@@ -113,8 +133,6 @@ func (w *Work) WaitContext(ctx context.Context) error {
 	return nil
 }
 
-// busy is the channel that closes once no work runs, or nil when none runs now. It makes the
-// channel when the run of work has none yet.
 func (w *Work) busy() <-chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -127,25 +145,33 @@ func (w *Work) busy() <-chan struct{} {
 	return w.idle
 }
 
-// Stop refuses every later Begin and Go; work already running goes on, and its Done counts as
-// before. It does not wait: an owner calls Wait after it, or Close for both.
+func (w *Work) Idle() <-chan struct{} {
+	if idle := w.busy(); idle != nil {
+		return idle
+	}
+	idle := make(chan struct{})
+	close(idle)
+	return idle
+}
+
 func (w *Work) Stop() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.stopped = true
 }
 
-// Stopped reports whether Stop has run. An owner that refuses to queue an item without starting
-// work for it reads this, and counts nothing.
 func (w *Work) Stopped() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.stopped
 }
 
-// Close is Stop, then Wait: it refuses later work and returns once the work already running has
-// ended. It is for an owner whose stop no other mutex guards. An owner whose workers need its own
-// mutex while the wait runs calls Stop under that mutex, releases it, and then calls Wait.
+func (w *Work) Running() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.running
+}
+
 func (w *Work) Close() {
 	w.Stop()
 	w.Wait()

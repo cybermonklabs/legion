@@ -1,34 +1,28 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// hostStartWait bounds the credential wait of the starts TestAHostsListenerReadsTheStreamAndMakesNone
-// runs: each start meets no refusal of its credential, so the bound only shortens a start that
-// waits one out, as an owning start under the host's grant would wait out the refusal of its
-// create.
 const hostStartWait = 5 * time.Second
 
-// A host's listener (ENVOY_LISTENER_ROLE=host) connects as the user that every session on its
-// host shares, whose grant (natsgrant.Host) holds no create or update of any stream, so it owns
-// none: its start reads the notification stream and changes nothing of it. On a server that holds
-// no stream the start ends at once naming the missing stream, having sent no create; a listener
-// with a user of its own (natsgrant.Listener), which owns the stream, then creates it, and the
-// host's listener's start connects and leaves the stream's configuration as it found it.
 func TestAHostsListenerReadsTheStreamAndMakesNone(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	hostSeed, hostPublic := testnats.User(t)
 	ownerSeed, ownerPublic := testnats.User(t)
-	host, owner := natsgrant.Host("host-a"), natsgrant.Listener("hub-a")
+	host, owner := natsgrant.Host("host-a"), natsgrant.Listener("hub-a", storeWords)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: hostPublic, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: ownerPublic, Publish: owner.Publish, Subscribe: owner.Subscribe},
@@ -68,5 +62,46 @@ func TestAHostsListenerReadsTheStreamAndMakesNone(t *testing.T) {
 	}
 	if !reflect.DeepEqual(found.Config, made.Config) {
 		t.Fatalf("the host's listener's start changed the stream from %+v to %+v", made.Config, found.Config)
+	}
+}
+
+func TestAHostsListenerSendsOneSearchOfTheKeptMessagesAtATime(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	owner, err := connectListenerBus(config.Service{NATSURLs: []string{url}}, nil, "hub-a", newNATSStart(hostStartWait))
+	if err != nil {
+		t.Fatalf("connect the listener that owns the stream: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	kept := keepUnended(t, owner, "kept-host-turns")
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	host, err := connectListenerBus(config.Service{NATSURLs: []string{relay.URL()}, HostListener: true}, nil, listenerTryInstance, newNATSStart(hostStartWait))
+	if err != nil {
+		t.Fatalf("connect the host's listener: %v", err)
+	}
+	t.Cleanup(host.Close)
+	ctx, held := testwait.Context(t), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(answer)
+	relay.HoldNext(held)
+	first := make(chan error, 1)
+	go func() {
+		_, err := host.NextKeptOfAnyRole(ctx, kept)
+		first <- err
+	}()
+	testwait.Until(t, "the first search to reach the relay", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+
+	waits, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if _, err := host.NextKeptOfAnyRole(waits, kept); !errors.Is(err, context.DeadlineExceeded) || relay.Sent() != 1 {
+		t.Errorf("with the first search of a host's listener unanswered another one ended with %v and %d were sent, want it to wait until its context ended, unsent", err, relay.Sent())
+	}
+
+	answer()
+	if err := testwait.Receive(t, "the first search to end once it is answered", first); err != nil {
+		t.Errorf("the first search: %v", err)
 	}
 }

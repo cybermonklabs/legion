@@ -2,23 +2,16 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// processRegistryLock is processes.registryLock, which this package cannot import, spelled again.
 const processRegistryLock int64 = 0x4450524F43524547
 
-// Registration.renew holds the registry advisory lock, reads its row's liveness, and then
-// updates heartbeat_at in the same transaction. Stage the migration between that SELECT and
-// UPDATE. SHARE ROW EXCLUSIVE permits the SELECT and never upgrades; the migration can commit
-// before the UPDATE. A control that drops a trigger instead upgrades to ACCESS EXCLUSIVE while
-// holding SHARE ROW EXCLUSIVE, closing a cycle with the UPDATE's ROW EXCLUSIVE request.
 func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
@@ -47,8 +40,6 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 	if _, err := heartbeat.Exec(ctx, `select pg_advisory_xact_lock($1)`, processRegistryLock); err != nil {
 		t.Fatalf("take the heartbeat's registry lock: %v", err)
 	}
-	// The SELECT and UPDATE below are Registration.renew's live-row path in processes.go;
-	// the test enlarges only their time bounds so the arranged migration wait can be observed.
 	var live bool
 	if err := heartbeat.QueryRow(ctx, `
 		select heartbeat_at > clock_timestamp() - make_interval(secs => $2)
@@ -64,7 +55,7 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 	go func() { migrated <- database.migrate(ctx, through) }()
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "server_processes", migrated)
 
-	heartbeatPID := heartbeat.Conn().PgConn().PID()
+	heartbeatPID := BackendPID(heartbeat)
 	updated, heartbeatErr := heartbeat.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, instance)
 	if heartbeatErr == nil {
 		if updated.RowsAffected() != 1 {
@@ -85,12 +76,11 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 		{"gate retirement", migrationErr},
 	} {
 		if result.err == nil {
-			t.Logf("%s SQLSTATE=00000", result.name)
+			t.Logf("%s SQLSTATE=%s", result.name, pgerrcode.SuccessfulCompletion)
 			continue
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(result.err, &pgErr) {
-			t.Logf("%s SQLSTATE=%s detail=%s where=%s", result.name, pgErr.Code, pgErr.Detail, pgErr.Where)
+		if refused := ReadSQLState(result.err).PgError(); refused != nil {
+			t.Logf("%s SQLSTATE=%s detail=%s where=%s", result.name, refused.Code, refused.Detail, refused.Where)
 		}
 		t.Errorf("%s failed: %v", result.name, result.err)
 	}

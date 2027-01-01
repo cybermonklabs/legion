@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
-// keySigner signs a digest with key, as Cloud KMS signs one with a key version it holds, and
-// records each digest it was asked to sign.
 type keySigner struct {
 	key     *rsa.PrivateKey
 	digests [][32]byte
@@ -32,11 +31,6 @@ type refusingSigner struct{ err error }
 
 func (s refusingSigner) SignRS256(context.Context, [32]byte) ([]byte, error) { return nil, s.err }
 
-// TestSignWithSignsTheJWTSignOfTheSameKeySigns: a Signer is handed the SHA-256 digest of the
-// signing input and nothing else, and the JSON Web Token SignWith makes of its signature is the one
-// Sign makes with the key itself (RSASSA-PKCS1-v1_5 is deterministic), so GitHub reads the two
-// alike. Named revert: sign the signing input's bytes rather than their digest, or hash it twice,
-// and the token's signature no longer verifies against the key's public half.
 func TestSignWithSignsTheJWTSignOfTheSameKeySigns(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -88,14 +82,43 @@ func TestSignWithSignsTheJWTSignOfTheSameKeySigns(t *testing.T) {
 	}
 }
 
-// TestSignWithAnswersTheSignersFailureAndNoToken: a signer that fails makes no token, and its
-// error is wrapped, so the caller can tell the class of the failure. Named revert: answer a token
-// with an empty signature on a failure, and the token row fails.
 func TestSignWithAnswersTheSignersFailureAndNoToken(t *testing.T) {
 	t.Parallel()
 	refusal := errors.New("refused")
 	jwt, err := githubappjwt.SignWith(t.Context(), "5341240", refusingSigner{err: refusal}, time.Now())
 	if jwt != "" || !errors.Is(err, refusal) {
 		t.Fatalf("SignWith over a failing signer = %q, %v; want no token and the signer's error", jwt, err)
+	}
+}
+
+type fixtureSigner struct {
+	publicKey rsa.PublicKey
+	signature []byte
+}
+
+func (s fixtureSigner) SignRS256(_ context.Context, digest [32]byte) ([]byte, error) {
+	return s.signature, rsa.VerifyPKCS1v15(&s.publicKey, crypto.SHA256, digest[:], s.signature)
+}
+
+// Control: change a header field or reorder the claims in the legacy encoding.
+func TestSignWithKeepsTheGitHubAppJWTBytes(t *testing.T) {
+	t.Parallel()
+	// The signature belongs to a throwaway fixture key. Its public half lets the
+	// fixture signer return it only for the digest it actually signs.
+	const modulus = "f1fe098f8726c1f33cd9a34f1da5f2fb5754c5fd0012a252f7e8889420b1af28300b2a6e1de3f5555966acb153dda4449ca50735d5f40b9d631bef4cff936829466095632e51f4ec26f919235e99c24a6533a67671190938c3c8fc458a1e737bd1c41a37d440d2b63a8f6872de9c6d6ffbd41952da466e1c89d1ef90795e4e30567af6df99e3c912c7532a01efe7806e28471daa07c866f8523c557d405baf2b85c644b31c827a7092c6964c080066cd4ff807e3ee754ce7953994ba12f562be0d612aedab630a9c4b7985dee235be0bc3a4843f7a5e0b132bd8412bda80fe72854cd19f547e683e816477775db27cfc97fe62f85d8a13bb290dfc9cfa1318e5"
+	const signature = "5sge_Kbdp4Jdjbfscvkebp7GhVXJ6WVZwCbmFEnBJOe7CZ8TXhWR4lyzw_Tbu-BjZRExvg2yr-EI6itPXtpovr-X6VpxDHDVa61hKuRr-4di-qtaF1qVDIr6phqVQ0nsxjZl20x8CQLpjvsdIyMhq7wIXPbL7KawBmqDeqxq73AyPLf9vrVTBzqSG0mx_DTdpgVbp9tz-eZ02qPsfvJyDxNkXCe9W6lxPOy5xz1_gkHuiN36bWA5wjVKk3mTgH6XdN9Mg638gWTDwbuXg8KJFk9ZFc95ymCORQfyE6GdDB0NVMoCLIhjX4i74W-suAp7iyQserFhIJsfPmioOR1ZfA"
+	const want = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE4MDAwMDA1NDAsImlhdCI6MTc5OTk5OTk0MCwiaXNzIjoiZml4dHVyZS1hcHAifQ." + signature
+	n, ok := new(big.Int).SetString(modulus, 16)
+	if !ok {
+		t.Fatal("invalid RSA fixture modulus")
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(signature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := fixtureSigner{publicKey: rsa.PublicKey{N: n, E: 65537}, signature: sig}
+	got, err := githubappjwt.SignWith(t.Context(), "fixture-app", signer, time.Unix(1_800_000_000, 0))
+	if err != nil || got != want {
+		t.Fatalf("SignWith did not reproduce the original JWT bytes: %v", err)
 	}
 }

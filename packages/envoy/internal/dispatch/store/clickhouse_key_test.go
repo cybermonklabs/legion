@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// WithClickHouseMigrationKey runs its function only while its session holds
-// clickHouseMigrationLockKey, and frees the key when it returns. While another session holds the
-// key the runner polls and has not run the function; once that session lets the key go, the
-// function runs with the key held, so a third session is refused it, while the Postgres runner's
-// own key stays free, since the two never wait on each other; after the return the key is free.
-// Control: a runner that took no key would run the function while the holder still had it, which
-// the first check fails on.
 func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -33,7 +26,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	held := make(chan inside, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- store.WithClickHouseMigrationKey(ctx, func(context.Context) error {
+		done <- store.WithClickHouseMigrationKey(ctx, func(context.Context, func(context.Context) error) error {
 			close(ran)
 			held <- inside{clickHouseFree: keyFree(t, holder, clickHouseMigrationLockKey), migrationFree: keyFree(t, holder, migrationLockKey)}
 			return nil
@@ -60,7 +53,39 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	}
 }
 
-// keyFree reports whether conn's session can take key at once, and gives it back if it did.
+func TestWithClickHouseMigrationKeysHeldEndsWithItsSession(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := testwait.Context(t)
+	other, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect another session: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close(context.WithoutCancel(ctx)) })
+	if err := store.WithClickHouseMigrationKey(ctx, func(ctx context.Context, held func(context.Context) error) error {
+		if err := held(ctx); err != nil {
+			t.Errorf("while its session holds the key, held = %v, want nil", err)
+		}
+		if _, err := other.Exec(ctx, `
+			select pg_terminate_backend(pid) from pg_locks
+			where locktype = 'advisory' and granted and (classid::bigint << 32) | objid::bigint = $1
+				and database = (select oid from pg_database where datname = current_database())
+		`, clickHouseMigrationLockKey); err != nil {
+			return err
+		}
+		testwait.Until(t, "another session to be granted the key", func() (bool, bool) {
+			free := keyFree(t, other, clickHouseMigrationLockKey)
+			return free, free
+		})
+		if err := held(ctx); err == nil {
+			t.Error("once another session can take the key, held = nil, want an error")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithClickHouseMigrationKey = %v, want nil", err)
+	}
+}
+
 func keyFree(t *testing.T, conn *pgx.Conn, key int64) bool {
 	t.Helper()
 	var granted bool

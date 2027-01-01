@@ -8,15 +8,7 @@ import {
 } from "./as-of-stand-in";
 import { ISSUE } from "./dispatch-command-surface-responses";
 
-// A token that carries a cut reads Dispatch at that cut, whatever `--as-of` the command is given
-// (dispatch://INFRA-4620, decision 6). Whoami names the cut, and each of the seven read commands,
-// run with no `--as-of` and with a later one, sends the token's cut as `as_of` to each route of
-// kind "answers", calls no route that holds no history, names the token's cut in its `Left out
-// at` line, and counts from it. The test's clock stands years after both times.
-
-/** The cut the token carries. */
 const TOKEN_CUT = "2026-11-05T08:00:00Z";
-/** A later `--as-of`, a week after the token's cut, which the token's cut replaces. */
 const LATER = "2026-11-12T08:00:00Z";
 const CLOCK = "2031-06-01T00:00:00Z";
 
@@ -31,8 +23,6 @@ afterAll(() => {
   standIn.stop();
 });
 
-/** What a run under the token's cut printed that only a count from that cut prints: the answers'
- *  window, each open ask's age and the Inbox's left-out Later band. */
 function countedFrom(argv: readonly string[], stdout: string): string[] {
   const opened = Date.parse(ASK_OPENED);
   const hours = Math.floor((Date.parse(TOKEN_CUT) - opened) / 3_600_000);
@@ -70,10 +60,6 @@ describe("a token's cut replaces --as-of", () => {
   }
 });
 
-// `dispatch issues` is no read command of the seven, so it reads no whoami and sends no `as_of`,
-// but under a token that carries a cut Dispatch answers its listing as of that cut all the same,
-// and leaves out where each route reaches. The listing then names the route, and says nothing of
-// whether it reaches anyone: no value of the present, and no `undefined`.
 describe("dispatch issues under a token's cut", () => {
   test("names a route whose reach the listing left out, and claims no reach for it", async () => {
     const argv = ["issues", "--project", "DSP"];
@@ -94,9 +80,6 @@ describe("dispatch issues under a token's cut", () => {
     });
   });
 
-  // `--json` and the call's details carry each row's route members. A listing at the cut left
-  // them out, and a `null` there would say the present's "no route", "nobody holds it" or "no
-  // reason": a member left out is left out of the row, and a listing of the present keeps null.
   test("--json leaves out of each row a route member the listing left out, and keeps null at the present", async () => {
     const argv = ["issues", "--project", "DSP", "--json"];
     const present = await standIn.run(argv);

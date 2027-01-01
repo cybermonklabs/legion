@@ -1,22 +1,5 @@
 package pmdoc
 
-// The pmdoc differential's judgment, run in the head's binary alone (gen/differential.sh, which
-// copies differential_test.go into the base revision and this file nowhere): it may name what this
-// revision holds, where the reading beside it may not.
-//
-// Among what TestDifferentialCompare counts: a document the head reads as the engine but its
-// writer refuses, because of the rendering it would store, is reported ("refused by the writer")
-// and gates where the base stores it ("newly refused by the writer"); any other document the base
-// stores and the head does not is reported ("newly refused"). A document the engine itself threw
-// on is reported ("engine cannot read"), the throw being the engine's own; one whose reading Go's
-// schema refuses gates ("engine reading Go's schema refuses"), since no other gate can judge a
-// document Go cannot hold.
-//
-// With no base (PMDOC_DIFF_NO_BASE=1, which gen/differential.sh sets under the no-base fact
-// CI_COMPARISON_KIND=none) there is no base revision: the comparison reads the head's dump alone
-// and judges each document by every gate and report but those of flagAgainstBase, which compare
-// the head with the base and which it prints as NO-BASE lines that judge nothing.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -31,24 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// diffSide is what one revision does with one document.
 type diffSide struct {
-	dump diffDump
-	// stores: the write is taken and the tree renders, with nothing panicking.
-	stores bool
-	// correct: it stores the document as the engine reads it, in markdown both readers read back
-	// as that tree.
-	correct bool
-	// renders: the engine's tree renders into markdown both readers read back as that tree.
-	renders bool
-	// engineOnly: it stores a tree Go reads back as written and the engine reads otherwise.
-	engineOnly bool
-	// Why correct fails: the tree differs from the engine's reading, or the engine reads the
-	// rendering back otherwise (Go's read-back is in dump).
+	dump                           diffDump
+	stores                         bool
+	correct                        bool
+	renders                        bool
+	engineOnly                     bool
+	tree                           *Node
 	ReadsAsEngine, EngineReadsBack bool
 }
 
-// diffRenderings is the engine's reading of one revision's two renderings of a document.
 type diffRenderings struct {
 	ID           string       `json:"id"`
 	Render       *diffReading `json:"render"`
@@ -56,11 +31,11 @@ type diffRenderings struct {
 }
 
 func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
-	side := diffSide{dump: dump}
 	var tree *Node
 	if dump.Tree != nil {
 		tree, _ = FromJSON(dump.Tree)
 	}
+	side := diffSide{dump: dump, tree: tree}
 	side.stores = dump.Write == "" && tree != nil && dump.Render != nil && len(dump.Panics) == 0
 	engineBack := diffTree(reading.Render)
 	side.EngineReadsBack = tree != nil && engineBack != nil && StripAnchorMarks(tree).Equal(engineBack)
@@ -72,15 +47,29 @@ func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
 	return side
 }
 
-// differs reports whether two renderings differ, one missing counting as a difference.
 func differs(base, head *string) bool {
 	return base == nil || head == nil || *base != *head
 }
 
-// flagAgainstBase flags each gate and report that compares what the head does with one document
-// with what the base does, which a run with no base (PMDOC_DIFF_NO_BASE=1) has nothing to compare
-// with, so TestDifferentialCompare calls it only with a base. writerRefuses is whether the head's
-// writer refuses the rendering it would store (refusesItsRendering).
+func linkedImages(doc *Node) []*Node {
+	var images []*Node
+	if doc == nil {
+		return nil
+	}
+	Walk(doc, func(node *Node) bool {
+		if _, _, linked := imageLink(node); linked {
+			images = append(images, node)
+		}
+		return true
+	})
+	return images
+}
+
+func keepsLink(image, kept *Node) bool {
+	want, got := attrsOf[ImageAttrs](image.Attrs.Core), attrsOf[ImageAttrs](kept.Attrs.Core)
+	return equalAttr(want.Link, got.Link) && equalAttr(want.LinkTitle, got.LinkTitle)
+}
+
 func flagAgainstBase(sides [2]diffSide, writerRefuses bool, flag func(class string, sides [2]diffSide)) {
 	base, head := sides[0], sides[1]
 	switch {
@@ -91,8 +80,6 @@ func flagAgainstBase(sides [2]diffSide, writerRefuses bool, flag func(class stri
 	case !base.correct && head.correct:
 		flag("fixed", sides)
 	}
-	// A fixed point base kept of a document it read otherwise than the editor is a misread kept
-	// stable; it is counted apart, and only one of a document base read as the editor gates.
 	switch lost := base.dump.FixedPoint && !head.dump.FixedPoint; {
 	case lost && base.ReadsAsEngine:
 		flag("lost fixed point", sides)
@@ -122,14 +109,6 @@ func flagAgainstBase(sides [2]diffSide, writerRefuses bool, flag func(class stri
 	}
 }
 
-// refusesItsRendering reports whether this revision refuses the write of markdown for the
-// rendering it would store: one that reads back as another document (ErrMisreadRendering) or that
-// no reader of this package reads at all (ErrRenderingRefused). The comparison runs in the head's
-// binary, so it asks the error rather than reading the dump's sentence, which each revision
-// writes in its own words. Parts of a write run outside recoverPanic, and the dump step ran this
-// same call under diffStep, which records a panic rather than dying of it; so this one recovers
-// too and answers the panic, which the comparison counts as a gate of its own instead of losing
-// the whole summary to it.
 func refusesItsRendering(markdown string) (refuses bool, panicked string) {
 	defer func() {
 		if value := recover(); value != nil {
@@ -137,15 +116,11 @@ func refusesItsRendering(markdown string) (refuses bool, panicked string) {
 		}
 	}()
 	SetBlockIDGenerator(counterBlockIDs())
-	// The generator is the whole process's: put the default back, or every later parse in this
-	// binary mints counter ids (a heavy-bodies row read its encoded size off them).
 	defer SetBlockIDGenerator(nil)
 	_, err := gateWrite(markdown)
 	return errors.Is(err, ErrMisreadRendering) || errors.Is(err, ErrRenderingRefused), ""
 }
 
-// gateWrite is the write refusesItsRendering asks about, a variable so that a test can plant a
-// panic in it; nothing but a test replaces it.
 var gateWrite = func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }
 
 func TestTheGateAnswersAPanicInItsReParse(t *testing.T) {
@@ -175,7 +150,6 @@ func TestDifferentialCompare(t *testing.T) {
 	engine := openDiffLines(t, "PMDOC_DIFF_ENGINE")
 	readOnly := openDiffLines(t, "PMDOC_DIFF_ENGINE_READONLY")
 	corpus := openDiffLines(t, "PMDOC_DIFF_CORPUS")
-	// The base's dumps and readings at index 0, the head's at 1; with no base, index 0 is nil.
 	var dumps, readings [2]*diffLines
 	if !noBase {
 		dumps[0], readings[0] = openDiffLines(t, "PMDOC_DIFF_BASE"), openDiffLines(t, "PMDOC_DIFF_BASE_ENGINE")
@@ -224,7 +198,6 @@ func TestDifferentialCompare(t *testing.T) {
 			t.Fatalf("the corpus does not follow the engine's readings at %q", read.ID)
 		}
 		source, refused := diffRead(read.MD)
-		// A reading the engine threw on is the engine's own refusal, and only reported.
 		if source == nil && !refused {
 			counts["engine cannot read"]++
 		}
@@ -238,7 +211,6 @@ func TestDifferentialCompare(t *testing.T) {
 		shown := diffTree(shownRead.MD)
 		var sides [2]diffSide
 		for index := range sides {
-			// A run with no base has no base side, index 0, to read.
 			if noBase && index == 0 {
 				continue
 			}
@@ -249,17 +221,10 @@ func TestDifferentialCompare(t *testing.T) {
 			}
 			sides[index] = judge(dump, source, reading)
 		}
-		// A reading Go's schema refuses cannot be judged by the gates that need the engine's
-		// tree, so the refusal gates on its own.
 		if refused {
 			flag("engine reading Go's schema refuses", sides)
 		}
 		head := sides[1]
-		// The cross-reader gates, on the head alone (gen/differential.sh's usage says why): the
-		// display read must read a document as the browser's read-only engine reads it, and its
-		// version mode as the editing engine does, block ids ignored. A document an engine
-		// cannot read is left to that engine's own count, and a revision with no display read
-		// dumps neither tree and answers neither gate.
 		if head.dump.Display != nil && shown != nil {
 			if tree, err := FromJSON(head.dump.Display); err != nil || !tree.Equal(shown) {
 				flag("display differs from the read-only engine", sides)
@@ -288,15 +253,22 @@ func TestDifferentialCompare(t *testing.T) {
 				counts[name+" panics"]++
 			}
 		}
+		engineLinks := linkedImages(source)
+		counts["engine links a whole image"] += len(engineLinks)
+		if len(engineLinks) > 0 && !head.correct {
+			flag("head loses a whole-image link", sides)
+		}
+		if head.correct {
+			kept := linkedImages(head.tree)
+			for index, image := range engineLinks {
+				if index < len(kept) && keepsLink(image, kept[index]) {
+					counts["linked image kept"]++
+				}
+			}
+		}
 		if len(head.dump.Panics) > 0 {
 			flag("head panic", sides)
 		}
-		// The writer refuses a document the head reads as the engine for the rendering it would
-		// store - one that reads back as another document, or that no reader reads at all - which
-		// is read from the error this binary raises for it (refusesItsRendering) rather than from
-		// the sentence the dump recorded; one the base stores is newly refused by the writer, and
-		// gates. A write that panics in that re-read answers no refusal and gates on its own, as
-		// the dump's own panic does.
 		writerRefuses := false
 		if head.dump.Parse == "" && head.dump.Write != "" && head.ReadsAsEngine {
 			refuses, panicked := refusesItsRendering(written.MD)
@@ -308,8 +280,6 @@ func TestDifferentialCompare(t *testing.T) {
 		if writerRefuses {
 			flag("refused by the writer", sides)
 		}
-		// The gates that compare the head with the base, which a run with no base has none to
-		// compare with; a gate added after this call judges a document in both.
 		if !noBase {
 			flagAgainstBase(sides, writerRefuses, flag)
 		}
@@ -327,7 +297,6 @@ func TestDifferentialCompare(t *testing.T) {
 	noBaseLine := func(label string) {
 		fmt.Fprintf(&summary, "NO-BASE %s\n", label)
 	}
-	// base marks a gate that compares the head with the base.
 	gates := []struct {
 		label, key      string
 		rendering, base bool
@@ -341,9 +310,11 @@ func TestDifferentialCompare(t *testing.T) {
 		{label: "head panics in the gate's re-read of a refused write", key: "head panic in the gate's re-read"},
 		{label: "lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", key: "lost fixed point", rendering: true, base: true},
 		{label: "newly refused by the writer (base stores, head refuses the rendering it would store)", key: "newly refused by the writer", base: true},
+		{label: "newly refused (base stores, head does not, other than newly refused by the writer)", key: "newly refused", base: true},
 		{label: "engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", key: "engine reading Go's schema refuses"},
 		{label: "display readings unlike the read-only engine's (the head alone, block ids ignored)", key: "display differs from the read-only engine"},
 		{label: "version readings unlike the editing engine's (the head alone, block ids ignored)", key: "version differs from the editing engine"},
+		{label: "head loses a whole-image link (the engine reads an image with a link of its own, the head does not store the document correctly)", key: "head loses a whole-image link"},
 	}
 	for _, line := range gates {
 		if noBase && line.base {
@@ -360,13 +331,13 @@ func TestDifferentialCompare(t *testing.T) {
 			t.Errorf("%d %s: document IDs %q; each document's readings are in %s", count, line.key, flaggedIDs[line.key], os.Getenv("PMDOC_DIFF_REPORT"))
 		}
 	}
-	// base marks a report line that compares the head with the base.
 	for _, line := range []struct {
 		label, key string
 		base       bool
 	}{
 		{label: "refused by the writer (head reads it as the engine, and refuses the rendering it would store)", key: "refused by the writer"},
-		{label: "newly refused (base stores, head does not, other than newly refused by the writer)", key: "newly refused", base: true},
+		{label: "engine links a whole image (images, not documents: each the engine reads with a link of its own)", key: "engine links a whole image"},
+		{label: "linked image kept (images: each of those in a document the head stores correctly, with its link and link title)", key: "linked image kept"},
 	} {
 		if noBase && line.base {
 			noBaseLine(line.label)
@@ -385,15 +356,6 @@ func TestDifferentialCompare(t *testing.T) {
 	fmt.Print(summary.String())
 }
 
-// TestDifferentialCompareWithNoBase runs the comparison in a child of this binary as
-// gen/differential.sh runs it under the no-base fact, over a head dump alone. With one clean
-// document, which the engine could not read, it passes, saying it has no base, with a GATE line
-// for each gate that reads the head alone and a NO-BASE line for each that compares the head with
-// a base. Beside it, each of three documents fails a gate with no base, and the report holds it
-// alone, under that gate's class, with the head and no base: one whose dump records a panic (the
-// head-panic gate), one whose engine reading Go's schema refuses (the schema-refuses gate) and one
-// whose display read differs from the read-only engine's (a cross-reader gate). The no-base fact
-// beside a base, or of another value, fails the comparison.
 func TestDifferentialCompareWithNoBase(t *testing.T) {
 	for _, name := range []string{"PMDOC_DIFF_NO_BASE", "PMDOC_DIFF_BASE", "PMDOC_DIFF_BASE_ENGINE"} {
 		if _, set := os.LookupEnv(name); set {
@@ -411,8 +373,6 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 	paragraph := func(text string) string {
 		return fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]}`, text)
 	}
-	// files writes the comparison's inputs for the documents ids under names starting prefix.
-	// The engine reads none of them but schema-refused, whose reading Go's schema refuses.
 	files := func(prefix string, ids ...string) []string {
 		var corpus, engine, readOnly, dumps, readings []string
 		for _, id := range ids {
@@ -424,6 +384,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 				read = `{"pm":{"type":"no_such_node"}}`
 			case "display-differs":
 				shown, dumped = `{"pm":`+paragraph("shown")+`}`, `,"display":`+paragraph("displayed")
+			case "loses-image-link":
+				read = `{"pm":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"src":"i.png","alt":"x","link":"https://u.test"}}]}]}}`
 			}
 			corpus = append(corpus, fmt.Sprintf(`{"id":%q,"md":"text\n"}`, id))
 			engine = append(engine, fmt.Sprintf(`{"id":%q,"md":%s}`, id, read))
@@ -457,10 +419,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the comparison with no base of a clean head failed: %v\n%s%s", err, out, stderr)
 	}
-	// Five gates read the head alone; of the base-against-head ones, three are reported under
-	// PMDOC_DIFF_RENDERING_REPORTED=1 with a base and none without one.
-	if gates, noBase := lines(out, "GATE "), lines(out, "NO-BASE "); gates != 5 || noBase != 8 {
-		t.Errorf("the comparison with no base printed %d GATE and %d NO-BASE lines, want 5 and 8:\n%s", gates, noBase, out)
+	if gates, noBase := lines(out, "GATE "), lines(out, "NO-BASE "); gates != 6 || noBase != 8 {
+		t.Errorf("the comparison with no base printed %d GATE and %d NO-BASE lines, want 6 and 8:\n%s", gates, noBase, out)
 	}
 	if want := "\nno base (PMDOC_DIFF_NO_BASE=1, the run's CI_COMPARISON_KIND=none): the head alone is judged, and each NO-BASE line compares nothing\n"; !strings.Contains(out, want) {
 		t.Errorf("the comparison with no base printed no line saying so (%q):\n%s", want, out)
@@ -470,6 +430,7 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		{id: "panics", class: "head panic"},
 		{id: "schema-refused", class: "engine reading Go's schema refuses"},
 		{id: "display-differs", class: "display differs from the read-only engine"},
+		{id: "loses-image-link", class: "head loses a whole-image link"},
 	} {
 		out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(files(failing.id, "clean", failing.id), "PMDOC_DIFF_NO_BASE=1")...)
 		if err == nil {

@@ -1,15 +1,16 @@
 package leakguard
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
-// TestReadRepositoryAnswerReadsEachCapture checks the fields and errors both callers rely on.
-// In the fork-of-a-fork capture, the parent and source differ, so the test catches a swapped field.
 func TestReadRepositoryAnswerReadsEachCapture(t *testing.T) {
 	t.Parallel()
 	const forkSlug = "outside-author/sample-project"
 	const missingSlug = "outside-author/no-such-repository"
 	const rootSlug = "acme/sample-project"
-	// The public source stays the same even when the direct parent is not public or is missing.
 	source := RepositoryUpstream{FullName: rootSlug, Visibility: Public}
 	for _, tc := range []struct {
 		file, slug string
@@ -93,8 +94,6 @@ func TestReadRepositoryAnswerReadsEachCapture(t *testing.T) {
 	}
 }
 
-// TestReadRepositoryAnswerRejectsFailuresInOrder checks that a later problem in the response
-// cannot replace the earlier failure the caller needs to report.
 func TestReadRepositoryAnswerRejectsFailuresInOrder(t *testing.T) {
 	t.Parallel()
 	const slug = "outside-author/sample-project"
@@ -144,8 +143,6 @@ func TestReadRepositoryAnswerRejectsFailuresInOrder(t *testing.T) {
 	}
 }
 
-// TestReadRepositoryAnswerLeavesAnOmittedForkFieldNil checks that the parser lets the caller
-// distinguish a missing field from an explicit false, rather than deciding whether to accept it.
 func TestReadRepositoryAnswerLeavesAnOmittedForkFieldNil(t *testing.T) {
 	t.Parallel()
 	const slug = "outside-author/sample-project"
@@ -154,4 +151,13 @@ func TestReadRepositoryAnswerLeavesAnOmittedForkFieldNil(t *testing.T) {
 	if err != nil || got.FullName != slug || got.Fork != nil {
 		t.Fatalf("ReadRepositoryAnswer(%s) = %+v, %v, want the repository name and no fork field", slug, got, err)
 	}
+}
+
+func readForkCapture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "fork-read", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }

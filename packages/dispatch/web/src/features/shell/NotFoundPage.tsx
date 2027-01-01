@@ -8,8 +8,6 @@ import {
 } from "../../theme/shell-classes";
 import { useDocumentTitle } from "./useDocumentTitle";
 
-/** Shared not-found view: an unrecognized top-level route, an unrecognized issue sub-route, and
- *  an issue item whose id names nothing, which passes its own `title` and `detail`. */
 export function NotFoundPage({
   backTo = "/",
   backLabel = "Back to inbox",
@@ -24,7 +22,7 @@ export function NotFoundPage({
   useDocumentTitle("Not found · Dispatch");
   return (
     <section>
-      <h1 className="mb-2 text-2xl font-semibold">{title}</h1>
+      <h1 className="mb-2 text-xl font-semibold">{title}</h1>
       <p className={textSecondaryOnCanvas}>{detail}</p>
       <Link
         className={`mt-4 inline-block rounded-lg px-3 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}

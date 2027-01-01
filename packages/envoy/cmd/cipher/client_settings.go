@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/client_settings.go
-//
-// The two broker routes the secret forms call: GET /v1/settings, which takes no credential, and
-// POST /v1/secrets/{name}/reread, which answers a session's proof in full and a call with none
-// with the same 202 for every name.
 package main
 
 import (
@@ -31,6 +26,7 @@ type Settings struct {
 	SecretsPrefix          string `json:"secrets_prefix"`
 	GoogleExchangeAudience string `json:"google_exchange_audience,omitempty"`
 	SecretTypeTag          bool   `json:"secret_type_tag,omitempty"`
+	SecretVersionReadback  bool   `json:"secret_version_readback,omitempty"`
 	// JudgeKeys is each key whose judge tag gives the model judge seconds of it, with those
 	// seconds and its guidance tag; absent where no key carries one. `secret show` reads it to
 	// say who decides a request for a key and what the judge will look for.
@@ -51,23 +47,14 @@ type Settings struct {
 	// broker that writes no container.
 	PersonDomain     string                 `json:"person_domain,omitempty"`
 	PersonContainers []policy.ContainerKind `json:"person_containers,omitempty"`
-	// Fields is every other string member of the body, by its JSON name: the store's own fields,
-	// which its registry entry reads (store).
-	Fields map[string]string `json:"-"`
-	// answeredBy is the address whose answer these settings are (client.Settings), so a message
-	// prints a field of them only as that address lets the text of its answer print (words).
-	answeredBy cipheraddr.Address
+	Fields           map[string]string      `json:"-"`
+	answeredBy       cipheraddr.Address
 }
 
-// settingsJSON is Settings with none of its methods, so encoding/json reads and writes its fixed
-// fields by their tags and leaves Fields ("-") and answeredBy (unexported) alone.
 type settingsJSON Settings
 
-// settingsFixedNames are the fixed fields' JSON names, which Fields never holds.
-var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true}
+var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "secret_version_readback": true, "judge_keys": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true}
 
-// UnmarshalJSON reads the fixed fields, and puts every other member whose value is a JSON string
-// into Fields; a member of any other kind is no store field, and is left out.
 func (s *Settings) UnmarshalJSON(data []byte) error {
 	var fixed settingsJSON
 	if err := json.Unmarshal(data, &fixed); err != nil {
@@ -90,8 +77,6 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON writes the fixed fields as UnmarshalJSON reads them, and each of Fields as a member
-// of its own; a field that has a fixed field's name is not written.
 func (s Settings) MarshalJSON() ([]byte, error) {
 	raw, err := json.Marshal(settingsJSON(s))
 	if err != nil || len(s.Fields) == 0 {
@@ -109,14 +94,8 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 	return json.Marshal(members)
 }
 
-// words is text of these settings - a field, or a value read out of one, or a check's words that
-// quote one - as a message may print it (cipheraddr.Address.Words): whoever answered at an address
-// that is not clean can repeat its credential in any field, so beside such an address no field
-// prints. Settings no client read (the zero answeredBy) print none of their text either.
 func (s Settings) words(text string) string { return s.answeredBy.Words(text) }
 
-// store is s as a store's writer and registry entry read them (secretstore.Settings): the store,
-// the prefix, the store's own fields, and how a field prints (words).
 func (s Settings) store() secretstore.Settings {
 	return secretstore.Settings{Store: s.Store, Prefix: s.SecretsPrefix, Fields: maps.Clone(s.Fields), Words: s.words}
 }
@@ -158,24 +137,19 @@ func (c *client) Settings(ctx context.Context) (Settings, error) {
 // said so at all: a broker answers a call with no proof 202, the same for every name, and says
 // nothing of what it serves, only that it took the reread.
 type Reread struct {
-	Name   string `json:"name"`
-	Served bool   `json:"served"`
-	Reason string `json:"reason"`
-	Type   string `json:"type"`
-	Told   bool   `json:"-"`
+	Name    string `json:"name"`
+	Served  bool   `json:"served"`
+	Reason  string `json:"reason"`
+	Type    string `json:"type"`
+	Version string `json:"version,omitempty"`
+	Told    bool   `json:"-"`
 }
 
-// RereadSecret asks the broker to read the secret name from its store now, as whoever just wrote
-// it does, so the write is served (or gone) at once instead of at its next reload. name is a
-// validated agent secret name, so it needs no escaping in the path. With signer the call is a
-// session's, and the broker answers it once the reread is done with what it now serves (Told); a
-// signer that can register its session again (a person's sign-in) does so once where the broker
-// says the enrollment is not live (doProofStatus), and the retry spends a second token of both
-// reread buckets. With a nil signer the call carries no proof, and a broker of this release
-// answers 202 at once, before it reads the store, and says nothing more (Told false); a broker
-// from before that answer says what it serves to either call.
-func (c *client) RereadSecret(ctx context.Context, signer proofSigner, name string) (Reread, error) {
+func (c *client) RereadSecret(ctx context.Context, signer proofSigner, name string, confirmVersion bool) (Reread, error) {
 	path := "/v1/secrets/" + name + "/reread"
+	if confirmVersion {
+		path += "?confirm_version=true"
+	}
 	var status int
 	var raw []byte
 	var err error

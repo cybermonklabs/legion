@@ -1,33 +1,47 @@
+import { Badge, Button, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type MouseEventHandler,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
+  ArchitectureTreeDependency,
   ArchitectureTreeIssue,
 } from "../../api/types";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import { StatusPill } from "../../components/Pill";
+import { Timestamp } from "../../components/list/age";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
-import { badgeLow, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
+  borderStrong,
   card,
   dangerText,
-  disclosureButtonText,
   linkHoverText,
   linkText,
+  pressClearance,
+  surfaceBg,
+  surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { classifyIssueQueryParagraph } from "../doc/document-paragraphs";
 import { placeInView } from "../doc/readers-place";
 import { GitHubLink } from "../issue/GitHubLink";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { Timestamp } from "../refs/Timestamp";
+import { StandaloneParagraphClassifier } from "../refs/standalone-paragraphs";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
 
@@ -41,31 +55,23 @@ function readExpansion(storageKey: string): string[] {
   }
 }
 
-/** What a link to a component carries: the address of that component, which is its `href`, and
- *  the click that moves the page there (`componentLink` in `ArchitecturePage.tsx`). */
 export interface ComponentLinkProps {
   readonly onClick: MouseEventHandler<HTMLAnchorElement>;
   readonly to: string;
 }
 
-/**
- * A component's details, full width under the rows once `?component=` names it (spec items 7,
- * 9–11): **Work** — its own issue rows, unfinished first by lifecycle status then newest
- * activity, the done ones behind `Show N done`; then **Code & definition** — the prose, the
- * repository whose architecture files define it (its source), `paths` in that repository,
- * `depends_on` as links to those components, and the `external` badge. History is not in this
- * slice. A row's chevron expands the issue's children in place; which rows are expanded is kept
- * in `sessionStorage` per project and component, and on mount with `?component=` set the
- * section scrolls into view once, so Back from an issue page lands where the reader left.
- */
 export function ComponentDetails({
   component,
   componentLink,
+  dependencyLink,
+  headingRef,
   project,
   tree,
 }: {
   component: ArchitectureComponentRead;
   componentLink: (id: string) => ComponentLinkProps;
+  dependencyLink: (id: string) => ComponentLinkProps;
+  headingRef: Ref<HTMLHeadingElement>;
   project: string;
   tree: ArchitectureTree;
 }): ReactNode {
@@ -88,7 +94,6 @@ export function ComponentDetails({
   };
   const issues = component.issues ?? [];
   const { done, open } = splitWork(issues);
-  /** The rows of one Work list, open or done. */
   const workRows = (list: readonly ArchitectureTreeIssue[]): ReactNode =>
     list.map((issue) => (
       <WorkRow
@@ -102,29 +107,31 @@ export function ComponentDetails({
       />
     ));
   const headingId = `component-details-${component.id}`;
-  const dependencies = (component.depends_on ?? []).map((id) => ({
+  const edges: readonly ArchitectureTreeDependency[] =
+    component.dependencies ?? (component.depends_on ?? []).map((id) => ({ id, kind: null }));
+  const dependencies = edges.map(({ id, kind }) => ({
     id,
+    kind,
     title: (tree.components ?? []).find((candidate) => candidate.id === id)?.title,
   }));
   return (
     <section
       aria-labelledby={headingId}
-      className={`rounded-xl border p-4 ${card} ${borderDefault}`}
+      className={`rounded-lg border p-4 ${card} ${borderDefault}`}
       data-testid="component-details"
       ref={section}
     >
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
+        <h2
+          className={`text-xl font-semibold ${textPrimaryOnSurface}`}
+          id={headingId}
+          ref={headingRef}
+          tabIndex={-1}
+        >
           {component.title}
         </h2>
         <code className={`text-xs ${textMutedOnSurface}`}>{component.id}</code>
-        {component.external ? (
-          <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
-          >
-            external
-          </span>
-        ) : null}
+        {component.external ? <Badge>external</Badge> : null}
         {component.external ? null : (
           <span className={`text-sm ${textSecondaryOnSurface}`}>
             {component.done}/{component.total} issues done
@@ -153,14 +160,19 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <DisclosureToggle
-                expanded={showDone}
-                label={`${showDone ? "Hide" : "Show"} ${done.length} done`}
-                onToggle={() => setShowDone((current) => !current)}
-                textClassName={textSecondaryOnSurface}
-              />
+              <Button
+                aria-expanded={showDone}
+                icon={showDone ? "chevron-down" : "chevron-right"}
+                onClick={() => setShowDone((current) => !current)}
+                variant="ghost"
+              >
+                {`${showDone ? "Hide" : "Show"} ${done.length} done`}
+              </Button>
               {showDone ? (
-                <ul aria-label={`Done work on ${component.title}`} className="space-y-1">
+                <ul
+                  aria-label={`Done work on ${component.title}`}
+                  className="space-y-1 xl:any-pointer-coarse:mt-2"
+                >
                   {workRows(done)}
                 </ul>
               ) : null}
@@ -176,19 +188,21 @@ export function ComponentDetails({
         <p className={`mt-1 text-sm ${textMutedOnSurface}`}>No description in the model.</p>
       ) : (
         <div className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
-          {/* No `source`: why a component's prose is no record is the reading list's
-              `component-prose` (`DISPATCH_READING_SURFACES`). */}
-          <MarkdownBody
-            taskComments={WHOLE_TEXT}
-            markdown={component.prose}
-            surface="component-prose"
-            tree={component.prose_tree}
-            wholeText
-          />
+          {}
+          <StandaloneParagraphClassifier.Provider value={classifyIssueQueryParagraph}>
+            <MarkdownBody
+              taskComments={WHOLE_TEXT}
+              markdown={component.prose}
+              standaloneParagraphs
+              surface="component-prose"
+              tree={component.prose_tree}
+              wholeText
+            />
+          </StandaloneParagraphClassifier.Provider>
         </div>
       )}
       <dl
-        className={`mt-2 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
+        className={`mt-2 grid gap-x-4 gap-y-1 text-sm [overflow-wrap:anywhere] sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
       >
         <dt className="font-medium">Repository</dt>
         <dd>
@@ -209,32 +223,103 @@ export function ComponentDetails({
           )}
         </dd>
         <dt className="font-medium">Depends on</dt>
-        <dd>
+        <dd className="min-w-0">
           {dependencies.length === 0 ? (
             <span className={textMutedOnSurface}>Nothing</span>
           ) : (
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-              {dependencies.map((dependency) => (
-                <li key={dependency.id}>
-                  {dependency.title === undefined ? (
-                    <code className="text-xs" title="Not in the current model">
-                      {dependency.id}
-                    </code>
-                  ) : (
-                    <Link
-                      className={`${linkText} ${linkHoverText}`}
-                      {...componentLink(dependency.id)}
-                    >
-                      {dependency.title}
-                    </Link>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <DependencyDiagram
+              componentLink={dependencyLink}
+              dependencies={dependencies}
+              title={component.title}
+            />
           )}
         </dd>
       </dl>
     </section>
+  );
+}
+
+type DependencyTarget = ArchitectureTreeDependency & { title: string | undefined };
+
+const dependencyDashes = { build: undefined, runtime: "4 3", unspecified: "1 3" };
+
+function DependencyDiagram({
+  componentLink,
+  dependencies,
+  title,
+}: {
+  componentLink: (id: string) => ComponentLinkProps;
+  dependencies: readonly DependencyTarget[];
+  title: string;
+}): ReactNode {
+  const label = `${title} depends on`;
+  return (
+    <figure aria-label={label} className="max-w-lg">
+      <div
+        className={`w-fit max-w-full rounded-lg border px-3 py-2 font-medium [overflow-wrap:anywhere] ${borderStrong} ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+      >
+        {title}
+      </div>
+      <ul aria-label={label} className="ml-3">
+        {dependencies.map((dependency) => (
+          <DependencyBranch
+            componentLink={componentLink}
+            dependency={dependency}
+            key={dependency.id}
+          />
+        ))}
+      </ul>
+    </figure>
+  );
+}
+
+function DependencyBranch({
+  componentLink,
+  dependency,
+}: {
+  componentLink: (id: string) => ComponentLinkProps;
+  dependency: DependencyTarget;
+}): ReactNode {
+  const kindId = useId();
+  const { id, kind, title } = dependency;
+  return (
+    <li
+      className={`relative grid grid-cols-[1.75rem_minmax(0,1fr)] items-center before:absolute before:inset-y-0 before:left-0 before:border-l before:border-current last:before:bottom-1/2 ${textSecondaryOnSurface}`}
+    >
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none h-3 w-7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        viewBox="0 0 28 12"
+      >
+        <path d="M0 6h27" strokeDasharray={dependencyDashes[kind ?? "unspecified"]} />
+        <path d="m22 2 5 4-5 4" />
+      </svg>
+      <div className={`my-1 min-w-0 rounded-lg border ${borderDefault} ${surfaceBg}`}>
+        {title === undefined ? (
+          <code
+            className="block px-3 py-2 text-xs [overflow-wrap:anywhere]"
+            title="Not in the current model"
+          >
+            {id}
+          </code>
+        ) : (
+          <Link
+            aria-describedby={kindId}
+            className={`flex min-h-11 items-center rounded-lg px-3 py-2 font-medium ${linkText} ${linkHoverText}`}
+            data-dependency-target={id}
+            {...componentLink(id)}
+          >
+            <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+          </Link>
+        )}
+        <span className="block px-3 pb-2 text-xs" id={kindId}>
+          {kind ?? "Kind unspecified"}
+        </span>
+      </div>
+    </li>
   );
 }
 
@@ -248,8 +333,6 @@ function AttachedMarker({ issue }: { issue: ArchitectureTreeIssue }): ReactNode 
   return null;
 }
 
-/** One issue of a component's Work section (spec decision 3: key, title, status, newest
- *  activity, PR links — not assignee, not priority), with a chevron that expands its children. */
 function WorkRow({
   component,
   componentLink,
@@ -267,21 +350,16 @@ function WorkRow({
 }): ReactNode {
   return (
     <li className={`rounded-lg border ${borderDefault}`} data-testid={`work-${issue.key}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1">
-        <button
+      <div
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 xl:any-pointer-coarse:py-2 ${pressClearance}`}
+      >
+        <IconButton
           aria-expanded={expanded}
-          aria-label={
-            expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`
-          }
-          className={`grid size-11 shrink-0 place-items-center rounded md:size-8 ${disclosureButtonText}`}
+          icon={expanded ? "chevron-down" : "chevron-right"}
+          label={expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`}
           onClick={onToggle}
-          type="button"
-        >
-          <ChevronIcon expanded={expanded} />
-        </button>
-        {/* Below `sm` the title takes the rest of its own line (basis-full, minus the
-            chevron) so the pill and timestamp wrap under it instead of squeezing a
-            90 px title into "CORE-1 · We"; from `sm` everything shares one row. */}
+        />
+        {}
         <div className="flex min-w-0 flex-1 basis-[calc(100%-3.5rem)] items-center sm:basis-0">
           <Link
             className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
@@ -293,7 +371,7 @@ function WorkRow({
             </TruncatedText>
           </Link>
         </div>
-        <StatusPill>{statusText(issue.status)}</StatusPill>
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
         <Timestamp at={issue.updated_at} className={`text-xs ${textMutedOnSurface}`} />
         {(issue.external_links ?? []).map((link) => (
           <span className="flex items-center" key={link.url}>
@@ -314,10 +392,6 @@ function WorkRow({
   );
 }
 
-/** The expanded children of a work row (spec item 9), read from the issue's own detail (the
- *  `["issue", key]` query the issue page shares) and placed against the tree: a child whose row
- *  is this component's renders as a full row; one counted under another component, declared not
- *  architectural, or unassigned renders dimmed with a note saying which. */
 function IssueChildren({
   component,
   componentLink,
@@ -341,7 +415,7 @@ function IssueChildren({
     return <p className={`px-3 pb-2 text-xs ${textMutedOnSurface}`}>No child issues.</p>;
   }
   return (
-    <ul aria-label={`Children of ${parent}`} className="space-y-1 px-3 pb-2 pl-12">
+    <ul aria-label={`Children of ${parent}`} className="space-y-1 px-3 pb-2 pl-8">
       {children.map((child) => {
         const placement = placeChild(tree, component, child.key);
         const dimmed = placement.kind !== "here";
@@ -360,7 +434,7 @@ function IssueChildren({
                 {child.key} · {child.title}
               </TruncatedText>
             </Link>
-            <StatusPill>{statusText(child.status)}</StatusPill>
+            <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
             {placement.kind === "elsewhere" ? (
               <Link
                 className={`text-xs ${textSecondaryOnSurface} ${linkHoverText}`}

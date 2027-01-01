@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// Two claims made at once never take one event: one takes it and the other takes nothing. A claim
-// skips an event whose row another transaction holds locked rather than waiting for it, and takes
-// the next due one.
 func TestOneOfTwoConcurrentClaimersTakesTheEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -77,9 +74,6 @@ func TestOneOfTwoConcurrentClaimersTakesTheEvent(t *testing.T) {
 	}
 }
 
-// Another pass takes a held event over only once both its claim and its request deadline have
-// passed, whichever ends first, and draws a token of its own; every write of the pass it took the
-// event from is then refused, and changes nothing.
 func TestATakeoverWaitsUntilBothTheClaimAndTheRequestDeadlineHavePassed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -144,9 +138,6 @@ func TestATakeoverWaitsUntilBothTheClaimAndTheRequestDeadlineHavePassed(t *testi
 	}
 }
 
-// A renewal extends a live claim and its request deadline, never earlier than they were. It is
-// refused once the claim has expired, whether or not another pass has taken the event yet, and to
-// a pass whose event another has taken.
 func TestARenewalByAStaleOwnerIsRefused(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -174,28 +165,20 @@ func TestARenewalByAStaleOwnerIsRefused(t *testing.T) {
 	}
 }
 
-// A release leaves the event open and held by no pass, and notifies cancel.Channel once, naming the
-// event's repository, in the same statement, so a worker of another process claims it at once,
-// before the released claim's expiry and request deadline. A release by a token that does not hold
-// the event is refused, changes nothing and notifies nothing.
-func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
+func TestAReleaseNotifiesTheChannel(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
-	// A marker of another repository, never due in this test, whose notification follows each
-	// step, so a notification a step made in error, or a second one it made, comes before it.
-	marker := func(guid string) {
+	marker := func(name string) {
 		t.Helper()
-		m := delivery(guid)
-		m.Repo = "acme/gadgets"
-		record(t, pool, m, at(1_000_000))
-		if got := notified(); got != "acme/gadgets" {
-			t.Fatalf("the notification before marker %s = %q, want the marker's own acme/gadgets: the step before it notified in error", guid, got)
+		mark(t, pool, name)
+		if got := notified(); got != name {
+			t.Fatalf("the notification before %s = %q, want the marker's own: the step before it notified in error", name, got)
 		}
 	}
 	record(t, pool, delivery("guid-a"), at(0))
-	if got := notified(); got != testRepo {
-		t.Fatalf("the delivery's notification = %q, want acme/widgets", got)
+	if got := notified(); got != "" {
+		t.Fatalf("the delivery's notification = %q, want an empty one", got)
 	}
 	held := claim(t, pool, at(0))
 
@@ -210,8 +193,8 @@ func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 	if err := cancel.Release(ctx, pool, held.ID, held.Owner); err != nil {
 		t.Fatalf("the owner's release: %v", err)
 	}
-	if got := notified(); got != testRepo {
-		t.Fatalf("the release's notification = %q, want the event's repository, acme/widgets", got)
+	if got := notified(); got != "" {
+		t.Fatalf("the release's notification = %q, want an empty one", got)
 	}
 	marker("guid-marker-2")
 	if events := due(t, pool, at(0)); len(events) != 1 || events[0].Owner != "" || !events[0].ClaimExpiresAt.IsZero() || !events[0].RequestDeadline.IsZero() {
@@ -227,15 +210,6 @@ func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 	marker("guid-marker-3")
 }
 
-// A pass that leaves its event waiting for a later due time (cancel.Wait) keeps it held for its
-// worker: the event's next due time and reads are persisted, and its claim and request deadline
-// last until the hold Wait names, never earlier than they were. No other worker claims the event
-// before that hold has passed, and each other worker reads the hold's end as its next due time;
-// its own worker reads the due time and takes the event back then, under the same token and as no
-// takeover. An event a pass of that worker holds with no wait, as one left to lapse, is taken back
-// by no worker before its claim and request deadline have passed. A worker that never takes its
-// event back, a stalled one, leaves it to another once the hold has passed, as a takeover. A wait
-// by a token that does not hold the event is refused.
 func TestALeftWaitingEventIsHeldForItsWorker(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -307,29 +281,21 @@ func TestALeftWaitingEventIsHeldForItsWorker(t *testing.T) {
 	}
 }
 
-// A stopping worker releases every event it left waiting (cancel.ReleaseWaiting): each is open and
-// held by no pass, due at its own next due time, and the same statement notifies cancel.Channel
-// with the events' repository. It leaves as they stand an event another worker left waiting and
-// one its own pass holds with no wait, a claim left to lapse. Release and Decide end a wait too.
 func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
-	// A marker of another repository, never due in this test, whose notification follows a step
-	// that should notify nothing, so a notification that step made in error comes before it.
-	marker := func(guid string) {
+	marker := func(name string) {
 		t.Helper()
-		m := delivery(guid)
-		m.Repo = "acme/gadgets"
-		record(t, pool, m, at(1_000_000))
-		if got := notified(); got != "acme/gadgets" {
-			t.Fatalf("the notification before marker %s = %q, want the marker's own acme/gadgets: the step before it notified in error", guid, got)
+		mark(t, pool, name)
+		if got := notified(); got != name {
+			t.Fatalf("the notification before %s = %q, want the marker's own: the step before it notified in error", name, got)
 		}
 	}
 	for _, guid := range []string{"guid-a", "guid-b", "guid-c", "guid-d"} {
 		record(t, pool, delivery(guid), at(0))
-		if got := notified(); got != testRepo {
-			t.Fatalf("the notification of %s = %q, want acme/widgets", guid, got)
+		if got := notified(); got != "" {
+			t.Fatalf("the notification of %s = %q, want an empty one", guid, got)
 		}
 	}
 	waitFor := func(worker string, next int) cancel.Claimed {
@@ -355,8 +321,8 @@ func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
 	if released, err := cancel.ReleaseWaiting(ctx, pool, "one"); err != nil || released != 2 {
 		t.Fatalf("worker one's release = %d, %v; want its two waiting events", released, err)
 	}
-	if got := notified(); got != testRepo {
-		t.Fatalf("the release's notification = %q, want acme/widgets", got)
+	if got := notified(); got != "" {
+		t.Fatalf("the release's notification = %q, want an empty one", got)
 	}
 	marker("guid-marker-1")
 	events := byGUID()
@@ -379,8 +345,8 @@ func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
 	if err := cancel.Release(ctx, pool, b.ID, b.Owner); err != nil {
 		t.Fatalf("worker two's release of %s: %v", b.GUID, err)
 	}
-	if got := notified(); got != testRepo {
-		t.Fatalf("the release's notification = %q, want acme/widgets", got)
+	if got := notified(); got != "" {
+		t.Fatalf("the release's notification = %q, want an empty one", got)
 	}
 	if e := byGUID()[b.GUID]; e.Owner != "" || e.WaitingWorker != "" {
 		t.Fatalf("%s after its release = %+v, want it held by no pass and waiting for no worker", b.GUID, e)

@@ -23,12 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// answerRoute is a Dispatch API server of its own on database and broker, as cmd/dispatch runs one
-// beside the outbox, whose answer route a test posts a person's answer to: the event it appends is
-// the one the outbox then publishes.
 func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) http.Handler {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
@@ -55,8 +53,6 @@ func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) htt
 	return mux
 }
 
-// answerAs posts login's answer text to askID through the answer route, as a person's browser
-// sends it, and fails unless the route takes it.
 func answerAs(t *testing.T, handler http.Handler, askID, login, text string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"text": text, "expected_edited_at": nil})
@@ -73,7 +69,6 @@ func answerAs(t *testing.T, handler http.Handler, askID, login, text string) {
 	}
 }
 
-// answeredEvent is the ask.answered event the answer to askID appended.
 func answeredEvent(t *testing.T, database *store.Store, askID string) int64 {
 	t.Helper()
 	var id int64
@@ -85,13 +80,6 @@ func answeredEvent(t *testing.T, database *store.Store, askID string) int64 {
 	return id
 }
 
-// A person's answer goes to each agent and each role its text names, beside whoever asked,
-// on the road that takes it to the followers. The answer is written by the answer route itself,
-// which reads the parties out of the text and records them on its event, and the outbox sends the
-// event to them: the agent on its own topic, the role on its role topic, forwarded to the role's
-// holder. A named person and an agent written inside code get nothing, and the asker, whom the
-// text names as well, gets one copy. With the party read taken out of the answer route, the named
-// agent's topic gets no answer and neither does the role's.
 func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -99,8 +87,6 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	asker := model.Actor{Kind: "session", ID: "session-asker"}
 	askID := seedAsk(t, database, "T-1", asker, "Which region goes first?")
-	// The ask route appends the ask's ask.opened with its row, the event the answer route reads
-	// the ask's identity from (events.OpenedEventIDs).
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.opened", Actor: asker,
 		Payload: model.NewAskEventPayload(model.Ask{
@@ -121,11 +107,10 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		"notifications.dispatch.issue.T-1.ask.answered",
 		"notifications.agent.session-asker",
 		"notifications.agent.session-named",
-		"notifications.role.answer-reviewer",
+		subjectnamestest.RoleTopic("answer-reviewer"),
 		"notifications.dispatch.issue.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
-	// The copies of the answer's own event; the ask's opening publishes on the issue's topic too.
 	var copies []contracts.Envelope
 	for _, item := range publisher.all() {
 		if item.EventID == fmt.Sprintf("dispatch-%d", event) {
@@ -142,11 +127,6 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	}
 }
 
-// A named party that also asked or follows the ask gets one copy, and an answer that names nobody
-// goes where it went before: the issue's topic and each follower. Each event is appended as the
-// answer route appends it, its parties recorded on it (model.AskAnsweredEventPayload.NamedTargets),
-// and published by one outbox; the record of each event (published_destinations) holds every
-// session's topic once.
 func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -164,7 +144,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
 				"notifications.agent.session-named",
-				"notifications.role.answer-reviewer",
+				subjectnamestest.RoleTopic("answer-reviewer"),
 				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
@@ -207,7 +187,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 			}
 			recorded, _ := publishedDestinations(t, database, event.ID)
 			for _, topic := range tc.want {
-				if count := countOf(recorded, topic); topic != "notifications.role.answer-reviewer" && count != 1 {
+				if count := countOf(recorded, topic); topic != subjectnamestest.RoleTopic("answer-reviewer") && count != 1 {
 					t.Fatalf("the record holds %s %d times (%#v), want once", topic, count, recorded)
 				}
 			}
@@ -215,7 +195,6 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 	}
 }
 
-// countOf is how many times value is in values.
 func countOf(values []string, value string) int {
 	count := 0
 	for _, item := range values {
@@ -226,23 +205,21 @@ func countOf(values []string, value string) int {
 	return count
 }
 
-// The roles an answer's text names are roles its event addresses (addressedRoles), as the store
-// census's role row side reads them (graphcensus's addressedRoles): the record of the answer's
-// event gives each such role its node and its page, whatever destination of the batch resolved
-// it, and the agents it names are no roles.
 func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	t.Parallel()
 	event := model.Event{
 		ID: 41, IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"id":            "ask-1",
-			"named_targets": []any{"session:session-named", "role:answer-reviewer"},
-		},
+		Payload: answeredPayload(model.Ask{ID: "ask-1"}, "session:session-named", "role:answer-reviewer"),
 	}
 	if roles := addressedRoles(event); !slices.Equal(roles, []string{"answer-reviewer"}) {
 		t.Fatalf("the answer addresses the roles %#v, want answer-reviewer alone", roles)
 	}
-	write := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: event}}}, nil, time.Now())
+	answered := []*batchEvent{{pendingEvent: pendingEvent{event: event}}}
+	reads, err := readGraphFacts(t.Context(), Deps{lanes: newLanes(func() {})}, answered)
+	if err != nil {
+		t.Fatalf("read the graph facts of the answer: %v", err)
+	}
+	write := deliveredGraph(answered, reads, time.Now())
 	for _, node := range []graphstore.Node{
 		{Kind: graphstore.KindRole, ID: "answer-reviewer"},
 		{Kind: graphstore.KindPage, ID: graphstore.RolePageID("answer-reviewer")},

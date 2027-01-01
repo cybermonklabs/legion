@@ -13,13 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// This package seeds through recordtest, which imports record, so it cannot be part of record.
-// The scaffold and fixtures use the one body exported by record's export_test.go.
 var (
 	emptyStore          = record.EmptyStore
 	migratedStore       = record.MigratedStore
 	inTx                = record.InTx
 	must                = record.Must
+	claimWritten        = record.ClaimWritten
 	issueFixture        = record.IssueFixture
 	readIssue           = record.ReadIssue
 	written             = record.Written
@@ -58,9 +57,6 @@ const (
 	unrecorded   = record.Unrecorded
 )
 
-// seedAt writes issue standing at at in tx, through the record's own store (record.NewStore), by
-// recordtest.SeedAt, the one rule a test follows to seed an issue at a phase, and answers the issue
-// as the store reads it back, failing t where that rule refuses the seed.
 func seedAt(t *testing.T, tx pgx.Tx, issue record.Issue, at phase.Phase) record.Issue {
 	t.Helper()
 	seeded, err := recordtest.SeedAt(context.Background(), tx, record.NewStore(), issue, at)
@@ -70,7 +66,6 @@ func seedAt(t *testing.T, tx pgx.Tx, issue record.Issue, at phase.Phase) record.
 	return seeded
 }
 
-// seedEntry writes the entry on its run and fails t if the seed is refused.
 func seedEntry(t *testing.T, tx pgx.Tx, issue string, role claim.Role, entry record.RunEntry, at time.Time) record.Run {
 	t.Helper()
 	run, err := recordtest.SeedEntry(context.Background(), tx, record.NewStore(), issue, role, entry, at)
@@ -80,7 +75,6 @@ func seedEntry(t *testing.T, tx pgx.Tx, issue string, role claim.Role, entry rec
 	return run
 }
 
-// startTestRun opens a run with the caller's exact start time, entry and record role.
 func startTestRun(ctx context.Context, tx pgx.Tx, task record.TaskID, place record.TaskPlace,
 	token claim.Token, role string, entry record.RunEntry, at time.Time,
 ) (record.Run, error) {
@@ -91,7 +85,6 @@ func startTestRun(ctx context.Context, tx pgx.Tx, task record.TaskID, place reco
 		}})
 }
 
-// endTestRun ends a run and returns whether the store changed it.
 func endTestRun(ctx context.Context, tx pgx.Tx, ref record.StepRef) (bool, error) {
 	_, ended, err := record.NewStore().EndRun(ctx, tx, ref, "")
 	return ended, err

@@ -29,6 +29,9 @@
         "unread"
       ],
       "type": "string"
+    },
+    "url": {
+      "type": "string"
     }
   },
   "required": [

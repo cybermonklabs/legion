@@ -1,7 +1,12 @@
 package githubrate
 
 import (
+	"bytes"
+	"cmp"
+	"compress/gzip"
 	"context"
+	json "encoding/json/v2"
+	"io"
 	"log/slog"
 	"math/bits"
 	"net/http"
@@ -15,18 +20,37 @@ const (
 	quotaSlots = 8
 	quotaGrace = 5 * time.Minute
 
-	// QuotaRefusalMsg identifies an actual upstream refusal, not a local hold.
-	QuotaRefusalMsg = "github_quota_refusal"
+	QuotaRefusalMsg       = "github_quota_refusal"
+	QuotaInspectionGapMsg = "github_quota_inspection_gap"
+	// QuotaSeenMsg is written once per source and clock hour, at the first answer the observer
+	// sees from that source in that hour, so a reader can tell a credential's hour with no
+	// refusal from an hour this process never saw it.
+	QuotaSeenMsg = "github_quota_seen"
+	// UnknownInstallation is the installation a line or a series names for a credential the
+	// process cannot name: a token it did not mint and no App's JSON Web Token.
+	UnknownInstallation = "unknown"
 )
 
-// QuotaSource names the installation and the GitHub resource it spends. A refusal can have
-// no installation or an unknown resource. Neither supplies a budget window.
+// QuotaSource is one budget answers are counted under: the installation (app-<id> for a call
+// signed with an App's JSON Web Token, empty where the process cannot name the credential), the
+// resource, and the App the credential belongs to, where the process minted it or signed with it.
 type QuotaSource struct {
 	Installation, Resource string
+	App                    string
 }
 
-// QuotaWindow pairs one reset's highest observed fraction with the response that supplied it.
-// LatestAt can advance without changing the peak tuple or its ObservedAt.
+type QuotaResponse struct {
+	QuotaSource
+	At                     time.Time
+	Status                 int
+	Used, Remaining, Limit int
+	Reset                  time.Time
+	Kind                   LimitKind
+	RequestID              string
+}
+
+// QuotaWindow is one installation's peak for one reset of one resource. Its QuotaSource names no
+// App (storeWindow).
 type QuotaWindow struct {
 	QuotaSource
 	Slot                   int
@@ -36,29 +60,43 @@ type QuotaWindow struct {
 	LatestAt               time.Time
 }
 
-// QuotaRefusal is the latest actual GitHub refusal for a source and class.
+// QuotaRefusal is one source's refusals of one class: the time of the latest and how many this
+// observer has seen since it started.
 type QuotaRefusal struct {
 	QuotaSource
 	Class string
 	At    time.Time
+	Count int64
 }
 
-// QuotaSnapshot is a copy for one scrape. Overflow names sources whose retained windows do not
-// cover every observed reset. Refusals are independent of window slots and do not expire with them.
+// QuotaSnapshot is what the observer holds. Sources lists every source an answer was observed
+// under, refused or not, so a reader can serve a source's refusal count at 0 before its first
+// refusal; Gaps counts each source's answers whose body the refusal rule needed and could not
+// read whole.
 type QuotaSnapshot struct {
 	Windows  []QuotaWindow
 	Refusals []QuotaRefusal
 	Overflow []QuotaSource
+	Sources  []QuotaSource
+	Gaps     []QuotaGap
 }
 
-// QuotaObserver holds a bounded set of reset windows per installation and resource. It does not
-// control traffic, retain credentials, or make requests.
+// QuotaGap is how many of one source's answers the observer has written QuotaInspectionGapMsg
+// for since it started.
+type QuotaGap struct {
+	QuotaSource
+	Count int64
+}
+
 type QuotaObserver struct {
 	mu       sync.Mutex
 	now      func() time.Time
 	log      *slog.Logger
 	windows  map[QuotaSource]*quotaWindows
-	refusals map[quotaRefusalKey]time.Time
+	refusals map[quotaRefusalKey]quotaRefusalTally
+	sources  map[QuotaSource]struct{}
+	gaps     map[QuotaSource]int64
+	seen     map[QuotaSource]int64
 }
 
 type quotaWindows struct {
@@ -83,16 +121,52 @@ type quotaRefusalKey struct {
 	class string
 }
 
-// NewQuotaObserver makes an empty observer. Nil log and now use the default logger and real clock.
+type quotaRefusalTally struct {
+	at    time.Time
+	count int64
+}
+
 func NewQuotaObserver(log *slog.Logger, now func() time.Time) *QuotaObserver {
 	if now == nil {
 		now = time.Now
 	}
-	return &QuotaObserver{now: now, log: log, windows: make(map[QuotaSource]*quotaWindows), refusals: make(map[quotaRefusalKey]time.Time)}
+	return &QuotaObserver{now: now, log: log, windows: make(map[QuotaSource]*quotaWindows),
+		refusals: make(map[quotaRefusalKey]quotaRefusalTally), sources: make(map[QuotaSource]struct{}),
+		gaps: make(map[QuotaSource]int64), seen: make(map[QuotaSource]int64)}
 }
 
-// EnableQuotaObservation makes the Counter's transports observe quota responses. Call it before
-// sending traffic. Observing does not depend on whether the native receipt stream is enabled.
+func (q *QuotaObserver) know(source QuotaSource, at time.Time) {
+	hour := at.Unix()/3600 + 1
+	q.mu.Lock()
+	q.sources[source] = struct{}{}
+	first := q.seen[source] != hour
+	if first {
+		q.seen[source] = hour
+	}
+	q.mu.Unlock()
+	if !first {
+		return
+	}
+	attrs := credentialAttrs(make([]slog.Attr, 0, 4), source)
+	attrs = append(attrs, slog.String("resource", source.Resource), slog.Int64("observed_timestamp_seconds", at.Unix()))
+	quotaLog(q.log).LogAttrs(context.Background(), slog.LevelInfo, QuotaSeenMsg, attrs...)
+}
+
+func quotaLog(log *slog.Logger) *slog.Logger {
+	if log == nil {
+		return slog.Default()
+	}
+	return log
+}
+
+func credentialAttrs(attrs []slog.Attr, source QuotaSource) []slog.Attr {
+	attrs = append(attrs, slog.String("installation", cmp.Or(source.Installation, UnknownInstallation)))
+	if source.App != "" {
+		attrs = append(attrs, slog.String("app", source.App))
+	}
+	return attrs
+}
+
 func (c *Counter) EnableQuotaObservation() *QuotaObserver {
 	if observer := c.quota.Load(); observer != nil {
 		return observer
@@ -104,32 +178,152 @@ func (c *Counter) EnableQuotaObservation() *QuotaObserver {
 	return c.quota.Load()
 }
 
-// ObserveResponse observes a reply from the trusted upstream, before cache or status translation.
-// Pass the selected numeric installation ID, or an empty string if unknown, and the upstream URL
-// path (not a token or the request itself). Call only for an actual response; cached and local
-// replies are not observations. No successful body is read, and any peeked refusal body is restored.
+func snapshotBody(head []byte, complete bool) io.ReadCloser {
+	reader := io.NopCloser(bytes.NewReader(head))
+	return &peekedRefusalBody{Reader: reader, Closer: reader, head: head, complete: complete}
+}
+
+// ObserveResponse observes one of GitHub's answers to a REST call under installation: the
+// window its rate headers report, and a 403's or a 429's refusal by the refusal rule
+// (ReadAnswer).
 func (q *QuotaObserver) ObserveResponse(installation, path string, response *http.Response) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
 		return
 	}
-	at := q.now()
-	header := response.Header
-	source := quotaSource(installation, header.Get("X-RateLimit-Resource"))
-	if !rateLimitPaths[path] && source.Installation != "" && source.Resource != "unknown" {
-		q.observeWindow(source, answerBucket(header), header, at)
+	answer := quotaResponseHeaders(installation, path, response, q.now())
+	q.know(answer.QuotaSource, answer.At)
+	if installationWindow(answer.Installation) && !answer.Reset.IsZero() {
+		q.storeWindow(answer.QuotaSource, Bucket{Used: answer.Used, Limit: answer.Limit, Reset: answer.Reset}, answer.Remaining, answer.At)
 	}
-	if isRefusalStatus(response.StatusCode) {
-		kind, _ := classifyRefusal(response, at)
-		q.recordRefusal(source, kind, at, quotaRequestID(header))
+	if isRefusalStatus(answer.Status) {
+		readRefusal(response, false, false, q.recorder(answer, response.Header))
 	}
 }
 
-func quotaSource(installation, resource string) QuotaSource {
-	if installation != "" {
-		// The canonical decimal installation ID is the only credential-related label allowed.
-		if _, err := strconv.ParseUint(installation, 10, 64); err != nil || installation[0] == '0' {
-			installation = ""
+func (q *QuotaObserver) recorder(answer QuotaResponse, header http.Header) func(quotaBodyResult) {
+	return func(result quotaBodyResult) {
+		answer.Kind = result.kind
+		if result.kind != NoLimit {
+			answer.RequestID = quotaRequestID(header)
 		}
+		q.recordObservation(answer, result.inspected)
+	}
+}
+
+// ObserveHTTPQuotaResponse reads one answer for the old Legion daemon's GitHub relay
+// (packages/daemon), its only caller, by the classification that daemon keeps until it is
+// deleted. Every other process reads answers by the refusal rule (ReadAnswer, LogRefusal,
+// QuotaObserver).
+func ObserveHTTPQuotaResponse(installation, path string, response *http.Response, at time.Time, observe func(QuotaResponse, bool)) {
+	if response == nil || response.StatusCode == http.StatusNotModified {
+		return
+	}
+	answer := quotaResponseHeaders(installation, path, response, at)
+	status := response.StatusCode
+	if !isRefusalStatus(status) {
+		observe(answer, true)
+		return
+	}
+	observeHTTPQuotaBody(response, answer, false, observe)
+}
+
+type quotaBodySnapshotter interface {
+	QuotaBodySnapshot() (body []byte, complete bool)
+}
+
+func observeHTTPQuotaBody(response *http.Response, answer QuotaResponse, graphQL bool, observe func(QuotaResponse, bool)) {
+	kind := quotaLimitFromHeaders(answer.Status, response.Header)
+	requestID := quotaRequestID(response.Header)
+	if kind != NoLimit {
+		answer.Kind, answer.RequestID = kind, requestID
+	}
+	if response.Body == http.NoBody || !graphQL && !refusalNeedsBody(response) {
+		observe(answer, true)
+		return
+	}
+	compressed, supported := quotaBodyEncoding(response.Header)
+	if response.Body == nil || !supported {
+		observe(answer, false)
+		return
+	}
+	finish := func(result quotaBodyResult) {
+		observed := answer
+		if result.kind != NoLimit {
+			observed.Kind, observed.RequestID = result.kind, requestID
+		}
+		observe(observed, result.inspected)
+	}
+	if buffered, ok := response.Body.(quotaBodySnapshotter); ok {
+		body, complete := buffered.QuotaBodySnapshot()
+		switch {
+		case !complete || len(body) > limitPeek:
+			finish(quotaBodyResult{kind, false})
+		case compressed:
+			finish(readHTTPQuota(bytes.NewReader(body), true, kind, graphQL))
+		default:
+			finish(classifyHTTPQuotaBody(kind, body, graphQL))
+		}
+		return
+	}
+	observeQuotaBody(response, func(reader io.Reader) quotaBodyResult {
+		return readHTTPQuota(reader, compressed, kind, graphQL)
+	}, finish)
+}
+
+func readHTTPQuota(reader io.Reader, compressed bool, kind LimitKind, graphQL bool) quotaBodyResult {
+	wire := &io.LimitedReader{R: reader, N: limitPeek + 1}
+	reader = wire
+	if compressed {
+		gz, err := gzip.NewReader(wire)
+		if err != nil {
+			return quotaBodyResult{kind, false}
+		}
+		defer gz.Close()
+		reader = gz
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, limitPeek+1))
+	if err != nil || wire.N == 0 || len(body) > limitPeek {
+		return quotaBodyResult{kind, false}
+	}
+	return classifyHTTPQuotaBody(kind, body, graphQL)
+}
+
+func classifyHTTPQuotaBody(kind LimitKind, body []byte, graphQL bool) quotaBodyResult {
+	if graphQL {
+		return classifyGraphQLQuotaFailure(kind, body)
+	}
+	var reply struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil || reply.Message == "" {
+		return quotaBodyResult{kind, false}
+	}
+	return quotaBodyResult{quotaKindFromMessage(kind, reply.Message), true}
+}
+
+func quotaKindFromMessage(kind LimitKind, message string) LimitKind {
+	if isSecondaryRefusalMessage(message) ||
+		kind == NoLimit && hasRefusalPrefix(message, "API rate limit exceeded") {
+		return SecondaryLimit
+	}
+	return kind
+}
+
+func quotaResponseHeaders(installation, path string, response *http.Response, at time.Time) QuotaResponse {
+	header := response.Header
+	answer := QuotaResponse{QuotaSource: quotaSource(installation, header.Get("X-RateLimit-Resource")), At: at, Status: response.StatusCode}
+	if answer.Resource != "unknown" && !rateLimitPaths[path] {
+		bucket := answerBucket(header)
+		if remaining, ok := quotaRemaining(bucket, header, at); ok {
+			answer.Used, answer.Limit, answer.Reset, answer.Remaining = bucket.Used, bucket.Limit, bucket.Reset, remaining
+		}
+	}
+	return answer
+}
+
+func quotaSource(installation, resource string) QuotaSource {
+	if !wholeID(strings.TrimPrefix(installation, AppKey(""))) {
+		installation = ""
 	}
 	switch resource {
 	case Core, GraphQL, "search", "code_search", "integration_manifest", "source_import",
@@ -138,7 +332,12 @@ func quotaSource(installation, resource string) QuotaSource {
 	default:
 		resource = "unknown"
 	}
-	return QuotaSource{installation, resource}
+	return QuotaSource{Installation: installation, Resource: resource}
+}
+
+func wholeID(id string) bool {
+	_, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && id[0] != '0'
 }
 
 func answerBucket(header http.Header) Bucket {
@@ -146,20 +345,38 @@ func answerBucket(header http.Header) Bucket {
 	limit, _ := strconv.Atoi(header.Get("X-RateLimit-Limit"))
 	used, err := strconv.Atoi(header.Get("X-RateLimit-Used"))
 	if err != nil {
-		used = -1 // An absent used header is not GitHub's explicit idle answer.
+		used = -1
 	}
 	return Bucket{Used: used, Limit: limit, Reset: reset}
 }
 
 func (q *QuotaObserver) observeWindow(source QuotaSource, bucket Bucket, header http.Header, at time.Time) {
-	if source.Installation == "" || source.Resource == "unknown" || bucket.Limit <= 0 || bucket.Used < 0 ||
-		bucket.Reset.IsZero() || !at.Before(bucket.Reset.Add(quotaGrace)) {
+	if !installationWindow(source.Installation) || source.Resource == "unknown" {
 		return
+	}
+	if remaining, ok := quotaRemaining(bucket, header, at); ok {
+		q.storeWindow(source, bucket, remaining, at)
+	}
+}
+
+func installationWindow(installation string) bool {
+	return installation != "" && !strings.HasPrefix(installation, AppKey(""))
+}
+
+func quotaRemaining(bucket Bucket, header http.Header, at time.Time) (int, bool) {
+	if bucket.Limit <= 0 || bucket.Used < 0 || bucket.Reset.IsZero() || !at.Before(bucket.Reset.Add(quotaGrace)) {
+		return 0, false
 	}
 	remaining, err := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
-	if err != nil || remaining < 0 || remaining > bucket.Limit {
-		return
-	}
+	return remaining, err == nil && remaining >= 0 && remaining <= bucket.Limit
+}
+
+// storeWindow holds bucket under the installation and resource alone. The budget is the
+// installation's whichever token paid it, so a window names no App: the window gauges keep the
+// labels they had before the observer knew Apps, and the tokens of one installation whose App the
+// process knows and those whose App it does not fill one window.
+func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining int, at time.Time) {
+	source.App = ""
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	w := q.windows[source]
@@ -186,12 +403,10 @@ func (q *QuotaObserver) observeWindow(source QuotaSource, bucket Bucket, header 
 			free = i
 		}
 	}
-	// GitHub's idle replies report a moving reset without spend. They open no window.
 	if bucket.Used == 0 {
 		return
 	}
 	if free < 0 {
-		// A scrape cannot recover the dropped peak, even if a later answer fits a slot.
 		until := bucket.Reset.Add(quotaGrace)
 		if later := at.Add(quotaGrace); later.After(until) {
 			until = later
@@ -206,14 +421,12 @@ func (q *QuotaObserver) observeWindow(source QuotaSource, bucket Bucket, header 
 	slot.latest = at
 }
 
-// Compare exact fractions without overflowing on large headers.
 func higherQuota(a, b Bucket) bool {
 	leftHigh, left := bits.Mul64(uint64(a.Used), uint64(b.Limit))
 	rightHigh, right := bits.Mul64(uint64(b.Used), uint64(a.Limit))
 	return leftHigh > rightHigh || leftHigh == rightHigh && left > right
 }
 
-// Snapshot returns one scrape's complete view without holding the lock during rendering.
 func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -240,8 +453,14 @@ func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 			delete(q.windows, source)
 		}
 	}
-	for key, at := range q.refusals {
-		snapshot.Refusals = append(snapshot.Refusals, QuotaRefusal{key.QuotaSource, key.class, at})
+	for key, tally := range q.refusals {
+		snapshot.Refusals = append(snapshot.Refusals, QuotaRefusal{key.QuotaSource, key.class, tally.at, tally.count})
+	}
+	for source := range q.sources {
+		snapshot.Sources = append(snapshot.Sources, source)
+	}
+	for source, count := range q.gaps {
+		snapshot.Gaps = append(snapshot.Gaps, QuotaGap{source, count})
 	}
 	return snapshot
 }
@@ -250,13 +469,17 @@ func isRefusalStatus(status int) bool {
 	return status == http.StatusForbidden || status == http.StatusTooManyRequests
 }
 
-func classifyRefusal(response *http.Response, at time.Time) (LimitKind, time.Duration) {
+func refusalNeedsBody(response *http.Response) bool {
+	return response.StatusCode == http.StatusForbidden ||
+		(response.StatusCode == http.StatusTooManyRequests && response.Header.Get("X-RateLimit-Remaining") == "0")
+}
+
+func classifyRefusal(response *http.Response) LimitKind {
 	var body []byte
-	// A 429 with no evidence of an exhausted primary budget is secondary without its body.
-	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
+	if compressed, supported := quotaBodyEncoding(response.Header); !compressed && supported && refusalNeedsBody(response) {
 		body = peekBody(response)
 	}
-	return ClassifyLimit(response.StatusCode, response.Header, body, at)
+	return limitWithRefusalWording(response.StatusCode, limitFromHeaders(response.StatusCode, response.Header), body)
 }
 
 func quotaRequestID(header http.Header) string {
@@ -270,57 +493,98 @@ func isGraphQLRequest(request *http.Request) bool {
 	return request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/graphql")
 }
 
-func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *http.Response, source QuotaSource, kind LimitKind, at time.Time) {
-	if (response.StatusCode == http.StatusOK || isRefusalStatus(response.StatusCode)) && isGraphQLRequest(request) {
-		if capture, _ := request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt); capture != nil {
-			if source.Resource == "unknown" {
-				source.Resource = GraphQL
-			}
-			capture.mu.Lock()
-			capture.quota = graphQLQuotaRefusal{q, source, kind, at, quotaRequestID(response.Header)}
-			capture.mu.Unlock()
+func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *http.Response, source QuotaSource, at time.Time) {
+	isGraphQL := isGraphQLRequest(request)
+	if isGraphQL && source.Resource == "unknown" {
+		source.Resource = GraphQL
+	}
+	q.know(source, at)
+	answer := QuotaResponse{QuotaSource: source, At: at, Status: response.StatusCode}
+	switch {
+	case isRefusalStatus(response.StatusCode):
+		readRefusal(response, isGraphQL, false, q.recorder(answer, response.Header))
+	case response.StatusCode == http.StatusOK && isGraphQL:
+		capture, _ := request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt)
+		compressed, supported := quotaBodyEncoding(response.Header)
+		if capture == nil || !capture.bufferedQuota || compressed || !supported {
+			readRefusal(response, true, false, q.recorder(answer, response.Header))
 			return
 		}
-	}
-	if kind != NoLimit {
-		q.recordRefusal(source, kind, at, quotaRequestID(response.Header))
+		answer.RequestID = quotaRequestID(response.Header)
+		capture.mu.Lock()
+		capture.quota = graphQLQuotaAnswer{q, answer, response.Header}
+		capture.mu.Unlock()
 	}
 }
 
-func (q *QuotaObserver) recordRefusal(source QuotaSource, kind LimitKind, at time.Time, requestID string) {
-	var class string
-	switch kind {
-	case PrimaryLimit:
-		class = "primary"
-	case SecondaryLimit:
-		class = "secondary"
-	default:
-		return
-	}
-	key := quotaRefusalKey{source, class}
+func (q *QuotaObserver) recordObservation(answer QuotaResponse, inspected bool) {
+	class := answer.Kind.RefusalClass()
 	q.mu.Lock()
-	if at.After(q.refusals[key]) {
-		q.refusals[key] = at
+	q.sources[answer.QuotaSource] = struct{}{}
+	if class != "" {
+		key := quotaRefusalKey{answer.QuotaSource, class}
+		tally := q.refusals[key]
+		tally.count++
+		if answer.At.After(tally.at) {
+			tally.at = answer.At
+		}
+		q.refusals[key] = tally
+	}
+	if !inspected {
+		q.gaps[answer.QuotaSource]++
 	}
 	q.mu.Unlock()
-
-	log := q.log
-	if log == nil {
-		log = slog.Default()
-	}
-	attrs := make([]slog.Attr, 0, 5)
-	attrs = append(attrs, slog.String("resource", source.Resource), slog.String("class", class),
-		slog.Int64("observed_timestamp_seconds", at.Unix()))
-	if source.Installation != "" {
-		attrs = append(attrs, slog.String("installation", source.Installation))
-	}
-	if requestID != "" {
-		attrs = append(attrs, slog.String("request_id", requestID))
-	}
-	log.LogAttrs(context.Background(), slog.LevelWarn, QuotaRefusalMsg, attrs...)
+	logObservation(q.log, answer, inspected)
 }
 
-// Only admit the colon-separated hexadecimal shape GitHub uses, never an arbitrary header value.
+// LogRefusal writes the lines the quota observer writes for an answer GitHub gave with a 403 or a
+// 429, in a process that keeps no observer, such as the secrets broker for its own calls and the
+// App operations it relays: QuotaRefusalMsg for a refusal by the refusal rule (ReadAnswer), of
+// class primary, secondary or unclassified, and QuotaInspectionGapMsg for a body it could not
+// read whole. installation is as ObserveResponse takes it, app is the App the credential belongs
+// to (empty where the caller cannot name it), and body holds the body's first bytes, all of them
+// when complete: an answer whose body is not complete is read from its headers alone.
+// It returns whether it recorded a refusal. Fields enrich the refusal line.
+func LogRefusal(log *slog.Logger, installation, app, path string, status int, header http.Header, body []byte, complete bool, at time.Time, fields ...slog.Attr) bool {
+	if !isRefusalStatus(status) {
+		return false
+	}
+	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, complete)}
+	answer := quotaResponseHeaders(installation, path, response, at)
+	answer.App = app
+	recorded := false
+	readRefusal(response, false, false, func(result quotaBodyResult) {
+		answer.Kind = result.kind
+		if result.kind != NoLimit {
+			answer.RequestID = quotaRequestID(header)
+		}
+		recorded = logObservation(log, answer, result.inspected, fields...)
+	})
+	return recorded
+}
+
+func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool, fields ...slog.Attr) bool {
+	log = quotaLog(log)
+	class := answer.Kind.RefusalClass()
+	if class != "" {
+		attrs := make([]slog.Attr, 0, 6+len(fields))
+		attrs = append(attrs, slog.String("resource", answer.Resource), slog.String("class", class),
+			slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
+		attrs = credentialAttrs(attrs, answer.QuotaSource)
+		if answer.RequestID != "" {
+			attrs = append(attrs, slog.String("request_id", answer.RequestID))
+		}
+		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaRefusalMsg, append(attrs, fields...)...)
+	}
+	if !inspected {
+		attrs := credentialAttrs(make([]slog.Attr, 0, 5), answer.QuotaSource)
+		attrs = append(attrs, slog.String("resource", answer.Resource), slog.Int("status", answer.Status),
+			slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
+		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaInspectionGapMsg, attrs...)
+	}
+	return class != ""
+}
+
 func safeQuotaRequestID(id string) bool {
 	if len(id) < 7 || len(id) > 64 {
 		return false
@@ -341,22 +605,21 @@ func safeQuotaRequestID(id string) bool {
 	return !empty && colons >= 3 && colons <= 4
 }
 
-// graphQLQuotaRefusal holds an HTTP candidate until the caller supplies the provider's class.
-// It retains only the sanitized identity, response time and status-based classification.
-type graphQLQuotaRefusal struct {
-	observer  *QuotaObserver
-	source    QuotaSource
-	kind      LimitKind
-	at        time.Time
-	requestID string
+type graphQLQuotaAnswer struct {
+	observer *QuotaObserver
+	answer   QuotaResponse
+	header   http.Header
 }
 
-func (r graphQLQuotaRefusal) finish(kind LimitKind) {
+func (r graphQLQuotaAnswer) finishBuffered(body []byte, complete bool) {
 	if r.observer == nil {
 		return
 	}
-	if kind == NoLimit {
-		kind = r.kind
+	var result quotaBodyResult
+	if complete {
+		read, inspected := readGraphQLRule(bytes.NewReader(body), false)
+		result = quotaBodyResult{ruleKind(http.StatusOK, r.header, read), inspected}
 	}
-	r.observer.recordRefusal(r.source, kind, r.at, r.requestID)
+	r.answer.Kind = result.kind
+	r.observer.recordObservation(r.answer, result.inspected)
 }

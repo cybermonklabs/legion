@@ -1,10 +1,8 @@
-// The run's NATS. The recorder (the `record` phase) writes every message under
-// notifications.dispatch.> to bus.jsonl, one line per message: its subject and the Dispatch event
-// its envelope carries. The checks read that file, and streamCounts reads what the
-// ENVOY_NOTIFICATIONS stream holds, which the event store's writer reads.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
-import { connect, type NatsConnection, StringCodec } from "nats";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 
 import { sleep } from "./clock";
 import type { Json } from "./http";
@@ -37,7 +35,6 @@ export async function framesOf(eventId: number, want: number, waitMs = 10_000): 
 
 export async function record(): Promise<void> {
   const nc = await connect({ name: "dispatch-record-events-recorder", servers: options.natsUrl });
-  const codec = StringCodec();
   const subscription = nc.subscribe("notifications.dispatch.>");
   const stop = () => {
     subscription.unsubscribe();
@@ -47,7 +44,7 @@ export async function record(): Promise<void> {
   for await (const message of subscription) {
     let envelope: Json = {};
     try {
-      envelope = JSON.parse(codec.decode(message.data));
+      envelope = message.json<Json>();
     } catch {
       envelope = {};
     }
@@ -70,7 +67,7 @@ export async function streamCounts(key: string): Promise<void> {
     name: "dispatch-record-events-stream",
     servers: options.natsUrl,
   });
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   const records =
     (
       await jsm.streams.info("ENVOY_NOTIFICATIONS", {

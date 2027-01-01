@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// neededSet matches replay.Needed's serialized JSON shape. Unknown fields such
-// as Pairs are tolerated and ignored.
 type neededSet struct {
 	Repo  string       `json:"Repo"`
 	Bases []neededBase `json:"Bases"`
@@ -30,9 +28,6 @@ type neededBase struct {
 	Questions []conflicts.Question `json:"Questions"`
 }
 
-// loadQuestions reads a plain or gzipped JSON file in replay.Needed shape and
-// validates its repository name and every commit SHA without echoing any SHA in
-// returned errors.
 func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" {
 		if err := conflicts.CheckRepo(repoFlag); err != nil {
@@ -102,10 +97,6 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	return needed, fileBytes, nil
 }
 
-// readOnlyOrigin serves an existing local git clone (bare, regular, or worktree)
-// through a temporary bare repository whose objects/info/alternates points to
-// the clone's resolved common objects directory. The source clone is never
-// modified.
 type readOnlyOrigin struct {
 	root string
 	url  string
@@ -176,6 +167,12 @@ func setupReadOnlyOrigin(ctx context.Context, gitPath, repo string) (*readOnlyOr
 		return nil, errors.New("resolved --git objects directory does not exist")
 	}
 
+	formatOut, err := runIsolatedGit(ctx, absGit, homeDir, "rev-parse", "--show-object-format")
+	if err != nil {
+		return nil, errors.New("resolve --git object format: git rev-parse failed")
+	}
+	format := strings.TrimSpace(string(formatOut))
+
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
 		return nil, errors.New("invalid repo format")
@@ -184,7 +181,7 @@ func setupReadOnlyOrigin(ctx context.Context, gitPath, repo string) (*readOnlyOr
 	if err := os.MkdirAll(filepath.Dir(bareDir), 0o700); err != nil {
 		return nil, fmt.Errorf("create temporary origin repo dir: %w", err)
 	}
-	if _, err := runIsolatedGit(ctx, serverDir, homeDir, "init", "--quiet", "--bare", bareDir); err != nil {
+	if _, err := runIsolatedGit(ctx, serverDir, homeDir, "init", "--quiet", "--bare", "--object-format="+format, bareDir); err != nil {
 		return nil, errors.New("initialize temporary bare origin: git init failed")
 	}
 	if _, err := runIsolatedGit(ctx, bareDir, homeDir, "config", "uploadpack.allowFilter", "true"); err != nil {
@@ -235,8 +232,6 @@ func runIsolatedGit(ctx context.Context, dir, homeDir string, args ...string) ([
 	return stdout.Bytes(), nil
 }
 
-// writeJSONFile marshals v with indentation and writes it to path, creating
-// parent directories as needed.
 func writeJSONFile(path string, v any) (int, error) {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

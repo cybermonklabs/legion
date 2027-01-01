@@ -6,38 +6,30 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The catalogue of lens kinds and the constraints a requirement or a kind is held to
-// (spec requirement r-lens-catalogue): a lens_kind node is a kind of the catalogue,
-// addressed `dispatch://lens_kind/<slug>`, and a constraint node is addressed
-// `dispatch://constraint/<uuid>`. Both are nodes of the store alone, with no projection row, so
-// each is read from graph_nodes and its text from the attributes its row carries: a lens kind's
-// words, and a constraint's standard or, for one that holds a measurement, the measurement.
+var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes).withAccess(everyReader))
 
-// loadLensKindNodes resolves lens_kind nodes. A kind of the catalogue stands under no issue and in
-// no project, has no parent, and is always project-visible, so every viewer reads it; it is read
-// through the predicate all the same, as every node is. One the store holds gone is absent, as a
-// node that does not exist is.
-func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	rows, err := q.Query(ctx, `
+func loadLensKindNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindLensKind, ids, graphstore.StateGone, VisibilityArg(read.who)}
+	readable, err := heldAccess(&args, read.who, graphstore.KindLensKind, "held.id", false)
+	if err != nil {
+		return err
+	}
+	load := read.queue(graphstore.KindLensKind, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4"),
-		graphstore.KindLensKind, ids, graphstore.StateGone, VisibilityArg(who))
-	if err != nil {
-		return fmt.Errorf("load lens_kind nodes: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
 		node := model.GraphNode{Kind: graphstore.KindLensKind}
 		var madeBy []byte
 		var madeAt time.Time
 		var words string
-		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &words); err != nil {
+		if err := row.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &words); err != nil {
 			return fmt.Errorf("scan lens_kind node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindLensKind, node.ID)
@@ -45,20 +37,22 @@ func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 			return err
 		}
 		nodes[[2]string{graphstore.KindLensKind, node.ID}] = resolvedNode{GraphNode: node, text: words}
-	}
-	return rows.Err()
+		return nil
+	})
+	load.identity = rowIdentity{columns: `node_id`, node: `node_id, '` + graphstore.KindLensKind + `', node_id, ''`}
+	return nil
 }
 
-// loadConstraintNodes resolves constraint nodes. A constraint written under an issue stands under
-// it through its current part_of tuple, so it is located by that issue - its IssueKey, its parent,
-// and the project its row names - and a route of `/issues/{key}/nodes/{id}/…` finds it there; a
-// constraint of the catalogue, the far end of a lens kind's constrained_by tuple, stands under no
-// issue and answers none of the three. Its text is its standard, or its measurement where it holds
-// no standard (standingText). Through the predicate of its kind, which compares the author a
-// credential proved, a constraint reserved for its author reaches that author alone. One the store
-// holds gone is absent.
-func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	rows, err := q.Query(ctx, `
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)).
+	withCountTest(referencedByStoreNodeTest(graphstore.KindConstraint)))
+
+func loadConstraintNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(read.who)}
+	readable, err := heldAccess(&args, read.who, graphstore.KindConstraint, "held.id", false)
+	if err != nil {
+		return err
+	}
+	load := read.queue(graphstore.KindConstraint, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
 		       placed.to_id
@@ -73,19 +67,13 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 			order by newest.to_id
 			limit 1
 		) placed on true
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4"),
-		graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(who))
-	if err != nil {
-		return fmt.Errorf("load constraint nodes: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
 		node := model.GraphNode{Kind: graphstore.KindConstraint}
 		var madeBy []byte
 		var madeAt time.Time
 		var project *string
 		var text string
-		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &text, &node.IssueKey); err != nil {
+		if err := row.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &text, &node.IssueKey); err != nil {
 			return fmt.Errorf("scan constraint node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindConstraint, node.ID)
@@ -97,33 +85,24 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 			return err
 		}
 		nodes[[2]string{graphstore.KindConstraint, node.ID}] = resolvedNode{GraphNode: node, text: text}
-	}
-	return rows.Err()
+		return nil
+	})
+	load.identity = rowIs(graphstore.KindConstraint, `node_id, _, _, _, _, node_project`)
+	return nil
 }
 
-// CatalogueKind is one kind of the lens catalogue as LensCatalogue reads it: its id, the slug its
-// address `dispatch://lens_kind/<id>` names, its words, and the constraint each of its current
-// constrained_by tuples reaches, which for a kind of the catalogue is exactly one.
 type CatalogueKind struct {
 	ID      string
 	Words   string
 	Sources []CatalogueSource
 }
 
-// CatalogueSource is a constraint a lens kind is held to: its id, and the standard and the
-// reference it holds, which for a kind of the catalogue are the kind's primary source and that
-// source's reference.
 type CatalogueSource struct {
 	ID        string `json:"id"`
 	Standard  string `json:"standard"`
 	Reference string `json:"reference"`
 }
 
-// LensCatalogue is every kind of the lens catalogue the store holds, by id, each with its words and
-// the constraints its current constrained_by tuples reach, in one statement over the store, read
-// for who through the predicate of each kind: so a kind added at runtime is read by the next call
-// of any process, and no copy of the catalogue is kept. A kind or a constraint the store holds gone
-// is absent.
 func LensCatalogue(ctx context.Context, q store.Queryer, who model.Actor) ([]CatalogueKind, error) {
 	rows, err := q.Query(ctx, `
 		select catalogued.id, coalesce(catalogued.attributes->>'`+graphstore.AttributeWords+`', ''), coalesce(tied.sources, '[]')

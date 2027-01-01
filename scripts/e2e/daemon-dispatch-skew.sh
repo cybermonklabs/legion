@@ -1,69 +1,52 @@
 #!/usr/bin/env bash
-# Run packages/daemon/internal/daemon's Go tests of one commit against a Dispatch built from another,
-# so the daemon's own tests answer whether a daemon of one commit works beside a Dispatch of another.
-#
-#   daemon-dispatch-skew.sh --daemon-ref <ref> --dispatch-ref <ref> (--run <regex> | --group <n>)
-#                           [--count <n>] [--out <dir>] [--job]
-#
-# --group n runs GROUPS[n-1] of the daemon ref's internal/daemon/test_groups.bzl as ^(A|B|...)$, the
-# pattern Bazel's anchored() (bazel/go/defs.bzl) gives the daemon_group<n>_test part. --count n runs
-# each test n times (default 1). --out keeps the run's logs in a new or empty directory.
-#
-# Locally it makes a git worktree of each ref in a mktemp -d directory and runs
-# `go test ./internal/daemon -race -count=<n> -run <regex>` in the daemon worktree's packages/daemon,
-# with LEGION_E2E_REPO_ROOT (testbuild.RootEnv) naming the Dispatch worktree, whose packages/envoy
-# testbuild builds every Envoy command from. It needs git, go, python3, psql, curl and Docker: it
-# starts its own PostgreSQL from CI's image with CI's settings and names it in LEGION_TEST_PG_DSN,
-# DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL and LEGION_E2E_PG_DSN, as ci.yaml's test legs
-# do. The tests' testnats starts NATS containers of its own, as under Bazel, unless the caller's
-# LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name a server. The container is named
-# $DAEMON_DISPATCH_SKEW_PG_PREFIX-<random> (default prefix daemon-dispatch-skew). Unless the caller's
-# LEGION_TEST_OMP names an Oh My Pi, it downloads the build the daemon commit's .omp-pin names, as
-# .github/actions/install-omp does for CI.
-#
-# --job (with --out) runs the same tests in a build Job through daemon-go-job.sh, with --race, one
-# --step per count and LEGION_TEST_OMP naming the worker image's Oh My Pi, and needs what that
-# script needs (LEGION_BUILD_JOB_SETTINGS, kubectl, gcloud).
-# The Job checks out one commit, the daemon ref. When the Dispatch ref differs, its whole tree goes
-# into that checkout as .skew-dispatch/ through --patch, and --env LEGION_E2E_REPO_ROOT names it.
-# The patch copies each file the daemon tree already holds (git diff --find-copies-harder) and
-# carries the rest; before the Job starts, the script applies it to an index of the daemon commit and
-# refuses it unless .skew-dispatch/ then lists every mode, blob and path of the Dispatch commit.
-#
-# It prints go test's result lines and the output of each failed test, then one RESULT line for each
-# test that did not pass every run, a SUMMARY line and a final SKEW PASS or SKEW FAIL. A test that
-# failed, skipped, ran fewer times than --count or, for --group, never ran fails the run, as does a
-# nonzero go test exit or a run in which no test reported. Exit 0 on SKEW PASS, 1 on a failed run,
-# 2 on invalid input, 3 when the tests could not be run. Both worktrees and the container are removed
-# at exit, by their exact paths and name.
 set -euo pipefail
+set +x
 
 daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false
-root='' work='' daemon_tree='' dispatch_tree='' pg='' verdict_printed=false
+root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false
 refuse() { echo "daemon-dispatch-skew: $*" >&2; exit 2; }
 die() { echo "daemon-dispatch-skew: $*" >&2; exit 3; }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$? tree listed
+  local status=$? tree listed leaked scan
   trap - EXIT
   trap '' INT TERM HUP
+  if [ -n "$pg" ]; then
+    timeout --foreground -k 5 90 docker rm --force --volumes "$pg" >/dev/null || {
+      echo "daemon-dispatch-skew: could not remove the container $pg" >&2
+      [ "$status" -ne 0 ] || status=3
+    }
+  fi
   for tree in "$daemon_tree" "$dispatch_tree"; do
     [ -n "$tree" ] || continue
-    # The list is read whole before it is judged: grep -q stops reading at its first match, and
-    # git writing the rest of a long list then dies of SIGPIPE, which pipefail would make the
-    # pipeline's status (lib/rig.sh). A list git cannot give is no listing of the tree.
-    listed=$(git -C "$root" worktree list --porcelain) || listed=''
-    if grep -Fxq "worktree $tree" <<<"$listed"; then
-      git -C "$root" worktree remove --force "$tree" || { echo "daemon-dispatch-skew: could not remove the worktree $tree" >&2; status=3; }
+    if ! listed=$(git -C "$root" worktree list --porcelain); then
+      echo "daemon-dispatch-skew: UNKNOWN: could not read the worktree registry of $root, so cannot tell whether $tree is still registered" >&2
+      [ "$status" -ne 0 ] || status=3
+    elif grep -Fxq "worktree $tree" <<<"$listed"; then
+      git -C "$root" worktree remove --force "$tree" || {
+        echo "daemon-dispatch-skew: could not remove the worktree $tree" >&2
+        [ "$status" -ne 0 ] || status=3
+      }
     elif [ -e "$tree" ]; then
       echo "daemon-dispatch-skew: $tree exists but git lists no worktree there" >&2
-      status=3
+      [ "$status" -ne 0 ] || status=3
     fi
   done
-  if [ -n "$pg" ]; then
-    docker rm --force --volumes "$pg" >/dev/null || { echo "daemon-dispatch-skew: could not remove the container $pg" >&2; status=3; }
+  if [ -n "$password" ] && [ -n "$out" ] && [ -d "$out" ]; then
+    scan=0
+    leaked=$(grep -rlF -f "$work/password" -- "$out" 2>/dev/null) || scan=$?
+    if [ -n "$leaked" ]; then
+      echo "daemon-dispatch-skew: the generated database password is in $(paste -sd ' ' <<<"$leaked")" >&2
+      status=3
+    elif [ "$scan" -gt 1 ]; then
+      echo "daemon-dispatch-skew: UNKNOWN: could not scan --out for the generated database password (grep exited $scan)" >&2
+      status=3
+    fi
   fi
-  [ -z "$work" ] || rm -rf "$work"
+  if [ -n "$work" ] && ! rm -rf -- "$work"; then
+    echo "daemon-dispatch-skew: could not remove the scratch directory $work" >&2
+    [ "$status" -ne 0 ] || status=3
+  fi
   if [ "$verdict_printed" = false ] || [ "$status" -gt 1 ]; then
     [ "$status" != 0 ] || status=3
     echo "SKEW FAIL (exit $status)"
@@ -71,9 +54,9 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+trap "trap '' INT TERM HUP; exit 130" INT
+trap "trap '' INT TERM HUP; exit 143" TERM
+trap "trap '' INT TERM HUP; exit 129" HUP
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --job) job=true; shift ;;
@@ -94,11 +77,11 @@ fi
 [ -z "$group" ] || [[ $group =~ ^[1-9][0-9]*$ ]] || refuse '--group must be a positive whole number'
 [[ $count =~ ^[1-9][0-9]*$ ]] || refuse '--count must be a positive whole number'
 [ "$job" = false ] || [ -n "$out" ] || refuse '--job needs --out'
-# A Job runs named top-level tests (daemon-go-job.sh's --step), which a subtest pattern cannot name.
 [ "$job" = false ] || [[ $pattern != */* ]] || refuse '--job takes a --run pattern of top-level tests only'
 if [ -n "$out" ] && { [ -e "$out" ] || [ -L "$out" ]; }; then
   [ -d "$out" ] || refuse "--out is not a directory: $out"
-  [ -z "$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit)" ] || refuse "--out is not empty: $out"
+  entries=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || die "UNKNOWN: could not list --out $out (find exited $?)"
+  [ -z "$entries" ] || refuse "--out is not empty: $out"
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -107,14 +90,19 @@ daemon_commit=$(git -C "$root" rev-parse --verify --quiet "$daemon_ref^{commit}"
 dispatch_commit=$(git -C "$root" rev-parse --verify --quiet "$dispatch_ref^{commit}") || refuse "--dispatch-ref is not a commit: $dispatch_ref"
 [ -z "$out" ] || { mkdir -p "$out" && out=$(cd "$out" && pwd); }
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-dispatch-skew.XXXXXXXX")
-# git lists a worktree by its resolved path, which cleanup matches.
-work=$(cd "$work" && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-dispatch-skew.XXXXXXXX") || die 'could not make a scratch directory'
+resolved=$(cd "$work" && pwd -P) || die "could not resolve the scratch directory $work"
+work=$resolved
 daemon_tree="$work/daemon"
 dispatch_tree="$work/dispatch"
 
 add_worktree() {
   git -C "$root" -c core.hooksPath=/dev/null worktree add --quiet --detach "$1" "$2" || die "could not make a worktree of $2 at $1"
+}
+
+stamp_flags() {
+  [ ! -f "$daemon_tree/packages/envoy/scripts/nats-server-stamp.sh" ] ||
+    "$daemon_tree/packages/envoy/scripts/nats-server-stamp.sh"
 }
 
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -127,7 +115,9 @@ expected="$work/expected"
 : > "$expected"
 if [ -n "$group" ]; then
   groups_file=packages/daemon/internal/daemon/test_groups.bzl
-  git -C "$root" show "$daemon_commit:$groups_file" > "$work/test_groups.bzl" || die "the daemon ref has no $groups_file"
+  groups_entry=$(git -C "$root" ls-tree "$daemon_commit" -- "$groups_file") || die "could not inspect $groups_file at the daemon ref"
+  [ -n "$groups_entry" ] || refuse "the daemon ref has no numeric groups ($groups_file is absent); select tests with --run <regex>"
+  git -C "$root" show "$daemon_commit:$groups_file" > "$work/test_groups.bzl" || die "could not read $groups_file at the daemon ref"
   python3 - "$work/test_groups.bzl" "$group" "$expected" <<'PY' || die "could not read GROUPS[$((group - 1))] of $groups_file"
 import ast
 import re
@@ -161,18 +151,15 @@ if [ "$job" = true ]; then
     mapfile -t names < "$expected"
   else
     add_worktree "$daemon_tree" "$daemon_commit"
-    listed=$(cd "$daemon_tree/packages/daemon" && go test -list "$pattern" ./internal/daemon) || die "go test -list could not list the daemon ref's tests"
+    listed=$(cd "$daemon_tree/packages/daemon" && go test $(stamp_flags) -list "$pattern" ./internal/daemon) || die "go test -list could not list the daemon ref's tests"
     mapfile -t names < <(grep -E '^Test[A-Za-z0-9_]*$' <<< "$listed" || true)
     [ "${#names[@]}" -gt 0 ] || die "UNKNOWN: -run $pattern names no top-level test of internal/daemon at $daemon_commit"
     echo "tests    ${#names[@]} names: ${names[*]}"
   fi
   step="packages/daemon:./internal/daemon:$(IFS=,; echo "${names[*]}")"
-  # Tests that run the real Oh My Pi (testbin.OMP) skip without LEGION_TEST_OMP. The worker image
-  # holds the Oh My Pi of its own .omp-pin at /opt/omp (worker.Dockerfile).
   job_args=(--ref "$daemon_commit" --out "$out" --race --env LEGION_TEST_OMP=/opt/omp/bin/omp)
   for ((n = 1; n <= count; n++)); do job_args+=(--step "$step"); done
   if [ "$daemon_commit" != "$dispatch_commit" ]; then
-    # The Job's checkout is /scratch/src (daemon-go-job.yaml), so the copy is /scratch/src/.skew-dispatch.
     patch="$work/skew.patch"
     GIT_INDEX_FILE="$work/skew.index" git -C "$root" read-tree "$daemon_commit"
     GIT_INDEX_FILE="$work/skew.index" git -C "$root" read-tree --prefix=.skew-dispatch/ "$dispatch_commit"
@@ -196,26 +183,40 @@ if [ "$job" = true ]; then
   verdict_printed=true
   if [ "$status" = 0 ]; then echo 'SKEW PASS'; exit 0; fi
   echo "SKEW FAIL (daemon-go-job.sh exited $status)"
-  # daemon-go-job.sh's 1 is a failed run and its 2 invalid input, as here; any other status is a
-  # run that could not be made.
   case $status in 1) exit 1 ;; 2) exit 2 ;; *) exit 3 ;; esac
 fi
+
+if [[ ${CC:-} == */zig-cc.sh ]]; then
+  [ -n "${LEGION_ZIG:-}" ] || die "CC is $CC, which runs the Zig binary that LEGION_ZIG names, and LEGION_ZIG is empty"
+  zig=$(realpath -e -- "$LEGION_ZIG") || die "cannot resolve the Zig binary $LEGION_ZIG"
+  zig_cc=$(realpath -e -- "$CC") || die "cannot resolve the cc tool $CC"
+  [[ $zig != *"'"* && $zig_cc != *"'"* ]] || die "a quote in the Zig binary's path $zig or the cc tool's path $zig_cc"
+  [[ $work != *[[:space:]\'\"\\]* ]] || die "the scratch directory $work holds a space, a quote or a backslash, which Go would split or unquote in CC; set TMPDIR to a plain path"
+  mkdir "$work/cc"
+  printf "#!/bin/sh\nexport LEGION_ZIG='%s'\nexec '%s' \"\$@\"\n" "$zig" "$zig_cc" >"$work/cc/zig-cc"
+  chmod 0755 "$work/cc/zig-cc"
+  export CC=$work/cc/zig-cc
+  echo "cc       $CC runs $zig_cc with LEGION_ZIG=$zig"
+fi
+
+docker_daemon=${DOCKER_HOST:-}
+if [ -z "$docker_daemon" ]; then
+  docker_daemon=$(timeout --foreground -k 2 30 docker context inspect --format '{{.Endpoints.docker.Host}}') ||
+    die "could not read the current Docker context's endpoint (docker context inspect), so the run cannot tell whether its Docker is on this machine"
+fi
+case ${docker_daemon:-unix://} in
+  unix://*) ;;
+  *) die "the Docker daemon is at $docker_daemon, not a local socket: a local run's tests reach its Postgres at the container's address on the Docker daemon's bridge network, which only a daemon on this machine routes here, so the run takes its daemon only through a local socket; use one (unset DOCKER_HOST, or a local docker context), or run in a build Job with --job" ;;
+esac
 
 add_worktree "$daemon_tree" "$daemon_commit"
 add_worktree "$dispatch_tree" "$dispatch_commit"
 
-# Tests that run the real Oh My Pi (testbin.OMP) skip without LEGION_TEST_OMP, which CI sets to the
-# build the daemon commit's .omp-pin names. Unless the caller names one, the script installs that
-# build as .github/actions/install-omp does: the release's linux-x64 archive, held to the sha256 in
-# ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile.
 omp=${LEGION_TEST_OMP:-}
 if [ -z "$omp" ]; then
   pin=$(<"$daemon_tree/.omp-pin")
   part='[A-Za-z0-9._-]+'
   [[ $pin =~ ^github:$part/$part@$part$ && $pin != *..* ]] || die "the daemon commit's .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin"
-  # The pin's parts are cut out by name rather than read from BASH_REMATCH, which the start scan
-  # (lib/source-scan.ts) cannot read, so every word the download, check and unpack below give is
-  # one it reads.
   omp_repo=${pin#github:}
   omp_repo=${omp_repo%@*}
   omp_tag=v${pin##*@}
@@ -230,31 +231,59 @@ if [ -z "$omp" ]; then
 fi
 echo "omp      $omp ($("$omp" --version 2>&1))"
 
-image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-# The settings, /dev/shm and readiness check of the Postgres service in ci-job-envoy-go.yaml and ci.yaml.
-docker run --detach --name "$pg" --shm-size=1g -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 "$image" \
+password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+[[ $password =~ ^[0-9a-f]{32}$ ]] || die 'could not generate the database password'
+(umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$password" >"$work/postgres.env" &&
+  printf '%s\n' "$password" >"$work/password" && printf 's/%s/[redacted]/g\n' "$password" >"$work/redact.sed") ||
+  die 'could not write the private password files'
+redact() { LC_ALL=C sed -u -f "$work/redact.sed"; }
+timeout --foreground -k 10 900 docker run --detach --name "$pg" --network bridge --cpus 2 --memory 2g --shm-size=1g \
+  --mount type=tmpfs,destination=/var/lib/postgresql --env-file "$work/postgres.env" "$image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
-  -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg"
+  -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg (docker run exited $?)"
 ready=false
-for _ in $(seq 300); do
-  if docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres; then ready=true; break; fi
+deadline=$((SECONDS + 300))
+while ((SECONDS < deadline)); do
+  left=$((deadline - SECONDS))
+  ((left <= 10)) || left=10
+  probe=0
+  timeout --foreground -k 2 "$left" docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres || probe=$?
+  if ((probe == 0)); then ready=true; break; fi
+  ((probe != 3)) || die "the readiness probe of $pg made no attempt (pg_isready exited 3)"
   sleep 1
 done
-[ "$ready" = true ] || { docker logs "$pg" >&2 || true; die "$pg did not accept connections within 300 s"; }
-address=$(docker port "$pg" 5432/tcp | grep -m1 '^127\.0\.0\.1:') || die "$pg publishes no loopback port"
-dsn="postgres://postgres:ci@$address/postgres?sslmode=disable"
-# psql takes the URL without its password and the password in its environment, so no process's
-# arguments hold it.
-connections=$(PGPASSWORD=ci psql "postgres://postgres@$address/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
-  die "could not read $pg's settings"
+[ "$ready" = true ] || { timeout --foreground -k 2 30 docker logs "$pg" 2>&1 | redact >&2 || true; die "$pg did not accept connections within 300 s"; }
+address=$(timeout --foreground -k 2 30 docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg (docker inspect exited $?)"
+[ -n "$address" ] || die "$pg has no address on Docker's bridge network"
+login="postgres:$password"
+dsn="postgres://$login@$address:5432/postgres?sslmode=disable"
+pg_query() {
+  PGPASSWORD=$password PGCONNECT_TIMEOUT=10 timeout --foreground -k 2 30 \
+    psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -F ' ' -c "$1" 2>"$work/psql.stderr"
+}
+psql_reason() {
+  local reason
+  reason=$(redact <"$work/psql.stderr") || reason=''
+  reason=${reason//$'\n'/ }
+  printf 'UNKNOWN (psql exited %s%s)' "$1" "${reason:+: ${reason:0:200}}"
+}
+connections=$(pg_query 'show max_connections') || {
+  redact <"$work/psql.stderr" >&2 || true
+  die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
+}
 [ "$connections" = 1039 ] || die "$pg allows $connections connections, want 1039"
-echo "postgres $pg on $address, max_connections $connections"
+echo "postgres $pg on $address:5432, max_connections $connections"
+shown_dsn=${dsn/":$password@"/"@"}
+[[ $shown_dsn != *"$password"* ]] || die 'could not redact the test DSN'
+echo "test DSN $shown_dsn"
+lsn='^[0-9A-F]+/[0-9A-F]+$'
+wal_before=$(pg_query 'select pg_current_wal_lsn()') || wal_before=$(psql_reason $?)
+[[ $wal_before =~ $lsn || $wal_before == UNKNOWN* ]] || wal_before="UNKNOWN (not an LSN: ${wal_before:0:80})"
+echo "wal_lsn_before_go_test=$wal_before"
 
 log_dir=${out:-$work}
-# The result reader: it prints go test's result lines, package-level output and each failed test's
-# output as the run goes, then writes verdict.tsv and the RESULT and SUMMARY lines. It exits 0 only
-# when every test it saw, and every name --group expects, passed all --count runs.
 report_py=$(cat <<'PY'
 import json
 import re
@@ -316,27 +345,52 @@ PY
 echo "go test  -race -count=$count in $daemon_tree/packages/daemon, LEGION_E2E_REPO_ROOT=$dispatch_tree"
 set +e
 (
-  # go test keeps the rest of the script's environment, so its settings are assignments in front
-  # of its command, which bash puts in its environment and in no process's arguments
-  # (docs/lib/source-scan.md): the DSNs hold the server's password.
   cd "$daemon_tree/packages/daemon" || exit
   unset LEGION_TEST_BUILD_BAZEL LEGION_E2E_PREBUILT_ENVOY
   LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn \
     BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn LEGION_TEST_OMP=$omp \
-    go test ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
-) 2> "$log_dir/go-test.stderr.log" | tee "$log_dir/go-test.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
+    go test $(stamp_flags) ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
+) 2>"$work/go-test.stderr.raw" | redact | tee "$log_dir/go-test.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
 statuses=("${PIPESTATUS[@]}")
+redact <"$work/go-test.stderr.raw" >"$log_dir/go-test.stderr.log"
+stderr_status=$?
 set -e
+wal_after='UNKNOWN (no reading before go test)' wal_bytes='UNKNOWN (no reading before go test)'
+if [[ $wal_before =~ $lsn ]]; then
+  if reading=$(pg_query "select l, pg_wal_lsn_diff(l, '$wal_before') from (select pg_current_wal_lsn() as l) s"); then
+    if [[ $reading =~ ^[0-9A-F]+/[0-9A-F]+\ -?[0-9]+$ ]]; then
+      wal_after=${reading%% *} wal_bytes=${reading#* }
+    else
+      wal_after="UNKNOWN (not an LSN and a byte count: ${reading:0:80})" wal_bytes=$wal_after
+    fi
+  else
+    wal_after=$(psql_reason $?) wal_bytes=$wal_after
+  fi
+fi
+echo "wal_lsn_after_go_test=$wal_after"
+echo "wal_bytes_during_go_test=$wal_bytes"
 if [ -s "$log_dir/go-test.stderr.log" ]; then
   echo "--- go test's standard error"
   cat "$log_dir/go-test.stderr.log"
 fi
 echo "go test exited ${statuses[0]}"
 echo "finished $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - start_seconds)) s"
-[ "${statuses[1]}" = 0 ] || die 'could not write the test log'
-[ "${statuses[2]}" -le 1 ] || die "the result reader failed (exit ${statuses[2]})"
+[ "${statuses[1]}" = 0 ] && [ "${statuses[2]}" = 0 ] && [ "$stderr_status" = 0 ] || die 'could not write the test log'
+[ "${statuses[3]}" -le 1 ] || die "the result reader failed (exit ${statuses[3]})"
+# go in a workspace adds the sum of a module that no sums file of the build pins to go.work.sum, even
+# with -mod=readonly. A sums file that go test changed, added or wrote where .gitignore hides it means
+# a build read a module that its own commit does not pin, so no verdict on the tests holds.
+sums=''
+for tree in "$daemon_tree" "$dispatch_tree"; do
+  changed=$(git -C "$tree" status --porcelain --untracked-files=all --ignored=matching -- '*.sum') ||
+    die "could not read the sums files of the worktree $tree"
+  while IFS= read -r line; do
+    [ -z "$line" ] || sums+=$'\n'"${tree##*/}: $line"
+  done <<<"$changed"
+done
+[ -z "$sums" ] || die "go test changed these sums files, so a build read a module that its own commit does not pin:$sums"
 verdict_printed=true
-if [ "${statuses[0]}" = 0 ] && [ "${statuses[2]}" = 0 ]; then
+if [ "${statuses[0]}" = 0 ] && [ "${statuses[3]}" = 0 ]; then
   echo 'SKEW PASS'
   exit 0
 fi

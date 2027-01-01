@@ -2,19 +2,14 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Deregister's DELETE takes server_processes ROW EXCLUSIVE before the real
-// server_processes_last_live trigger updates dashboard_builds. Hold the deleted row FOR UPDATE
-// to pause between those two relation locks. The migration must queue on server_processes
-// without first locking dashboard_builds against the trigger's UPDATE.
 func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
@@ -48,8 +43,6 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The test rolls the deleter back until it hands the transaction to the deregistration's
-	// goroutine, which alone uses it and rolls it back from then on.
 	deleterHandedOff := false
 	defer func() {
 		if !deleterHandedOff {
@@ -62,16 +55,14 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 		set local statement_timeout = '20s'`); err != nil {
 		t.Fatalf("bound the staged deregistration: %v", err)
 	}
-	deletePID := int32(deleter.Conn().PgConn().PID())
-	holderPID := int32(holder.Conn().PgConn().PID())
+	deletePID := int32(BackendPID(deleter))
+	holderPID := int32(BackendPID(holder))
 	deleted := make(chan error, 1)
 	deleterCtx, cancelDeleter := context.WithCancel(ctx)
 	deleteFinished := make(chan struct{})
 	deleterHandedOff = true
 	go func() {
 		defer close(deleteFinished)
-		// This is processes.Registration.Deregister's statement; its existing AFTER DELETE
-		// statement trigger, not a test replacement, stamps the dashboard build.
 		tag, err := deleter.Exec(deleterCtx, `delete from server_processes where instance = $1`, instance)
 		if err == nil {
 			if tag.RowsAffected() != 1 {
@@ -82,9 +73,6 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 		_ = deleter.Rollback(context.Background())
 		deleted <- err
 	}()
-	// A failure below cancels the deregistration and waits for its goroutine, which rolls the
-	// deleter back, so the test's goroutine never touches the transaction while the DELETE is in
-	// its query.
 	defer func() {
 		cancelDeleter()
 		<-deleteFinished
@@ -128,12 +116,11 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 		{"gate retirement", migrationErr},
 	} {
 		if result.err == nil {
-			t.Logf("%s SQLSTATE=00000", result.name)
+			t.Logf("%s SQLSTATE=%s", result.name, pgerrcode.SuccessfulCompletion)
 			continue
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(result.err, &pgErr) {
-			t.Logf("%s SQLSTATE=%s detail=%s where=%s", result.name, pgErr.Code, pgErr.Detail, pgErr.Where)
+		if refused := ReadSQLState(result.err).PgError(); refused != nil {
+			t.Logf("%s SQLSTATE=%s detail=%s where=%s", result.name, refused.Code, refused.Detail, refused.Where)
 		}
 		t.Errorf("%s failed: %v", result.name, result.err)
 	}

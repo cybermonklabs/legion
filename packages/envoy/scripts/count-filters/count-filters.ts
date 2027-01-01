@@ -1,6 +1,3 @@
-/** The HTTP driver of `c-count-filters`; README.md gives the isolated runner and direct inputs.
- *  It executes the actual web rules over each caller's Inbox rows, and records private-project
- *  visibility without changing the parity verdict to hide an exposure. */
 import { readFileSync } from "node:fs";
 
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
@@ -37,7 +34,6 @@ function required(name: string): string {
   return value;
 }
 
-/** The agent bearer, never printed, and removed from the environment after it is read. */
 function readBearer(): string {
   const file = process.env.DISPATCH_TOKEN_FILE?.trim();
   let token = process.env.DISPATCH_TOKEN?.trim();
@@ -171,7 +167,6 @@ if (P.login === Q.login) fail("seed", "P and Q", `both sign in as ${P.login}`);
 pass("seed", "P and Q signed in through the dev sign-in, each with a login of their own");
 const people = [P, Q] as const;
 
-// Seed while X is public: the bearer sees no private project unless its access list names it.
 const run = Date.now().toString(36).toUpperCase().slice(-6);
 const projects = { X: `CFX${run}`, Y: `CFY${run}` } as const;
 type ProjectLetter = keyof typeof projects;
@@ -191,8 +186,6 @@ const asSession = (id: string) => ({ actor: { id, kind: "session" } satisfies Ac
 
 for (const letter of projectLetters) {
   const key = projects[letter];
-  // The create names P, whom the projects table's trigger projects_owner_from_default makes the
-  // owner, and never Q: an owner sees a private project whatever its list says.
   await seed(`create ${letter} (${key})`, () =>
     call(
       "post",
@@ -211,7 +204,7 @@ async function fileIssue(project: string, title: string, assignee?: Person): Pro
   const issue = await seed(`file "${title}" in ${project}`, () =>
     call(
       "post",
-      "/api/v1/issues",
+      "/api/v2/issues",
       {
         params: {},
         body: { project, title, ...(assignee === undefined ? {} : { assignee: assignee.login }) },
@@ -272,11 +265,10 @@ await seed("a session hands an ask's turn to itself", () =>
     asSession(sessions.agentTurn)
   )
 );
-// Closing withdraws open asks, so the closed-issue case must begin with an open ask.
 await seed(`close ${issues.closed}`, () =>
   call(
     "patch",
-    "/api/v1/issues/{key}",
+    "/api/v2/issues/{key}",
     { params: { key: issues.closed }, body: { status: "done" } },
     P
   )
@@ -398,8 +390,6 @@ pass(
     `${issues.dismissedThreads}`
 );
 
-// No HTTP route writes visibility or access lists. Match the server's database writes here;
-// AddPrincipal refuses logins without `@`, but reads compare principals with the viewer's login.
 const {
   owner,
   visibility,
@@ -472,8 +462,6 @@ pass("seed", `X is private, P owns it and is listed, and Q is neither: ${observe
 interface Read {
   readonly request: string;
   readonly status: number;
-  /** The body, less the newline the server ends a JSON answer with, so a line that quotes it
-   *  stays one line. */
   readonly text: string;
 }
 
@@ -506,14 +494,13 @@ async function readsOf(person: Person) {
       person,
       routeUrl("/api/v1/me/replies", {}, { kind: threadKinds, limit: 1 })
     ),
-    waitingCount: await read(person, routeUrl("/api/v1/me/asks/waiting-count", {})),
+    waitingCount: await read(person, routeUrl("/api/v2/me/asks/waiting-count", {})),
   };
 }
 
 const reads = { P: await readsOf(P), Q: await readsOf(Q) };
 const qIssuesOfX = await read(Q, routeUrl("/api/v2/projects/{key}/issues", { key: projects.X }));
 
-// Print private-project exposure before assertions, so a parity failure cannot hide it.
 {
   const inbox = reads.Q.inbox;
   const request = `GET ${server}/api/v1/inbox, signed in as Q through the dev sign-in`;
@@ -548,7 +535,7 @@ function bodyOf<T>(answer: Read, step: string, what: string): T {
 }
 
 type InboxAnswer = Result<"/api/v1/inbox", "get">;
-type CountAnswer = Result<"/api/v1/me/asks/waiting-count", "get">;
+type CountAnswer = Result<"/api/v2/me/asks/waiting-count", "get">;
 type SessionsAnswer = Result<"/api/v1/me/asks/by-session", "get">;
 type RepliesAnswer = Result<"/api/v1/me/replies", "get">;
 

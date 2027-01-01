@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -23,42 +22,23 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// refsSampleJSON is the measured shape of production's references answers on 2026-10-27: an array
-// of 160 arrays, one per sampled issue in key order, holding the version count of every member of
-// that issue's answer. It names no issue and no host, and nothing else of the sample is used.
-//
 //go:embed refs-sample-2026-10-27.json
 var refsSampleJSON []byte
 
 const (
-	// refRNGSeed fixes every draw of the reference plan, so the same seed writes the same
-	// documents with the same writers.
-	refRNGSeed = 650
-	// refTargetCount is how many cited documents the plan writes, refWriterPool how many session
-	// actors write them, and refAuthorBytes the size production's author list of one version row
-	// has on average, which each writer's padded origin reproduces and the shape check holds the
-	// seed's answers to.
-	refTargetCount  = 1000
-	refWriterPool   = 600
-	refAuthorBytes  = 231
-	refWorkers      = 8
-	refTargetPrefix = "ref-target-"
-	refSourceName   = "references.md"
-	// refTimeout is this client's own timeout: a references answer of a seeded LGA issue is
-	// megabytes, and the 2-vCPU box can take minutes to build one.
-	refTimeout = 5 * time.Minute
-	// The shape check's figures from production, with the band each one holds in. Its author
-	// bytes per row are refAuthorBytes, the measurement the padding reproduces.
+	refRNGSeed       = 650
+	refTargetCount   = 1000
+	refWriterPool    = 600
+	refAuthorBytes   = 231
+	refWorkers       = 8
+	refTargetPrefix  = "ref-target-"
+	refSourceName    = "references.md"
+	refTimeout       = 5 * time.Minute
 	refProdRows      = 3187
 	refShapeBand     = 0.25
-	refDistinctLow   = 0.03
-	refDistinctHigh  = 0.12
 	refProgressEvery = 1000
 )
 
-// refTarget is one document to write: its number, the issue it lives on, how many versions it
-// gets, the writers of the pool that write it (writers[0] creates it) and the writer of each
-// version.
 type refTarget struct {
 	n        int
 	issue    string
@@ -67,16 +47,12 @@ type refTarget struct {
 	order    []int
 }
 
-// refPlan is the whole write: every target, the target numbers each LGA issue cites, and the LGA
-// keys in the order the sources are written.
 type refPlan struct {
 	targets []refTarget
 	sources map[string][]int
 	lga     []string
 }
 
-// refActor is a write's actor. It is a struct, not sessionActor's map, because the origin's
-// padding counts the bytes this encodes to.
 type refActor struct {
 	Kind   string     `json:"kind"`
 	ID     string     `json:"id"`
@@ -101,10 +77,6 @@ func refsSample() ([][]int, error) {
 	return rows, nil
 }
 
-// makeRefPlan draws the whole write from one PCG generator, so it depends on nothing but the
-// sample and the seed's keys: every target's version count comes from the pooled per-member
-// version counts of the sample, and LGA issue i cites as many targets as the sample's issue at
-// position i mod 160 had members.
 func makeRefPlan(sf seedFile, sample [][]int) (refPlan, error) {
 	rng := rand.New(rand.NewPCG(refRNGSeed, refRNGSeed))
 	var pooled []int
@@ -149,8 +121,6 @@ func makeRefPlan(sf seedFile, sample [][]int) (refPlan, error) {
 	return p, nil
 }
 
-// refWriter returns session actor w of the pool, its origin padded so the one-actor author list
-// encodes to refAuthorBytes bytes, as production's do on average.
 func refWriter(w int) refActor {
 	a := refActor{Kind: "session", ID: fmt.Sprintf("ses-ref-%04d", w), Origin: &refOrigin{
 		Host:    fmt.Sprintf("example-host-%03d", w%40),
@@ -167,16 +137,12 @@ func refWriter(w int) refActor {
 	return a
 }
 
-// refsAPI is the package's Dispatch client with the longer timeout the reference writes and reads
-// need.
 func refsAPI(ep endpoints) *api {
 	a := newAPI(ep.dispatch, ep.token, refWorkers)
 	a.client.Timeout = refTimeout
 	return a
 }
 
-// refsFlags are the flags every reference subcommand shares: the endpoints, and the seed.json the
-// issue keys come from.
 type refsFlags struct {
 	endpointFlags
 	seed string
@@ -187,7 +153,6 @@ func (f *refsFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.seed, "seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 }
 
-// resolveRefs checks the stack is the local one and reads its seed.
 func (f *refsFlags) resolveRefs(ctx context.Context) (*api, seedFile, error) {
 	ep, err := f.endpointFlags.resolve()
 	if err != nil {
@@ -208,7 +173,7 @@ func (f *refsFlags) resolveRefs(ctx context.Context) (*api, seedFile, error) {
 }
 
 func runSeedRefs(args []string) error {
-	fs := flag.NewFlagSet("seed-refs", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-refs", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -244,17 +209,10 @@ func runSeedRefs(args []string) error {
 	return nil
 }
 
-// refTargetKey is the idempotency key of version v (1-based) of target n, and refSourceKey that of
-// the source document of one issue: one key per write the plan holds, the same on every attempt of
-// it. Dispatch writes version max+1 of a document on every POST, so a retry without a key would add
-// a version the plan does not hold.
 func refTargetKey(n, v int) string { return fmt.Sprintf("refs-t%d-v%d", n, v) }
 
 func refSourceKey(issue string) string { return "refs-s-" + issue }
 
-// writeRefTargets writes every version of every target, longest target first so the long tail
-// does not finish alone at the end: g.Go blocks while the limit is reached, so the targets start
-// in that order. One target's versions are written in order by one goroutine.
 func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 	start := time.Now()
 	total := 0
@@ -270,10 +228,6 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 	for _, t := range order {
 		g.Go(func() error {
 			name := fmt.Sprintf("%s%d.md", refTargetPrefix, t.n)
-			// The id of the document version 1 created, which every later version reads its base
-			// from: an upload replacing a document names the text it believes it is replacing.
-			// Every version writes that same document, so a later version that landed with no
-			// answer to give keeps the id an earlier version gave.
 			var artifactID string
 			for v := range t.versions {
 				body := map[string]any{
@@ -288,9 +242,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 					}
 					body["precondition"] = map[string]any{"document": token}
 				}
-				res := a.callRetryKeyed(gctx, "POST", "/api/v1/issues/"+t.issue+"/artifacts", who{}, body, refTargetKey(t.n, v+1))
-				// A write that landed with no answer to give made the version: the seed goes on to
-				// the next version as after a 201.
+				res := a.callRetryKeyed(gctx, "POST", "/api/v2/issues/"+t.issue+"/artifacts", who{}, body, refTargetKey(t.n, v+1))
 				landed := res.landed()
 				if !landed && (res.err != nil || res.status != http.StatusCreated) {
 					return fmt.Errorf("write %s version %d on %s: %d %s %v, want 201", name, v+1, t.issue, res.status, trunc(res.body), res.err)
@@ -299,8 +251,6 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 				case !landed:
 					artifactID = idOf(res.body)
 				case v == 0:
-					// A first version that landed has no earlier id to keep: the document it
-					// made is read back by its name, which no other document of the issue has.
 					id, err := refReadBack(gctx, a, t.issue, name)
 					if err != nil {
 						return err
@@ -325,36 +275,21 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 	return int(written.Load()), nil
 }
 
-// refDocumentToken is the document token of a target about to take another version: the base the
-// upload writing that version names, read as `dispatch doc-read` reads it.
 func refDocumentToken(ctx context.Context, a *api, artifactID string) (string, error) {
-	res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+artifactID+"/text", who{}, nil)
-	if res.err != nil || res.status != http.StatusOK {
-		return "", fmt.Errorf("read %s before its next version: %d %s %v, want 200", artifactID, res.status, trunc(res.body), res.err)
-	}
-	var doc struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(res.body, &doc); err != nil || doc.Token == "" {
-		return "", fmt.Errorf("read %s before its next version: no document token in %s (%v)", artifactID, trunc(res.body), err)
+	doc, err := readDocumentText(a.callRetry(ctx, "GET", documentTextPath(artifactID), who{}, nil))
+	if err != nil {
+		return "", fmt.Errorf("read %s before its next version: %w", artifactID, err)
 	}
 	return doc.Token, nil
 }
 
-// refReadBack is the id of the document named name on issue, which a first version that landed
-// with no answer to give made: the element of the issue's documents whose name is name, as
-// loopWriter.readBack finds what a landed write made. A target's name is its own on its issue, so
-// at most one element has it; none is an error, since the write made it.
 func refReadBack(ctx context.Context, a *api, issue, name string) (string, error) {
-	res := a.callRetry(ctx, "GET", "/api/v1/issues/"+issue+"/artifacts", who{}, nil)
-	if !res.ok() {
-		return "", fmt.Errorf("read back %s on %s: %d %s %v, want 200", name, issue, res.status, trunc(res.body), res.err)
-	}
-	var rows []struct {
+	type document struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(res.body, &rows); err != nil {
+	rows, err := readList[document](ctx, a, "/api/v2/issues/"+issue+"/artifacts", who{})
+	if err != nil {
 		return "", fmt.Errorf("read back %s on %s: %w", name, issue, err)
 	}
 	for _, row := range rows {
@@ -362,12 +297,9 @@ func refReadBack(ctx context.Context, a *api, issue, name string) (string, error
 			return row.ID, nil
 		}
 	}
-	return "", fmt.Errorf("read back %s on %s: the landed write made no document of that name in %s", name, issue, trunc(res.body))
+	return "", fmt.Errorf("read back %s on %s: the landed write made no document of that name in %+v", name, issue, rows)
 }
 
-// writeRefSources writes one references.md per LGA issue that cites at least one target. Each
-// citation is a dispatch:// reference to a target document, which is what makes the references
-// answer of that issue do member work.
 func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int, err error) {
 	start := time.Now()
 	g, gctx := errgroup.WithContext(ctx)
@@ -386,7 +318,7 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 				fmt.Fprintf(&b, "- dispatch://%s/artifact/%s%d-md\n", p.targets[n].issue, refTargetPrefix, n)
 			}
 			body := map[string]any{"name": refSourceName, "content": b.String(), "actor": refWriter(0)}
-			res := a.callRetryKeyed(gctx, "POST", "/api/v1/issues/"+key+"/artifacts", who{}, body, refSourceKey(key))
+			res := a.callRetryKeyed(gctx, "POST", "/api/v2/issues/"+key+"/artifacts", who{}, body, refSourceKey(key))
 			if !res.landed() && (res.err != nil || res.status != http.StatusCreated) {
 				return fmt.Errorf("write %s on %s: %d %s %v, want 201", refSourceName, key, res.status, trunc(res.body), res.err)
 			}
@@ -400,20 +332,18 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 	return issues, cites, nil
 }
 
-// refsAnswer is what the shape check reads of a references answer: the author list of every
-// version row of every member.
-type refsAnswer struct {
-	Members []struct {
-		Artifact struct {
-			Versions []struct {
-				Authors json.RawMessage `json:"authors"`
-			} `json:"versions"`
-		} `json:"artifact"`
-	} `json:"members"`
+type refMemberRow struct {
+	Artifact *struct {
+		VersionCount int `json:"version_count"`
+	} `json:"artifact"`
+}
+
+func refListPath(issue, relation string) string {
+	return "/api/v2/issues/" + issue + "/references?relation=" + relation
 }
 
 func runRefsShape(args []string) error {
-	fs := flag.NewFlagSet("refs-shape", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-shape", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -430,63 +360,41 @@ func runRefsShape(args []string) error {
 	return refsShape(ctx, a, sf)
 }
 
-// refsShape reads the references answer of every LGA issue, with no query, and compares what the
-// seed gives with what production gives: the version rows per answer, the share of author lists
-// that differ, and the bytes an author list takes.
 func refsShape(ctx context.Context, a *api, sf seedFile) error {
-	var members, rows, bodyBytes []float64
-	distinct, sumRows, sumAuthorBytes := 0.0, 0.0, 0.0
+	var members, versions []float64
 	for _, is := range sf.Issues {
 		if is.Project != "LGA" {
 			continue
 		}
-		res := a.callRetry(ctx, "GET", "/api/v1/issues/"+is.Key+"/references", who{}, nil)
-		if !res.ok() {
-			return fmt.Errorf("references of %s: %d %s %v", is.Key, res.status, trunc(res.body), res.err)
-		}
-		var answer refsAnswer
-		if err := json.Unmarshal(res.body, &answer); err != nil {
+		rows, err := readList[refMemberRow](ctx, a, refListPath(is.Key, "members"), who{})
+		if err != nil {
 			return fmt.Errorf("references of %s: %w", is.Key, err)
 		}
-		seen := map[string]bool{}
-		r, ab := 0, 0
-		for _, m := range answer.Members {
-			for _, v := range m.Artifact.Versions {
-				var compact bytes.Buffer
-				_ = json.Compact(&compact, v.Authors)
-				seen[compact.String()] = true
-				ab += compact.Len()
-				r++
+		n := 0
+		for _, row := range rows {
+			if row.Artifact == nil || row.Artifact.VersionCount < 1 {
+				return fmt.Errorf("references of %s: a member with no document and its versions", is.Key)
 			}
+			n += row.Artifact.VersionCount
 		}
-		members = append(members, float64(len(answer.Members)))
-		rows = append(rows, float64(r))
-		bodyBytes = append(bodyBytes, float64(len(res.body)))
-		distinct += float64(len(seen))
-		sumRows += float64(r)
-		sumAuthorBytes += float64(ab)
+		members = append(members, float64(len(rows)))
+		versions = append(versions, float64(n))
 	}
-	if len(rows) == 0 {
+	if len(versions) == 0 {
 		return errors.New("the seed holds no LGA issue")
 	}
-	meanRows := refMean(rows)
-	share := distinct / sumRows
-	perRow := sumAuthorBytes / sumRows
-	fmt.Printf("issues %d (LGA), empty %d\n", len(rows), refCountZero(members))
+	fmt.Printf("issues %d (LGA), empty %d\n", len(versions), refCountZero(members))
 	fmt.Printf("%-16s %10s %10s %10s %12s\n", "per issue", "p50", "p90", "max", "mean")
 	for _, s := range []struct {
 		name string
 		v    []float64
-	}{{"members", members}, {"version rows", rows}, {"response bytes", bodyBytes}} {
+	}{{"members", members}, {"their versions", versions}} {
 		st := mkStat(s.v)
 		fmt.Printf("%-16s %10.0f %10.0f %10.0f %12.1f\n", s.name, st.P50, st.P90, st.Max, refMean(s.v))
 	}
-	fmt.Printf("distinct author lists / version rows: %.4f (sum over issues of distinct per issue / rows)\n", share)
-	fmt.Printf("author bytes per row: %.1f\n", perRow)
-	ok := refWithin(meanRows, refProdRows, refShapeBand) && share >= refDistinctLow && share <= refDistinctHigh && refWithin(perRow, refAuthorBytes, refShapeBand)
-	fmt.Printf("shape check: mean rows %.0f vs %d (±%.0f%%), distinct share %.4f in [%.2f,%.2f], author bytes/row %.1f vs %d (±%.0f%%): %s\n",
-		meanRows, refProdRows, refShapeBand*100, share, refDistinctLow, refDistinctHigh, perRow, refAuthorBytes, refShapeBand*100,
-		map[bool]string{true: "PASS", false: "FAIL"}[ok])
+	mean := refMean(versions)
+	ok := refWithin(mean, refProdRows, refShapeBand)
+	fmt.Printf("shape check: mean versions %.0f vs %d (±%.0f%%): %s\n", mean, refProdRows, refShapeBand*100, map[bool]string{true: "PASS", false: "FAIL"}[ok])
 	if !ok {
 		return errors.New("the references answers do not have production's shape")
 	}
@@ -494,10 +402,10 @@ func refsShape(ctx context.Context, a *api, sf seedFile) error {
 }
 
 func runRefsFetch(args []string) error {
-	fs := flag.NewFlagSet("refs-fetch", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-fetch", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
-	out := fs.String("out", "", "output TSV: key, status, ETag, body sha256, bytes")
+	out := fs.String("out", "", "output TSV: key, relation, offset, status, ETag, body sha256, bytes (required)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -505,7 +413,7 @@ func runRefsFetch(args []string) error {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if *out == "" {
-		return errors.New("-out is required: the TSV of every issue's references answer")
+		return errors.New("-out is required: the TSV of every issue's references answers")
 	}
 	ctx := context.Background()
 	a, sf, err := f.resolveRefs(ctx)
@@ -515,9 +423,6 @@ func runRefsFetch(args []string) error {
 	return refsFetch(ctx, a, sf, *out)
 }
 
-// refsFetch records the references answer of every seeded issue, in key order, so two builds'
-// answers compare byte for byte. It records every status, and counts the answers that have
-// members among the 200s alone: another status carries no answer to count.
 func refsFetch(ctx context.Context, a *api, sf seedFile, out string) error {
 	keys := make([]string, 0, len(sf.Issues))
 	for _, is := range sf.Issues {
@@ -525,30 +430,46 @@ func refsFetch(ctx context.Context, a *api, sf seedFile, out string) error {
 	}
 	sort.Strings(keys)
 	var tsv strings.Builder
-	nonEmpty, notOK, total := 0, 0, 0
+	answers, nonEmpty, notOK, total := 0, 0, 0, 0
 	for _, key := range keys {
-		res := a.call(ctx, "GET", "/api/v1/issues/"+key+"/references", who{}, nil)
-		if res.err != nil {
-			return fmt.Errorf("references of %s: %w", key, res.err)
-		}
-		sum := sha256.Sum256(res.body)
-		fmt.Fprintf(&tsv, "%s\t%d\t%s\t%s\t%d\n", key, res.status, res.etag, hex.EncodeToString(sum[:]), len(res.body))
-		total += len(res.body)
-		switch {
-		case res.status != http.StatusOK:
-			notOK++
-		case !bytes.HasPrefix(res.body, []byte(`{"members":[]`)):
-			nonEmpty++
+		for _, relation := range []string{"members", "links", "linked_from"} {
+			pages := listPages(func(held int) (page listPage[json.RawMessage], err error) {
+				res := a.call(ctx, "GET", fmt.Sprintf("%s&limit=%d&offset=%d", refListPath(key, relation), listPageRows, held), who{}, nil)
+				if res.err != nil {
+					return page, res.err
+				}
+				sum := sha256.Sum256(res.body)
+				fmt.Fprintf(&tsv, "%s\t%s\t%d\t%d\t%s\t%s\t%d\n", key, relation, held, res.status, res.etag, hex.EncodeToString(sum[:]), len(res.body))
+				answers++
+				total += len(res.body)
+				if res.status != http.StatusOK {
+					return page, &listRefusal{res}
+				}
+				return decodeList[json.RawMessage](res.body)
+			})
+			listed := 0
+			for rows, err := range pages {
+				if refused := (*listRefusal)(nil); errors.As(err, &refused) {
+					notOK++
+					break
+				}
+				if err != nil {
+					return fmt.Errorf("the %s of %s: %w", relation, key, err)
+				}
+				listed += len(rows)
+			}
+			if relation == "members" && listed > 0 {
+				nonEmpty++
+			}
 		}
 	}
 	if err := os.WriteFile(out, []byte(tsv.String()), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("fetched %d issues, %d with members, %d not 200, %d bytes in all -> %s\n", len(keys), nonEmpty, notOK, total, out)
+	fmt.Printf("fetched %d issues, %d with members, in %d answers, %d not 200, %d bytes in all -> %s\n", len(keys), nonEmpty, answers, notOK, total, out)
 	return nil
 }
 
-// refMean is the mean of v. The shape check's percentiles come from mkStat (sample.go).
 func refMean(v []float64) float64 {
 	t := 0.0
 	for _, x := range v {

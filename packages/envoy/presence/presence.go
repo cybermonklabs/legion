@@ -1,31 +1,25 @@
 package presence
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Write is the one write of a client instance's presence: record, which must be session sid's,
-// encoded by native.EncodePresence and published to its key's subject,
-// $KV.envoy_presence.<key> (native.PresenceKeySubject), on conn as a request under ctx
-// (kvpublish.Put). It returns the revision the bucket's stream stored it at, the sequence its
-// publish acknowledgement names. A record the codec refuses, or one of another session, is
-// refused before anything is sent.
-//
-// Write opens no bucket handle and sends no $JS.API subject, so it runs on a connection of an
-// account without JetStream that imports the bucket's key subjects as a service, a native
-// session's, as it runs on one of the account that holds the bucket. A put conn's grant does not
-// cover draws no reply: the server drops it and tells conn alone, by a permissions violation, so
-// Write ends as ctx does, or at nats.go's JetStream default timeout where ctx carries no deadline,
-// and answers *Refused naming that violation. A put no stream answered, or no answer before that
-// end with no such violation, is an *Outage.
+const sessionReadsInFlight = 32
+
 func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Presence) (uint64, error) {
 	op := "write the presence of " + sid
 	if record.SessionID != sid {
@@ -46,39 +40,121 @@ func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Prese
 	return revision, nil
 }
 
-// SessionPresence is what the envoy_presence bucket holds for one session: Present is false when
-// it holds no entry, and otherwise Entries holds one entry for each client instance, in the order
-// the bucket stored them.
-type SessionPresence struct {
-	Present bool
-	Entries []PresenceEntry
+// End removes the presence of one process of a session, on no condition: a process has a key of its own,
+// and its clientInstanceID never comes back. It refuses an empty one, since every process of the session
+// without an id has the same key.
+func End(ctx context.Context, conn *nats.Conn, sid, clientInstanceID string) error {
+	op := "end a presence of " + sid
+	if clientInstanceID == "" {
+		return &Refused{Op: op, Err: errors.New("the process has no client instance id, so its key is not its own")}
+	}
+	subject, err := native.PresenceKeySubject(sid, clientInstanceID)
+	if err != nil {
+		return &Refused{Op: op, Err: err}
+	}
+	if err := kvpublish.Remove(ctx, conn, subject); err != nil {
+		return writeFailure(op, err)
+	}
+	return nil
 }
 
-// PresenceEntry is one client instance's presence entry: the instance its key names, or none for a
-// client that sent no instance id (InstanceMissing), and the entry's own revision and the time the
-// server stored it. No field of the value supplies any of them.
+// SessionPresence is what the presence bucket holds of one session: the last record of each of its
+// processes, in the order in which the bucket stored them. The entry with the newest StoredAt decides
+// the state and says when the session was last seen, and it need not be the last entry.
+//
+// Present says that the bucket holds a record, not that the session is alive: a session that crashed
+// keeps its records, and StateAt alone says when it is gone. Present is false only where the bucket
+// holds none, whether the session never wrote one or each of its processes was stopped.
+type SessionPresence struct {
+	SessionID string
+	Present   bool
+	Entries   []PresenceEntry
+}
+
+// StateAt is the session's state at now, by the age of its newest record: live to
+// session.LiveWindow, unresponsive to session.GoneHorizon, then gone, as the listener judges a
+// registration. A session with no record is gone.
+//
+// For a session whose presence the read service writes, the age of a missing or old record says that the
+// session is away only while ServiceRecord.AbsenceKnown is true: the service may have been away itself.
+func (p SessionPresence) StateAt(now time.Time) session.State {
+	if len(p.Entries) == 0 {
+		return session.Gone
+	}
+	newest := slices.MaxFunc(p.Entries, func(a, b PresenceEntry) int { return a.StoredAt.Compare(b.StoredAt) })
+	switch age := newest.Age(now); {
+	case age <= session.LiveWindow:
+		return session.Live
+	case age <= session.GoneHorizon:
+		return session.Unresponsive
+	}
+	return session.Gone
+}
+
+// PresenceEntry is the last record of one process. The key gives its instance id and the server gives
+// StoredAt, so both hold where Record is nil: the stored value does not decode there, and the process
+// counts by its age all the same.
 type PresenceEntry struct {
 	ClientInstanceID string
 	InstanceMissing  bool
 	Revision         uint64
 	StoredAt         time.Time
+	Record           *native.Presence
 }
 
-// Age is how long before now the server stored the entry: a presence's age is its entry's
-// server-stored time, never a time a client wrote.
 func (e PresenceEntry) Age(now time.Time) time.Duration {
 	return now.Sub(e.StoredAt)
 }
 
-// ReadSession reads session sid's presence on js from the presence bucket's stream leader
-// (readSession): the last entry of each of its keys, $KV.envoy_presence.<sid>.*, within the reads
-// natsgrant.KVRead("envoy_presence") grants. A key whose last entry is a delete, purge or subject
-// delete marker holds no entry. A key that is no presence key of sid, which no writer through
-// Write makes, is none of its instances, and the read passes over it.
+// ReadSession reads the records of the session sid from the stream's leader.
+//
+// Only an answer with Present false and no error says that the session has no record. An error says
+// nothing about the session: it is a *Refused where the same read would fail again, for an id of
+// another form, a missing bucket or a missing right, and an *Outage for every other failure.
+//
+// ctx alone does not bound the read. While nats.go reconnects it holds its connection's lock for a
+// whole handshake, up to 5 s, and a call on the connection waits for that lock whatever ctx says. So
+// a caller with a deadline bounds the whole call from outside, as bus.BoundedOnConnection does.
 func ReadSession(ctx context.Context, js jetstream.JetStream, sid string) (SessionPresence, error) {
-	entries, err := readSession(ctx, js, sid, "read the presence of "+sid)
+	entries, _, err := readSession(ctx, js, sid, "read the presence of "+sid)
 	if err != nil {
 		return SessionPresence{}, err
 	}
-	return SessionPresence{Present: len(entries) > 0, Entries: entries}, nil
+	return sessionOf(sid, entries), nil
+}
+
+// ReadSessions reads each session that sids names as ReadSession does, and answers one item for each
+// id, also for a session with no record. Where one session cannot be read, it answers that read's
+// error and no session. It refuses more than listenerwire.MaxSessionQueryIDs ids before any request.
+// ctx alone does not bound it: a caller with a deadline bounds the call from outside, for the reason
+// that ReadSession gives.
+func ReadSessions(ctx context.Context, js jetstream.JetStream, sids []string) (map[string]SessionPresence, error) {
+	if len(sids) > listenerwire.MaxSessionQueryIDs {
+		return nil, &Refused{Op: "read the presence of several sessions", Err: fmt.Errorf("%d session ids, past the %d that one read may name", len(sids), listenerwire.MaxSessionQueryIDs)}
+	}
+	ctx, cancel := withinDefault(ctx, js)
+	defer cancel()
+	reads, ctx := errgroup.WithContext(ctx)
+	reads.SetLimit(sessionReadsInFlight)
+	sessions := make([]SessionPresence, len(sids))
+	for i, sid := range sids {
+		reads.Go(func() error {
+			held, err := ReadSession(ctx, js, sid)
+			sessions[i] = held
+			return err
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return nil, err
+	}
+	named := make(map[string]SessionPresence, len(sids))
+	for _, held := range sessions {
+		named[held.SessionID] = held
+	}
+	return named, nil
+}
+
+func sessionOf(sid string, entries []PresenceEntry) SessionPresence {
+	slices.SortFunc(entries, func(a, b PresenceEntry) int { return cmp.Compare(a.Revision, b.Revision) })
+	return SessionPresence{SessionID: sid, Present: len(entries) > 0, Entries: entries}
 }

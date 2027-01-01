@@ -4,7 +4,8 @@
   "issue": "LEGION-209",
   "role": "implementer",
   "generation": 2,
-  "state": "working",
+  "state": "running",
+  "inTurn": true,
   "session": "ses_implementer_209",
   "sessionFile": "/srv/legion/state/home/.omp/agent/sessions/ses_implementer_209.jsonl",
   "locator": {
@@ -34,7 +35,6 @@
     "lastSendFailureAt": "2026-09-22T09:31:02Z",
     "lastSendError": "prompt the agent: context deadline exceeded"
   },
-  "suspensionHeld": true,
   "pluginContract": 0,
   "updateRound": "plugin:43",
   "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",

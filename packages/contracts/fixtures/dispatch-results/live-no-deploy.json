@@ -18,6 +18,7 @@
       },
       "program": "renderer",
       "ref": "dispatch://ACME-1/artifact/verification-md#b-live",
+      "repo": "acme/widgets",
       "results": [
         {
           "actor": {

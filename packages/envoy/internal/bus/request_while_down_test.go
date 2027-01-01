@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A request made while its client's connection is down is not sent: on a client whose callers
-// hold a lock across their requests (withLossAtOnce), RequestOnConnection answers
-// ErrRequestLostWithConnection at once, without calling send, where nats.go would refuse the
-// publish with the reconnect buffer off. Its retry rule holds: Reconnected waits for the
-// connection, and the request made again once it is back is sent and answered.
-//
-// The negative control is the same request before the cut, which is sent and answered.
 func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -56,15 +49,10 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 		t.Fatal("Reconnected reported a retry for a caller whose context had ended")
 	}
 
-	// The restore is armed to land once Reconnected has begun, so the call is likely to wait for the
-	// connection; the delay decides no outcome, since Reconnected reports the connection back
-	// whether the restore lands before or after its call, and the row bounds that wait by ctx alone.
 	time.AfterFunc(200*time.Millisecond, proxy.Restore)
 	if !Reconnected(ctx, err) {
 		t.Fatal("Reconnected did not report the connection back once the proxy was restored")
 	}
-	// nats.go's own status, which Reconnected waits for: so the read-again below cannot stand in for
-	// a Reconnected that reported the connection back too early.
 	if !natsReadsConnected(client) {
 		t.Fatal("Reconnected reported the connection back and the client is not connected")
 	}
@@ -73,5 +61,48 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 		return err
 	}); err != nil || sends != 2 {
 		t.Fatalf("the request made again once the connection was back answered %v after %d sends in all, want an answer after two", err, sends)
+	}
+}
+
+func TestASearchThatWaitsForItsConnectionKeepsNoOtherWaiting(t *testing.T) {
+	t.Parallel()
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	conn, err := nats.Connect(proxy.URL(), nats.MaxReconnects(-1))
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	client := &Client{Conn: conn, keptSearch: make(chan struct{}, 1)}
+	proxy.Cut()
+	testwait.Until(t, "the connection to read reconnecting once the proxy was cut", func() (bool, bool) {
+		down := conn.IsReconnecting()
+		return down, down
+	})
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := client.NextKeptOfAnyRole(ctx, 1)
+		waiting <- err
+	}()
+	testwait.Until(t, "the first search to wait for the connection", func() (uint64, bool) {
+		select {
+		case err := <-waiting:
+			t.Fatalf("the first search ended with %v while the connection was down, want it waiting for the connection", err)
+		default:
+		}
+		count := client.reconnectWaits.Load()
+		return count, count > 0
+	})
+
+	_, err = client.NextKeptOfAnyRole(WithLockHeld(ctx), 1)
+
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Errorf("a search that may not wait for the connection ended with %v beside one that waits for it, want ErrRequestLostWithConnection", err)
+	}
+	select {
+	case err := <-waiting:
+		t.Errorf("the first search ended with %v while the connection was down, want it still waiting", err)
+	default:
 	}
 }

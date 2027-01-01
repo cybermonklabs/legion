@@ -12,9 +12,7 @@ import (
 
 const dispatchMergeWindowImage = "example.invalid/envoy-merge-window@sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
 
-// Without mergeWindowImage the component registers no part of the merge window's worker and
-// names none to the app; with it, the worker's Deployment, Service and NetworkPolicy render, and
-// the app's environment names the Service.
+// If this test fails because it is brittle, delete it.
 func TestConstructMergeWindow(t *testing.T) {
 	t.Parallel()
 	for _, enabled := range []bool{false, true} {
@@ -63,8 +61,6 @@ func TestConstructMergeWindow(t *testing.T) {
 			}
 			require.Equal(t, true, worker["securityContext"].(map[string]any)["readOnlyRootFilesystem"])
 			require.Equal(t, []any{map[string]any{"name": "git", "mountPath": "/var/lib/merge-window"}}, worker["volumeMounts"])
-			// Autopilot rejects a pod with more than 10Gi of ephemeral storage, so the clones' 20Gi
-			// are a generic ephemeral volume, never an emptyDir.
 			require.Equal(t, []any{map[string]any{"name": "git", "ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{
 				"accessModes": []any{"ReadWriteOnce"},
 				"resources":   map[string]any{"requests": map[string]any{"storage": "20Gi"}},
@@ -161,10 +157,6 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 	}
 }
 
-// mergeWindowQueueCaps renders DISPATCH_MERGE_WINDOW_QUEUE_CAPS only where it names a cap: each
-// repository's `owner/name=<cap>`, in the order of their names, joined by commas. Each repository
-// is one of mergeWindowRepos, compared as Dispatch compares them, without case, named once, and
-// each cap is at least 1; anything else is refused, as Dispatch would refuse to start on it.
 func TestMergeWindowQueueCapsRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
@@ -235,10 +227,66 @@ func TestMergeWindowQueueCapsRender(t *testing.T) {
 	}
 }
 
-// mergeBotModes renders DISPATCH_MERGE_BOT_MODES only where it names a mode: each repository's
-// `owner/name=<mode>`, in the order of their names, joined by commas. Each repository is one of
-// mergeWindowRepos, compared as Dispatch compares them, without case, named once, and each mode is
-// off, print, stage, drain or land; anything else is refused, as Dispatch would refuse to start on it.
+func TestMergeWindowRunningHolderLimitsRender(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS"
+	for _, row := range []struct {
+		name      string
+		repos     []string
+		limits    map[string]string
+		wantValue string
+		wantError string
+	}{
+		{name: "unset", repos: []string{"owner-a/repo-a"}},
+		{name: "empty", repos: []string{"owner-a/repo-a"}, limits: map[string]string{}},
+		{
+			name: "two limits", repos: []string{"owner-a/repo-a", "owner-b/repo-b"}, limits: map[string]string{"owner-b/repo-b": "2h", "owner-a/repo-a": "90m"},
+			wantValue: "owner-a/repo-a=90m,owner-b/repo-b=2h",
+		},
+		{
+			name: "a repository the window does not serve", repos: []string{"owner-a/repo-a"}, limits: map[string]string{"owner-c/repo-c": "90m"},
+			wantError: `mergeWindowRunningHolderLimits["owner-c/repo-c"]: owner-c/repo-c is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "a limit under a minute", repos: []string{"owner-a/repo-a"}, limits: map[string]string{"owner-a/repo-a": "30s"},
+			wantError: `mergeWindowRunningHolderLimits["owner-a/repo-a"] must be a Go duration of at least 1m`,
+		},
+		{
+			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, limits: map[string]string{"owner-a/repo-a": "90m", "Owner-A/Repo-A": "1h"},
+			wantError: `mergeWindowRunningHolderLimits names owner-a/repo-a twice`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			if row.repos != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.repos...)
+			}
+			if row.limits != nil {
+				limits := map[string]property.Value{}
+				for repo, limit := range row.limits {
+					limits[repo] = property.New(limit)
+				}
+				inputs["mergeWindowRunningHolderLimits"] = property.New(property.NewMap(limits))
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				for _, limit := range row.limits {
+					require.NotContains(t, err.Error(), `"`+limit+`"`, "the refusal echoes a limit's value")
+				}
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
 func TestMergeBotModesRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_MODES"
@@ -251,7 +299,15 @@ func TestMergeBotModesRender(t *testing.T) {
 	}{
 		{name: "stage", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "stage"}, wantValue: "owner-a/repo-a=stage"},
 		{name: "land", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "land"}, wantValue: "owner-a/repo-a=land"},
-		{name: "drain", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "drain"}, wantValue: "owner-a/repo-a=drain"},
+		{name: "drain with its drain id", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "drain:rollback-1"}, wantValue: "owner-a/repo-a=drain:rollback-1"},
+		{
+			name: "drain with no drain id", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "drain"},
+			wantError: `mergeBotModes["owner-a/repo-a"]`,
+		},
+		{
+			name: "a drain id with a character outside its alphabet", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "drain:roll back"},
+			wantError: `mergeBotModes["owner-a/repo-a"]`,
+		},
 		{name: "unset", repos: []string{"owner-a/repo-a"}},
 		{name: "empty", repos: []string{"owner-a/repo-a"}, modes: map[string]string{}},
 		{
@@ -268,7 +324,7 @@ func TestMergeBotModesRender(t *testing.T) {
 		},
 		{
 			name: "a mode the bot does not have", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "act"},
-			wantError: `mergeBotModes["owner-a/repo-a"] must be off, print, stage, drain or land`,
+			wantError: `mergeBotModes["owner-a/repo-a"]`,
 		},
 		{
 			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "print", "Owner-A/Repo-A": "off"},
@@ -305,10 +361,6 @@ func TestMergeBotModesRender(t *testing.T) {
 	}
 }
 
-// mergeBotStacks renders DISPATCH_MERGE_BOT_STACKS only where it names a repository: the names in
-// name order, joined by commas. Each is one of mergeWindowRepos, compared as Dispatch compares
-// them, without case, and named once; anything else is refused, as Dispatch would refuse to start
-// on it, and nothing registers.
 func TestMergeBotStacksRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_STACKS"

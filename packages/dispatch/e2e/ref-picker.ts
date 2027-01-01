@@ -1,45 +1,32 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Artifact, SearchResult } from "../web/src/api/types";
-import type { RefPickerKind } from "../web/src/features/refs/ref-picker";
+import type { RefPickerRow } from "../web/src/features/refs/ref-picker";
 import { searchPath } from "./search";
 
-/**
- * The reference picker, in every box that hosts it.
- *
- * One list behind the three doors `[[`, `@` and `#`, drawn by the shared text field
- * (`web/src/features/refs/RefPickerList.tsx`), by a document's body and by an agent's live
- * conversation (`features/agent-view/ReferenceTriggers.tsx`). Whichever host draws it, the list
- * is a `listbox` named `References`, with a flat list of `option` rows.
- *
- * Only the box the reader is writing in has a picker open, so a page has at most one.
- */
-
-/** The picker's list, wherever it is open. */
 export function refPicker(scope: Page | Locator): Locator {
   return scope.getByRole("listbox", { name: "References" });
 }
 
-/** The docked comment composer's own box, in the Conversation and wherever else one is docked:
- *  `Comment` as a substring reaches an `Edit comment` box too, and a turn part-way through a
- *  tab mounts a box of its own, so the box is taken by its exact name and the last of them. */
 export function commentField(page: Page): Locator {
   return page.getByRole("textbox", { exact: true, name: "Comment" }).last();
 }
 
-/** The row types in the test fixtures. These are not headings in the picker. */
-export const rowKinds: Record<RefPickerKind, string> = {
+export const rowKinds: Record<RefPickerRow["kind"], string> = {
   agent: "Agents",
   ask: "Asks",
   "ask-part": "Ask parts",
+  check: "Checks",
   comment: "Comments",
   "comment-block": "Comment blocks",
   component: "Components",
+  date: "Dates",
   document: "Documents",
   "document-block": "Document blocks",
   issue: "Issues",
   message: "Messages",
   "message-block": "Message blocks",
   person: "People",
+  requirement: "Requirements",
   role: "Roles",
 };
 
@@ -47,19 +34,36 @@ export function pickerRows(list: Locator): Promise<string[]> {
   return list.evaluate(
     (node, names) =>
       [...node.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => {
-        const kind = option.dataset.refKind as RefPickerKind;
+        const kind = option.dataset.refKind as RefPickerRow["kind"];
         return `${names[kind]}: ${option.querySelector("span span")?.textContent ?? ""}`;
       }),
     rowKinds
   );
 }
 
-/** The row the picker has highlighted, which Enter and Tab take. */
 export function highlightedRow(list: Locator): Locator {
   return list.locator('[role="option"][aria-selected="true"]');
 }
 
-/** Press every arrow key and check the selected row, not just its position in the list. */
+export function hiddenParts(list: Locator): Promise<string[]> {
+  return list.evaluate((node) => {
+    const { bottom, left, right, top } = node.getBoundingClientRect();
+    const inset = 6;
+    const parts = {
+      foot: bottom - inset,
+      head: top + inset,
+      middle: (top + bottom) / 2,
+    };
+    return Object.entries(parts)
+      .filter(([, y]) =>
+        [left + inset, (left + right) / 2, right - inset].some(
+          (x) => !node.contains(document.elementFromPoint(x, y))
+        )
+      )
+      .map(([part]) => part);
+  });
+}
+
 export async function expectPickerArrowWalk(field: Locator, count: number): Promise<void> {
   const list = refPicker(field.page());
   const rows = list.getByRole("option");
@@ -86,8 +90,6 @@ export async function expectPickerArrowWalk(field: Locator, count: number): Prom
   }
 }
 
-/** Opens a door in `field` by writing `text` into it, and waits for the list. The whole value is
- *  written, so a caller that needs the box's own text kept types it itself. */
 export async function openRefPicker(field: Locator, text: string): Promise<Locator> {
   await field.fill(text);
   const list = refPicker(field.page());
@@ -95,16 +97,12 @@ export async function openRefPicker(field: Locator, text: string): Promise<Locat
   return list;
 }
 
-/** Opens a door in an emptied `field`, so the rows a caller reads are drawn for `text`, never the
- *  rows the list still held for the text before it. */
 export async function openFresh(field: Locator, text: string): Promise<Locator> {
   await field.fill("");
   await expect(refPicker(field.page())).toHaveCount(0);
   return openRefPicker(field, text);
 }
 
-/** Whether `url` searches `words` with the whole search, meaning as well as words, on either
- *  search path (`searchPath`). */
 export function isMeaning(url: string, words: string): boolean {
   const asked = new URL(url);
   return (
@@ -114,8 +112,6 @@ export function isMeaning(url: string, words: string): boolean {
   );
 }
 
-/** Whether `url` searches `words` with the keyword half alone (`keywords_only`), on either
- *  search path (`searchPath`). */
 export function isKeywords(url: string, words: string): boolean {
   const asked = new URL(url);
   return (
@@ -125,7 +121,6 @@ export function isKeywords(url: string, words: string): boolean {
   );
 }
 
-/** What the search answers for a document of CORE, as the document's own row. */
 export function documentHit(artifact: Pick<Artifact, "id" | "name" | "slug">): SearchResult {
   return {
     artifact: { name: artifact.name, slug: artifact.slug },
@@ -138,9 +133,6 @@ export function documentHit(artifact: Pick<Artifact, "id" | "name" | "slug">): S
   };
 }
 
-/** Writes `text` into `field` and takes the row named `option`, as a reader clicking it does.
- *  A row's accessible name is its words and the line under them, so a name another kind's row
- *  also holds - a role token and the session that holds it - is given as an anchored pattern. */
 export async function pickReference(
   field: Locator,
   text: string,

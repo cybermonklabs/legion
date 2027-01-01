@@ -1,78 +1,239 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
+  hashKey,
   infiniteQueryOptions,
-  keepPreviousData,
+  type QueryClient,
   type QueryFunctionContext,
+  type QueryKey,
+  type QueryState,
   queryOptions,
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
+import {
+  INBOX_WAITING_ON_ME,
+  inboxAsksOf,
+  inboxThreadsOf,
+  readsOnePerson,
+  withoutAsks,
+} from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
+  ApiError,
   api,
+  apiErrorCodeIn,
   isFinalGitHubProxyError,
+  isReadRefusal,
+  type MyInboxRead,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
-import { ISSUE_PAGE_ROWS } from "./issue-pages";
+import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
+import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
+import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
 import type {
+  ArtifactV2,
+  AuthenticatedUser,
   DeliveryLiveView,
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
-  DeliveryTimelineWithMeasures,
   InboxRow,
+  IssueCheckResults,
   IssueDetails,
   LegionIssueResponse,
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
+  PageOfArtifactV2,
+  PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
   ReferenceTarget,
 } from "./types";
+import { WALKS, wholeList } from "./whole-list";
 
-/** The signed-in principal (`/auth/whoami`). One key shared by every surface that reads it; it
- *  names the person by lowercase email, the form issue assignees carry. While it answers
- *  `EVENT_HEAD_UNAVAILABLE` it is asked again for as long as that lasts (`queryRetry`), so the
- *  shell shows its skeleton, never the error page. News that who is signed in may have changed
- *  asks it again through `askSignInAgain` (`query-client.ts`), never a bare invalidation. */
+/** The signed-in person: whoami's answer without the event head, which moves with every event. */
+export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
+
+// One function for every observer, so a refetch that moves only the event head selects the same
+// person and redraws no observer.
+function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): SignedInUser {
+  return user;
+}
+
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: () => api.whoAmI(),
+    queryFn: ({ signal }) => api.whoAmI(signal),
+    select: signedInUser,
   });
 
-/** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
- *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
-export const inboxQuery = () =>
+export const goingCapabilityQuery = () =>
   queryOptions({
-    queryKey: ["inbox"],
+    queryKey: ["going-capability"],
+    queryFn: () => api.getGoingCapability(),
+    staleTime: 60_000,
+  });
+
+const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
+const inboxRowTimes = new WeakMap<InboxRow, number>();
+
+export function inboxRowSnapshotAt(row: InboxRow): number | undefined {
+  return inboxRowTimes.get(row);
+}
+
+function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]): InboxRow[] {
+  const answeredAt = inboxAnswerTimes.get(incoming);
+  if (previous === undefined) {
+    if (answeredAt !== undefined) {
+      for (const row of incoming) {
+        if (!inboxRowTimes.has(row)) inboxRowTimes.set(row, answeredAt);
+      }
+    }
+    return incoming;
+  }
+  if (previous === incoming) return incoming;
+  let byId: Map<string, InboxRow> | undefined;
+  let unchanged = previous.length === incoming.length;
+  const rows = incoming.map((row, index) => {
+    const atIndex = previous[index];
+    let before: InboxRow | undefined = atIndex;
+    if (atIndex?.id !== row.id) {
+      byId ??= new Map(previous.map((item) => [item.id, item]));
+      before = byId.get(row.id);
+    }
+    const shared = replaceEqualDeep(before, row);
+    if (shared !== before) {
+      const time = answeredAt ?? (before === undefined ? undefined : inboxRowTimes.get(before));
+      if (time !== undefined) inboxRowTimes.set(shared, time);
+    }
+    unchanged &&= shared === atIndex;
+    return shared;
+  });
+  return unchanged ? previous : rows;
+}
+
+export const myInboxKey = ["me-inbox"] as const;
+
+export function hasActiveInboxList(client: QueryClient): boolean {
+  return client
+    .getQueryCache()
+    .getAll()
+    .some((query) => query.meta?.inboxListHalf === true && query.isActive());
+}
+
+export const myInboxCountQuery = (client?: QueryClient) =>
+  queryOptions({
+    queryKey: [...myInboxKey, "count"],
+    queryFn: async () => (await api.getMyInbox({ shape: "counts" })).answer.counts,
+    refetchOnWindowFocus: (query) =>
+      (client === undefined || !hasActiveInboxList(client)) &&
+      query.isStaleByTime(APP_QUERY_DEFAULTS.staleTime)
+        ? "always"
+        : false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+interface PendingInboxReads {
+  readonly callers: {
+    readonly context: ReadContext;
+    readonly waitingOn: string | undefined;
+    readonly settle: (read: Promise<MyInboxRead>) => void;
+  }[];
+}
+
+const pendingInboxReads = new WeakMap<QueryClient, PendingInboxReads>();
+
+const UNKNOWN_PERSON: ReadonlySet<string> = new Set(["ASSIGNEE_NOT_ALLOWED"]);
+
+function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRead> {
+  let pending = pendingInboxReads.get(client);
+  if (pending === undefined) {
+    const batch: PendingInboxReads = { callers: [] };
+    pendingInboxReads.set(client, batch);
+    queueMicrotask(() => {
+      pendingInboxReads.delete(client);
+      const anyWho = batch.callers.find(({ waitingOn }) => waitingOn !== undefined)?.waitingOn;
+      const whoOf = (caller: { readonly waitingOn: string | undefined }) =>
+        caller.waitingOn ?? anyWho ?? INBOX_WAITING_ON_ME;
+      const reads = new Map<string, Promise<MyInboxRead>>();
+      const readOf = (who: string, instead?: ReadContext): Promise<MyInboxRead> => {
+        const started = reads.get(who);
+        if (started !== undefined) return started;
+        const asking = batch.callers.filter((caller) => whoOf(caller) === who);
+        const context = instead ?? sharedRead(asking.map((caller) => caller.context));
+        const countKey = myInboxCountQuery().queryKey;
+        const sentAt = Date.now();
+        const sent = readingAs(context, () =>
+          api.getMyInbox(who === INBOX_WAITING_ON_ME ? {} : { waiting_on: who })
+        ).then((answered) => {
+          if ((client.getQueryState(countKey)?.dataUpdatedAt ?? 0) <= sentAt) {
+            client.setQueryData(countKey, answered.answer.counts);
+          }
+          return answered;
+        });
+        const read = readsOnePerson(who)
+          ? sent.catch((error: unknown) => {
+              if (!apiErrorCodeIn(error, UNKNOWN_PERSON)) throw error;
+              return readOf(INBOX_WAITING_ON_ME, context).then(withoutAsks);
+            })
+          : sent;
+        reads.set(who, read);
+        return read;
+      };
+      for (const caller of batch.callers) caller.settle(readOf(whoOf(caller)));
+    });
+    pending = batch;
+  }
+  const { callers } = pending;
+  const context = readContext();
+  return new Promise((resolve, reject) => {
+    callers.push({ context, settle: (read) => read.then(resolve, reject), waitingOn });
+  });
+}
+
+export const inboxKey = ["inbox"] as const;
+
+export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
+  queryOptions({
+    queryKey: waitingOn === INBOX_WAITING_ON_ME ? inboxKey : [...inboxKey, waitingOn],
     queryFn: async ({ client }) => {
       const fetch = beginInboxFetch(client);
       let asks: InboxRow[] | undefined;
       try {
-        asks = await api.getInbox();
+        asks = inboxAsksOf((await readMyInbox(client, waitingOn)).answer);
+        inboxAnswerTimes.set(asks, Date.now());
         return asks;
       } finally {
         finishInboxFetch(client, fetch, asks);
       }
     },
+    refetchOnWindowFocus: false,
+    meta: { inboxListHalf: true, refreshAfterSettle: true },
+    structuralSharing: (previous, incoming) =>
+      shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
 
-/** The viewer's per-issue read/pin/dismiss state. */
+export function inboxAsksKeys(client: QueryClient): QueryKey[] {
+  const own = inboxQuery().queryKey;
+  const keys = new Map<string, QueryKey>([[hashKey(own), own]]);
+  for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
+    keys.set(query.queryHash, query.queryKey);
+  }
+  return [...keys.values()];
+}
+
 export const userStateQuery = () =>
   queryOptions({
     queryKey: ["user-state"],
     queryFn: () => api.getMyState(),
   });
 
-/** Whether `next`, an issue put in the cache, is older than `cached`, the issue there: its
- *  `updated_at` names an earlier instant. */
 function olderIssue(next: unknown, cached: unknown): boolean {
   const at = (issue: unknown) =>
     typeof issue === "object" && issue !== null ? Reflect.get(issue, "updated_at") : undefined;
@@ -87,55 +248,122 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
-/**
- * One issue with its details (`GET /api/v1/issues/{key}`), the one query every view of an issue
- * reads. Dispatch answers a read with the issue as it was when the read reached it, so a read
- * already out when a write changed the issue - a slow GET started before a PATCH - can be answered
- * after the write's own answer was put in its place (`mergeIssue`). Such an answer is older than
- * the cached issue, and is dropped: the cache never takes an issue whose `updated_at` is earlier
- * than the one it holds, as the event log never lets a fetched page take back the events above
- * its head (`mergeEventPages`). The rule is the query's own, so it holds for every writer of the
- * key: a read from any of its views, a PATCH's answer, an optimistic pick and its rollback.
- */
-export const issueQuery = (key: string | undefined) =>
+export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
-    queryKey: ["issue", key],
+    queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key);
+      return api.getIssue(key, {
+        ...(full ? {} : { artifacts: "documents", versions: "latest" }),
+        referenced_by_count: "none",
+      });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
-/** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
- *  the Spec tab draws on each requirement's own block of the live spec
- *  (`features/doc/requirement-marks.tsx`). It hangs under the issue's own key for the reader's
- *  sake, not for its invalidation: every issue target in `event-refresh` is `exact`, so the
- *  events that move it — a document version, a recorded result — name this key themselves. */
-export const issueCoverageQuery = (key: string) =>
+export function heldIssueQuery(client: QueryClient, key: string | undefined) {
+  if (key === undefined) return issueQuery(key);
+  const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
+  const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
+  if (whole?.data === undefined) return issueQuery(key);
+  if (narrow?.data === undefined) return issueQuery(key, true);
+  const told =
+    isTimestamp(whole.data.updated_at) && isTimestamp(narrow.data.updated_at)
+      ? compareTimestamps(whole.data.updated_at, narrow.data.updated_at)
+      : 0;
+  if (told !== 0) return issueQuery(key, told > 0);
+  return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
+}
+
+export function issueQueryToFetch(client: QueryClient, key: string | undefined) {
+  const pending = [issueQuery(key, true), issueQuery(key)].find(({ queryKey }) => {
+    const status = client.getQueryState(queryKey)?.fetchStatus;
+    return status === "fetching" || status === "paused";
+  });
+  return pending ?? heldIssueQuery(client, key);
+}
+
+export const issueArtifactsQuery = (key: string | undefined) =>
   queryOptions({
-    queryKey: ["issue", key, "coverage"],
-    queryFn: () => api.getIssueCoverage(key),
+    queryKey: ["artifacts", key],
+    queryFn: () => {
+      if (key === undefined) throw new Error("An artifact list needs the issue's key.");
+      return api.listArtifacts(key, { versions: "latest" });
+    },
   });
 
-/** The checks of the issue's Verification document and the results recorded against them
- *  (`GET /api/v1/issues/{key}/results`), which the Verification tab draws. Under the issue's key
- *  for the same reason as the coverage. */
+export const issueCoverageQuery = (key: string, trees = true) =>
+  queryOptions({
+    queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
+    queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
+  });
+
+const UNREAD_CI_FIRST_WAIT_MS = 30_000;
+const UNREAD_CI_LONGEST_WAIT_MS = 5 * 60_000;
+
+interface UnreadCIWait {
+  readonly ms: number;
+  readonly query: object;
+  readonly reads: number;
+  readonly since: number;
+}
+
+const unreadCIWaits = new WeakMap<object, UnreadCIWait>();
+
+function rereadWhileCIUnread(query: {
+  readonly observers: readonly object[];
+  readonly state: Pick<
+    QueryState<IssueCheckResults>,
+    "data" | "dataUpdateCount" | "errorUpdateCount"
+  >;
+}): number | false {
+  const { data, dataUpdateCount, errorUpdateCount } = query.state;
+  const firstView = query.observers[0];
+  if (firstView === undefined) return false;
+  if (!(data?.checks ?? []).some(({ ci_unread }) => ci_unread)) {
+    unreadCIWaits.delete(firstView);
+    return false;
+  }
+  const reads = dataUpdateCount + errorUpdateCount;
+  const held = unreadCIWaits.get(firstView);
+  const last = held?.query === query ? held : undefined;
+  if (last?.reads === reads) return last.ms;
+  const since = Date.now();
+  let ms = last?.ms ?? UNREAD_CI_FIRST_WAIT_MS;
+  if (last !== undefined && since - last.since >= last.ms) {
+    ms = Math.min(2 * last.ms, UNREAD_CI_LONGEST_WAIT_MS);
+  }
+  unreadCIWaits.set(firstView, { ms, query, reads, since });
+  return ms;
+}
+
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+    refetchInterval: rereadWhileCIUnread,
   });
 
-/** Everyone who worked one issue, running or not (`GET /api/v1/issues/{key}/collaborators`).
- *  The Collaborators tab and the composer's "Not running" options read this one entry, so a tab
- *  read within the shell's `staleTime` opens the picker with no request of its own, and what
- *  refreshes one refreshes both. The event feed refreshes `["issue", key]` exactly, not as a
- *  prefix, so this key has a rule of its own there (`changesCollaborators`); the write paths that
- *  do invalidate the whole `["issue", key]` prefix reach it as well. The key takes `undefined`
- *  for the composer, whose own `enabled` holds the read until the picker opens on an issue
- *  owner. */
+export const standingResultsQuery = (key: string, trees: boolean) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "standing", trees],
+    queryFn: () =>
+      api.getIssueResults(
+        key,
+        trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
+        trees
+      ),
+    refetchInterval: rereadWhileCIUnread,
+  });
+
+export const checkHistoryQuery = (key: string, check: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "check", check],
+    queryFn: () => api.getIssueResults(key, { check }),
+    refetchInterval: rereadWhileCIUnread,
+  });
+
 export const issueCollaboratorsQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue", key, "collaborators"],
@@ -145,67 +373,65 @@ export const issueCollaboratorsQuery = (key: string | undefined) =>
     },
   });
 
-/** The step records Legion wrote of one issue (`GET /api/v1/issues/{key}/steps`), which the Steps
- *  tab draws. A step write appends no event of its own, so the event feed refreshes this key on
- *  the issue's events that come with a phase moving (`changesSteps` in `event-refresh.ts`), each
- *  naming it exactly as it names every issue target. The tab reads it through its catch-up,
- *  which every refresh that reaches the key starts, and through Retry
- *  (`features/steps/StepsTab.tsx`). */
 export const issueStepsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "steps"],
     queryFn: () => api.listSteps(key),
+    meta: { discardOnAccessRefusal: true },
   });
 
-/** The issue's asks as the issue page's tree reads them (`features/issue-page/useIssueTree.ts`):
- *  every ask, open or closed (`listIssueAsks` with `all`), under the key the margin, a document's
- *  ask blocks and the feed's ask rules read and refresh (`["asks", key]`). One definition, so a
- *  view that observes the same read takes the key from here and cannot drift from it; such a
- *  view, like the tree, adds how it is kept fresh (`EVENT_FRESH`). */
+export const issueCommentsKey = (key: string) => ["comments", key] as const;
+
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],
     queryFn: () => api.listIssueAsks(key, "all"),
   });
 
-/** Each version of each phase handoff of one issue, without its body
- *  (`GET /api/v1/issues/{key}/handoffs`): the Conversation's handoff cards and Dashboard's phase
- *  track read the one key, which a handoff's event refreshes (`api/event-refresh.ts`). A card
- *  reads a handoff's body when expanded. */
+export const issueOpenAsksQuery = (key: string) => ({
+  queryKey: ["asks", key, "open"],
+  queryFn: () => api.listIssueAsks(key, "open"),
+});
+
+export const issueDocumentAsksQuery = (key: string, document: string) => ({
+  queryKey: ["asks", key, "document", document, "include-open"],
+  queryFn: () => api.listIssueAsks(key, "all", document, true),
+});
+
 export const handoffsQuery = (key: string) =>
   queryOptions({
     queryKey: ["handoffs", key],
     queryFn: () => api.listHandoffs(key),
   });
 
-/** The live blocks of one document (`GET /api/v1/artifacts/{id}/blocks`): the document's own
- *  reference panel and the Plan tab's task list read the same key, so a tab opened after the
- *  document finds it answered. */
+export const handoffQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["handoff", id],
+    queryFn: () => api.getHandoff(id),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
 export const artifactBlocksQuery = (id: string) =>
   queryOptions({
     queryKey: ["artifact", id, "blocks"],
     queryFn: () => api.getArtifactBlocks(id),
   });
 
-/** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
- *  `REFERENCE_TARGETS_MAX` references and at most `REFERENCE_TARGETS_MAX_QUERY_CHARS` characters
- *  of query string, written as the client writes it - `ref=<encoded>` for each reference, joined
- *  by `&` - except a batch of one address longer than that budget, which goes alone and passes
- *  it. Every reference is in exactly one batch. */
+export const artifactReviewsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["artifact-reviews", id],
+    queryFn: () => api.listArtifactReviews(id),
+  });
+
 function referenceTargetBatches(named: readonly string[]): string[][] {
   const batches: string[][] = [];
   let batch: string[] = [];
   let written = 0;
   for (const ref of named) {
-    // What this address writes into the query string: `ref=<encoded>`, after the `&` that
-    // separates it from the address before it when the batch already holds one. Only such a
-    // batch can be full, so the check below counts that `&`.
     const length = new URLSearchParams({ ref }).toString().length;
     const full =
       batch.length === REFERENCE_TARGETS_MAX ||
       written + 1 + length > REFERENCE_TARGETS_MAX_QUERY_CHARS;
-    // An address longer than the whole budget still goes out, alone: a batch of none names
-    // nothing at all, which is what this read is here to avoid.
     if (full && batch.length > 0) {
       batches.push(batch);
       batch = [];
@@ -218,26 +444,10 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   return batches;
 }
 
-/** What a names read (`referenceTargetsQuery`) holds: one member per address it names. */
 export interface ReferenceTargetsAnswer {
   readonly targets: readonly ReferenceTarget[];
 }
 
-/** What the `dispatch://` references a page names point at (`GET /api/v1/reference-targets`): a
- *  page that names many references reads their names with this query, in as few requests as
- *  both bounds of one request allow. The key holds the references themselves, sorted, so two
- *  surfaces naming the same set share one answer and a set that grows by one is a read of its
- *  own rather than a stale hit. An empty set is never read: `enabled` is off, because a read of
- *  nothing still costs a request.
- *
- *  A set past either bound of one request is read in batches (`referenceTargetBatches`), every
- *  address named in exactly one of them, so a page naming more references than one request
- *  carries draws every row with its words. The bounds are the server's cap
- *  (`REFERENCE_TARGETS_MAX`, which it refuses with `400 CAP_EXCEEDED`) and the client's budget
- *  for the request line (`REFERENCE_TARGETS_MAX_QUERY_CHARS`), which a full batch of comment or
- *  message addresses passes. A set inside both bounds is one request. The batches are built
- *  when the query runs, not when its options are made.
- */
 export const referenceTargetsQuery = (refs: readonly string[]) => {
   const named = [...new Set(refs)].sort();
   return queryOptions({
@@ -252,25 +462,20 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
   });
 };
 
-/** The viewer's per-agent conversation state: each session's Clear, read mark, count of unread
- *  replies to the viewer's direct messages, and `pinned_at` where the viewer pinned it
- *  (`features/agents/pins.ts`). The navigation, the Agents page, and the live view all read this
- *  one key, and `user_agent_state.updated` refreshes it, so a pin or a read mark another browser
- *  of the same person made shows here without a reload. A session the viewer has only pinned is
- *  in the answer too. */
 export const userAgentStateQuery = () =>
   queryOptions({
     queryKey: ["user-agent-state"],
     queryFn: () => api.getMyAgentState(),
   });
 
-/** The prefix every thread query shares: the Inbox's own rows, the unread count, and each
- *  owner's unread set. One invalidation of it refreshes them all. */
 export const myRepliesKey = ["me", "replies"] as const;
 
-/** One Inbox thread's ask, with its replies and its answer: the row's body in the list and in
- *  the reading pane read the one copy under this key. It never goes stale on its own - an event
- *  refresh is what moves it (`api/event-refresh.ts`). */
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
+  });
+
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
     queryKey: ["ask-thread", threadId],
@@ -278,83 +483,46 @@ export const askThreadQuery = (threadId: string) =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-/** The viewer's count of unread threads, from the one-row page's `total`: the sidebar's and the
- *  compact header's one Inbox number counts it beside the work waiting on them. One request per
- *  page load, never the unpaged read below. */
-export const myRepliesCountQuery = () =>
-  queryOptions({
-    queryKey: [...myRepliesKey, "count"],
-    queryFn: async () => (await api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
-  });
-
-/** The prefix the reader's ask counts share: the asks waiting on them, over the whole Inbox and
- *  over one project, and each session's counts. They hold no row for a refresh rule to test, so
- *  `api/event-refresh.ts` refreshes this one prefix (`ASK_COUNTS`) on each event that can
- *  move one of them. */
 export const myAsksKey = ["me", "asks"] as const;
 
-/** How many open asks wait on the reader (`GET /api/v1/me/asks/waiting-count`), by the rule
- *  `waitingOnYou` applies to the Inbox's rows: the asks part of the sidebar's and the compact
- *  header's Inbox number (`useInboxCount`). The route needs the `person` scope, so a reader asks
- *  it only for a person (`useIsHuman`), as `myRepliesCountQuery`'s does. */
-export const asksWaitingCountQuery = () =>
-  queryOptions({
-    queryKey: [...myAsksKey, "waiting-count"],
-    queryFn: async () => (await api.getAsksWaitingCount()).count,
-  });
-
-/** The same count over one project's asks (`GET /api/v1/projects/{key}/asks/waiting-count`),
- *  which the project page's Blocked on you draws. Asked only for a person, as the one above. */
 export const projectAsksWaitingCountQuery = (project: string) =>
   queryOptions({
     queryKey: [...myAsksKey, "waiting-count", project],
     queryFn: async () => (await api.getProjectAsksWaitingCount(project)).count,
   });
 
-/** Each session's counts of the asks it wrote that the Inbox lists (`GET
- *  /api/v1/me/asks/by-session`): those waiting on the reader, those whose turn is the agent's,
- *  and the keys of their issues, which the Agents page and a machine page draw per session.
- *  Asked only for a person, as the two above. */
 export const sessionAskCountsQuery = () =>
   queryOptions({
     queryKey: [...myAsksKey, "by-session"],
     queryFn: async () => (await api.getSessionAskCounts()).sessions ?? [],
   });
 
-/** The prefix both of the Inbox's thread reads share - its own list and what the reader has
- *  dismissed out of it: what a refresh rule tests the listed rows under, whichever view the page
- *  is on (`api/event-refresh.ts`). */
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
-/** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
- *  list, read or not, less what they have dismissed with Dismiss or by their own answer, review or
- *  decline of an ask. Reading a thread, or replying in it, does not take it away. The Inbox page
- *  and its drawer read this and nothing else does - a surface that wants one owner's unread set
- *  reads `myRepliesOwnerQuery` below. */
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
-    queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
+    queryFn: async ({ client }) => inboxThreadsOf(await readMyInbox(client)),
+    refetchOnWindowFocus: false,
+    meta: { inboxListHalf: true },
   });
 
-/** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:
- *  `INBOX_DISMISSED_PAGE` rows a page, each next page read from the last one's `next_cursor` by
- *  Done's own **Show more**. */
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
-    queryFn: ({ pageParam }) =>
-      api.listMyReplies({
-        kind: INBOX_THREAD_KINDS,
-        state: "dismissed",
-        ...(pageParam === undefined ? {} : { cursor: pageParam }),
-      }),
+    queryFn: ({ pageParam, signal }) =>
+      api.listMyReplies(
+        {
+          kind: INBOX_THREAD_KINDS,
+          state: "dismissed",
+          ...(pageParam === undefined ? {} : { cursor: pageParam }),
+        },
+        signal
+      ),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: MyRepliesResponse) => last.next_cursor,
   });
 
-/** One owner's unread threads, which every thread mounted on that owner's page reads to learn
- *  whether it is unread: one request however many threads the page shows. */
 export const myRepliesOwnerQuery = (
   owner: { readonly issue: string } | { readonly artifact: string }
 ) =>
@@ -363,44 +531,57 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
-/** One session's stored conversations: the direct messages and issue messages sent to it, with
- *  their replies. The Agents page row and the live view read this one key. */
 export const agentMessagesQuery = (sessionId: string) =>
   queryOptions({
     queryKey: ["agents", sessionId, "messages"],
     queryFn: () => api.listAgentMessages(sessionId),
   });
 
-/** A broadcast with each recipient's message, its delivery attempts and the replies, for where each
- *  of it got to. Keyed under ["broadcast"], the prefix every issue-less message event refreshes
- *  (`event-refresh`), so a recipient's delivery receipt or reply lands without a poll. The
- *  broadcast's page, the Agents page's sent broadcast and the compose dialog read this one key. */
+export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
+  queryOptions({
+    enabled: messageId !== undefined,
+    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
+    queryFn: () => api.getMessageThread(messageId ?? ""),
+  });
+
 export const broadcastQuery = (id: string) =>
   queryOptions({
     queryKey: ["broadcast", id],
     queryFn: () => api.getBroadcast(id),
   });
 
-/** Every native project, shared by the shell, project routes, and settings. */
 export const projectsQuery = () =>
   queryOptions({
     queryKey: ["projects"],
     queryFn: () => api.listProjects(),
   });
 
-/** The two settings the bar reads before it offers a person's typed words as a new issue: the
- *  label that issue carries and the session it is routed to. One read for the session: the
- *  deployment changes it only by restarting. */
+export const projectAccessQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-access", project],
+    queryFn: () => api.getProjectAccess(project),
+  });
+
+export const membersQuery = (limit: number, offset = 0) =>
+  queryOptions({
+    queryKey: ["members", limit, offset],
+    queryFn: () => api.listMembers({ limit, offset }),
+    retry: (count, error) =>
+      !(error instanceof ApiError && error.status === 403) && queryRetry(count, error),
+  });
+
+export const meQuery = () =>
+  queryOptions({
+    queryKey: ["me"],
+    queryFn: () => api.getMe(),
+  });
+
 export const newIssueSettingsQuery = () =>
   queryOptions({
     queryKey: ["new-issue-settings"],
     queryFn: () => api.getNewIssueSettings(),
   });
 
-/** Everyone who has signed in (`GET /api/v1/users`), sorted by email and kept for the session:
- *  the issue header's assignee picker and the Inbox's assignee filter choose from this one list.
- *  Each call site keeps its own `enabled` - the list is read only once a reader reaches for a
- *  control that needs it - so no page fetches `/api/v1/users` just by rendering. */
 export const usersQuery = () =>
   queryOptions({
     queryKey: ["users"],
@@ -408,42 +589,37 @@ export const usersQuery = () =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-/** Every configured architecture source, shared by its settings table and invalidations. */
-export const architectureSourcesQuery = () =>
-  queryOptions({
-    queryKey: ["architecture-sources"],
-    queryFn: () => api.listArchitectureSources(),
-  });
-
-/** One project's architecture sources (`[]` when it has none), read by the project page's
- *  open-on rule and the issue components line, which shares it. Its key sits under
- *  `architectureSourcesQuery`'s, so refreshing that list refreshes every project's too. */
 export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
   });
 
-/** Every project with the person it defaults to, one row per project: every project names one,
- *  and this read is the one place the page learns who, since the project list carries no default.
- *  Read by the Settings page's Projects table, and refreshed by the event a default write appends
- *  and by a project's creation. A project absent from the answer is one created since the read. */
+export const projectPlansQuery = (project: string, offset: number) =>
+  queryOptions({
+    queryKey: ["project-plans", project, offset],
+    queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
+    meta: { discardOnAccessRefusal: true },
+    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
+  });
+
 export const projectDefaultAssigneesQuery = () =>
   queryOptions({
     queryKey: ["project-default-assignees"],
     queryFn: () => api.listProjectDefaultAssignees(),
   });
 
-/** The mutation key every board move on `project` carries; `projectIssuesQuery` waits on it. */
+export const projectLabelsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-labels", project] as const,
+    queryFn: async () => (await api.getProjectLabels(project)).labels,
+  });
+
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   "board-move",
   project,
 ];
 
-/** The one query key for a project's issue list: the plain list, or the server-filtered list
- *  when labels are active. List and Board build their keys here, so one set of labels is one
- *  key in both; `api/queries.ts` then forks on `open`, so the open-only read of a view that
- *  hides closed issues is a key of its own under the same prefix. */
 export function projectIssuesQueryKey(
   project: string,
   labels: readonly string[]
@@ -453,35 +629,28 @@ export function projectIssuesQueryKey(
     : ["issues", "project", project, "labels", labels];
 }
 
-/**
- * A project's issue list - plain, or server-filtered by labels - shared by the Board, the List
- * and the issue header's label picker. Every observer sets the query's function, so each one
- * takes it from here. A fetch that starts while a board move on the project is unanswered waits
- * for the answer: until then the server may not have applied the move, and its list would put
- * the card back where it came from.
- */
 export const projectIssuesQuery = (project: string, labels: readonly string[], open = false) =>
   queryOptions({
     queryKey: [...projectIssuesQueryKey(project, labels), ...(open ? ["open"] : [])],
     queryFn: async (context) => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
-      return api.listIssues({
-        project,
-        ...(labels.length ? { label: [...labels] } : {}),
-        ...(open ? { open: true } : {}),
-      });
+      return same(() =>
+        api.listIssues({
+          project,
+          ...(labels.length ? { label: [...labels] } : {}),
+          ...(open ? { open: true } : {}),
+        })
+      );
     },
   });
 
-/** Resolves once no board move on `project` is pending; rejects if the fetch is cancelled first. */
-function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
+export function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
   if (!anyPendingMutation(client, filters)) {
     return Promise.resolve();
   }
-  // Read only here: once a fetch reads its signal, query-core cancels it when the last observer
-  // unmounts, which a fetch that is not waiting has no reason to invite.
   const { signal } = context;
   const settled = Promise.withResolvers<void>();
   const stop = () => {
@@ -492,8 +661,6 @@ function boardMovesSettled(context: QueryFunctionContext, project: string): Prom
     stop();
     settled.reject(signal.reason);
   };
-  // Told of each change of a board move on the project alone, which is every change that can
-  // leave none of them pending.
   const unsubscribe = subscribeToPendingMutations(client, filters, () => {
     if (!anyPendingMutation(client, filters)) {
       stop();
@@ -504,11 +671,7 @@ function boardMovesSettled(context: QueryFunctionContext, project: string): Prom
   return settled.promise;
 }
 
-/** What `GET /api/v1/issues` is asked for one advances listing: the issues advancing it, only
- *  those whose own row names it where it asks for that (`own`), in the statuses it names, with
- *  their move into backlog or icebox where it asks for that. `open` leaves the closed issues
- *  out, as the project listing's own flag does. */
-export const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
+const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
   advances: [listing.advances],
   ...(listing.own ? { own: true } : {}),
   ...(listing.statuses === undefined ? {} : { status: [...listing.statuses] }),
@@ -516,17 +679,22 @@ export const advancesIssuesParams = (listing: AdvancesListing, open = false) => 
   ...(open ? { open: true } : {}),
 });
 
-/** Every issue an advances listing holds, as the server narrows the listing itself
- *  (`GET /api/v1/issues?advances=<id>`, `none` or `any`). A priority belongs to no project, so
- *  the read names none: the work under it is the whole deployment's. No board move gates it - a
- *  move is one project's, and this listing is of no project. Every key sits under
- *  `["issues", "advances"]`, the prefix the event feed refreshes when an `advances`, a status
- *  or a parent moves; a deleted priority refreshes the listing under it and the work under none,
- *  and every listing whose rows advance it (`priorityWriteTargets`, `api/event-refresh.ts`). */
+export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
+  const params = advancesIssuesParams(listing, open);
+  if (
+    listing.advances === "none" ||
+    listing.advances === "any" ||
+    listing.own ||
+    listing.statuses?.length ||
+    listing.moved
+  ) {
+    return api.listIssues(params);
+  }
+  return everyIssue((page) => api.listIssuePage({ ...params, ...page }));
+}
+
 export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
   queryOptions({
-    // Typed as widely as the project listing's key (`projectIssuesQueryKey`), so the table that
-    // reads one or the other sees one options type rather than two that differ by their key.
     queryKey: [
       "issues",
       "advances",
@@ -536,39 +704,17 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       ...(listing.moved ? ["moved"] : []),
       ...(open ? ["open"] : []),
     ] as unknown[],
-    queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
+    queryFn: () => everyAdvancesIssue(listing, open),
   });
 
-/** The first page of an advances listing, its first `ISSUE_PAGE_ROWS` issues
- *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
- *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
- *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
- *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
- *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
-export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
+const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
 
-/** Every issue of an advances listing, closed ones included, in one whole read
- *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
- *  (`listAll`, `issues-table-actions.ts`). The lab's check c-paged-page imports it to time it
- *  where the app calls it, and holds that it sends exactly that one request (`listall_spans` and
- *  `listall_check` in `e2e/acceptance/lib.sh`). */
-export const everyAdvancesIssue = (listing: AdvancesListing) =>
-  api.listIssues(advancesIssuesParams(listing));
-
-/** The whole read of a table's listing (`IssueListing`), its open issues alone (`open`) or every
- *  issue: a project's (`projectIssuesQuery`) or an advances listing's (`advancesIssuesQuery`). */
 export const issueListingQuery = (listing: IssueListing, open = false) =>
   "project" in listing
     ? projectIssuesQuery(listing.project, [], open)
     : advancesIssuesQuery(listing, open);
 
-/** The first page of a table's listing (`advancesIssuePage`), which a table read in pages
- *  (`readsInPages`) draws while its whole read (`issueListingQuery`) has not answered. It is an
- *  infinite read of that one page, so the list caches' pick and refresh handling of paged lists
- *  (`isPages`) applies to it. Its key sits under the whole read's, so one refresh of the listing
- *  reaches both while both are read. A project's listing is read whole: its first page has no
- *  read (`skipToken`). */
 export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
   infiniteQueryOptions({
     queryKey: [...issueListingQuery(listing, open).queryKey, "pages"],
@@ -577,43 +723,62 @@ export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
     getNextPageParam: (): number | undefined => undefined,
   });
 
-/** Every live priority with the work under each and the two faults beside them
- *  (`GET /api/v1/priorities`), in rank order. `projects` narrows the counts to the work of those
- *  projects and nothing else: the rows are the deployment's whichever projects are named. Its
- *  key sits under the summary's prefix, so one refresh moves both reads (`api/event-refresh.ts`). */
+const LARGEST_PAGE = 200;
+
+const wholePriorityList = wholeList<PrioritiesV2, PriorityRow>({
+  keptChanging: "The priorities kept changing while they were read. Try again.",
+  keyOf: ({ id }) => id,
+  limit: LARGEST_PAGE,
+  rowsMoveUp: true,
+  rowsOf: ({ items }) => items,
+});
+
 export const prioritiesQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "full", ...projects],
-    queryFn: () => api.listPriorities(projects.length ? { project: [...projects] } : {}),
+    queryFn: async (): Promise<PrioritiesV2> => {
+      const { first, rows } = await wholePriorityList((page) =>
+        api.listPriorities({ project: [...projects], ...page })
+      );
+      return { ...first, items: rows };
+    },
   });
 
-/** The two fault counts alone (`GET /api/v1/priorities?summary=true`): the work under no
- *  priority and the work parked under one, which the navigation rail shows without reading a
- *  row or an issue of either list. */
 export const prioritySummaryQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "summary", ...projects],
-    queryFn: () =>
-      api.listPriorities({ summary: true, ...(projects.length ? { project: [...projects] } : {}) }),
+    queryFn: () => api.listPriorities({ project: [...projects], limit: 0 }),
   });
 
-/** One priority's own history, newest first (`GET /api/v1/priorities/{id}/history`): each write
- *  of its title, description, owner and order, and each `advances` relation an issue asserted or
- *  retracted on it, which the priority page's margin lists. Its key sits under the same
- *  `priorities` prefix as the rows, so the one refresh rule for `advances`, `status` and
- *  `parent`, and the one for `priority.updated`, read it again with them (`api/event-refresh.ts`). */
+async function everyPriorityAct(id: string): Promise<PriorityAct[]> {
+  const same = sameRead();
+  for (let walk = 0; walk < WALKS; walk += 1) {
+    const acts: PriorityAct[] = [];
+    for (;;) {
+      const last = acts.at(-1);
+      const { items, total } = await same(() =>
+        api.listPriorityActs(id, {
+          limit: LARGEST_PAGE,
+          offset: last === undefined ? 0 : acts.length - 1,
+          sort: "at",
+        })
+      );
+      const read = items ?? [];
+      if (last !== undefined && JSON.stringify(read[0]) !== JSON.stringify(last)) break;
+      const next = last === undefined ? read : read.slice(1);
+      acts.push(...next);
+      if (next.length === 0 || acts.length >= total) return acts;
+    }
+  }
+  throw new Error("The history kept changing while it was read. Try again.");
+}
+
 export const priorityHistoryQuery = (id: string) =>
   queryOptions({
     queryKey: ["priorities", "history", id],
-    queryFn: () => api.getPriorityHistory(id),
+    queryFn: async () => (await everyPriorityAct(id)).reverse(),
   });
 
-/** What every live-owned delivery query shares (LEGION-690): its first load subscribes its view
- *  over the page's one live socket (`api/live-socket.ts`), which writes the snapshot and every
- *  later change into the cache, so nothing here reads again. `meta.live` keeps the event feed's
- *  refresh paths away from it (`api/query-refresh.ts`); `gcTime` 0 drops the subscription with the
- *  last observer; the page keeps the previous answer on screen while a new view's snapshot is out,
- *  as a filter change in the prototype it ports never blanks it. */
 const LIVE = {
   gcTime: 0,
   meta: { live: true },
@@ -622,98 +787,33 @@ const LIVE = {
   staleTime: Number.POSITIVE_INFINITY,
 } as const;
 
-/** What every GitHub read shares: the issue header's pull request links and their checks
- *  (`features/issue/GitHubLink.tsx`) and a reference's GitHub card (`features/refs/Unfurl.tsx`).
- *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
- *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
- *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
- *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again.
- *  If the App is not installed on the repository or the deployment has no App key,
- *  `isFinalGitHubProxyError` stops interval reads and the shared retry rule stops retries:
- *  another read cannot change either answer. */
 const GITHUB = {
   meta: { github: true },
   refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
     isFinalGitHubProxyError(query.state.error) ? false : 30_000,
 } as const;
 
-/** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
-  readonly timeline: DeliveryTimelineWithMeasures;
-  readonly measures: DeliveryMeasuresResponse;
-  readonly pipeline: DeliveryPipelineResponse;
-  /** One issue's Legion state, `GET /api/v1/issues/{key}/legion`'s body: not a delivery view,
-   *  but served by the same hub, so `api/legion-issue.ts` subscribes it through `subscribeLive`. */
   readonly legion_issue: LegionIssueResponse;
 }
 
-/** The live view's answer, which is the body of the GET route its kind mirrors. Only the views
- *  this page subscribes — timeline, measures and pipeline — are keyed here; the socket serves
- *  other kinds this page does not read. */
 function subscribeLive<K extends keyof DeliveryLiveBodies>(
   context: QueryFunctionContext,
   view: DeliveryLiveView & { readonly kind: K }
 ): Promise<DeliveryLiveBodies[K]> {
-  // The socket answers each view with its own route's body (packages/contracts DeliveryLiveView);
-  // the frame carries the union, and the view's kind names the member.
   return liveSocketFor(context.client).subscribe(context.queryKey, view) as Promise<
     DeliveryLiveBodies[K]
   >;
 }
 
-/** `api/legion-issue.ts` builds its live query of an issue's Legion state from these two; the
- *  GitHub reads take `GITHUB`. */
 export { GITHUB, LIVE, subscribeLive };
 
-/** The delivery timeline, live: the window, the search and every facet, applied by Dispatch
- *  (LEGION-567's plan, "API"), keyed by the view so a filter change subscribes its own entry. */
-export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "timeline", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
-/** The measures panel's own read for a brushed window, live, under `["delivery"]` beside the
- *  timeline and by the same search and facets. */
-export const deliveryMeasuresQuery = (view: DeliveryLiveView & { kind: "measures" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "measures", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
-/** One deploy-repository run with every job it ran, read by GET. A live delta that changes the
- *  run invalidates this key, so an open drill-down reads it again. */
-export const deliveryRunQuery = (id: number) =>
-  queryOptions({
-    queryKey: ["delivery", "run", id],
-    queryFn: () => api.getDeliveryRun(id),
-  });
-
-/** The Pipeline page, live, by `at` so a pinned day is its own subscription. */
-export const deliveryPipelineQuery = (view: DeliveryLiveView & { kind: "pipeline" }) =>
-  queryOptions({
-    ...LIVE,
-    queryKey: ["delivery", "pipeline", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
-/** The delivery timeline's configuration record, or `null` until someone sets it: the Settings
- *  section's form reads it, while the Delivery page's setup form starts from the `null` the
- *  timeline's `DELIVERY_NOT_CONFIGURED` already implies and reads nothing. */
 export const deliverySettingsQuery = () =>
   queryOptions({
     queryKey: ["delivery-settings"],
     queryFn: () => api.getDeliverySettings(),
   });
 
-/** Where the next page of an offset-paged list starts, for an infinite query's
- *  `getNextPageParam`: after the rows this page answered, and nowhere once those reach the
- *  total the answer carries. `GET /api/v1/me/answers` and `GET /api/v1/people/{login}/nodes`
- *  both answer that shape (api.myAnswersQuery), so both pages read their next page from here. */
 export const nextOffsetPage = (last: {
   offset: number;
   rows?: readonly unknown[] | null;
@@ -723,34 +823,24 @@ export const nextOffsetPage = (last: {
   return read < last.total ? read : undefined;
 };
 
-/** The pages of the answers read (`GET /api/v1/me/answers`), newest first, 50 a page: Done's
- *  second set, every ask the reader answered or replied to, and the record of each. The answer
- *  and reply events refresh it (`api/event-refresh.ts`), and so does a change of answer
- *  (`useAskAnswerForm`). */
-export const MY_ANSWERS_PAGE = 50;
+const MY_ANSWERS_PAGE = 50;
 export const myAnswersQuery = () =>
   infiniteQueryOptions({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryFn: ({ pageParam, signal }) =>
+      api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }, signal),
     queryKey: ["me", "answers"],
   });
 
-/** The prefix of every read of the reader's own Agree marks, which an Agree press refreshes. */
 export const myAgreementsKey = ["me", "agreements"] as const;
 
-/** The reader's Agree marks on the asks `askIds` names (`GET /api/v1/me/agreements`), newest
- *  first, as one answer holding every one of them. Done reads the marks of the asks one page of
- *  the answers read holds, 50 at most, and the route takes 200 ids. It pages the marks, not the
- *  asks: an ask holds every mark the reader set on each answer it took, the ones on replaced
- *  answers included, so one page of the route's largest (`MY_AGREEMENTS_PAGE`) can stop short of
- *  a mark the rows draw. The read follows the offset until it has every mark the route counts
- *  (`total`), and answers them as one page from offset 0. */
 export const MY_AGREEMENTS_PAGE = 200;
 export const myAgreementsQuery = (askIds: readonly string[]) =>
   queryOptions({
     queryKey: [...myAgreementsKey, askIds],
     queryFn: async (): Promise<MyAgreementsResponse> => {
+      const same = sameRead();
       const ask = askIds.join(",");
       const rows: MyAgreementRow[] = [];
       let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
@@ -758,19 +848,37 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
         const pageRows = page.rows ?? [];
         rows.push(...pageRows);
         const next = nextOffsetPage(page);
-        // A page that answers no row moves the offset nowhere: the marks it counted went while
-        // the read walked them, and what it holds is every mark there is.
         if (next === undefined || pageRows.length === 0) {
           return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
         }
-        page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
+        page = await same(() =>
+          api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next })
+        );
       }
     },
   });
 
-/** One project's Legion daemon, or `null` for a project that names none — not a failure. Each
- *  project is its own entry: the Settings page's Legion section reads one entry per project
- *  (`useLegionDaemons`), since no route lists them. */
+const wholeProjectDocumentList = wholeList<PageOfArtifactV2, ArtifactV2>({
+  keyOf: ({ id }) => id,
+  limit: LARGEST_PAGE,
+  rowsJoinAtEnd: true,
+  rowsOf: ({ items }) => items,
+});
+
+export async function listAllProjectDocuments(
+  project: string,
+  includeDeleted = false
+): Promise<ArtifactV2[]> {
+  const { rows } = await wholeProjectDocumentList((page) =>
+    api.listProjectArtifacts(project, {
+      issue: "none",
+      ...(includeDeleted ? { include_deleted: true } : {}),
+      ...page,
+    })
+  );
+  return rows;
+}
+
 export const legionDaemonQuery = (project: string) =>
   queryOptions({
     queryKey: ["legion-daemon", project],

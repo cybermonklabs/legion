@@ -1,30 +1,81 @@
 package storetest
 
 import (
+	"context"
+	"fmt"
+	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withTestDeadline sets the lock-discipline Deadline of database, a store storetest made for t, to
-// the moment t's waits give up (testwait.GiveUpAt; store.Store.SetLockingDeadlineForTest). A
-// loaded server then only slows the statements that Deadline ends (pgmigrate.Locking.Deadline), so
-// a test that checks a schema or a recorded identity fails on what its migration did, not on how
-// long the server took to answer. One that never answers ends at that moment, where t would give
-// up on it anyway.
 func withTestDeadline(t testing.TB, database *store.Store) *store.Store {
-	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
+	setLockingDeadline(database, clock.DeadlineAt(testwait.GiveUpAt(t)))
 	return database
 }
 
-// withBuildDeadline is withTestDeadline for a store of a template's build, which has no t: the end
-// is the moment a wait in TestMain gives up (testwait.MainGiveUpAt). A build TestMain makes runs
-// before testing arms its alarm, so a restore that never answers there ends at that moment and
-// fails the build with an error that names the migration, rather than holding the binary until
-// cmd/go's kill.
-func withBuildDeadline(database *store.Store) *store.Store {
-	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
+// WithTestDeadline gives database's migrations t's give-up as their Deadline, for a store that t
+// alone uses: it bounds the lock watch's cutting readings, the diagnosis of a lock's holders and a
+// non-transactional migration's settings restore, while the migrations' statements run on the
+// caller's context. A test with no deadline, or a build without testhooks, leaves the Deadline zero,
+// so production's bounds hold. storetest's own openers (clone, TracedStore, SentStore, Reopened) use
+// withTestDeadline instead, which gives a test with no deadline an unbounded Deadline.
+func WithTestDeadline(t testing.TB, database *store.Store) *store.Store {
+	setLockingDeadline(database, pgmigrate.DeadlineForTest(testwait.GiveUpAt(t)))
 	return database
+}
+
+// WithBuildDeadline gives database's migrations the binary's give-up as their Deadline, for a
+// template its tests share: it bounds the same three as WithTestDeadline, while the migrations'
+// statements run on the caller's context. A binary with no deadline, or built without testhooks,
+// leaves the Deadline zero, so production's bounds hold.
+func WithBuildDeadline(database *store.Store) *store.Store {
+	setLockingDeadline(database, pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
+	return database
+}
+
+func MigrationBefore(t testing.TB, version int) int {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version })
+	if at < 1 {
+		t.Fatalf("no embedded migration stands before %d", version)
+	}
+	return migrations[at-1].Version
+}
+
+// OpenThrough gives t a database of its own that this tree's runner migrated through version alone.
+func OpenThrough(t testing.TB, version int) *store.Store {
+	t.Helper()
+	return openMigratedWith(t, fmt.Sprintf("this tree's runner through %d", version), func(ctx context.Context, database *store.Store) error {
+		return MigrateThrough(ctx, database, version)
+	})
+}
+
+// OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
+func OpenWithout(t testing.TB, version int) *store.Store {
+	t.Helper()
+	return openMigratedWith(t, fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
+		return MigrateWithout(ctx, database, version)
+	})
+}
+
+func openMigratedWith(t testing.TB, key string, migrate func(context.Context, *store.Store) error) *store.Store {
+	t.Helper()
+	return OpenFrom(t, key, func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return migrate(ctx, database)
+	})
 }

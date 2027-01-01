@@ -8,15 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// takesACICopy reports whether one of filters takes a CI delivery's copy of some repository.
 func takesACICopy(filters []string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool {
 		return SubjectsOverlap(filter, "notifications.github.*.*."+contracts.GithubCIKind+".>")
 	})
 }
 
-// Reduction preserves the GitHub kind where overlapping filters both name it. It never broadens
-// two non-CI GitHub filters to include the CI subtree.
 func TestAReductionTakesNoCICopyItsPairDidNot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -81,5 +78,28 @@ func TestAReductionTakesNoCICopyItsPairDidNot(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTheOverlapOfSplitPatternsIsThatOfTheirText(t *testing.T) {
+	t.Parallel()
+	patterns := []string{""}
+	for begun := 0; begun < len(patterns); begun++ {
+		if strings.Count(patterns[begun], ".") == 3 {
+			continue
+		}
+		for _, token := range []string{"a", "ab", "*", ">"} {
+			patterns = append(patterns, patterns[begun]+token+".")
+		}
+	}
+	for i, pattern := range patterns {
+		patterns[i] = strings.TrimSuffix(pattern, ".")
+	}
+	for _, a := range patterns {
+		for _, b := range patterns {
+			if split, whole := TokensOverlap(strings.Split(a, "."), strings.Split(b, ".")), subjectsOverlap(a, b); split != whole {
+				t.Fatalf("%q and %q overlap as tokens: %t, as text: %t", a, b, split, whole)
+			}
+		}
 	}
 }

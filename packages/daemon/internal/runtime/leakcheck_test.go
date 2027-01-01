@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// The cause of a start the leak check refused is read off the error however the launch wrapped
-// it: the relaunch joins the start's error with its cleanup's and names the step and the claim
-// around it, and the supervisor wraps that once more when the claim's launches run out. An error
-// that carries no refusal answers no cause, so a start that failed for another reason clears the
-// claim's.
 func TestLeakCheckCauseIsReadThroughTheLaunchsWrapping(t *testing.T) {
 	const cause = "the shared public leak check could not be installed: the daemon runs with no GitHub App, so it cannot read example-org/deployment"
 	refusal := LeakCheckRefusal{Cause: cause}

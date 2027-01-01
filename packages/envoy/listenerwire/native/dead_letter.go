@@ -2,14 +2,44 @@ package native
 
 import (
 	"fmt"
+	"slices"
 	"unicode/utf8"
 )
 
-// DecodeDeadLetter refuses incomplete routing or copy identities before a position may advance.
+var (
+	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason"}
+	holderKeys     = []string{"holder", "holder_epoch"}
+)
+
+func nonempty(s string) bool { return s != "" && utf8.ValidString(s) }
+
+// KnownRefusalCase reports whether the contracts name word as a case of AgentInputRefused. A log says "other" for each
+// other word.
+func KnownRefusalCase(word string) bool {
+	return slices.Contains(agentInputRefusalCases, word)
+}
+
+func (r *recordReader) deadLetterReason() DeadLetterReason {
+	r.keys([]string{"kind"}, "case")
+	reason := DeadLetterReason{Kind: r.sessionWord("kind")}
+	if r.has("case") {
+		reason.Case = r.sessionWord("case")
+	}
+	if (reason.Kind == AgentInputRefused) != (reason.Case != "") {
+		r.fail("agent_input_refused requires its case, and other reasons carry none")
+	}
+	return reason
+}
+
 func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	r := readRecord("dead letter", body, 0)
-	r.keys([]string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"})
+	r.keys(deadLetterKeys, append([]string{"sender_routing"}, holderKeys...)...)
 	d := DeadLetter{Form: r.word("form", deadLetterForms)}
+	if d.Form == DeadLetterFormRole {
+		r.keys(slices.Concat(deadLetterKeys, holderKeys), "sender_routing")
+	} else {
+		r.keys(deadLetterKeys, "sender_routing")
+	}
 	identity := r.object("identity", r.fields["identity"])
 	if d.Form == DeadLetterFormRole {
 		identity.keys([]string{"mailbox_subject", "mailbox_seq"})
@@ -25,11 +55,17 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	recipient := r.object("recipient", r.fields["recipient"])
 	if d.Form == DeadLetterFormRole {
 		recipient.keys([]string{"project", "role"})
-		d.Recipient.Project = recipient.matching("project", func(s string) bool { return s != "" && utf8.ValidString(s) }, "a project")
-		d.Recipient.Role = recipient.matching("role", ValidSubjectToken, "a role")
-		mailbox, err := RoleMailboxSubject(d.Recipient.Project, d.Recipient.Role)
-		if err != nil || mailbox != d.Identity.MailboxSubject {
+		recipient.decode("project", &d.Recipient.Project, "a string")
+		recipient.decode("role", &d.Recipient.Role, "a string")
+		if _, err := RoleDeadLetterSubject(d.Recipient.Project, d.Recipient.Role); err != nil {
+			r.fail("recipient names no role's dead-letter subject")
+		}
+		if d.Identity.MailboxSubject != RoleMailboxPrefix+d.Recipient.Project+"."+d.Recipient.Role {
 			r.fail("role identity does not name its recipient's mailbox")
+		}
+		d.DeadLetterHolder = &DeadLetterHolder{
+			Holder:      r.session("holder"),
+			HolderEpoch: r.integer("holder_epoch", JSONSequenceMax),
 		}
 	} else {
 		recipient.keys([]string{"session_id", "context"})
@@ -41,35 +77,31 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		if d.Identity.Context != d.Recipient.Context {
 			r.fail("identity does not name the refusing context")
 		}
-		sid, _, ok := parseSessionMailbox(d.Identity.MailboxSubject)
+		sid, _, ok := ParseSessionMailbox(d.Identity.MailboxSubject)
 		if !ok || (d.Form == DeadLetterFormSession && sid != d.Recipient.SessionID) || (d.Form == DeadLetterFormInherited && sid == d.Recipient.SessionID) {
 			r.fail("copy mailbox does not match the dead-letter form")
 		}
 	}
 	d.MailboxStreamID = r.streamIdentity("mailbox_stream_id")
-	reason := r.object("reason", r.fields["reason"])
-	reason.keys([]string{"kind"}, "case")
-	nonempty := func(s string) bool { return s != "" && utf8.ValidString(s) }
-	d.Reason.Kind = reason.matching("kind", nonempty, "a refusal reason")
-	if reason.has("case") {
-		d.Reason.Case = reason.word("case", agentInputRefusalCases)
+	d.Reason = r.object("reason", r.fields["reason"]).deadLetterReason()
+	if r.has("sender_routing") {
+		routing := r.object("sender_routing", r.fields["sender_routing"])
+		routing.keys([]string{"session_id", "subject"})
+		d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
+		d.SenderRouting.Subject = routing.matching("subject", validOriginSubject, "a sender routing subject")
 	}
-	if (d.Reason.Kind == AgentInputRefused) != (d.Reason.Case != "") {
-		r.fail("agent_input_refused requires its case, and other reasons carry none")
-	}
-	routing := r.object("sender_routing", r.fields["sender_routing"])
-	routing.keys([]string{"session_id", "subject"})
-	d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
-	d.SenderRouting.Subject = routing.matching("subject", validOriginSubject, "a sender routing subject")
 	if err := r.failed(); err != nil {
 		return DeadLetter{}, err
 	}
 	return d, nil
 }
 
-// EncodeDeadLetter has no payload field; only the identity and sender routing survive a refusal.
 func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
-	raw, err := encodeRecord(d, d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.SessionID, d.SenderRouting.Subject)
+	texts := []string{d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.SessionID, d.SenderRouting.Subject}
+	if d.DeadLetterHolder != nil {
+		texts = append(texts, d.Holder)
+	}
+	raw, err := encodeRecord(d, texts...)
 	if err != nil {
 		return nil, err
 	}
@@ -79,12 +111,21 @@ func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
 	return raw, nil
 }
 
-// DeadLetterIdentity excludes stream incarnation so a repeated inherited report names the same record.
+type roleCopyIdentity struct {
+	MailboxStreamID string `json:"mailbox_stream_id"`
+	MailboxSubject  string `json:"mailbox_subject"`
+	MailboxSeq      uint64 `json:"mailbox_seq"`
+}
+
 func DeadLetterIdentity(d DeadLetter) (string, error) {
 	if _, err := EncodeDeadLetter(d); err != nil {
 		return "", err
 	}
-	raw, err := encodeRecord(d.Identity, d.Identity.Context, d.Identity.MailboxSubject)
+	var identity any = d.Identity
+	if d.Form == DeadLetterFormRole {
+		identity = roleCopyIdentity{MailboxStreamID: d.MailboxStreamID, MailboxSubject: d.Identity.MailboxSubject, MailboxSeq: d.Identity.MailboxSeq}
+	}
+	raw, err := encodeRecord(identity, d.MailboxStreamID, d.Identity.Context, d.Identity.MailboxSubject)
 	if err != nil {
 		return "", fmt.Errorf("dead-letter identity: %w", err)
 	}

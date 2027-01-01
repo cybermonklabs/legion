@@ -2,23 +2,15 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The last release's owner_lock body reads server_processes and owner_lock_legacy_mark through
-// owner_lock_fleet_read. Hold the mark table ACCESS EXCLUSIVE and start that real body before
-// the migration; its ACCESS SHARE request on the mark proves it is paused mid-body. The
-// migration's SHARE ROW EXCLUSIVE fleet locks permit its server_processes read, and the
-// migration never touches the mark, so it can commit while the old body remains paused.
-// Release the mark only after that commit: the old body must still return its row without an
-// error, using the retained helper objects.
 func TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItCommits(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -34,16 +26,15 @@ func TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItC
 		t.Fatalf("hold owner_lock_legacy_mark: %v", err)
 	}
 
-	// The read phase's blocking statement as the last release ships it in store/ownerlock.go
-	// (TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema), with that release's windows.
 	const exclusive = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
 	type answer struct {
 		legacy []bool
 		err    error
 	}
+	calling, callPID := singleConnection(t, database)
 	answered := make(chan answer, 1)
 	go func() {
-		tx, err := database.Pool.Begin(ctx)
+		tx, err := calling.Pool.Begin(ctx)
 		if err != nil {
 			answered <- answer{err: err}
 			return
@@ -62,7 +53,7 @@ func TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItC
 		})
 		answered <- answer{legacy: legacy, err: err}
 	}()
-	waitForQueuedLock(t, database, "owner_lock_legacy_mark", "AccessShareLock")
+	waitForPIDQueuedBehind(t, holder, int32(callPID))
 	through := migrationsThrough(t, ownerLockGateRetiredVersion)
 	migrated := make(chan error, 1)
 	go func() { migrated <- database.migrate(ctx, through) }()
@@ -85,16 +76,6 @@ func TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItC
 	}
 }
 
-// PostgreSQL analyzes a SELECT's FROM before its target list (transformSelectStmt).
-// addRangeTableEntry takes ACCESS SHARE as each relation is opened and keeps that lock until
-// transaction end. Thus retiredBuild's outer dashboard_builds lock precedes its target-list
-// subquery's server_processes lock. Both precede execution, but acquisition is not atomic.
-//
-// Stage the first read lock explicitly to model suspension between parser acquisitions, then
-// run the migration while that lock is held. Its SHARE ROW EXCLUSIVE is compatible, so it may
-// commit before the read resumes. The ACCESS EXCLUSIVE server_processes-then-dashboard_builds
-// control instead waits for dashboard_builds while holding server_processes, and the resumed
-// unchanged SELECT closes the cycle. This stages acquisition, not executing-SELECT suspension.
 func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
@@ -110,8 +91,6 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The test rolls the reader back until it hands the transaction to the read's goroutine, which
-	// alone uses it and rolls it back from then on.
 	readerHandedOff := false
 	defer func() {
 		if !readerHandedOff {
@@ -131,10 +110,8 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	go func() { migrated <- database.migrate(ctx, through) }()
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "dashboard_builds", migrated)
 
-	// This is api/dashboard_builds.go's retiredBuild SELECT. Even a false retirement predicate
-	// needs both relation locks during analysis, before the executor can short-circuit it.
 	read := make(chan error, 1)
-	readerPID := reader.Conn().PgConn().PID()
+	readerPID := BackendPID(reader)
 	readerCtx, cancelReader := context.WithCancel(ctx)
 	readFinished := make(chan struct{})
 	readerHandedOff = true
@@ -159,12 +136,9 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 		if err == nil && (live != "/assets/index-live.js" || retired) {
 			t.Errorf("retiredBuild returned entry=%q, retired=%t, want /assets/index-live.js and false", live, retired)
 		}
-		// Release the staged lock so the migration can acquire both tables and commit.
 		_ = reader.Rollback(context.Background())
 		read <- err
 	}()
-	// A failure below cancels the read and waits for its goroutine, which rolls the reader back,
-	// so the test's goroutine never touches the transaction while the read is in its query.
 	defer func() {
 		cancelReader()
 		<-readFinished
@@ -175,11 +149,10 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	}
 	state := func(err error) string {
 		if err == nil {
-			return "00000"
+			return pgerrcode.SuccessfulCompletion
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			return pgErr.Code
+		if refused := ReadSQLState(err).PgError(); refused != nil {
+			return refused.Code
 		}
 		return "non-PostgreSQL error"
 	}
@@ -193,9 +166,8 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 		{"retiredBuild SELECT", readState, readErr},
 		{"gate retirement", migrationState, migrationErr},
 	} {
-		var pgErr *pgconn.PgError
-		if errors.As(result.err, &pgErr) {
-			t.Logf("%s detail=%s where=%s", result.name, pgErr.Detail, pgErr.Where)
+		if refused := ReadSQLState(result.err).PgError(); refused != nil {
+			t.Logf("%s detail=%s where=%s", result.name, refused.Detail, refused.Where)
 		}
 		if result.err != nil {
 			t.Errorf("%s failed with SQLSTATE=%s: %v", result.name, result.state, result.err)
@@ -208,9 +180,6 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	}
 }
 
-// A migration whose locks are compatible with a staged read can commit before that read
-// continues; a failing control instead queues a conflicting table lock. Observe either outcome
-// before releasing the staged participant, without requiring the positive migration to block.
 func awaitGateRetirementOrLock(t *testing.T, ctx context.Context, database *Store, relation string, migrated <-chan error) (finished bool, migrationErr error) {
 	t.Helper()
 	testwait.Until(t, "the gate retirement to finish or queue on "+relation, func() (bool, bool) {

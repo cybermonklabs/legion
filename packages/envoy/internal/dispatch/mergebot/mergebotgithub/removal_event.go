@@ -19,6 +19,13 @@ const removalTimelineQuery = `query MergeBotRemoval($owner:String!,$repo:String!
  }}
 }`
 
+type removalTimelineVariables struct {
+	After  *string `json:"after"`
+	Number int     `json:"number"`
+	Owner  string  `json:"owner"`
+	Repo   string  `json:"repo"`
+}
+
 type removalTimelinePage struct {
 	Nodes []struct {
 		Type         string    `json:"__typename"`
@@ -35,10 +42,6 @@ type removalTimelinePage struct {
 	} `json:"pageInfo"`
 }
 
-// RemovalEvent accepts only one exact-group event from a complete bounded read.
-// GitHub's reason is nullable text; only the bot interprets the observed
-// failed_checks value as failure authority. Other/missing reasons remain data,
-// never a guessed failure. See GitHub's GraphQL Pull requests reference.
 func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupSHA string) (mergebot.RemovalEvent, bool, error) {
 	if groupSHA == "" {
 		return mergebot.RemovalEvent{}, false, nil
@@ -56,7 +59,7 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 	matches := 0
 	var event mergebot.RemovalEvent
 	for range 10 {
-		body, status, _, err := r.client.GraphQL(ctx, token, removalTimelineQuery, map[string]any{"owner": owner, "repo": name, "number": number, "after": after})
+		body, status, _, err := r.client.GraphQL(ctx, token, removalTimelineQuery, removalTimelineVariables{After: after, Number: number, Owner: owner, Repo: name})
 		if err != nil {
 			return mergebot.RemovalEvent{}, false, err
 		}

@@ -15,19 +15,39 @@ export function answerAskInput(
   };
 }
 
-/** The words of a kept answer, read back from the body of the request it was kept as
- *  (`AnswerAskInput`, `answerAskInput`): `""` for an answer of options alone, `undefined` where
- *  the body is none. */
 export function keptAnswerText(body: unknown): string | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const { text } = body as { readonly text?: unknown };
   return typeof text === "string" ? text : "";
 }
 
-/** The pick of a kept answer, read back from the body of the request it was kept as
- *  (`AnswerAskInput`, `answerAskInput`): its options, and Other where it picked none and carries
- *  words, as a recorded answer's change reads its own (`startChanging` in `useAskAnswerForm`);
- *  `undefined` where the body is none. */
+export function firstAnswerOrNoWords(body: unknown): boolean {
+  const { expected_answer_at, text } = (body ?? {}) as {
+    readonly expected_answer_at?: unknown;
+    readonly text?: unknown;
+  };
+  return expected_answer_at === undefined || typeof text !== "string" || text.trim() === "";
+}
+
+function sentVersion(body: unknown): string | null | undefined {
+  const { expected_edited_at } = (body ?? {}) as { readonly expected_edited_at?: unknown };
+  return typeof expected_edited_at === "string" || expected_edited_at === null
+    ? expected_edited_at
+    : undefined;
+}
+
+export function versionItNamed(
+  body: unknown,
+  { edited_at }: Pick<Ask, "edited_at">
+): string | null {
+  const sent = sentVersion(body);
+  return sent === undefined ? edited_at : sent;
+}
+
+export function answersThisQuestion(body: unknown, { edited_at }: Pick<Ask, "edited_at">): boolean {
+  return sentVersion(body) === edited_at;
+}
+
 export function keptAnswerPick(body: unknown): AnswerPick | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const { selected } = body as { readonly selected?: unknown };
@@ -40,4 +60,15 @@ export function keptAnswerPick(body: unknown): AnswerPick | undefined {
     other: picked.length === 0 && text !== undefined && text !== "",
     selected: picked,
   };
+}
+
+export function standsAsSent(note: string, pick: AnswerPick, body: unknown): boolean {
+  if (note.trim() !== "" && note !== keptAnswerText(body)) return false;
+  if (!pick.other && pick.selected.length === 0) return true;
+  const sent = keptAnswerPick(body);
+  return (
+    sent !== undefined &&
+    sent.other === pick.other &&
+    sent.selected.join("\n") === pick.selected.join("\n")
+  );
 }

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// makeLargeSpec builds a 45,793-byte markdown document (the benchmark's shape) declaring blocks.
 func makeLargeSpec(blocks ...string) string {
 	const targetBytes = 45_793
 	var b strings.Builder
@@ -37,15 +36,6 @@ func makeLargeSpec(blocks ...string) string {
 	return b.String()
 }
 
-// TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown verifies every rule of the parsed-blocks
-// cache: an unchanged version sends no markdown on the wire (under 1 KiB of rows
-// for a 45,793-byte spec) and scans no line; every write that can change a slot's markdown (insert,
-// delete + reuse of the number, raw markdown update, renumber/swap, move across documents) parses
-// once and agrees with a cold cache; every write that leaves the slot's markdown alone (summary,
-// accepted_from, null-markdown upload, answering an ask) parses nothing; a version returned to by
-// deleting a newer one is still kept; 10,000 other documents' maps evict nothing; document removal
-// drops its entries; a snapshot older than the kept stamp parses and keeps nothing; a second cache
-// reads once itself; and a queued text is parsed and never kept.
 func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,6 +94,12 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	sent := &storetest.SentStatements{}
 	watched := storetest.SentStore(t, database, sent)
 
+	mapConnection, err := watched.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the question-map connection: %v", err)
+	}
+	defer mapConnection.Release()
+
 	readMap := func(c *QuestionBlocksCache, q store.Queryer, docID string) (QuestionMapMeta, int64, int64, []storetest.SentStatement) {
 		t.Helper()
 		beforeMD := c.MarkdownReads()
@@ -146,8 +142,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		return stamp
 	}
 
-	// 1. Two reads at version 1: first parses, second binds (1, stamp) with < 1 KiB and 0/0 counters.
-	m1, md1, p1, stmts1 := readMap(cache, watched.Pool, doc)
+	m1, md1, p1, stmts1 := readMap(cache, mapConnection, doc)
 	if md1 != 1 || p1 != 1 {
 		t.Fatalf("first read: markdown=%d parses=%d, want 1, 1", md1, p1)
 	}
@@ -159,7 +154,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 	assertMatchesCold("v1 first read", m1.Questions)
 
-	rec := &statementRecorder{Queryer: watched.Pool}
+	rec := &statementRecorder{Queryer: mapConnection}
 	m2, md2, p2, stmts2 := readMap(cache, rec, doc)
 	if md2 != 0 || p2 != 0 {
 		t.Fatalf("second read at v1: markdown=%d parses=%d, want 0, 0", md2, p2)
@@ -173,7 +168,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if !reflect.DeepEqual(m2.Questions, m1.Questions) {
 		t.Fatalf("second read map %#v != first %#v", m2.Questions, m1.Questions)
 	}
-	// Verify the map statement bound v1's number and stamp.
 	wantStamp1 := readStamp(doc, 1)
 	if len(rec.statements) != 1 {
 		t.Fatalf("second read recorded %d statements, want 1", len(rec.statements))
@@ -186,8 +180,8 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if !okNums || !okStamps || !slices.Equal(boundNums, []int32{1}) || !slices.Equal(boundStamps, []int64{wantStamp1}) {
 		t.Fatalf("second read bound cached versions (%#v, %#v), want ([1], [%d])", rec.statements[0].args[1], rec.statements[0].args[2], wantStamp1)
 	}
+	mapConnection.Release()
 
-	// 2. Insert new version 2: parses once, then cached.
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 2, $2)`, doc, block("q1"))
 	mV2, mdV2, pV2, _ := readMap(cache, watched.Pool, doc)
 	if mdV2 != 1 || pV2 != 1 {
@@ -199,7 +193,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("insert v2 read 2: markdown=%d parses=%d, want 0, 0", mdV2b, pV2b)
 	}
 
-	// 3. Delete version 2 -> read version 1 without parsing (v1 entry still kept).
 	mustExec(`delete from artifact_versions where artifact_id = $1::uuid and number = 2`, doc)
 	mBack1, mdBack1, pBack1, _ := readMap(cache, watched.Pool, doc)
 	if mdBack1 != 0 || pBack1 != 0 {
@@ -207,8 +200,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 	assertMatchesCold("delete v2 back to v1", mBack1.Questions)
 
-	// 4. Reuse version 2 number with different question blocks -> parses once, then deleting it
-	// returns to v1 with 0/0.
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 2, $2)`, doc, block("q3"))
 	mReuse2, mdReuse2, pReuse2, _ := readMap(cache, watched.Pool, doc)
 	if mdReuse2 != 1 || pReuse2 != 1 {
@@ -226,7 +217,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 	assertMatchesCold("delete reused v2 back to v1", mBack1Again.Questions)
 
-	// 5. Raw SQL update markdown at version 1: once with +1 block, once with -1 block.
 	mustExec(`update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, doc, block("q1")+"\n\n"+block("q2")+"\n\n"+block("q3"))
 	mPlus, mdPlus, pPlus, _ := readMap(cache, watched.Pool, doc)
 	if mdPlus != 1 || pPlus != 1 {
@@ -249,7 +239,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("raw markdown -1 block read 2: markdown=%d parses=%d, want 0, 0", mdMinus2, pMinus2)
 	}
 
-	// 6. Renumber / swap versions 1 and 2 through an unused slot (both warm first).
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 2, $2)`, doc, block("q3"))
 	if _, md, p, _ := readMap(cache, watched.Pool, doc); md != 1 || p != 1 {
 		t.Fatalf("warm v2 before swap: markdown=%d parses=%d, want 1, 1", md, p)
@@ -266,7 +255,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("after swap read 2: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 7. Move version artifact_id from another doc (read warm on otherDoc first).
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 1, $2)`, otherDoc, block("q2")+"\n\n"+block("q3"))
 	if _, md, p, _ := readMap(cache, watched.Pool, otherDoc); md != 1 || p != 1 {
 		t.Fatalf("warm otherDoc v1: markdown=%d parses=%d, want 1, 1", md, p)
@@ -281,7 +269,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("moved version read 2: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 8. Non-markdown updates: summary and accepted_from move neither counter.
 	mustExec(`update artifact_versions set summary = 'changed' where artifact_id = $1::uuid and number = 3`, doc)
 	if _, md, p, _ := readMap(cache, watched.Pool, doc); md != 0 || p != 0 {
 		t.Fatalf("summary update: markdown=%d parses=%d, want 0, 0", md, p)
@@ -291,15 +278,13 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("accepted_from update: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 9. Upload with null markdown at a higher number moves neither counter.
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 4, null)`, doc)
 	if _, md, p, _ := readMap(cache, watched.Pool, doc); md != 0 || p != 0 {
 		t.Fatalf("null markdown upload: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 10. Answering a block ask moves the document key, not the version stamp -> 0/0.
 	beforeDocRev := mMoved.DocumentRev
-	mustExec(`update asks set state = 'answered', answer = '{"text":"Monday"}' where id = $1::uuid`, q2)
+	mustExec(`select by_hand.settle($1::uuid, 'answered', '{"text":"Monday"}')`, q2)
 	mAns, mdAns, pAns, _ := readMap(cache, watched.Pool, doc)
 	if mdAns != 0 || pAns != 0 {
 		t.Fatalf("answer block ask: markdown=%d parses=%d, want 0, 0", mdAns, pAns)
@@ -308,13 +293,11 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("answer block ask did not move DocumentRev: before=%d after=%d", beforeDocRev, mAns.DocumentRev)
 	}
 
-	// 11. Older snapshot with lower stamp than kept parses its own markdown and keeps nothing.
 	txOld, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("begin older snapshot: %v", err)
 	}
 	defer func() { _ = txOld.Rollback(ctx) }()
-	// Pin txOld's snapshot before updating v3.
 	var snapCheck int
 	if err := txOld.QueryRow(ctx, `select 1`).Scan(&snapCheck); err != nil {
 		t.Fatalf("pin snapshot: %v", err)
@@ -329,13 +312,11 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("older snapshot read: md=%d p=%d questions=%#v; want 1, 1 and 2 questions", mdOlder, pOlder, mOlder.Questions)
 	}
 	_ = txOld.Rollback(ctx)
-	// Cache must still hold the newer stamp, so a pool read parses nothing.
 	mAfterOld, mdAfterOld, pAfterOld, _ := readMap(cache, pool, doc)
 	if mdAfterOld != 0 || pAfterOld != 0 || !reflect.DeepEqual(mAfterOld.Questions, mNewer.Questions) {
 		t.Fatalf("after older snapshot read: md=%d p=%d questions=%#v; want 0, 0 and %#v", mdAfterOld, pAfterOld, mAfterOld.Questions, mNewer.Questions)
 	}
 
-	// 12. Second cache (a second process) reads once itself.
 	cache2 := NewQuestionBlocksCache()
 	mC2, mdC2, pC2, _ := readMap(cache2, pool, doc)
 	if mdC2 != 1 || pC2 != 1 {
@@ -346,7 +327,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("second cache read 2: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 13. Queued text is parsed and never kept.
 	entriesBeforeQueued, _ := cache.Stats()
 	queued := queuedDocument{id: doc, markdown: block("q2") + "\n\n" + block("q3")}
 	beforeMDQ := cache.MarkdownReads()
@@ -365,12 +345,10 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if entriesAfterQueued != entriesBeforeQueued {
 		t.Fatalf("queued read changed cache entries from %d to %d", entriesBeforeQueued, entriesAfterQueued)
 	}
-	// Stored version is still cached and unchanged.
 	if mStored, md, p, _ := readMap(cache, pool, doc); md != 0 || p != 0 || len(mStored.Questions) != 1 {
 		t.Fatalf("after queued read: md=%d p=%d questions=%#v; want 0, 0 and stored q1 alone", md, p, mStored.Questions)
 	}
 
-	// 14. Document removal drops its entries from the cache.
 	dropDoc := mustQueryID(`
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 		values ('CACHE-1', 'CACHE', 'ephemeral', 'ephemeral.md', 'doc', false, '{"kind":"user","id":"alice"}')
@@ -392,36 +370,29 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("document removal dropped %d entries (%d -> %d), want 2", entriesBeforeDrop-entriesAfterDrop, entriesBeforeDrop, entriesAfterDrop)
 	}
 
-	// 15. After reads of 10,000 other documents' maps, the first document's version is not evicted.
 	const otherDocs = 10_000
-	rows, err := pool.Query(ctx, `
-		with ins as (
-			insert into artifacts (project_key, slug, name, kind, created_by)
-			select 'CACHE', 'bulk-' || g, 'bulk-' || g || '.md', 'doc', '{"kind":"user","id":"alice"}'
-			from generate_series(1, $1) g
-			returning id
-		), vers as (
-			insert into artifact_versions (artifact_id, number, markdown)
-			select id, 1, '# Bulk' from ins
-			returning artifact_id
-		)
-		select artifact_id::text from vers
-	`, otherDocs)
-	if err != nil {
-		t.Fatalf("seed %d other documents: %v", otherDocs, err)
-	}
-	bulkIDs := make([]string, 0, otherDocs)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			t.Fatalf("scan bulk id: %v", err)
+	var bulkIDs []string
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			with ins as (
+				insert into artifacts (project_key, slug, name, kind, created_by)
+				select 'CACHE', 'bulk-' || g, 'bulk-' || g || '.md', 'doc', '{"kind":"user","id":"alice"}'
+				from generate_series(1, $1) g
+				returning id
+			), vers as (
+				insert into artifact_versions (artifact_id, number, markdown)
+				select id, 1, '# Bulk' from ins
+				returning artifact_id
+			)
+			select artifact_id::text from vers
+		`, otherDocs)
+		if err != nil {
+			return err
 		}
-		bulkIDs = append(bulkIDs, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate bulk ids: %v", err)
+		bulkIDs, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("seed %d other documents: %v", otherDocs, err)
 	}
 	if len(bulkIDs) != otherDocs {
 		t.Fatalf("seeded %d bulk docs, want %d", len(bulkIDs), otherDocs)
@@ -442,12 +413,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 }
 
-// A version's question blocks are kept with strings of their own, never ones that slice the
-// markdown they were parsed from: pmdoc.QuestionBlocks answers ids that do (the control below),
-// and a cache entry holding one would keep that whole text alive, where the cache counts only the
-// ids (estimateQuestionBlocksBytes). The blocks are kept through the read's own path
-// (QuestionBlocksCache.versionBlocks), and every id and copied_from the cache keeps reads as the
-// parse answered it and lies outside the markdown's bytes.
 func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 	t.Parallel()
 	markdown := makeLargeSpec(
@@ -477,14 +442,14 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 	}
 
 	cache := NewQuestionBlocksCache()
-	answered, err := cache.versionBlocks("doc", 1, 1, &markdown, true, nil)
+	answered, err := cache.versionBlocks("doc", 1, 1, &markdown, true, nil, 0)
 	if err != nil {
 		t.Fatalf("read the version's blocks: %v", err)
 	}
 	if !reflect.DeepEqual(answered, parsed) {
 		t.Fatalf("the read answered %#v, want the parse's %#v", answered, parsed)
 	}
-	_, _, held := cache.snapshot("doc")
+	_, _, held, _ := cache.snapshot("doc", pmdoc.ServedSchema())
 	kept, ok := held[1]
 	if !ok || kept.stamp != 1 {
 		t.Fatalf("the cache holds %#v for the version, want its blocks at stamp 1", held)
@@ -498,5 +463,107 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 				t.Errorf("the cache keeps %q of block %s inside the markdown it was parsed from", value, block.ID)
 			}
 		}
+	}
+}
+
+// A question-map read that began before Clear (the forget hook's) keeps none of the blocks it
+// parses after it: after a restore, the same version and stamp of a document can come again with
+// other markdown. A queued read begins when QueueQuestionMap makes its statement, and it parses the
+// markdown when its batch is sent. A read begun after Clear keeps its blocks, which shows that the
+// first read had blocks to keep.
+func TestAQuestionMapReadBegunBeforeClearKeepsNoBlocks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	pool := database.Pool
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('CLEAR', 'Clear project', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('CLEAR-1', 'CLEAR', 1, 'Clear issue', '{"kind":"user","id":"alice"}', 'U')`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+	var doc string
+	if err := pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('CLEAR-1', 'CLEAR', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+		returning id::text`).Scan(&doc); err != nil {
+		t.Fatalf("insert the document: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 1, $2)`,
+		doc, ":::ask{#q1}\nWhich region goes first?\n:::\n"); err != nil {
+		t.Fatalf("insert version 1: %v", err)
+	}
+
+	cache := NewQuestionBlocksCache()
+	read := func(clearBetween bool) (parsed uint64) {
+		t.Helper()
+		var meta QuestionMapMeta
+		batch := &pgx.Batch{}
+		QueueQuestionMap(ctx, batch, alice, doc, cache, &meta)
+		if clearBetween {
+			cache.Clear()
+		}
+		before := cache.MarkdownReads()
+		if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+			t.Fatalf("send the question-map read: %v", err)
+		}
+		if !meta.Stored || !meta.Visible {
+			t.Fatalf("control: the read saw the document as stored %t, visible %t, want both", meta.Stored, meta.Visible)
+		}
+		return cache.MarkdownReads() - before
+	}
+	if parsed := read(true); parsed != 1 {
+		t.Fatalf("control: the read begun before Clear parsed %d markdown texts of version 1, want 1", parsed)
+	}
+	if entries, _ := cache.Stats(); entries != 0 {
+		t.Errorf("after Clear, the read begun before it kept %d versions' blocks, want 0", entries)
+	}
+	read(false)
+	if entries, _ := cache.Stats(); entries != 1 {
+		t.Errorf("control: a read begun after Clear kept %d versions' blocks, want 1", entries)
+	}
+}
+
+func TestTheQuestionBlocksCacheDropsTheVersionReadLongestAgo(t *testing.T) {
+	t.Parallel()
+	markdown := ":::ask{#q1}\nWhich region goes first?\n:::\n"
+	read := func(cache *QuestionBlocksCache, doc string, number int32) (parsed uint64) {
+		t.Helper()
+		before := cache.BlockParses()
+		_, _, held, generation := cache.snapshot(doc, pmdoc.ServedSchema())
+		text := &markdown
+		if _, ok := held[number]; ok {
+			text = nil
+		}
+		if blocks, err := cache.versionBlocks(doc, number, 1, text, true, held, generation); err != nil || len(blocks) != 1 {
+			t.Fatalf("read version %d of %s: %d blocks (%v), want 1", number, doc, len(blocks), err)
+		}
+		return cache.BlockParses() - before
+	}
+	cache := NewQuestionBlocksCache()
+	read(cache, "often", 1)
+	_, one := cache.Stats()
+	cache.bound = 10 * one
+	for number := range int32(500) {
+		read(cache, "edited", number)
+		read(cache, fmt.Sprintf("document %d", number), 1)
+		if parsed := read(cache, "often", 1); parsed != 0 {
+			t.Fatalf("after %d other versions, the version read after each of them was parsed again", 2*number+2)
+		}
+		if entries, bytes := cache.Stats(); bytes > cache.bound || int64(entries)*one != bytes {
+			t.Fatalf("after %d versions the cache holds %d versions and %d bytes, want at most %d bytes", 2*number+3, entries, bytes, cache.bound)
+		}
+	}
+	if entries, _ := cache.Stats(); entries != 10 {
+		t.Errorf("the cache holds %d versions, want the 10 that fit", entries)
+	}
+	if len(cache.docs) != 7 || len(cache.docs["edited"]) != 4 {
+		t.Errorf("the cache holds %d documents and %d versions of the edited one, want 7 and 4", len(cache.docs), len(cache.docs["edited"]))
+	}
+	if parsed := read(cache, "edited", 0); parsed != 1 {
+		t.Errorf("a version dropped long ago was parsed %d times, want once", parsed)
 	}
 }

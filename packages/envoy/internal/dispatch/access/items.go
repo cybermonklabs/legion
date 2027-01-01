@@ -1,25 +1,42 @@
 package access
 
-import "fmt"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
-// The read rules of what a thread is made of - an ask, a comment and a message - over the row a
-// statement reads, for the viewer that statement binds at viewerParam. A row a project owns is
-// read through ProjectClause, and a row of a conversation no project owns through PartyClause
-// over that conversation's parties, the ones the node writers are to state, which a later slice
-// adds. Each answers true or false, never NULL, as every clause here does (clause).
-
-// IssueProjectClause passes the issue keyExpr names when the viewer sees the issue's project. An
-// issue no row holds passes nobody.
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
 
-// ItemOwnerClause passes an ask or a comment, a row that an issue (issueExpr) or a document
-// (artifactExpr) owns: when the viewer sees the project that owner is in - the issue's, else the
-// document's - or, for a file of an agent's conversation, which no project owns, when the viewer
-// may read that conversation, whose one party is the conversation's session (PartyClause, which
-// holds that session to the content rule as well, SessionContentClause). It is OwnedRowClause over
-// the owner it reads itself, by the issue's key and the document's id.
+// IssueKeyHiddenClause is true of an issue key the viewer may not read: a key an issue holds, by
+// that issue's project (IssueProjectClause), and a key no issue holds, by the project its prefix
+// names, so that a key of a project the viewer may not read is hidden whether or not an issue
+// holds it and a reader cannot tell a hidden issue from a missing one.
+func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
+	return clause("IssueKeyHiddenClause", `(case when exists (select 1 from issues held_issue where held_issue.key = `+keyExpr+`)
+		then not `+IssueProjectClause(keyExpr, viewerParam)+`
+		else exists (select 1 from projects named
+			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
+}
+
+// ProjectKeyHiddenClause is true of a key that names a project which the viewer may not read. A key that no project
+// holds, or null, hides nothing.
+func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
+	return clause("ProjectKeyHiddenClause", `exists (select 1 from projects named
+		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
+}
+
+// MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
+// that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
+// token that lost a project no longer names it, so the projects that such a token was issued for count. What such a
+// credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
+// cut judges the list by the projects of the present.
+func MissesListedProjectClause(viewerParam string) string {
+	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
+		where coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), `+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+}
+
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
 		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
@@ -27,82 +44,186 @@ func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	return clause("ItemOwnerClause", OwnedRowClause(project, session, viewerParam))
 }
 
-// OwnedRowClause is ItemOwnerClause's rule over an owner a statement has joined already: the
-// row's project (projectExpr: its issue's, else its document's), and, for a row no project owns,
-// the session whose conversation file the row sits on (sessionExpr, null where it sits on none).
-// A row of a project passes where the viewer sees that project (ProjectClause); a row of none
-// passes where the viewer may read the conversation whose one party is that session (PartyClause),
-// and a row on no file, whose conversation names no party, as PartyClause answers a conversation
-// that names none. A statement that joins the owner - each arm of search's, the present's and at a
-// past time over the tables the cut gives - binds it with no read of its own.
 func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
-	// The parties expression is cast to text[], so PartyClause's `= any(...)` reads it as an
-	// array, and is null, not an array of a null, for a row on no file.
 	file := `(case when (` + sessionExpr + `) is not null then array['session:' || (` + sessionExpr + `)] end)::text[]`
 	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
 		else `+PartyClause(file, viewerParam)+` end)`)
 }
 
-// DocumentClause passes the artifacts row alias names: a document of an issue or of a project when
-// the viewer sees that project (ProjectClause over the row's own project_key, which is its issue's
-// project for an issue's document), and a file of an agent's conversation, which no project owns,
-// when the viewer may read that conversation, whose one party is the file's session (PartyClause,
-// the parties a later slice's node writer states on the document's node). A file can hold whatever
-// its session read, so PartyClause holds that session to the content rule the live agent view keeps
-// (SessionContentClause) as well as to SessionClause. It reads the row's own columns, so a
-// statement that holds the row binds it rather than ItemOwnerClause, which reads the document again
-// by its id. A document its reader may not read is a row the statement does not find, and answers
-// exactly as an id nobody holds.
+func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) string {
+	return clause("ConversationFilePostClause", `(case when `+projectExpr+` is null then `+sessionExpr+` is not null
+		else `+ProjectClause(projectExpr, viewerParam)+` end)`)
+}
+
 func DocumentClause(alias, viewerParam string) string {
 	return clause("DocumentClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+
 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
 }
 
-// MessagePartiesSQL is the parties of the conversation the message idExpr (its id as text) is in:
-// those its node carries, which are its thread root's, since every message of a thread on no
-// issue is written between its root's parties.
+// ItemClause passes a comment or an ask, the row alias names, as ItemOwnerClause passes its owner,
+// with no read of the issue it belongs to. The two can differ only over an issue_key or an
+// artifact_id that no row holds, which the foreign keys on both columns exclude.
+func ItemClause(alias, viewerParam string) string {
+	return clause("ItemClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
+		else exists (select 1 from artifacts owner_document where owner_document.id = `+alias+`.artifact_id
+			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
+}
+
+// MessagePartiesSQL names those whom a reader of the direct message idExpr has to be allowed to see: the parties of its
+// conversation and, while a project is private, the session that wrote it and the one that wrote the conversation's first
+// message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
+// as that person, so they do not name its session.
+//
+// Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
+// addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
+// conversation with a hidden one is neither for its answers, and does not read them.
 func MessagePartiesSQL(idExpr string) string {
-	return `(select message_node.parties from graph_nodes message_node
-		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
+	return postPartiesSQL("message", "messages", "in_reply_to", `case when post.target like 'session:_%' then substr(post.target, 9) end`, idExpr)
 }
 
-// MessageClause passes the messages row alias names: one on an issue when the viewer sees the
-// issue's project, and one on no issue when the viewer may read its conversation (PartyClause
-// over MessagePartiesSQL, which holds each session party to SessionContentClause too, since a
-// session's messages can hold what it read). A conversation whose parties were never stated, a
-// message whose node Dispatch does not hold or whose node names no party, passes an open viewer
-// alone while no project is private, as every conversation did before a project could be, and no
-// viewer but the server's once one is.
+func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
+	post := `post.` + answers + ` as answers, post.author, ` + addressed + ` as addressed`
+	return `(select case when coalesce(cardinality(post_node.parties), 0) = 0
+				or not (select public.dispatch_privacy_active())
+			then post_node.parties
+			else post_node.parties || array(
+				with recursive above as (
+					select ` + post + ` from ` + table + ` post
+					where post.id = ` + store.CastableUUID("post_node.id") + `
+					union all
+					select ` + post + ` from above join ` + table + ` post on post.id = above.answers
+				), named as (
+					select ` + writingSession("post_node.made_by") + ` as session, true as wrote, true as reads
+					union all
+					select ` + writingSession("author") + `, true, false from above where answers is null
+					union all
+					select addressed, false, true from above where answers is null
+				)
+				select distinct stands.party from named
+				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
+				where named.session is not null and stands.holds and stands.party <> all(post_node.parties)
+				order by stands.party) end
+		from graph_nodes post_node
+		where post_node.kind = '` + kind + `' and post_node.id = ` + idExpr + `)::text[]`
+}
+
+// ConversationPartiesSQL names those whom a reader of an answer in a direct conversation has to be allowed to see, where the agent
+// that the conversation is addressed to wrote the answer: the parties that MessagePartiesSQL names for that answer. rootIDExpr is
+// the id of the conversation's first message. The agent that wrote it reads that message, and stands here without the exemption.
+func ConversationPartiesSQL(rootIDExpr string) string {
+	return `(select case when coalesce(cardinality(root_node.parties), 0) = 0
+				or not (select public.dispatch_privacy_active())
+			then root_node.parties
+			else root_node.parties || array(
+				select distinct stands.party from messages began
+				cross join lateral (values ('session:' || ` + writingSession("began.author") + `),
+					(case when began.target like 'session:_%' then began.target end),
+					(case when began.target like 'session:_%' then 'reader:' || began.target end)) stands(party)
+				where began.id = ` + store.CastableUUID("root_node.id") + ` and stands.party <> all(root_node.parties)
+				order by stands.party) end
+		from graph_nodes root_node
+		where root_node.kind = 'message' and root_node.id = ` + rootIDExpr + `)::text[]`
+}
+
+func writingSession(actor string) string {
+	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
+}
+
+// DirectMessageClause passes the direct message idExpr by its parties (MessagePartiesSQL).
+func DirectMessageClause(idExpr, viewerParam string) string {
+	return partiesClause(MessagePartiesSQL(idExpr), viewerParam)
+}
+
+func partiesClause(parties, viewerParam string) string {
+	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated)`
+}
+
+// DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
+// comment, by the rule of MessagePartiesSQL for both. It is null for a post that has no node.
+func DirectPostPartiesSQL(idExpr string) string {
+	return `coalesce(` + MessagePartiesSQL(idExpr) + `, ` + postPartiesSQL("comment", "comments", "reply_to", `nullif(post.direct_session_id, '')`, idExpr) + `)`
+}
+
+// AttemptPartiesSQL names those whom a reader of what became of an attempt to deliver the direct message idExpr has to be allowed
+// to see. That belongs to the agent that the conversation is addressed to, as its answer does, so it has the parties of the
+// conversation (ConversationPartiesSQL), also for an agent that wrote the message and reads it. A message of which only the node is
+// stored is its own conversation.
+func AttemptPartiesSQL(idExpr string) string {
+	return ConversationPartiesSQL(`coalesce((with recursive earlier_post as (
+			select sent_post.id, sent_post.in_reply_to from messages sent_post where sent_post.id = ` + store.CastableUUID(idExpr) + `
+			union all
+			select answered_post.id, answered_post.in_reply_to from earlier_post join messages answered_post on answered_post.id = earlier_post.in_reply_to
+		) select earlier_post.id::text from earlier_post where earlier_post.in_reply_to is null), ` + idExpr + `)`)
+}
+
+// DirectEventClause passes an event of a direct conversation as the post that it is of (DirectPostPartiesSQL). One that says what
+// became of a message has to pass by AttemptPartiesSQL too: an agent may read what it wrote to an agent that it may not see, and a
+// post by an agent that the viewer may not see can stand in a conversation of agents that they may. typeExpr is the event's type
+// and postExpr the id of its post.
+func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
+	return `(` + partiesClause(DirectPostPartiesSQL(postExpr), viewerParam) + `
+		and case when ` + typeExpr + ` in ('` + model.MessageDeliveryEvent.Type() + `', '` + model.MessageAccepted.Type() + `', '` + model.MessageWithdrawn.Type() + `')
+			then ` + partiesClause(AttemptPartiesSQL(postExpr), viewerParam) + ` else true end)`
+}
+
+// AttemptClause passes what became of the attempts to deliver the message at alias (AttemptPartiesSQL). For the message of an issue
+// it is MessageClause.
+func AttemptClause(alias, viewerParam string) string {
+	return clause("AttemptClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
+		else `+partiesClause(AttemptPartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+}
+
 func MessageClause(alias, viewerParam string) string {
-	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
+		else `+DirectMessageClause(alias+`.id::text`, viewerParam)+` end)`)
 }
 
-// BroadcastClause passes the broadcast idExpr names (its uuid) - one person's message to many
-// sessions, a conversation of no project with each - when the viewer may see every session it was
-// sent to (SessionClause over each copy's target), and is open or is the person who sent it. A
-// viewer that is not open - a restricted member - reads its
-// own direct messages alone (R4), so it reads only its person's broadcasts; and a credential reads
-// its person's broadcast only where it sees every recipient, since it sees what its own list lets
-// it see and not all its person sees (R3). It reads the broadcast again by its id, so a statement
-// binds a copy it reads by the copy's own broadcast_id as it binds the broadcast by its id. A
-// broadcast no row holds passes no viewer. SessionClause answers true or false, never NULL, so its
-// negation lets no hidden recipient pass.
-func BroadcastClause(idExpr, viewerParam string) string {
-	return clause("BroadcastClause", fmt.Sprintf(`exists (
-		select 1 from broadcasts clause_broadcast
-		where clause_broadcast.id = (%[1]s)
-			and (%[2]s or (clause_broadcast.author->>'kind' = 'user' and clause_broadcast.author->>'id' = %[3]s))
-			and not exists (
-				select 1 from messages clause_broadcast_copy
-				where clause_broadcast_copy.broadcast_id = clause_broadcast.id
-					and not %[4]s
-				offset 0)
-		offset 0)`, idExpr, ViewerFlag(viewerParam, "open"), ViewerPerson(viewerParam),
-		SessionClause("substr(clause_broadcast_copy.target, 9)", viewerParam)))
+// ConversationClause passes a direct conversation, the row of its first message at alias, when the viewer may read an answer in it
+// from the agent that it is addressed to (ConversationPartiesSQL). A list or a count of conversations asks it, and not MessageClause
+// of the first message, which an agent reads that wrote to one whose answers it may not read. For the message of an issue it is
+// MessageClause.
+func ConversationClause(alias, viewerParam string) string {
+	return clause("ConversationClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
+		else `+partiesClause(ConversationPartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
 }
 
-// issueProjectSQL is the project of the issue keyExpr names, null where no issue holds the key.
+// ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees
+// both issues it names: the issue it was recorded on and the issue that holds its check.
+func ResultClause(resultExpr, viewerParam string) string {
+	return clause("ResultClause", IssueProjectClause(resultExpr+`.issue_key`, viewerParam)+
+		` and (`+resultExpr+`.check_issue_key is null or `+IssueProjectClause(resultExpr+`.check_issue_key`, viewerParam)+`)`)
+}
+
+// StoreNodeClause passes a node the graph store holds alone, the graph_nodes row at alias: by the project where the row
+// names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
+// scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
+// bar: it can hold a private project's words, and nobody can tell from its row. So once a project is private, it passes
+// a person at their own sign-in and the session that asked it, unless that session's list names a project that it doesn't
+// see (MissesListedProjectClause), and no other agent or token of the person. The caller of the clause holds such a
+// question to its author.
+func StoreNodeClause(alias, viewerParam string) string {
+	return clause("StoreNodeClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+`
+		when coalesce(cardinality(`+alias+`.parties), 0) > 0 then `+PartyClause(alias+`.parties`, viewerParam)+`
+		when `+alias+`.kind = 'interaction' then `+unplacedQuestionClause(alias, viewerParam)+`
+		else true end)`)
+}
+
+// The first test isn't "not ViewerFlag(private)", which would also pass a viewer that doesn't say whether a project is
+// private. A run that a person started names their login as its maker, and a session can carry the same name, so the
+// maker's kind counts too.
+func unplacedQuestionClause(alias, viewerParam string) string {
+	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
+			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session'
+				and not ` + MissesListedProjectClause(viewerParam) + `)`
+}
+
 func issueProjectSQL(keyExpr string) string {
 	return `(select clause_issue.project_key from issues clause_issue where clause_issue.key = ` + keyExpr + `)`
 }
+
+// KeyProjectSQL is the project of the issue keyExpr names, read from the key with no read of the
+// issue: an issue's key is its project's key, a hyphen and its number, which the trigger
+// issues_key_has_project_prefix holds over every update. It is for a key a foreign key keeps an
+// issue's, such as a comment's issue_key: it answers the prefix of any other text as a project,
+// whether or not an issue holds that key.
+func KeyProjectSQL(keyExpr string) string { return `split_part(` + keyExpr + `, '-', 1)` }

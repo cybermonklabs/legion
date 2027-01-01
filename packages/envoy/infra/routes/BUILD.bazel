@@ -10,10 +10,12 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/infra/routes",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/infra/hubfile"],
 )
 
 go_test(
     name = "routes_test",
+    size = "small",  # keep
     srcs = [
         "command_test.go",
         "export_test.go",
@@ -22,7 +24,7 @@ go_test(
         "record_test.go",
         "routes_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":routes"],
     race = "on",  # keep
     deps = ["@com_github_stretchr_testify//require"],

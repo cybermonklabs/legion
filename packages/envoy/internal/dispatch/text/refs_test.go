@@ -34,6 +34,26 @@ func TestExtractRecognizesDispatchAndServerReferences(t *testing.T) {
 	}
 }
 
+func TestDocumentReferenceVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ref     string
+		version int
+		valid   bool
+	}{
+		{"dispatch://LEGION-1/artifact/design-md@v3", 3, true},
+		{"https://dispatch.example/issues/LEGION-1/artifacts/design-md?v=%34#b-a", 4, true},
+		{"https://dispatch.example/projects/LEGION/documents/design-md?version=5", 5, true},
+		{"https://dispatch.example/issues/LEGION-1/spec", 0, true},
+		{"https://dispatch.example/issues/LEGION-1/spec?v=0", 0, false},
+		{"https://dispatch.example/issues/LEGION-1/spec?v=latest", 0, false},
+	} {
+		if version, valid := DocumentReferenceVersion(tc.ref); version != tc.version || valid != tc.valid {
+			t.Errorf("%s: version=%d, valid=%t; want %d, %t", tc.ref, version, valid, tc.version, tc.valid)
+		}
+	}
+}
+
 func TestExtractPreservesUnrecognizedServerAndExternalURLs(t *testing.T) {
 	got := Extract("https://dispatch.example/not-a-route https://other.example/issues/LEGION-1", NewOrigins("https://dispatch.example"))
 	want := []Ref{
@@ -52,34 +72,46 @@ func TestExtractRejectsMalformedDispatchVersion(t *testing.T) {
 	}
 }
 
-func TestExtractTrimsMarkdownLinkDelimiter(t *testing.T) {
-	got := Extract("[ask](https://dispatch.example/issues/LEGION-1/asks/abc)", NewOrigins("https://dispatch.example"))
-	want := []Ref{{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Extract() = %#v; want %#v", got, want)
-	}
-}
-
-func TestExtractTrimsParenthesizedDispatchReference(t *testing.T) {
-	got := Extract("(dispatch://LEGION-1/spec)", NewOrigins("https://dispatch.example"))
-	want := []Ref{{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Extract() = %#v; want %#v", got, want)
-	}
-}
-
 // Offsets are byte positions of the reference's first character, unmoved by the punctuation and
 // closing delimiters the grammar trims, so a caller can map a mention to the block around it.
 func TestExtractAtReportsByteOffsets(t *testing.T) {
 	body := "# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and https://example.com/docs."
 	got := ExtractAt(body, NewOrigins("https://dispatch.example"))
 	want := []Located{
-		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee (")},
-		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](")},
-		{Ref: Ref{Kind: "url", ID: "https://example.com/docs"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and ")},
+		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee ("), Address: true},
+		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask]("), Address: true},
+		{Ref: Ref{Kind: "url", ID: "https://example.com/docs"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and "), Address: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractAt() = %#v; want %#v", got, want)
+	}
+}
+
+func TestReferenceSpansKeepByteOffsetsAndGreedyCandidates(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		body string
+		want [][]int
+	}{
+		{"", nil},
+		{"ordinary :// prose http:// https:// dispatch://", nil},
+		{"é🙂 https://x dispatch://CORE-1", [][]int{{7, 16}, {17, 34}}},
+		{"http://x/dispatch://CORE-1 https://y", [][]int{{0, 26}, {27, 36}}},
+		{"dispatch://http://x", [][]int{{0, 19}}},
+		{"ftp://http://x", [][]int{{6, 14}}},
+		{"http:// https://x", [][]int{{8, 17}}},
+		{"dispatch://[https://x]", [][]int{{12, 21}}},
+		{"http://[::1]", nil},
+		{"http://[::1]/x", [][]int{{0, 14}}},
+		{"https://[2001:db8::1]:9/x", [][]int{{0, 25}}},
+		{"http://[not-ip]https://x", [][]int{{15, 24}}},
+		{"https://x\u00a0dispatch://CORE-1", [][]int{{0, 9}, {11, 28}}},
+		{"https://x\v\u0085\ufeffz", [][]int{{0, 16}}},
+		{"https://x\xffdispatch://CORE-1", [][]int{{0, 27}}},
+	} {
+		if got := ReferenceSpans(row.body); !reflect.DeepEqual(got, row.want) {
+			t.Errorf("ReferenceSpans(%q) = %v, want %v", row.body, got, row.want)
+		}
 	}
 }
 
@@ -104,14 +136,17 @@ func TestReferenceAtCutsAReferenceAsExtractCutsIt(t *testing.T) {
 			t.Errorf("ReferenceAt(%q, %d) = %q, want %q", test.body, located[0].Offset, got, test.want)
 		}
 	}
-	if got := ReferenceAt("See CORE-1.", 0); got != "" {
-		t.Errorf("ReferenceAt where no reference starts = %q, want none", got)
+	for _, body := range []string{"See CORE-1.", "not https://example.com", "http:// https://example.com"} {
+		if got := ReferenceAt(body, 0); got != "" {
+			t.Errorf("ReferenceAt(%q, 0) = %q, want none", body, got)
+		}
 	}
 }
 
 // At each reference that ExtractAt finds in a body of the shared text table, ReferenceAt is the
 // reference Extract read: a URL's own words, and for any other a text that ExtractAt reads as that
-// one reference alone.
+// one reference alone, at its first byte, outside code and written as an address, which is every
+// reference a span carries (Located.Address).
 func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
 	if err != nil {
@@ -139,7 +174,7 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 				}
 				continue
 			}
-			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref}) {
+			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref, Address: true}) {
 				t.Errorf("ReferenceAt(%q, %d) = %q, which reads as %#v, want %#v", row.Body, located.Offset, reference, again, located.Ref)
 			}
 		}
@@ -174,6 +209,124 @@ func TestDispatchSpansAreTheTrimmedAddresses(t *testing.T) {
 	}
 }
 
+func TestExtractAtClassifiesPersonPickerLinks(t *testing.T) {
+	const login = "bob+inbox@example.com"
+	const destination = "dispatch://person/" + login
+	for _, test := range []struct {
+		name, body            string
+		personMention, inCode bool
+	}{
+		{"picker link", "Ask [@Bób](" + destination + ")now.", true, false},
+		{"picker escapes", `[@Bób \[on call\] \\ \* \_ \` + "`" + ` \~ \< \&](` + destination + ")", true, false},
+		{"even backslashes before opener", `\\[@Bob](` + destination + ")", true, false},
+		{"escaped image marker", `\![@Bob](` + destination + ")", true, false},
+		{"bare destination", "Ask " + destination + ".", false, false},
+		{"autolink", "<" + destination + ">", false, false},
+		{"citation", "[Bob](" + destination + ")", false, false},
+		{"at in the middle", "[Ask @Bob](" + destination + ")", false, false},
+		{"image", "![@Bob](" + destination + ")", false, false},
+		{"inside image alt", "![caption [@Bob](" + destination + ")](image.png)", false, false},
+		{"inside nested image alt", "![outer ![caption [@Bob](" + destination + ")](inner.png)](outer.png)", false, false},
+		{"undefined reference image", "![[@Bob](" + destination + ")][logo]", true, false},
+		{"image reference defined only in code", "![[@Bob](" + destination + ")][logo]\n\n```\n[logo]: /logo.png\n```", true, false},
+		{"reference link around a picker link", "[[@Bob](" + destination + ")][logo]\n\n[logo]: /logo.png", true, false},
+		{"inside escaped image alt", `\![caption [@Bob](` + destination + ")](image.png)", true, false},
+		{"inside unclosed image alt", "![caption [@Bob](" + destination + ")](image.png", true, false},
+		{"inside link title", `[link](relative "[@Bob](` + destination + `)")`, false, false},
+		{"escaped opener", `\[@Bob](` + destination + ")", false, false},
+		{"escaped label closer", `[@Bob\](` + destination + ")", false, false},
+		{"missing label opener", "@Bob](" + destination + ")", false, false},
+		{"extra label closer", "[@Bob]](" + destination + ")", false, false},
+		{"missing destination closer", "[@Bob](" + destination, false, false},
+		{"trimmed destination", "[@Bob](" + destination + ".)", false, false},
+		{"broken label across paragraphs", "[@Bob\n\n](" + destination + ")", false, false},
+		{"formatted label", "[@**Bob**](" + destination + ")", false, false},
+		{"code in label", "[@`Bob`](" + destination + ")", false, false},
+		{"inline code", "`[@Bob](" + destination + ")`", false, true},
+		{"fenced code", "```\n[@Bob](" + destination + ")\n```", false, true},
+		{"indented code", "    [@Bob](" + destination + ")", false, true},
+		{"HTML comment", "<!-- [@Bob](" + destination + ") -->", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			want := []Located{{
+				Ref:           Ref{Kind: "person", ID: login},
+				Offset:        strings.Index(test.body, destination),
+				InCode:        test.inCode,
+				Address:       true,
+				PersonMention: test.personMention,
+			}}
+			if got := ExtractAt(test.body, Origins{}); !reflect.DeepEqual(got, want) {
+				t.Errorf("ExtractAt(%q) = %+v, want %+v", test.body, got, want)
+			}
+		})
+	}
+}
+
+func TestExtractAtKeepsAnApostropheInAPickerLogin(t *testing.T) {
+	const login = "o'connor@example.co.uk"
+	const destination = "dispatch://person/" + login
+	for _, test := range []struct {
+		body string
+		want bool
+	}{
+		{"Ask [@O'Connor](" + destination + ")now.", true},
+		{"Ask [O'Connor](" + destination + ").", false},
+		{"Ask " + destination + ".", false},
+		{"See `[@O'Connor](" + destination + ")`.", false},
+		{"Use ![@O'Connor](" + destination + ").", false},
+		{"Bad [@O'Connor](" + destination + ".)", false},
+		{"Bad [@O'Connor](" + destination, false},
+	} {
+		got := ExtractAt(test.body, Origins{})
+		if !test.want {
+			if len(got) != 0 {
+				t.Errorf("ExtractAt(%q) = %+v, want no reference", test.body, got)
+			}
+			continue
+		}
+		want := []Located{{
+			Ref: Ref{Kind: "person", ID: login}, Offset: strings.Index(test.body, destination), Address: true, PersonMention: true,
+		}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("ExtractAt(%q) = %+v, want %+v", test.body, got, want)
+		}
+	}
+}
+
+func TestExtractAtDoesNotChangeAgentAndRoleReferences(t *testing.T) {
+	const session = "dispatch://agent/agent_1"
+	const role = "dispatch://role/reviewer"
+	body := "[@Agent](" + session + ") `" + role + "` [@Reviewer](" + role + ")"
+	want := []Located{
+		{Ref: Ref{Kind: "session", ID: "agent_1"}, Offset: strings.Index(body, session), Address: true},
+		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.Index(body, role), InCode: true, Address: true},
+		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.LastIndex(body, role), Address: true},
+	}
+	if got := ExtractAt(body, Origins{}); !reflect.DeepEqual(got, want) {
+		t.Errorf("ExtractAt(%q) = %+v, want %+v", body, got, want)
+	}
+}
+
+func TestIsPersonLogin(t *testing.T) {
+	for _, test := range []struct {
+		login string
+		want  bool
+	}{
+		{"bob+inbox@example.com", true},
+		{"o'connor@example.co.uk", true},
+		{"Bob@example.com", false},
+		{"bob@EXAMPLE.com", false},
+		{"bob@localhost", false},
+		{"bob@example..com", false},
+		{"bob@example.com ", false},
+		{"person:bob@example.com", false},
+	} {
+		if got := IsPersonLogin(test.login); got != test.want {
+			t.Errorf("IsPersonLogin(%q) = %t, want %t", test.login, got, test.want)
+		}
+	}
+}
+
 func TestExtractTerminatesArtifactSlugsAtMarkdownPunctuation(t *testing.T) {
 	body := "`dispatch://CORE-2/artifact/diagram-png`` See dispatch://CORE-2/artifact/design-md. " +
 		`See dispatch://CORE-2/artifact/quoted-md".`
@@ -195,17 +348,19 @@ func TestExtractTerminatesArtifactSlugsAtMarkdownPunctuation(t *testing.T) {
 // its fragment is the parsed block id as EncodeBlockID writes it and the parsed pin. The
 // references its `inCode` column names, and no others, are read as written in a code context
 // (inCodeRefs), which is the fact the delivering parties of a comment are dropped by.
+// Its issueList cells name the selectors ParseIssueList reads, or null for a rejected query.
 func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
 	if err != nil {
 		t.Fatalf("read table: %v", err)
 	}
 	var rows []struct {
-		Body    string   `json:"body"`
-		Origin  string   `json:"origin"`
-		Refs    []string `json:"refs"`
-		InCode  []string `json:"inCode"`
-		Grammar bool     `json:"grammar"`
+		Body      string          `json:"body"`
+		Origin    string          `json:"origin"`
+		Refs      []string        `json:"refs"`
+		InCode    []string        `json:"inCode"`
+		Grammar   bool            `json:"grammar"`
+		IssueList json.RawMessage `json:"issueList"`
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		t.Fatalf("parse table: %v", err)
@@ -213,8 +368,24 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 	if len(rows) == 0 {
 		t.Fatal("the shared text table is empty")
 	}
+	listCases := 0
 
 	for _, row := range rows {
+		if row.IssueList != nil {
+			listCases++
+			var want *IssueList
+			if err := json.Unmarshal(row.IssueList, &want); err != nil {
+				t.Fatalf("parse issue list for %q: %v", row.Body, err)
+			}
+			got, ok := ParseIssueList(row.Body)
+			if want == nil {
+				if ok {
+					t.Errorf("ParseIssueList(%q) = %#v, want no list", row.Body, got)
+				}
+			} else if !ok || !reflect.DeepEqual(got, *want) {
+				t.Errorf("ParseIssueList(%q) = %#v, %t; want %#v", row.Body, got, ok, *want)
+			}
+		}
 		if row.Grammar {
 			// Only mentions.Mentions, which reads a bare key, a `#id` and an id prefix, cites these.
 			continue
@@ -249,6 +420,9 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 				t.Errorf("Extract() reads %#v in code; want %#v", code, wantCode)
 			}
 		})
+	}
+	if listCases == 0 {
+		t.Fatal("shared reference table contains no issue-list cases")
 	}
 }
 
@@ -346,7 +520,6 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 			t.Errorf("FormatBlockRef(%#v) = %q, %t; want %q", tc.ref, got, ok, tc.want)
 			continue
 		}
-		// What it writes is the one reference text reads back, and canonical.
 		if read, ok := CanonicalBlockRef(got); !ok || read != tc.ref {
 			t.Errorf("CanonicalBlockRef(%q) = %#v, %t; want %#v", got, read, ok, tc.ref)
 		}
@@ -646,6 +819,8 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 	}
 }
 
+func trimWork() uint64 { return trimmedBytes.Load() }
+
 // A body near the 1 MiB request cap that trails a reference with a run of closing parentheses,
 // alone or between the emphasis delimiters the trim also drops, or with a run of square brackets
 // after a dashboard URL, still cites that reference, in one pass over the run: the trim reads the
@@ -868,5 +1043,42 @@ func TestIsPartyNamesTheThreePartyKinds(t *testing.T) {
 			t.Errorf("%s is kind %q and IsParty is %v, want %v",
 				reference, found[0].Kind, found[0].IsParty(), party)
 		}
+	}
+}
+
+func TestParseIssueList(t *testing.T) {
+	t.Parallel()
+	want := IssueList{
+		Projects:   []string{"CORE", "OTHER"},
+		Statuses:   []string{"done", "todo"},
+		Labels:     []string{"needs review", "🚀", "ﬀ"},
+		Priorities: []string{"P0", "none"},
+	}
+	const address = "dispatch://issues?project=CORE&project=OTHER&status=todo&status=done&label=ﬀ&label=%F0%9F%9A%80&label=needs+review&priority=P0&priority=none"
+	if got, ok := ParseIssueList(address); !ok || !reflect.DeepEqual(got, want) {
+		t.Errorf("ParseIssueList(%q) = %#v, %t; want %#v", address, got, ok, want)
+	}
+	for _, address := range []string{
+		"dispatch://issues?",
+		"dispatch://issues/other?label=x",
+		"dispatch://issues?assignee=x",
+		"dispatch://issues?label=x&label=",
+		"dispatch://issues?label=%0a",
+		"dispatch://issues?label=x followed by prose",
+		"dispatch://issues?project=core",
+		"dispatch://issues?status=unknown",
+		"dispatch://issues?label=x#fragment",
+	} {
+		if got, ok := ParseIssueList(address); ok {
+			t.Errorf("ParseIssueList(%q) = %#v, want no list", address, got)
+		}
+	}
+}
+
+func TestIssueQueryDoesNotNameAGraphReference(t *testing.T) {
+	t.Parallel()
+	const source = "dispatch://issues?project=CORE&label=verified&status=todo&priority=P0"
+	if got := Extract(source, NewOrigins("https://dispatch.test")); len(got) != 0 {
+		t.Errorf("Extract(%q) includes graph references: %#v", source, got)
 	}
 }

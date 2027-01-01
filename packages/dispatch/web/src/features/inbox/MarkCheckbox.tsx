@@ -1,62 +1,42 @@
+import { Checkbox } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 
 import type { MyReplyRow } from "../../api/types";
-import { checkboxAccent } from "../../theme/classes";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
 
-/** The row's own checkbox, the pointer's way to the mark `x` makes. Every row takes one: with
- *  rows marked the bulk bar offers **Snooze** for the asks among them and **Dismiss** for the
- *  threads. A shift-click takes the range from the anchor to this row (`onMark`'s `range`).
- *  An opened item draws none (`ReadingView`): `x` marks it there. On a short row
- *  (`pressSquare`), which opens on a press anywhere else, the bare box takes a press anywhere in
- *  a 44 px square around it: its label's padding reaches past the box only into the row's empty
- *  space - 20 px to the left of the row, the 8 px gap before the kind's icon, and 14 px above and
- *  below, where line two's inset and the gap between rows are - and negative margins of the same
- *  size give the padding back, so the label takes the box's 16 px in the row. It covers no other
- *  element and moves nothing. At 44 px tall it meets the floor `styles.css` sets for a checkbox's
- *  label below 1280 px where a pointer of the device is coarse. It is positioned, so its padding
- *  is hit above line two, and the box inside it above that. */
 export function MarkCheckbox({
   id,
   marked,
   name,
   onMark,
-  pressSquare = false,
+  pressLabel = false,
 }: {
   id: string;
   marked: boolean;
   name: string;
   onMark: (id: string, range: boolean) => void;
-  pressSquare?: boolean;
+  pressLabel?: boolean;
 }): ReactNode {
   const inputId = useId();
   const box = (
-    <input
-      aria-label={`Select ${name}`}
+    <Checkbox
       checked={marked}
-      className={`size-4 shrink-0 ${checkboxAccent}`}
+      data-inbox-mark=""
       id={inputId}
-      // React fires a checkbox's change from the browser's click on it, so the event under it is
-      // that click, with its shift key: the pointer's, and the space bar's where the engine
-      // passes it (Chromium does, Firefox does not).
-      onChange={(event) =>
-        onMark(id, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)
-      }
-      // On macOS, Safari and Firefox do not focus a checkbox the pointer clicks (MDN, "Clicking a
-      // <button>", the focus table), so the shift-press puts the focus on it here: the range's
-      // keys, the bar's return and the hold read the row that holds the focus. The press keeps
-      // its default action: the three engines the browser suite runs select no text from it.
+      label={`Select ${name}`}
+      labelHidden
+      onCheckedChange={(_, { event }) => onMark(id, event instanceof MouseEvent && event.shiftKey)}
       onPointerDown={(event) => {
         if (event.shiftKey) event.currentTarget.focus({ preventScroll: true });
       }}
-      type="checkbox"
     />
   );
-  if (!pressSquare) return box;
+  if (!pressLabel) return box;
   return (
     <label
-      className="relative -my-3.5 -mr-2 -ml-5 flex shrink-0 py-3.5 pr-2 pl-5"
+      // biome-ignore lint/plugin/literal-style: a press area of 44 px around the box, not a gap; in a row that is the first item of its list, with no group's heading over it, it goes down instead of up, since the press areas of a bar over the list end where that row begins
+      className="relative -mt-3 -mr-3 -mb-4 -ml-4 flex shrink-0 pt-3 pr-3 pb-4 pl-4 group-first:-mt-1 group-first:-mr-2 group-first:-mb-6 group-first:-ml-5 group-first:pt-1 group-first:pr-2 group-first:pb-6 group-first:pl-5"
       htmlFor={inputId}
     >
       {box}
@@ -64,21 +44,16 @@ export function MarkCheckbox({
   );
 }
 
-/** A thread row's own checkbox, named after the thread it marks. The name is an `aria-label`,
- *  which can hold no markup: it is the row's one plain-text line (`ThreadLine`) - the
- *  projection of the subject by the same reader the row's own line is drawn by, with the record
- *  that line names (`ThreadTitle`), never a second stripper, or a deleted root's deleted line.
- *  `pressSquare` is `MarkCheckbox`'s. */
 export function ThreadMarkCheckbox({
   marked,
   onMark,
-  pressSquare,
+  pressLabel,
   row,
   thread,
 }: {
   marked: boolean;
   onMark: (id: string, range: boolean) => void;
-  pressSquare?: boolean;
+  pressLabel?: boolean;
   row: InboxListRow;
   thread: MyReplyRow;
 }): ReactNode {
@@ -90,7 +65,7 @@ export function ThreadMarkCheckbox({
           marked={marked}
           name={line ?? ""}
           onMark={onMark}
-          pressSquare={pressSquare}
+          pressLabel={pressLabel}
         />
       )}
     </ThreadLine>

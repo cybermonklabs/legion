@@ -1,12 +1,27 @@
+import { ISSUE_PAGE_ROWS } from "../../api/issue-pages";
 import type { IssueSummary, IssueSummaryPage } from "../../api/types";
 
-/** The page of `rows` a paged read of the issue list asks for (`api.listIssuePage`), as the route
- *  answers it: the rows from `offset`, at most `limit` of them, with the count of every row. The
- *  unit rows of the tables read in pages (`readsInPages`) answer their first page with it from
- *  the rows their stand-in of the whole listing holds. */
+interface PageRequest {
+  readonly limit: number;
+  readonly offset: number;
+}
+
 export function issuePageOf(
   rows: readonly IssueSummary[],
-  { limit, offset }: { readonly limit: number; readonly offset: number }
+  { limit, offset }: PageRequest
 ): IssueSummaryPage {
   return { issues: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
+}
+
+export const readsWhole = ({ limit }: Pick<PageRequest, "limit">): boolean =>
+  limit !== ISSUE_PAGE_ROWS;
+
+export function pageRequests<T extends PageRequest>(pages: {
+  readonly mock: { readonly calls: readonly (readonly [T])[] };
+}): { readonly first: T[]; readonly whole: T[] } {
+  const asked = pages.mock.calls.map(([options]) => options);
+  return {
+    first: asked.filter((options) => !readsWhole(options)),
+    whole: asked.filter(readsWhole),
+  };
 }

@@ -34,7 +34,6 @@ Each item below names an input and its default, then what it means.
 - `TYPED_BLOCK_PARITY_EVIDENCE_DIR` — unset
 
   the directory that keeps `record.json`, the driver's record of every row, and `logs/dispatch.log`, the server's log.
-  `.github/workflows/e2e.yaml` sets it to the directory its upload step takes, as the row's `evidence_variable` names it.
   Unset, the run's work directory keeps both
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
@@ -48,7 +47,7 @@ The run waits up to 300 s for `/healthz`, since a fresh database migrates before
 
 The driver, `typed-block-parity.ts`, signs the person `typed-block-parity@example.test` in through `GET /auth/_dev/signin` and sends that person's session cookie, with the dashboard origin every cookie write needs, on each request.
 It makes one project (`TBP`) and one issue.
-It uploads each row as one document, `row-<n>.md`, as `dispatch artifact --content-file` sends it: `POST /api/v1/issues/{key}/artifacts` with `{name, content}`.
+It uploads each row as one document, `row-<n>.md`: `POST /api/v1/issues/{key}/artifacts` with `{name, content}`, which `dispatch artifact --content-file` sends to `/api/v2/issues/{key}/artifacts`.
 It sends each upload before the strict reader reads the same row, so the two overlap.
 For each row the server stores, it reads the stored text back with `GET /api/v1/issues/{key}/artifacts/{slug}/text`.
 

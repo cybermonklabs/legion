@@ -62,11 +62,9 @@ type standaloneDocumentVersion struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string) *standaloneReaderFixture {
+func (proof *standaloneReaderProof) fixture(t *testing.T, binary string) *standaloneReaderFixture {
 	t.Helper()
 	ctx := testwait.Context(t)
-	// Open's migrated, file-copy clone and its cleanup belong to this run. Its cleanup is
-	// registered before any process cleanup, so the exact server child is waited on first.
 	database := storetest.Open(t)
 	var bearer [32]byte
 	if _, err := rand.Read(bearer[:]); err != nil {
@@ -75,8 +73,6 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 	proof.token = hex.EncodeToString(bearer[:])
 	fixture := &standaloneReaderFixture{proof: proof, tokenFile: filepath.Join(proof.work, "token")}
 	standaloneWriteFile(t, fixture.tokenFile, []byte(proof.token+"\n"))
-	// Registered before Start's kill-and-wait cleanup: even a fixture failure keeps the whole
-	// process output, after Wait, and before storetest closes and drops the database.
 	t.Cleanup(func() {
 		if fixture.process != nil {
 			proof.keep(t, "dispatch.log", []byte(fixture.process.Output.String()))
@@ -87,17 +83,15 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 		}
 	})
 	fixture.process = startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: binary, Env: map[string]string{"DISPATCH_AGENT_TOKEN": proof.token},
+		Binary: binary, Env: map[string]string{"DISPATCH_AGENT_TOKEN": proof.token, "DISPATCH_VERSION_PASS": "off"},
 	})
 	fixture.process.waitHealthy(t)
 	health := fixture.call(t, "health", http.MethodGet, "/healthz", "", http.StatusOK)
 	if got := standaloneJSON[struct {
 		Commit string `json:"commit"`
-	}](t, health.body).Commit; got != commit {
-		t.Fatalf("Dispatch serves commit %q, want the checkout's actual %s", got, commit)
+	}](t, health.body).Commit; got != headBuildStamp {
+		t.Fatalf("Dispatch serves commit %q, want this build's stamp %s", got, headBuildStamp)
 	}
-	// Header identity is the process harness's real local identity. It records this run's alice,
-	// but mints no cookie that evidence could accidentally retain.
 	signedIn := fixture.process.send(t, http.MethodGet, "/auth/whoami", "", asUser(dispatchTestLogin))
 	proof.keep(t, "answers/signin.http", rawAnswer(signedIn))
 	if signedIn.status != http.StatusOK {
@@ -162,8 +156,6 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 		}
 	}
 	fixture.uploadData(t)
-	// Version choice uses strict Before; obtain each boundary from the database's own clock,
-	// after the preceding writes and strictly before any next write. No fixed sleep makes a cut.
 	at := standaloneAfter(t, ctx, database, newestFirst)
 	fixture.at = at.Format(standaloneTime)
 	standaloneAfter(t, ctx, database, at)
@@ -178,8 +170,6 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 		}
 	}
 
-	// One historical-state setup of three row updates. Today's upload route cannot create a
-	// byte-backed historical version of a role document.
 	const setup = `update artifact_versions
    set markdown = null, content = $2, mime = $3, size = $4, sha256 = $5
  where artifact_id = $1::uuid and number = 1`
@@ -209,14 +199,10 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 	if err := database.Pool.QueryRow(ctx, `select greatest((select max(created_at) from events), (select max(created_at) from artifact_versions))`).Scan(&newest); err != nil {
 		t.Fatal(err)
 	}
-	// count.py compares RFC 3339 strings. Put the upper boundary in a later whole second,
-	// including when a stored timestamp's zero fraction is omitted by the JSON encoder.
 	windowEnd := standaloneAfter(t, ctx, database, newest.Truncate(time.Second).Add(time.Second))
 	fixture.windowEnd = windowEnd.Format(standaloneTime)
 	fixture.later = standaloneAfter(t, ctx, database, windowEnd).Format(standaloneTime)
 	fixture.to = fixture.windowEnd
-	// The count walks the global feed, while replay walks each issue's feed. Wait for all four
-	// v2 facts on both actual routes, not for an assumed horizon delay.
 	fixture.waitVersionEvents(t, "/api/v1/events/log?limit=1000", "global-events", fixture.specs)
 	for _, spec := range fixture.specs {
 		fixture.waitVersionEvents(t, "/api/v1/issues/"+spec.issue+"/events?limit=200", spec.project+"-events", []standaloneReaderSpec{spec})

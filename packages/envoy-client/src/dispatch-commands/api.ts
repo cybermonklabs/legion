@@ -1,30 +1,8 @@
-// packages/envoy-client/src/dispatch-commands/api.ts
-//
-// `dispatch api` (`dispatch_api` in `@legion/contracts`): one request of a route under `/api/v1`
-// that no named command sends, a GET or the method `--method` names, sent through the client
-// the spec commands use, so it presents the credential every spec command presents (a set
-// bearer, the token files' broker token, else a token traded at the secrets broker, with a new
-// DPoP proof for the request), and the answer's body printed: Dispatch's JSON indented, as every
-// spec command prints it, for `jq` to read, and any other body of a 2xx as it came, byte for
-// byte. An attachment (a file version, a document version read with `?download=true`) is stored
-// content whatever its type, JSON included, so it is never parsed. A 2xx whose body holds a
-// credential the command presented is not printed: it is refused (`DispatchCredentialEchoError`).
-// The contract's rule refused a path that could leave `/api/v1` (`apiPathProblem`), and a body
-// with no method (`apiCallProblem`), before this runs. The request goes through
-// `DispatchClient.readRoute` or `sendRoute`, with no redirect followed and no `Idempotency-Key`,
-// and is sent again only after an answer that says sending it again repeats nothing: once more
-// after Dispatch answers that the token it presented is not live (Dispatch authenticated
-// nothing, so nothing ran), and, once the answer's `Retry-After` passes, after a
-// `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` (Dispatch answers both before the request runs) or a
-// GET's `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`. It sends at most
-// three times and never waits past the client's deadline. The command prints a refusal and
-// exits 1. A write that may have taken effect throws `DispatchWriteUnsettledError`.
-//
-// A script and a job send it too: a broker token is bound to a key, so no script can send it as a
-// bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
-// environment alone (`unhostedDispatch`, host-session.ts).
-
-import type { DispatchApiMethod } from "@legion/contracts";
+import {
+  DISPATCH_SETTINGS,
+  type DispatchApiMethod,
+  dispatchSettingWriteMethods,
+} from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { ReadCut } from "./as-of";
 import {
@@ -38,42 +16,45 @@ import {
 import { searchNotRun } from "./failures";
 import { withWriteRecipients } from "./results";
 
-/** A write route a `dispatch` command sends: its method, its path with each `{name}` standing for
- *  one segment, and the commands that send it. */
 export interface WriteRoute {
   readonly method: DispatchApiMethod;
   readonly pattern: string;
   readonly commands: readonly string[];
+  readonly showAllProxyCommands?: true;
+  readonly fieldsNoCommandWrites?: readonly string[];
 }
 
-/**
- * Each write route a `dispatch` command sends, with the commands that send it, the first of which
- * `dispatch proxy`'s 405 for that write names (dispatch-proxy.ts, `methodRefusal`). A route that
- * writes nothing has a row too, naming the command that sends it: `markdown/round-trip`,
- * `markdown/file-round-trip`, `related`, `delivery-rank` and `results/dry-run`. A write method of
- * `DispatchClient` that no command calls has no row, and neither has `sendRoute`, which sends the
- * route its caller names: `dispatch-api-routes.test.ts` names each in its `NO_COMMAND`, and holds
- * the table to every write `DispatchClient` sends.
- */
-export const WRITE_ROUTES: readonly WriteRoute[] = [
-  { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
+const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
+  { method: "POST", pattern: "/api/v2/issues", commands: ["issue"] },
   {
     method: "PATCH",
-    pattern: "/api/v1/issues/{key}",
+    pattern: "/api/v2/issues/{key}",
     commands: ["issue-update", "issue blocker add", "issue blocker remove"],
   },
-  { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
-  { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/close", commands: ["issue-update"] },
+  { method: "PUT", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
+  { method: "DELETE", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/asks", commands: ["ask"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/asks", commands: ["ask"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/asks", commands: ["ask"] },
   { method: "PATCH", pattern: "/api/v1/asks/{id}", commands: ["edit-ask"] },
   { method: "POST", pattern: "/api/v1/asks/{id}/resolve", commands: ["resolve-ask"] },
   { method: "POST", pattern: "/api/v1/asks/{id}/answer", commands: ["answer"] },
   { method: "PUT", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
   { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["unfollow"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/asks", commands: ["ask"] },
+  { method: "PATCH", pattern: "/api/v2/asks/{id}", commands: ["edit-ask"] },
+  {
+    method: "PUT",
+    pattern: "/api/v2/asks/{id}/state",
+    commands: ["answer", "resolve-ask"],
+    showAllProxyCommands: true,
+  },
+  { method: "PUT", pattern: "/api/v2/asks/{id}/followers/{session}", commands: ["follow"] },
+  { method: "DELETE", pattern: "/api/v2/asks/{id}/followers/{session}", commands: ["unfollow"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/reopen", commands: ["reopen-comment"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/accept", commands: ["accept-suggestion"] },
@@ -84,77 +65,122 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/comments/{id}/followers/{session}",
     commands: ["unfollow"],
   },
-  // The author's corrections of its own comment and issue message.
   { method: "PATCH", pattern: "/api/v1/comments/{id}", commands: ["edit-comment"] },
   { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
-  { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
-  { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
-  // issue-update posts a closing reason there (`issues.ts`).
+  { method: "PATCH", pattern: "/api/v2/messages/{id}", commands: ["edit-message"] },
+  { method: "DELETE", pattern: "/api/v2/messages/{id}", commands: ["delete-message"] },
   {
     method: "POST",
-    pattern: "/api/v1/issues/{key}/messages",
+    pattern: "/api/v2/issues/{key}/messages",
     commands: ["message", "issue-update"],
   },
-  // A reply, and the reply's pictures.
   { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
-  { method: "POST", pattern: "/api/v1/agents/{session}/artifacts", commands: ["message"] },
-  { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/agents/{session}/artifacts",
+    commands: ["message", "comment"],
+  },
+  {
+    method: "POST",
+    pattern: "/api/v2/agents/{session}/artifacts",
+    commands: ["message", "comment"],
+  },
+  { method: "POST", pattern: "/api/v1/comments/{id}/direct-replies", commands: ["comment"] },
+  { method: "POST", pattern: "/api/v2/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
+  { method: "PATCH", pattern: "/api/v2/artifacts/{id}", commands: ["artifact-rename"] },
   {
     method: "POST",
     pattern: "/api/v1/artifacts/{id}/approval-requests",
     commands: ["request-approval"],
   },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/plan-reviews", commands: ["plan-approve"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/plan-reviews", commands: ["plan-approve"] },
   {
     method: "POST",
     pattern: "/api/v1/artifacts/{id}/versions/{number}/reviews",
     commands: ["review"],
   },
-  { method: "POST", pattern: "/api/v1/issues/{key}/results", commands: ["result"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/results/dry-run", commands: ["result"] },
-  { method: "POST", pattern: "/api/v1/results/{id}/retract", commands: ["result"] },
-  // A CI job's result of a check of the spec files (`dispatch result --project`).
+  { method: "POST", pattern: "/api/v2/issues/{key}/results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/results/dry-run", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/result-carries", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/result-carries/dry-run", commands: ["result"] },
+  { method: "PUT", pattern: "/api/v2/results/{id}/state", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/reviews", commands: ["review"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
-  { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
-  // The reasoning nodes: a lens, its findings and risks, a constraint, a node's pointers, its
-  // state and its settle, and a pre-mortem document's conversion into a lens.
-  { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
+  { method: "POST", pattern: "/api/v2/deploys", commands: ["deploy"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
   {
     method: "POST",
-    pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
-    commands: ["premortem-convert"],
+    pattern: "/api/v2/issues/{key}/node-operations",
+    commands: ["requirement", "check"],
+    showAllProxyCommands: true,
   },
-  // The first two also carry the pictures of a comment, an ask or a message (`postWithPictures`,
-  // command-context.ts).
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/artifacts", commands: ["artifact"] },
   { method: "DELETE", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-delete"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/restores", commands: ["artifact-restore"] },
   { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
-  { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
+  { method: "POST", pattern: "/api/v2/projects", commands: ["project"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/artifacts", commands: ["artifact"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/artifacts", commands: ["artifact"] },
+  { method: "DELETE", pattern: "/api/v2/artifacts/{id}", commands: ["artifact-delete"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/restores", commands: ["artifact-restore"] },
+  { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
+  { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
+  {
+    method: "POST",
+    pattern: "/api/v2/projects/{key}/architecture-syncs",
+    commands: ["architecture-sync"],
+  },
+];
+
+const READ_ONLY_PROJECT_FIELDS = Object.values(DISPATCH_SETTINGS).flatMap((entry) =>
+  entry.shape === "readonly" && entry.list === "projects" ? [entry.field] : []
+);
+
+const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
+  (entry) => {
+    if (entry.shape === "readonly") return [];
+    return dispatchSettingWriteMethods(entry).map((method) => ({
+      method,
+      pattern: entry.write,
+      commands: ["config"],
+      ...("list" in entry && entry.list === "projects"
+        ? { fieldsNoCommandWrites: READ_ONLY_PROJECT_FIELDS }
+        : {}),
+    }));
+  }
+);
+
+const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
+  [
+    ["/api/v1/projects/{key}/default-assignee", ["PUT"]],
+    ["/api/v1/projects/{key}/default-repository", ["PUT"]],
+    ["/api/v1/projects/{key}/proven-sessions", ["PUT", "DELETE"]],
+    ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
+    ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+  ] as const
+).flatMap(([pattern, methods]) =>
+  methods.map((method) => ({ method, pattern, commands: ["config"] }))
+);
+
+const V1_WRITE_ROUTES: readonly WriteRoute[] = [
+  { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
+  {
+    method: "PATCH",
+    pattern: "/api/v1/issues/{key}",
+    commands: ["issue-update", "issue blocker add", "issue blocker remove"],
+  },
+  { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
   {
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/sync",
@@ -170,36 +196,25 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
   },
-  // `dispatch architecture-source --action add` saves a source and `--action remove` takes it off.
   {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/messages",
+    commands: ["message", "issue-update"],
   },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  // `dispatch spec-source --action add` names a spec source and `--action remove` takes it off.
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
+  { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
+  { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
+  { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
 ];
 
-/** Each row of {@link WRITE_ROUTES} in its order, with its pattern split at `/` once, here. */
+export const WRITE_ROUTES: readonly WriteRoute[] = [
+  ...SETTING_WRITE_ROUTES,
+  ...V1_SETTING_WRITE_ROUTES,
+  ...V1_WRITE_ROUTES,
+  ...NAMED_WRITE_ROUTES,
+];
+
 const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
 
-/** The row of {@link WRITE_ROUTES} that `method` on `path` (a route, without its query) matches,
- *  or undefined: each segment of the row's pattern as written, and each `{name}` one segment that
- *  is not empty. */
 export function writeRoute(method: string, path: string): WriteRoute | undefined {
   const segments = path.split("/");
   return WRITE_ROUTE_SEGMENTS.find(
@@ -212,19 +227,6 @@ export function writeRoute(method: string, path: string): WriteRoute | undefined
   )?.row;
 }
 
-/**
- * Sends `args`, a `dispatch_api` call the contract's schema checked, through `client`:
- * a GET of its path through `readRoute`, or its method with its body through `sendRoute`.
- * Answers Dispatch's JSON, printed for `jq` as every command prints it, or any other 2xx's body as
- * `body`, the bytes that came (an attachment, a body that is not JSON, a bodiless 204's none),
- * which its details record by their Content-Type and their count alone.
- *
- * An answer at a cut, under a token that carries one or with `as_of` in the path, leaves fields
- * out, and its body alone does not tell a field left out from a field that does not exist. So a
- * read adds the `Left out at <cut>:` line that every read at a cut prints (`ReadCut.line`) to the
- * result's warnings, which the CLI writes to stderr: stdout stays the body alone. An answer that
- * names no cut adds no warning.
- */
 export async function sendApiCall(
   args: ToolArguments,
   client: DispatchClient
@@ -263,11 +265,6 @@ export async function sendApiCall(
     : withWriteRecipients(result, answer.payload, { json: true });
 }
 
-/**
- * `dispatch api` under a host, as the command table runs it (`executeDispatchTool`); with none,
- * `runDispatchCli` calls `sendApiCall` itself. It names no owner, so it runs on the session's
- * context alone.
- */
 export async function apiCommand(context: SessionContext): Promise<DispatchToolResult> {
   return await sendApiCall(context.args, context.newClient());
 }

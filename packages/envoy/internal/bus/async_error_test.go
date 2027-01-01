@@ -3,6 +3,7 @@ package bus
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -21,14 +22,6 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// A KV watcher's ordered consumer reports nats.ErrConsumerNotActive only while its connection is
-// not connected - connected, nats.go resets the consumer instead - and every consumer Envoy runs
-// with idle heartbeats is such a watcher. The report restates a disconnect the bus has already
-// logged, once per watcher: six ERROR lines in one NATS gap of a deployment pin rehearsal. It is a
-// WARN. Every other async error stays an ERROR (LEGION-278), "consumer not found" among them,
-// bare or wrapped: a shutdown ends each KV watcher and deletes its consumer itself, before the
-// connection's drain (kvwatch.Watcher.End), so a delete nats.go's drain reports belongs to a
-// watcher nothing ended, and an ordered consumer nats.go failed to recreate wraps the error.
 func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
@@ -40,7 +33,6 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	report(nil, &nats.Subscription{Subject: "_INBOX.recreate"}, fmt.Errorf("%w: recreating ordered consumer", nats.ErrConsumerNotFound))
 	report(nil, &nats.Subscription{Subject: "_INBOX.drained"}, nats.ErrConsumerNotFound)
 
-	// Only records that name the client count, so each report must carry its client's name.
 	var levels []string
 	for _, record := range recordsHandedBefore(t, lines, logs, "async-error-test") {
 		levels = append(levels, fmt.Sprint(record["subject"], "=", record["level"]))
@@ -50,27 +42,56 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	}
 }
 
-// A server that closes or resets the connection during a reconnect's handshake - one restarting,
-// as in TestListenerFollowsTheInterestRegistryAcrossNATSRestarts - makes nats.go report the read's
-// error (io.EOF, or "connection reset by peer") to the async error callback with no subscription,
-// and to nothing else. That is a failed reconnect attempt, logged as one: a WARN on the reconnect
-// throttle, never an ERROR, which an operator's alert reads as a fault. The server here is a fake
-// that completes the first handshake, drops that connection, and closes or resets every later one
-// after reading its CONNECT, so the client's real reconnect loop reports exactly that read's
-// error. Every other async error stays an ERROR: the same EOF reported for a connected
-// connection, and a slow consumer.
+// The grant probe (SessionConsumers.ProbeConsumerCalls) asks the notification stream's consumer
+// list ($JS.API.CONSUMER.LIST.<stream>) to learn whether the connection's user holds the session
+// consumers' calls, which Dispatch's and every host's user do not (natsgrant.Dispatch,
+// natsgrant.Host): their listener's probe draws the server's refusal, as the listener's sweep
+// list does on such a user, and each caller reads that refusal from its own answer
+// (ErrConsumerNotGranted) and logs its episode once (cmd/listener's grantRefusal). The async error
+// report of that refusal restated it as an ERROR, about six an hour on Dispatch's listener. It is
+// a DEBUG. Every other permissions violation stays an ERROR: the list of another stream, another
+// consumer call on the stream, a subject that only begins with the list's, and a refusal of a
+// subscription to the list's subject.
+func TestARefusedSessionConsumerListIsNoError(t *testing.T) {
+	t.Parallel()
+	logs := captureLogs()
+	lines := newCallbackLines(logs.logger, "consumer-list-refusal-test")
+	report := options(lines, "consumer-list-refusal-test", nil, connectCallbacks{}, nil).AsyncErrorCB
+	violation := func(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
+	for _, text := range []string{
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST."+Stream),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST.OTHER"),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.INFO."+Stream+".s-ses_a"),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST."+Stream+"_OTHER"),
+		fmt.Sprintf("Permissions Violation for Subscription to %q", "$JS.API.CONSUMER.LIST."+Stream),
+	} {
+		report(nil, nil, violation(text))
+	}
+
+	var got []string
+	for _, record := range recordsHandedBefore(t, lines, logs, "consumer-list-refusal-test") {
+		got = append(got, fmt.Sprint(record["level"], " ", record["error"]))
+	}
+	want := []string{
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.LIST.OTHER"`,
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.INFO.` + Stream + `.s-ses_a"`,
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.LIST.` + Stream + `_OTHER"`,
+		`ERROR nats: permissions violation: Permissions Violation for Subscription to "$JS.API.CONSUMER.LIST.` + Stream + `"`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("async errors logged at INFO or above:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// end ends a reconnect's connection once its CONNECT is read.
-		end func(net.Conn)
-		// read is what the client's failed read reports.
+		end  func(net.Conn)
 		read string
 	}{
 		{name: "closed", end: func(conn net.Conn) { _ = conn.Close() }, read: "EOF"},
 		{name: "reset", end: func(conn net.Conn) {
-			// No linger: the close sends a reset rather than a FIN.
 			_ = conn.(*net.TCPConn).SetLinger(0)
 			_ = conn.Close()
 		}, read: "connection reset by peer"},
@@ -91,18 +112,16 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 					}
 					_, _ = io.WriteString(conn, `INFO {"server_id":"fake","version":"2.10.29","proto":1,"max_payload":1048576}`+"\r\n")
 					reader := bufio.NewReader(conn)
-					// The CONNECT and the PING are both read before the connection ends: a close
-					// that left the PING unread would reach the client as a reset, not an EOF.
-					if _, err := reader.ReadString('\n'); err != nil { // CONNECT
+					if _, err := reader.ReadString('\n'); err != nil {
 						_ = conn.Close()
 						continue
 					}
-					if _, err := reader.ReadString('\n'); err != nil { // PING
+					if _, err := reader.ReadString('\n'); err != nil {
 						_ = conn.Close()
 						continue
 					}
 					if !first {
-						row.end(conn) // the handshake's PING is never answered
+						row.end(conn)
 						continue
 					}
 					_, _ = io.WriteString(conn, "PONG\r\n")
@@ -124,8 +143,6 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 			lines := func() []string {
 				var out []string
 				for _, record := range logs.records(t) {
-					// The disconnect's own INFO line carries the EOF that ended the first
-					// connection.
 					text, _ := record["error"].(string)
 					if record["name"] == name && strings.Contains(text, row.read) && record["msg"] != "envoy nats disconnected" {
 						out = append(out, fmt.Sprint(record["level"], " ", record["msg"]))
@@ -148,7 +165,6 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 		})
 	}
 
-	// The same EOF for a connection that is connected, and a slow consumer, stay ERRORs.
 	other := captureLogs()
 	otherLines := newCallbackLines(other.logger, "other-async-error-test")
 	report := options(otherLines, "other-async-error-test", nil, connectCallbacks{}, nil).AsyncErrorCB
@@ -163,9 +179,6 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	}
 }
 
-// handshakeReadFailed takes every way a real read of a connection fails, read from real sockets:
-// the peer's close, the peer's reset and a read past its deadline. An error the handshake builds
-// itself, as a credentials callback's, is none of them.
 func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
@@ -221,21 +234,9 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 	}
 }
 
-// A connection whose peer closes or resets it - a NATS server restarting, or a link dropped
-// between the two - fails both of its loops: the read loop reports the loss as a disconnect, and
-// nats.go's flusher reports a write of what the client had buffered to the async error callback,
-// with no subscription (nats.go v1.55.0 flusher). Whichever runs first, it is one drop, so the
-// flusher's report is a WARN; reported before the read loop marks the connection RECONNECTING it
-// was an ERROR, which failed TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles at
-// its deliberate drop (`envoy nats async error … error="broken pipe"`). The errors are the
-// kernel's own, read from writes to a real socket the peer reset. A write that failed for another
-// reason, its deadline passed, stays an ERROR, as do a read reset and a write reported with a
-// subscription. The last row sends the peer's reset through nats.go's own flusher on a connected
-// client, as the drop did.
 func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 	t.Parallel()
 	reset, timedOut := realWriteErrors(t)
-	// The flusher row sends the last of them, the "broken pipe" the listener logged in CI.
 	if !errors.Is(reset[len(reset)-1], syscall.EPIPE) {
 		t.Fatalf("the kernel failed the writes to the connection its peer reset with %v, want EPIPE last", reset)
 	}
@@ -293,8 +294,6 @@ func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 			t.Fatalf("connect: %v", err)
 		}
 		t.Cleanup(nc.Close)
-		// From here each write fails as the kernel failed a write to the connection its peer
-		// reset, while the read side still reads: the flusher meets the reset first.
 		fail.Store(&reset[len(reset)-1])
 		if err := nc.Publish("peer.closed.flush", []byte("buffered")); err != nil {
 			t.Fatalf("publish: %v", err)
@@ -316,9 +315,6 @@ func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 	})
 }
 
-// realWriteErrors returns the errors the kernel gave writes to a loopback connection whose peer
-// reset it, until two had failed (ECONNRESET, then EPIPE, on Linux), and the error of a write
-// whose deadline had passed.
 func realWriteErrors(t *testing.T) (reset []error, timedOut error) {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -360,13 +356,10 @@ func realWriteErrors(t *testing.T) (reset []error, timedOut error) {
 	return reset, timedOut
 }
 
-// dialerFunc is a nats.CustomDialer made of a function.
 type dialerFunc func(network, address string) (net.Conn, error)
 
 func (f dialerFunc) Dial(network, address string) (net.Conn, error) { return f(network, address) }
 
-// writeFailingConn is a connection whose writes fail with the error fail holds once a row stores
-// one, while its reads go on.
 type writeFailingConn struct {
 	net.Conn
 	fail *atomic.Pointer[error]
@@ -379,14 +372,6 @@ func (c *writeFailingConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-// Only the server's refusal of the client's core subscription, on its subject and in its queue
-// group, reported by the connection the client holds, marks it refused (CoreSubOK), and so does a
-// reload's revocation of its subject, which names a sid and no queue group. A refusal of a publish,
-// of another subscription, of the same subject in another queue group or outside one, a revocation
-// of another subject, and one a connection the client has replaced reports late, leave it as it
-// is. The server quotes each name with %q, so a queue group holding a double quote is still its
-// own. The errors are built as nats.go builds the one it hands the async error callback for a
-// server's -ERR (processErr).
 func TestOnlyTheServersRefusalOfTheCoreSubscriptionMarksItRefused(t *testing.T) {
 	t.Parallel()
 	violation := func(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
@@ -414,16 +399,65 @@ func TestOnlyTheServersRefusalOfTheCoreSubscriptionMarksItRefused(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			queue := cmp.Or(tc.queue, "live")
 			client := &Client{Conn: current}
-			client.subscriptions[coreSubscription] = recoverableSubscription{
-				transport: coreSubscription,
-				subject:   "notifications.>",
-				queue:     queue,
-				handler:   func(*nats.Msg) {},
+			client.coreSubscriptions = map[string]*recoverableSubscription{
+				"notifications.>": {transport: coreSubscription, subject: "notifications.>", queue: queue, handler: func(*nats.Msg) {}},
 			}
 			client.onAsyncError(tc.conn, tc.err)
-			if got := client.subscriptions[coreSubscription].refused; got != tc.want {
+			if got := client.coreSubscriptions["notifications.>"].refused; got != tc.want {
 				t.Fatalf("refused = %t after %v, want %t", got, tc.err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAReplacedConnectionsLateErrorDoesNotHideTheCurrentSubscriptionAnswer(t *testing.T) {
+	t.Parallel()
+	current := &nats.Conn{}
+	client := &Client{Conn: current}
+	refusal := fmt.Errorf("%w: Permissions Violation for Subscription to %q using queue %q", nats.ErrPermissionViolation, "roles.read", "listeners")
+	client.onAsyncError(current, refusal)
+	client.onAsyncError(&nats.Conn{}, nats.ErrSlowConsumer)
+	if !SameError(client.coreAnswers[current], refusal) {
+		t.Fatal("a retired connection replaced the current connection's recorded answer")
+	}
+}
+
+func TestALateErrorOfTheEarlierConnectionDoesNotHideWhatTheNextOneHeardAtItsStart(t *testing.T) {
+	t.Parallel()
+	earlier, next := &nats.Conn{}, &nats.Conn{}
+	client := &Client{Conn: earlier, installing: next}
+	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, "roles.write")
+	client.onAsyncError(next, refusal)
+	client.onAsyncError(earlier, nats.ErrSlowConsumer)
+	client.Conn, client.installing = next, nil
+	client.onAsyncError(earlier, nats.ErrSlowConsumer)
+	if !SameError(client.coreAnswers[next], refusal) {
+		t.Fatal("the earlier connection's late error replaced what the next one heard while it was installed")
+	}
+}
+
+func TestASubscriptionIsConfirmedAfterTheStartHeardARefusal(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>")
+	client, err := ConnectOwningStream([]string{uri}, answered(t,
+		WithEnvironment(testnats.SeedOnly(seed)), WithKeepInterval(time.Hour))...)
+	if err != nil {
+		t.Fatalf("start with a grant that refuses the retention durable: %v", err)
+	}
+	t.Cleanup(client.Close)
+	client.HoldRetention()
+	conn := client.Connection()
+	if last := conn.LastError(); !errors.Is(last, nats.ErrPermissionViolation) {
+		t.Fatalf("UNKNOWN: the start left the connection's last error at %v, want a refusal", last)
+	}
+	const subject = "roles.send"
+	if _, err := client.SubscribeCore(subject, func(*nats.Msg) {}, "listeners"); err != nil {
+		t.Fatalf("subscribe after the start: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(testnats.Context(t), RequestTimeout)
+	defer cancel()
+	if err := client.CoreRefusal(ctx, conn, subject); err != nil {
+		t.Fatalf("the granted subscription was not confirmed: %v", err)
 	}
 }

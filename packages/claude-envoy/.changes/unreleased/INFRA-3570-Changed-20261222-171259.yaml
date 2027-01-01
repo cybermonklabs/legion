@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Codex plugin hands its server `AGENT_SECRETS_PANE_REGISTRAR`, which the broker-token path
+  reads for the `pane` machine identity, so the manifest names every variable that path reads.
+time: 2026-12-22T17:12:59Z
+custom:
+    Issue: INFRA-3570

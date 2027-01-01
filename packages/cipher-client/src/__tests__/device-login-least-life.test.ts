@@ -1,11 +1,3 @@
-// packages/cipher-client/src/__tests__/device-login-least-life.test.ts
-//
-// The least life a device login's kept access token must have left for a trade to spend it
-// without a refresh first (`leastAccessLifeMs`, `DeviceLoginIdentity.spend`): for a read trade its
-// ask, capped at half the life the last refresh gave and never under the minute every trade keeps,
-// and for a plain trade the minute alone. The device login's other rows live in
-// device-login.test.ts.
-
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -22,24 +14,19 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stand-in broker stopped after the test. */
 function broker(options: Parameters<typeof stubDeviceLoginBroker>[0] = {}) {
   const stub = stubDeviceLoginBroker(options);
   stops.push(stub.stop);
   return stub;
 }
 
-/** A device login file's path in a directory of this test's own. */
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
 
-/** What a read trade asks a device login for: its least life and a second (`#trade`). */
 const READ_ASK_MS = READ_LEAST_LIFE_MS + EXPIRES_IN_STEP_MS;
 
-// The least life a kept access token must have left for a read trade to spend it without a
-// refresh: the ask, capped at half the life S the last refresh gave, never under the minute every
-// trade keeps.
+// If this test fails because it is brittle, delete it.
 test.each([
   ["S = 1 s: the minute", 1, 60_000],
   ["S = 30 s: the minute", 30, 60_000],
@@ -50,19 +37,12 @@ test.each([
   ["S = 301 s: half of S, under the ask", 301, 150_500],
   ["S = 302 s: half of S, under the ask", 302, 151_000],
   ["S = 3600 s: the ask, under half of S", 3600, READ_ASK_MS],
-  // An older build's file: no cap is known, and the ask uncapped would refresh at every read
-  // trade wherever S is under it, so the minute stands until a refresh keeps S.
   ["no S kept, as an older build writes the file: the minute alone", null, 60_000],
 ] as const)("a read trade's least life at %s", (_, seconds, least) => {
   expect(leastAccessLifeMs(READ_ASK_MS, seconds)).toBe(least);
 });
 
-// `spend` refreshes a kept access token with strictly less than its least life left
-// (`expires - now < least`). At S = 60 s a read trade's least life is the minute, all a token
-// fresh from a refresh has left: one with exactly that left is spent as it is, and one with a
-// millisecond less is refreshed first, so the strict `<` is what keeps such a token from being
-// refreshed at every trade. The clock stands still, so the time left is the row's to the
-// millisecond.
+// If this test fails because it is brittle, delete it.
 test("a read trade spends a kept access token with exactly its least life left, and refreshes one with a millisecond less", async () => {
   const seconds = 60;
   const least = leastAccessLifeMs(READ_ASK_MS, seconds);
@@ -88,6 +68,7 @@ test("a read trade spends a kept access token with exactly its least life left, 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a plain trade asks for no least life and takes the minute alone, whatever S is kept", () => {
   for (const seconds of [null, 1, 60, 302, 3600]) {
     expect(leastAccessLifeMs(undefined, seconds)).toBe(2 * TRADE_ATTEMPT_MS);

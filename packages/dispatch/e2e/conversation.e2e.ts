@@ -16,6 +16,7 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  dashboardOrigin,
   editAsk,
   editComment,
   getAsk,
@@ -26,16 +27,20 @@ import {
   getMessageBlocks,
   patchIssue,
   putIssueState,
+  rejectSuggestion,
   replyToCommentBlock,
   replyToMessageBlock,
   replyToMessageDelivery,
   resolveAsk,
   resolveComment,
 } from "./api";
-import { conversationFilter, holdFirstRequest } from "./editor";
+import { setDefaultFont } from "./default-font";
+import { conversationFilter, holdFirstRequest, threadCard } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import { openIssueDetails } from "./issue-details";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { expectNoneOf } from "./none-of";
 import {
   BESIDE_THE_PAGE,
@@ -58,7 +63,6 @@ const bob = {
   as: "agent" as const,
 };
 
-/** A top-level Conversation turn containing `text` exactly; a thread's replies nest inside it. */
 function turn(page: Page, text: string) {
   return page
     .getByRole("list", { name: "Conversation turns" })
@@ -66,7 +70,6 @@ function turn(page: Page, text: string) {
     .filter({ has: page.getByText(text, { exact: true }) });
 }
 
-/** The reply inside `root`'s thread whose body is `text` exactly (a quote of it is not exact). */
 function threadReply(page: Page, root: Locator, text: string) {
   return root
     .getByRole("list", { name: "Replies" })
@@ -126,19 +129,14 @@ test("Conversation owns the route, lists one card per message newest first, and 
       "aria-selected",
       "true"
     );
-    await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveText([
-      "Dashboard",
-      "Spec",
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 1",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ]);
+    const tabs = page.getByRole("tablist", { name: "Issue detail" });
+    await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 1" })).toBeVisible();
+    await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    await tabs.getByRole("tab", { name: "Conversation" }).focus();
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Enter");
+    await expect(tabs.getByRole("tab", { name: "Dashboard", selected: true })).toBeFocused();
+    await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
@@ -146,8 +144,6 @@ test("Conversation owns the route, lists one card per message newest first, and 
       "true"
     );
 
-    // One card per root message, newest activity first: five messages, five cards, no event row
-    // between them.
     const cards = page
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li[data-turn]");
@@ -155,36 +151,30 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(cards.first()).toContainText("From a disconnected agent");
     await expect(cards.last()).toContainText("First bold line");
     await expect(turn(page, "First bold line").locator("strong")).toHaveText("bold");
-    await expect(turn(page, "const x = 1;").locator("pre code")).toContainText("const x = 1;");
+    const code = turn(page, "const x = 1;").locator("pre code");
+    await expect(code).toContainText("const x = 1;");
+    await expect(code).toHaveCSS("font-size", "12px");
+    await expect(code.locator("..")).toHaveCSS("line-height", "20px");
     await expect(turn(page, "First bold line")).toContainText("Planner (e2e)");
     await expect(turn(page, "From a disconnected agent")).toContainText("session:ghost-se…");
 
-    // The pin is the shared icon toggle at the turn's top-right, not a text button beside it.
     const firstTurn = turn(page, "First bold line");
-    const pin = firstTurn.getByRole("button", { name: "Pin" });
-    await expect(pin).toHaveAttribute("aria-pressed", "false");
+    const pin = firstTurn.getByRole("button", { exact: true, name: "Pin" });
+    await expect(pin).toBeVisible();
     const [turnBox, pinBox] = await Promise.all([firstTurn.boundingBox(), pin.boundingBox()]);
     if (turnBox === null || pinBox === null) throw new Error("turn or pin has no layout box");
     expect(pinBox.x + pinBox.width).toBeGreaterThan(turnBox.x + turnBox.width - 16);
     expect(pinBox.y).toBeLessThan(turnBox.y + 16);
     await pin.click();
-    await expect(firstTurn.getByRole("button", { name: "Unpin" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(firstTurn.getByRole("button", { name: "Unpin" })).toBeVisible();
 
-    // A pinned conversation is the review margin's to show and to unpin: the Pinned tab carries
-    // the card's own body, and its Unpin releases the pin the Conversation made.
     const margin = page.getByTestId("margin-sheet");
     await margin.getByRole("tab", { name: "Pinned" }).click();
     const pinnedCard = margin.getByRole("article").filter({ hasText: "First bold line" });
     await expect(pinnedCard).toHaveCount(1);
     await pinnedCard.getByRole("button", { name: "Unpin" }).click();
     await expect(margin.getByText("No pinned items.")).toBeVisible();
-    await expect(firstTurn.getByRole("button", { name: "Pin" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    await expect(pin).toBeVisible();
 
     const screenshot = testInfo.outputPath("conversation-pinned-turn-1280.png");
     await page.screenshot({ path: screenshot, fullPage: true });
@@ -195,8 +185,6 @@ test("Conversation owns the route, lists one card per message newest first, and 
 });
 
 // SLOW(>=2s): the edit has to land on a Conversation that is already open, so the row waits out
-// the page's own refresh before the card can be read again, then walks the same ask through the
-// Activity tab, back, and the Inbox - three surfaces the one edit has to reach.
 test("Conversation updates an open ask in place after an agent edit and preserves its prior question", async ({
   browser,
 }, testInfo) => {
@@ -228,7 +216,6 @@ test("Conversation updates an open ask in place after an agent edit and preserve
     await expect(card).toContainText("Which transport should we implement?");
     await expect(card).toContainText(/Edited /);
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
-    // The edit itself is an Activity line, not a row in the Conversation.
     await expect(
       conversation.getByText('edited the question "Which transport', { exact: false })
     ).toHaveCount(0);
@@ -258,17 +245,197 @@ test("Conversation updates an open ask in place after an agent edit and preserve
   }
 });
 
+// SLOW(>=2s): an issue with a spec and a suggestion seeded, and another reader's rejection
+// written through the API before the press.
+test("Accept of a suggestion another reader decided says so, reads the thread again and offers no Retry", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUGG", name: "Suggestion cards" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: "The quick brown fox",
+    title: "Decided by someone else",
+  });
+  const suggestion = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "swift" },
+  });
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.routeWebSocket(isLiveSocketUrl, (route) =>
+      route.close({ code: 1011, reason: "this row reads no live event" })
+    );
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = threadCard(page, suggestion.id);
+    const accept = card.getByRole("button", { name: "Accept suggestion" });
+    await expect(accept).toBeVisible();
+    await rejectSuggestion(suggestion.id, { login: "bob" });
+
+    await accept.click();
+    await expect(card).toContainText("This suggestion was already decided.");
+    await expect(accept).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    await expect(
+      card.getByText(/^Rejected by bob/),
+      "the card draws the decision the thread's new read holds"
+    ).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the read after the refusal fails through every attempt the page makes at it.
+test("a decided suggestion whose thread could not be read again says so once, and its keyboard Retry keeps the focus in the Conversation", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUGG", name: "Suggestion cards" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: "The quick brown fox",
+    title: "Decided, then unreadable",
+  });
+  const suggestion = await createComment(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "quick" },
+      body: "Suggested replacement.",
+      suggestion: { replace_with: "swift" },
+    },
+    { login: "carol" }
+  );
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.routeWebSocket(isLiveSocketUrl, (route) =>
+      route.close({ code: 1011, reason: "this row reads no live event" })
+    );
+    let reads: "answered" | "refused" | "held" = "answered";
+    const gate = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      async (route) => {
+        if (route.request().method() !== "GET" || reads === "answered") return route.fallback();
+        if (reads === "refused") {
+          return route.fulfill({ json: { code: "UNAVAILABLE", error: "down" }, status: 503 });
+        }
+        await gate.promise;
+        return route.fallback();
+      }
+    );
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const conversation = page.getByRole("region", { name: "Conversation" });
+    const card = threadCard(page, suggestion.id);
+    const accept = card.getByRole("button", { name: "Accept suggestion" });
+    await expect(accept).toBeVisible();
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    await rejectSuggestion(suggestion.id, { login: "bob" });
+    reads = "refused";
+    await accept.press("Enter");
+    const failed = page.getByText("Could not refresh the comments. Showing what was last loaded.");
+    await expect(failed).toBeVisible({ timeout: 30_000 });
+    await expect(failed, "one failed read is said once").toHaveCount(1);
+    await expect(accept, "a decided suggestion offers no Accept, read or not").toHaveCount(0);
+    await expect(card.getByRole("button", { exact: true, name: "Resolve" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Cancel reply" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(card.getByRole("button", { name: "Cancel reply" })).toHaveCount(0);
+    expect(
+      (await getComment(suggestion.id)).comment.resolved_by?.id,
+      "a second Enter leaves the decision with the person who made it"
+    ).toBe("bob");
+
+    reads = "held";
+    const retry = conversation.getByRole("button", { name: "Retry loading the comments" });
+    await retry.press("Enter");
+    await expect(retry).toHaveAttribute("aria-disabled", "true");
+    await expect(retry).toBeFocused();
+    gate.resolve();
+    await expect(failed).toHaveCount(0);
+    await expect(
+      conversation.locator(":focus"),
+      "the focus stays in the Conversation once Retry goes"
+    ).toHaveCount(1);
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    await expect(card.getByText(/^Rejected by bob/)).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the refresh fails through every attempt the page makes at it.
+test("a refresh of the messages that failed says so beside the old rows, and its keyboard Retry brings the new one", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Messages that could not be read" });
+  await createMessage(issue.key, { body: "Read before the fault" }, agent);
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    let reads: "answered" | "refused" | "held" = "answered";
+    const gate = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/messages`,
+      async (route) => {
+        if (route.request().method() !== "GET" || reads === "answered") return route.fallback();
+        if (reads === "refused") {
+          return route.fulfill({ json: { code: "UNAVAILABLE", error: "down" }, status: 503 });
+        }
+        await gate.promise;
+        return route.fallback();
+      }
+    );
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(turn(page, "Read before the fault")).toBeVisible();
+    reads = "refused";
+    await createMessage(issue.key, { body: "Sent during the fault" }, agent);
+    const conversation = page.getByRole("region", { name: "Conversation" });
+    const failed = conversation.getByText(
+      "Could not refresh the messages. Showing what was last loaded."
+    );
+    await expect(failed).toBeVisible({ timeout: 30_000 });
+    await expect(turn(page, "Read before the fault")).toBeVisible();
+    await expect(turn(page, "Sent during the fault")).toHaveCount(0);
+
+    reads = "held";
+    const retry = conversation.getByRole("button", { name: "Retry loading the messages" });
+    await retry.press("Enter");
+    await expect(retry).toHaveAttribute("aria-disabled", "true");
+    await expect(retry).toBeFocused();
+    gate.resolve();
+    await expect(turn(page, "Sent during the fault")).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    await expect(
+      conversation.locator(":focus"),
+      "the focus stays in the Conversation once Retry goes"
+    ).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a deep link to an old unanchored comment scrolls its Conversation turn into view", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Old comment target" });
   const comment = await createComment(issue.key, { body: "Deep linked comment" }, agent);
-  // Forty newer turns put the linked comment at the foot of a Conversation thousands of pixels
-  // tall - 2,700 px at 1280x720, measured - which is the distance the landing has to cover. More
-  // only lengthens the seed: the server appends one event at a time per issue, so these cannot be
-  // sent as a burst (measured: 210 writes cost the same either way), and each costs the row its
-  // own round trip.
   for (let index = 0; index < 40; index += 1) {
     await createMessage(issue.key, { body: `Newer message ${index}` }, agent);
   }
@@ -288,11 +455,6 @@ test("a deep link to an old unanchored comment scrolls its Conversation turn int
   }
 });
 
-// The turn list is a column flexbox that the Conversation gives a definite height, which its cards'
-// own heights can overrun by a fraction of a pixel. A card that may shrink is then one the browser
-// measures for its smallest height at every layout that changes it: for the open thread, with a
-// reply being typed in its box, a layout of the whole thread at each keystroke. So, read in the
-// browser under the built stylesheet, no card of the list may shrink.
 test("no card of the Conversation's turn list may shrink, the open thread with its reply box among them", async ({
   browser,
 }) => {
@@ -332,11 +494,6 @@ test("no card of the Conversation's turn list may shrink, the open thread with i
   }
 });
 
-// The open thread's reply box is fitted again when its own width changes - the window narrowed and
-// widened, the turn list narrowed - and the fit changes the size of the box whose change its
-// observer is handling, which the browser can report on the window as an observer loop. Each
-// width ends with the box exactly as tall as its text - neither cut off nor with room to spare,
-// against the text's own height read on a mirror of the box - and no error reaches the window.
 test("the open thread's reply box is fitted again when its width changes, with no error on the window", async ({
   browser,
 }) => {
@@ -376,8 +533,6 @@ test("the open thread's reply box is fitted again when its width changes, with n
       step,
       ...(await box.evaluate((node) => {
         const field = node as HTMLTextAreaElement;
-        // The text's own height at the box's width: a mirror of the box (its attributes, so its
-        // rules), out of the flow, hidden, with no height or floor of its own, read and removed.
         const mirror = field.cloneNode(false) as HTMLTextAreaElement;
         mirror.removeAttribute("id");
         mirror.value = field.value;
@@ -481,10 +636,6 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
     { body: "Can this ship?" },
     { actor: { id: "s1", kind: "session" }, as: "agent" }
   );
-  // The reply's mention reads the session's live title from the agents list, which lands after
-  // the turns render, and a collapsed comment card shows no author. A later message from the same
-  // session heads its turn with that title once the list is in, from the same render the Reply
-  // button reads, so the click waits for it.
   await createMessage(
     issue.key,
     { body: "Build is green." },
@@ -502,12 +653,10 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
     const card = turn(page, "Can this ship?");
     await card.getByRole("button", { name: "Reply" }).click();
     const composer = page.getByRole("form", { name: "Comment composer" });
-    // The author is the agent, drawn outside the quote's link, which holds the quoted body.
     await expect(composer.getByText(/^Replying to planner — Can this ship\?$/)).toBeVisible();
     await expect(composer.getByRole("link", { exact: true, name: "planner" })).toBeVisible();
     await expect(composer.getByRole("link", { name: "— Can this ship?" })).toBeVisible();
     const field = composer.getByLabel("Comment");
-    // The prefill ends in one space, so the reply's first word is a word of its own.
     await expect(field).toHaveValue("[@planner](dispatch://agent/s1) ");
     await field.press("End");
     await field.pressSequentially("It is green now - ship it.");
@@ -522,7 +671,6 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
       delivery: "steer",
       reply_to: parent.id,
     });
-    // The link's words, `@planner`, are what the reader sees in the stored reply (R8).
     await expect(threadReply(page, card, "@planner It is green now - ship it.")).toBeVisible();
     await expect.poll(() => getSentMessages()).toMatchObject([{ target_session: "s1" }]);
   } finally {
@@ -530,18 +678,13 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
   }
 });
 
-test("an agent's answer on a failed attempt is accepted and shown as the answer", async ({
+// SLOW(>=2s): the listener refuses every send while the row reads the attempt pending, and the
+test("a delivery the listener cannot take waits pending, lands once when it can, and the agent's answer on it is shown", async ({
   browser,
 }) => {
-  // `setSessionSendStatus` patches the session `setLiveSessions` writes - `planner` is `s1` - so
-  // it cannot share their round: a PATCH that arrives first answers
-  // `404 unknown fixture session s1` and fails the row. Only the project is independent.
   await Promise.all([setLiveSessions([planner]), createProject({ key: "CORE", name: "Core" })]);
-  // The listener answers every send 503, past the take-over window too, so the attempt fails. A
-  // 404 would not do: Dispatch queues a targeted message for a session no store of the listener's
-  // holds, and a queued attempt is no failure.
   await setSessionSendStatus("s1", 503);
-  const issue = await createIssue({ project: "CORE", title: "Failed receipt" });
+  const issue = await createIssue({ project: "CORE", title: "A listener that cannot take it" });
   const question = "Did you get this?";
   const message = await createMessage(issue.key, {
     body: question,
@@ -554,11 +697,26 @@ test("an agent's answer on a failed attempt is accepted and shown as the answer"
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = turn(page, question);
-    await expect(card).toContainText(
-      "Failed: envoy listener: listener returned 503: service starting"
-    );
+    await expect(card).toContainText("Sending to planner (BTW)");
+    await expect(card).not.toContainText("Failed:");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
-    // The receipt was wrong: the session did get the message and answers on that attempt.
+    await setSessionSendStatus("s1", 200);
+    await expect
+      .poll(
+        async () =>
+          ((await getMessage(issue.key, message.id)).message.deliveries ?? []).map(
+            ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
+          ),
+        {
+          message: "the relay did not land the attempt after the listener took sends again",
+          timeout: 0,
+        }
+      )
+      .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
+    await expect(card).toContainText("Asking planner (BTW)");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+
     const answer = (await replyToMessageDelivery(
       message.id,
       { attempt: 1, body: "Loud and clear." },
@@ -567,7 +725,7 @@ test("an agent's answer on a failed attempt is accepted and shown as the answer"
     expect(answer.in_reply_to).toBe(message.id);
     await expect(card).toContainText("Answered by planner");
     await expect(threadReply(page, card, "Loud and clear.")).toBeVisible();
-    await expect(card.getByRole("button", { name: "Use BTW instead" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: /instead$|^Send again/ })).toHaveCount(0);
     const stored = await getMessage(issue.key, message.id);
     expect(stored.message.deliveries).toMatchObject([
       { attempt: 1, error: null, reply_id: answer.id, state: "sent" },
@@ -625,8 +783,6 @@ test("a compact answered ask's Write a reply opens its composer as the next keyb
 
     await page.keyboard.type("Following up");
     await page.keyboard.press("Control+Enter");
-    // The thread reads oldest first, the order every surface shares (INFRA-450), so the reply
-    // just written stands at the end of it.
     await expect(replies.first()).toContainText("Thanks");
     await expect(replies.nth(1)).toContainText("Following up");
   } finally {
@@ -634,8 +790,60 @@ test("a compact answered ask's Write a reply opens its composer as the next keyb
   }
 });
 
-// The owner's case (INFRA-3677): a question its agent retracted still takes a reply in its
-// thread, and the reply is drawn under the ask.
+// SLOW(>=2s): a refused read of the thread, which a follower's write makes the page ask for again.
+test("on a 360 px screen with a 32 px font, the links that open a reply stay inside their thread", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Large letters" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }], question: "Ship it?" },
+    agent
+  );
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] }, { login: "bob" });
+  await createComment(issue.key, { ask_id: ask.id, body: "Thanks" }, agent);
+
+  const alice = await asUser(browser, "alice", { viewport: { height: 780, width: 360 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await setDefaultFont(page, 32);
+    const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
+    const pastTheThread = (link: Locator) =>
+      link.evaluate((element) => {
+        const thread = element.closest("[data-turn]");
+        if (thread === null) throw new Error("the link stands in no turn");
+        return Math.max(
+          0,
+          element.getBoundingClientRect().right - thread.getBoundingClientRect().right
+        );
+      });
+    const write = turn.getByRole("button", { exact: true, name: "Write a reply" });
+    await expect(write).toBeVisible();
+    expect(await pastTheThread(write)).toBe(0);
+
+    await page.route(
+      (url) => url.pathname === `/api/v1/asks/${ask.id}`,
+      (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({ json: { code: "UNAVAILABLE", error: "Not now" }, status: 503 })
+          : route.fallback()
+    );
+    await untilRoutesSeeRequests(page);
+    const followed = await page.request.put(`/api/v1/asks/${ask.id}/followers/e2e-large-letters`, {
+      data: {},
+      headers: { Origin: dashboardOrigin },
+    });
+    expect(followed.status()).toBe(204);
+    const retry = turn.getByRole("button", { exact: true, name: "Replies unavailable — retry" });
+    await expect(retry).toBeVisible({ timeout: 20_000 });
+    expect(await pastTheThread(retry)).toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a retracted ask takes a reply in its thread, drawn under the ask", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Reply after a retraction" });
@@ -658,13 +866,14 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
     const writeReply = askTurn.getByRole("button", { exact: true, name: "Write a reply" });
     await expect(writeReply).toBeVisible();
     await writeReply.click();
-    await askTurn.getByRole("textbox", { name: "Reply" }).fill("Noted. What replaced it?");
+    await askTurn
+      .getByRole("textbox", { name: "Reply" })
+      .pressSequentially("Noted. What replaced it?");
     await askTurn.getByRole("button", { exact: true, name: "Reply" }).click();
 
     const replies = askTurn.getByRole("region", { name: "Replies" }).locator("li");
     await expect(replies).toHaveCount(1);
     await expect(replies.first()).toContainText("Noted. What replaced it?");
-    // The server holds it under the ask, which stays retracted.
     await expect
       .poll(() => getAsk(ask.id))
       .toMatchObject({
@@ -708,7 +917,6 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
 
     const firstTurn = turn(page, "First turn");
     await expect(firstTurn).toBeVisible();
-    // The wait above drew the first turn, so the handle taken here is of that drawn turn.
     const handle = await firstTurn.elementHandle();
     if (handle === null) {
       throw new Error("the first conversation turn did not produce an element handle");
@@ -718,15 +926,12 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     const card = conversation.getByTestId(`ask-${ask.id}`);
     await expect(card.getByRole("radio", { name: "Ship" })).toBeVisible();
     await expect(card.getByRole("radio", { name: "Hold" })).toBeVisible();
-    // The list carries the compact density (the margin shows this same ask in full), so
-    // Answer appears with the choice rather than above an always-open composer.
     await card.getByRole("radio", { name: "Ship" }).check();
     await expect(card.getByRole("button", { exact: true, name: "Answer" })).toBeVisible();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect(
       card.getByRole("list", { name: "Options" }).locator('li[data-selected="true"]')
     ).toContainText("Ship");
-    // The record's dot is held to the words beside it by no-break spaces (`RECORD_DOT`).
     await expect(card).toContainText(/Asked .*\s·\sAnswered by alice/);
     await expect(card.locator("time")).toHaveCount(2);
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
@@ -738,15 +943,12 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
         replies: [expect.objectContaining({ body: "Thanks" })],
       });
 
-    // The issue rename and the child's status move are the issue's events: the Conversation
-    // draws neither, and the Activity tab draws both.
     const turns = page.getByRole("list", { name: "Conversation turns" });
     await expect(turns.getByText("Review comment")).toBeVisible();
     await expect(turns.getByText("updated the issue")).toHaveCount(0);
     await expect(turns.getByText(`moved ${child.key} from`)).toHaveCount(0);
     await expect(conversation.locator('[data-kind="activity"]')).toHaveCount(0);
 
-    // Switching bucket and back hides the answered ask and leaves the message card mounted.
     await conversationFilter(page, "Open").click();
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(0);
     await conversationFilter(page, "All").click();
@@ -799,9 +1001,6 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
 
-    // The Conversation has no dividers of any kind - they belong to the Activity tab, where
-    // each is a labelled list item (`e2e/activity.e2e.ts`) - and nothing is unread, so no card
-    // carries the New mark.
     const turns = page.getByRole("list", { name: "Conversation turns" });
     await expect(turn(page, "Overflow turn 29")).toBeVisible();
     await expect(turns.locator("li[aria-label]")).toHaveCount(0);
@@ -843,8 +1042,6 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const firstTurn = turn(page, "First message");
     const before = (await firstTurn.boundingBox())?.y;
-    // Everything on screen is read, so the count the pill carries is exactly the conversations
-    // that arrive next. The reader is at the oldest card, so no dwell writes the mark again.
     await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
     await createMessage(issue.key, { body: "Tail arrives" }, bob);
     const jump = page.getByTestId("jump-to-latest");
@@ -874,29 +1071,84 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
   }
 });
 
-/** How many messages the rows of the Conversation's floats seed: forty run the tab thousands of
- *  pixels past a desktop window, so a reader at its end is away from the newest card, and Jump to
- *  latest shows. Answers the issue's key. */
 async function seedLongConversation(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "A long conversation" });
-  // One at a time, so the tab lists them in the order they were written.
   for (let index = 1; index <= 40; index += 1) {
     await createMessage(issue.key, { body: `Long conversation message ${index}` }, agent);
   }
   return issue.key;
 }
 
-/** Scrolls the document to the end of the Conversation, where Jump to latest shows. */
 async function toConversationEnd(page: Page): Promise<void> {
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(page.getByTestId("jump-to-latest")).toBeVisible();
 }
 
-// Jump to latest stands at the right edge of the Conversation's column at every width, whichever
-// way the margin is drawn: beside the margin's column or its collapsed rail from `xl`, over
-// neither and over none of the rail's Show margin; and under the Review sheet opened below `xl`.
+const WIDE = { height: 900, width: 1440 };
+const DRAFT = "A draft that nobody has sent";
+
+// SLOW(>=2s): forty messages seeded one at a time, then the button pressed six times at three widths.
+test("Jump to latest puts the focus on the newest message, in sight, at every width and by key, click and touch, and the next Enter neither filters nor sends the draft @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    const sent: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().includes(`/issues/${key}/`)) {
+        sent.push(request.url());
+      }
+    });
+    await page.goto(`/issues/${key}/conversation`);
+    const newest = turn(page, "Long conversation message 40");
+    await expect(newest).toBeVisible();
+    const draft = page
+      .getByRole("form", { name: "Comment composer" })
+      .getByRole("textbox", { name: "Comment" });
+    await draft.fill(DRAFT);
+    const jump = page.getByTestId("jump-to-latest");
+    const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
+
+    for (const { high, press, size } of [
+      { high: "28px", press: "Enter", size: WIDE },
+      { high: "28px", press: "Space", size: WIDE },
+      { high: "28px", press: "a click", size: WIDE },
+      { high: "44px", press: "Enter", size: { height: 900, width: 900 } },
+      { high: "44px", press: "Enter", size: PHONE_SIZE },
+      { high: "44px", press: "a tap", size: PHONE_SIZE },
+    ] as const) {
+      const at = `after ${press} at ${size.width} px`;
+      await resizeTo(page, size);
+      await toConversationEnd(page);
+      await expect.soft(jump).toHaveCSS("height", high);
+      if (press === "a click") await jump.click();
+      else if (press === "a tap") await jump.tap();
+      else await jump.press(press);
+      await expect(jump).toHaveCount(0);
+      await expect(newest, `the focus ${at}`).toBeFocused();
+      const seen = await newest.getByText("Long conversation message 40").evaluate((words) => {
+        const box = words.getBoundingClientRect();
+        return words.contains(
+          document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        );
+      });
+      expect(seen, `the newest message lies in sight and under nothing ${at}`).toBe(true);
+
+      await page.keyboard.press("Enter");
+      await expect(newest, `the focus after one more Enter, ${at}`).toBeFocused();
+      await expect(turns, `the messages after one more Enter, ${at}`).toHaveCount(40);
+      await expect(draft, `the draft after one more Enter, ${at}`).toHaveValue(DRAFT);
+      expect(sent, `what was sent by one more Enter, ${at}`).toEqual([]);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): forty messages seeded one at a time, and the tab read at five widths and a phone's
-// with the margin shown and hidden, and with the Review sheet open.
 test("Jump to latest stands inside the Conversation's column, clear of the margin and its collapsed rail, at every width", async ({
   browser,
 }) => {
@@ -951,12 +1203,7 @@ test("Jump to latest stands inside the Conversation's column, clear of the margi
   }
 });
 
-// The shell's status corner keeps off what stands beside the page too: Pending changes, holding a
-// change Dispatch refused, with the update banner up, stands inside `<main>`, beside the margin's
-// column or its collapsed rail from `xl`, over neither, and never meeting Jump to latest, which
-// stands above it.
 // SLOW(>=2s): forty messages seeded one at a time, a change refused on the issues table, and the
-// Conversation read at five widths and a phone's with the margin shown and hidden.
 test("Pending changes stands inside the page, clear of the margin, its collapsed rail and Jump to latest, at every width", async ({
   browser,
 }) => {
@@ -1005,11 +1252,6 @@ test("Pending changes stands inside the page, clear of the margin, its collapsed
   }
 });
 
-// The chord indicator, shown while a chord is half typed, keeps off what stands beside the page
-// too: it stands inside `<main>`, beside the margin's column or its collapsed rail from `xl`, over
-// neither, and over none of the rail's Show margin. The chord times out in a second, so each
-// reading's two reads are 50 ms apart, and the chord is ended by a key bound to nothing (`F2`)
-// before the next width.
 // SLOW(>=2s): an issue page read at five widths with the margin shown and hidden.
 test("the chord indicator stands inside the page, clear of the margin and its collapsed rail, at every width", async ({
   browser,
@@ -1060,13 +1302,7 @@ test("the chord indicator stands inside the page, clear of the margin and its co
   }
 });
 
-// The chord indicator and Jump to latest both keep to the right edge of the page, so the chord
-// indicator stands above the pill while both show, and meets it nowhere, at every width: the
-// reader at the Conversation's end, where the pill shows, half types a chord. The chord times out
-// in a second, so each reading's two reads are 50 ms apart, and the chord is ended by a key bound
-// to nothing (`F2`) before the next width.
 // SLOW(>=2s): forty messages seeded one at a time, and the Conversation read at five widths and a
-// phone's.
 test("the chord indicator stands above Jump to latest while both show, at every width", async ({
   browser,
 }) => {
@@ -1089,7 +1325,6 @@ test("the chord indicator stands above Jump to latest while both show, at every 
     for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
       await resizeTo(page, size);
       await toConversationEnd(page);
-      // The chord's keys go to the page, not to a field that holds the focus.
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.keyboard.press("g");
       await expect(chord).toBeVisible();
@@ -1111,8 +1346,6 @@ test("the chord indicator stands above Jump to latest while both show, at every 
   }
 });
 
-/** What the chord indicator must leave as it was: the document's scroll, `<main>`'s bottom padding
- *  (the document's end room) and the top of each turn on the screen. */
 function footState(page: Page): Promise<string> {
   return page.evaluate(() => {
     const main = document.querySelector("#main-content");
@@ -1126,13 +1359,7 @@ function footState(page: Page): Promise<string> {
   });
 }
 
-// The chord indicator shows for a second, between two keys, so it moves nothing and leaves nothing:
-// at the Conversation's end, with Jump to latest up, a half-typed chord leaves the document's
-// scroll, its end room and every turn on the screen where they were while it shows and once it
-// goes, at five widths and a phone's. Room that came and went with it would move the turns under
-// the reader wherever the browser's scroll anchoring holds the reader at the end, as at 1024.
 // SLOW(>=2s): forty messages seeded one at a time, and the Conversation read at five widths and a
-// phone's, each before, during and after a chord.
 test("a half-typed chord moves nothing at the Conversation's end and leaves no end room, at every width", async ({
   browser,
 }) => {
@@ -1174,12 +1401,6 @@ test("a half-typed chord moves nothing at the Conversation's end and leaves no e
   }
 });
 
-// A drag of the Review margin's handle moves the page's column at each frame, and with it the
-// floats placed against the column's edges. The edges are written on each float, so a frame of
-// the drag restyles the floats and not the page: on a 40-message Conversation, a 40-step drag both
-// ways restyles, in all, fewer elements than the page holds, and no one style recalculation visits
-// a tenth of them. Read from a Chromium trace as the elements each recalculation visited
-// (UpdateLayoutTree's elementCount), which no load on the box changes.
 // SLOW(>=2s): forty messages seeded one at a time, and two traced drags.
 test("a drag of the margin's handle restyles the floats, not the page", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1190,7 +1411,6 @@ test("a drag of the margin's handle restyles the floats, not the page", async ({
     await page.setViewportSize({ height: 900, width: 1600 });
     await page.goto(`/issues/${key}/conversation`);
     await expect(turn(page, "Long conversation message 40")).toBeVisible();
-    // Away from the end, so Jump to latest shows beside the status corner.
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2));
     await expect(page.getByTestId("jump-to-latest")).toBeVisible();
     const elements = await settledValue("the page's element count", () =>
@@ -1255,7 +1475,6 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
     const controls = page.locator(
       '[aria-label="Conversation"] button, [aria-label="Conversation"] textarea, [aria-label="Conversation"] input'
     );
-    // Every part the controls stand in: the ten seeded turns and the composer.
     await expect(
       page
         .getByRole("list", { name: "Conversation turns" })
@@ -1263,10 +1482,6 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
         .filter({ hasText: /Phone turn \d/ })
     ).toHaveCount(10);
     await expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible();
-    // The waits above drew every turn and the composer, so this one round trip measures every
-    // control: its opacity and the box a finger taps. A control wrapped in its own label is
-    // tapped through the label, so that is the target to measure; demanding 44 px of the box
-    // itself drew a checkbox three times the size of every other control.
     const measured = await controls.evaluateAll((elements) =>
       elements.map((element, index) => ({
         height: (element.closest("label") ?? element).getBoundingClientRect().height,
@@ -1293,7 +1508,6 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
     const positions = [0, await page.evaluate(() => document.documentElement.scrollHeight)];
     for (const position of positions) {
       await page.evaluate((top) => window.scrollTo(0, top), position);
-      // Three measurements of one layout: they are read together rather than one after another.
       const [composerBox, reviewBox, viewportHeight] = await Promise.all([
         composer.boundingBox(),
         reviewPanelButton.boundingBox(),
@@ -1318,9 +1532,6 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
   }
 });
 
-// A live session's title is free text and can be a whole sentence. An Activity line that lets
-// its author set its own width pushed the line, the list and the document past the viewport, so
-// a reader scrolled sideways through the history.
 test("a long session title never widens the Activity list past its column @phone", async ({
   browser,
 }, testInfo) => {
@@ -1329,8 +1540,6 @@ test("a long session title never widens the Activity list past its column @phone
     "Reviewing PR #1478 LEGION-67 conversation family visual polish pass at 390px and 1280px";
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Long author labels" });
-  // An upload is an Activity line - `<author> added <name>` - so the session's title is the
-  // line's author column, which is the column under test.
   await createIssueArtifact(
     issue.key,
     { content: "# Sketch\n", name: "Transcript sketch" },
@@ -1348,21 +1557,18 @@ test("a long session title never widens the Activity list past its column @phone
     await page.goto(`/issues/${issue.key}/activity`);
     const lines = page.getByRole("list", { name: "Issue activity" });
     await expect(lines).toBeVisible();
-    // The line really is carrying that title, so the measurement below is not vacuous.
     const activity = lines.getByRole("listitem").filter({ hasText: "Transcript sketch" });
     await expect(activity).toContainText("Reviewing PR #1478");
 
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width
     );
-    // The list never grows past the column it sits in.
     const overflow = await lines.evaluate((node) => ({
       client: (node.parentElement ?? node).clientWidth,
       scroll: node.scrollWidth,
     }));
     expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
 
-    // Who and when are one group: the time never wraps alone onto the next row.
     const authorBox = await activity.locator("span[title]").first().boundingBox();
     const timeBox = await activity.locator("time").first().boundingBox();
     expect(authorBox).not.toBeNull();
@@ -1373,8 +1579,6 @@ test("a long session title never widens the Activity list past its column @phone
   }
 });
 
-// The filter is the Conversation's one control, and it is not a preference: every visit opens on
-// All, whatever an earlier build of the tab stored under `dispatch.conversation.*`.
 test("the filter opens on All in a fresh context and ignores the settings an older build stored", async ({
   browser,
 }) => {
@@ -1409,7 +1613,6 @@ test("the filter opens on All in a fresh context and ignores the settings an old
     await page.goto(`/issues/${issue.key}/conversation`);
     await expectEverythingListed(page);
 
-    // Open hides the answered ask; All brings it back.
     await conversationFilter(page, "Open").click();
     await expect(page.locator(`[data-turn="ask:${answered.id}"]`)).toHaveCount(0);
     await expect(page.locator(`[data-turn="ask:${retracted.id}"]`)).toHaveCount(0);
@@ -1434,8 +1637,6 @@ test("the filter opens on All in a fresh context and ignores the settings an old
   }
 });
 
-// The defect this tab exists to fix: a conversation older than any window of the event log was
-// unreachable without paging back through it. The three per-issue reads have no window at all.
 test("a closed ask older than 200 events is listed under Closed with no paging", async ({
   browser,
 }) => {
@@ -1447,8 +1648,6 @@ test("a closed ask older than 200 events is listed under Closed with no paging",
     agent
   );
   await answerAsk(oldest.id, { expected_edited_at: null, selected: ["Ship"] }, { login: "bob" });
-  // Serial: the server appends one event at a time per issue, so bursts of these only queue up
-  // behind each other (measured: the burial costs the same either way).
   for (let index = 0; index < 205; index += 1) {
     await createMessage(issue.key, { body: `Burying message ${index}` }, agent);
   }
@@ -1469,9 +1668,6 @@ test("a closed ask older than 200 events is listed under Closed with no paging",
   }
 });
 
-// One card per conversation, and not one event row among them: 2 asks, 2 comment threads and 1
-// message thread make five cards however many status, claim and document events sit beside them.
-// `e2e/activity.e2e.ts` holds the other half - the rows the Conversation does not draw.
 test("the Conversation draws one card per conversation and no event row", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -1491,8 +1687,6 @@ test("the Conversation draws one card per conversation and no event row", async 
   await resolveComment(resolved.id);
   const open = await createComment(issue.key, { body: "An open thread." }, agent);
   const message = await createMessage(issue.key, { body: "A message thread." }, agent);
-  // Three events of the kinds the Conversation never draws: a status change, a claim, and a
-  // document version.
   await patchIssue(issue.key, { status: "in_progress" });
   await claimIssue(issue.key, agent);
   await createIssueArtifact(issue.key, { content: "# Note\n", name: "note.md" });
@@ -1524,7 +1718,6 @@ test("the Conversation draws one card per conversation and no event row", async 
   }
 });
 
-/** A comment thread's Conversation card, expanded: a collapsed card shows no reply. */
 async function expandedCommentCard(page: Page, commentID: string): Promise<Locator> {
   const card = page.locator(`[data-turn="comment:${commentID}"]`);
   await card.getByRole("button", { name: "Expand thread" }).click();
@@ -1532,14 +1725,11 @@ async function expandedCommentCard(page: Page, commentID: string): Promise<Locat
   return card;
 }
 
-/** The reply `replyID`'s `reply_block` as the server reads it now, under its thread's head. */
 async function commentReplyBlock(root: string, replyID: string) {
   const { replies } = await getComment(root);
   return (replies ?? []).find((reply) => reply.id === replyID)?.reply_block;
 }
 
-// A reply that names one block of its parent quotes that block, not the parent's first line; an
-// edit that drops the block leaves the quote saying so.
 test("a reply quotes the passage it names", async ({ browser }) => {
   await setLiveSessions([{ session_id: agent.actor.id, title: "Planner (e2e)" }]);
   await createProject({ key: "CORE", name: "Core" });
@@ -1575,7 +1765,6 @@ test("a reply quotes the passage it names", async ({ browser }) => {
     removed: false,
     text: "Delta second.",
   });
-  // The blocks the replies name, as the blocks routes list them.
   const messageBlocks = await getMessageBlocks(message.id);
   expect(messageBlocks.indexed).toBe(true);
   expect((messageBlocks.blocks ?? []).map(({ id, text }) => ({ id, text }))).toEqual([
@@ -1607,15 +1796,12 @@ test("a reply quotes the passage it names", async ({ browser }) => {
     await expect(commentQuote).toContainText("Replying to alice's passage — Beta second.");
     await expect(commentQuote).not.toContainText("Alpha first.");
 
-    // The author's edit drops the second paragraph: the reply still names it, now removed.
     await editComment(comment.id, { body: "Alpha first." });
     expect(await commentReplyBlock(comment.id, commentReply.id)).toMatchObject({
       block_id: "b2",
       removed: true,
       text: "Beta second.",
     });
-    // The quote names the parent's edit as every page that prints an edited post does
-    // (dispatch://INFRA-1523, R2): ` · edited` after the author, before the removed passage.
     await expect(commentQuote).toContainText(
       "Replying to alice's passage · edited — This passage was removed."
     );
@@ -1625,9 +1811,6 @@ test("a reply quotes the passage it names", async ({ browser }) => {
   }
 });
 
-// The Conversation tab's comment editor carries each block's id through the edit, so a reply that
-// cites the second paragraph follows it wherever the author moves it and through every rewording,
-// and the save names it (`blocks`) rather than leaving the server to match it by its text.
 test("the editor keeps a cited passage's id through move, reword, split, delete and restore", async ({
   browser,
 }) => {
@@ -1662,9 +1845,6 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
         [start, end] as const
       );
 
-    /** Opens the editor on the comment once its body read has answered (the body, its block ids
-     *  and the ETag the save is held to), makes `change`, checks the field holds `edited`, saves,
-     *  and answers the `blocks` Save sent. A read the browser's cache answers is a `304`. */
     const saveEdit = async (change: () => Promise<void>, edited: string) => {
       const bodyRead = page.waitForResponse(
         (response) =>
@@ -1692,7 +1872,6 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
       expect(sent.body).toBe(edited);
       return sent.blocks;
     };
-    /** The comment's blocks as the blocks route lists them, and the reply's cited block. */
     const expectBlocks = async (
       blocks: readonly { id: string; text: string }[],
       cited: { removed: boolean; text: string }
@@ -1704,14 +1883,11 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
         node: `comment/${comment.id}#b2`,
         ...cited,
       });
-      // Every call follows an edit of the parent, so the quote carries ` · edited` after the
-      // author, as every page that prints an edited post does (dispatch://INFRA-1523, R2).
       await expect(quote).toContainText(
         `Replying to alice's passage · edited — ${cited.removed ? "This passage was removed." : cited.text}`
       );
     };
 
-    // Move: cut the second paragraph with the keyboard and paste it at the end.
     const moved = "Alpha first.\n\nGamma third.\n\nBeta second.";
     const movedCarried = await saveEdit(async () => {
       const cut = "\n\nBeta second.";
@@ -1731,7 +1907,6 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
       { removed: false, text: "Beta second." }
     );
 
-    // Reword: the paragraph grows a sentence.
     const reworded = `${moved} Then more.`;
     const rewordedCarried = await saveEdit(async () => {
       await select(moved.length, moved.length);
@@ -1747,7 +1922,6 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
       { removed: false, text: "Beta second. Then more." }
     );
 
-    // Split: Enter inside it, twice for a paragraph break; the part holding its start keeps b2.
     const split = "Alpha first.\n\nGamma third.\n\nBeta second.\n\nThen more.";
     const splitCarried = await saveEdit(async () => {
       const space = reworded.indexOf(" Then more.");
@@ -1766,7 +1940,6 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
       { removed: false, text: "Beta second." }
     );
 
-    // Delete: the reply's passage is gone, and its quote says so.
     const deleted = "Alpha first.\n\nGamma third.\n\nThen more.";
     const deletedCarried = await saveEdit(async () => {
       const start = split.indexOf("Beta second.");
@@ -1783,7 +1956,6 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
       { removed: true, text: "Beta second." }
     );
 
-    // Restore: typing the paragraph back gives the reply its passage again.
     await saveEdit(async () => {
       const start = deleted.indexOf("Then more.");
       await select(start, start);
@@ -1805,9 +1977,6 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
   }
 });
 
-// Rewording a cited paragraph by selecting its whole text and typing new words over it is a
-// rewording (root spec R11: a block keeps its id when it is kept, moved or reworded), as it is
-// when the same body is sent without ids and matched by its text: the reply still cites it.
 test("the editor keeps a cited passage's id when its whole text is typed over", async ({
   browser,
 }) => {
@@ -1869,7 +2038,6 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
       removed: false,
       text: "Other words entirely.",
     });
-    // The parent was just edited, so the quote marks it (dispatch://INFRA-1523, R2).
     await expect(quote).toContainText(
       "Replying to alice's passage · edited — Other words entirely."
     );
@@ -1878,11 +2046,6 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
   }
 });
 
-// The read mark clears about a second after the Conversation opens. A `New` mark with a block of
-// its own would drop every card under it by that block's height as it went, under a finger
-// already reaching for one. A comment's thread card and an ask's card draw no line to carry the
-// mark, so it hangs over the card's corner; a message's mark, which shares the card's own byline,
-// is here as the control.
 test("clearing a conversation's New mark moves no card @phone", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "New mark layout" });
@@ -1893,16 +2056,12 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Alice has read nothing, so every card carries the mark. A dwell on the newest card writes
-    // the issue's read mark a second in, and the marks clear once that write lands: holding it
-    // is what makes the two measurements below a before and an after rather than a race.
     const { held } = await holdFirstRequest(page, /\/api\/v1\/me\/issues\/[^/]+\/state$/);
     await page.goto(`/issues/${issue.key}/conversation`);
 
     const turns = page.getByRole("list", { name: "Conversation turns" });
     const marks = turns.getByText("New", { exact: true });
     await expect(marks).toHaveCount(3);
-    // Each card's box inside the list, which no scroll of the page moves.
     const boxes = () =>
       turns.evaluate((list) => {
         const origin = list.getBoundingClientRect().top;
@@ -1916,8 +2075,6 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
         });
       });
     const before = await boxes();
-    // The three cards the row is about, one of each placement named above: a comment's thread
-    // card, an ask's card, and a message's byline mark.
     expect(before.map((card) => card.turn.split(":")[0]).sort()).toEqual([
       "ask",
       "comment",
@@ -1926,9 +2083,6 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
 
     await (await held).continue();
     await expect(marks).toHaveCount(0);
-    // Every card stands where it stood, over the three the page drew: a page that drew none of
-    // them, or that lost one as the mark went, would leave this clause nothing of the row's
-    // subject to compare.
     const after = await boxes();
     expectNoneOf(
       after.map((card, at) => ({ now: card, was: before[at] })),

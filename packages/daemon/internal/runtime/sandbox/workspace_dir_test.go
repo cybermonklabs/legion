@@ -1,10 +1,11 @@
 package sandbox
 
-import "testing"
+import (
+	"testing"
 
-// The directory a task names as its working copy (WorkspaceDir, which the daemon hands the
-// workflow engine) is the working directory of the container the agent's process runs in, as the
-// built manifest gives it: the two read one definition, so neither can move alone.
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
+)
+
 func TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -12,7 +13,7 @@ func TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := workerSpec(t)
-	want, err := WorkspaceDir(spec.Repository, spec.Issue)
+	want, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}

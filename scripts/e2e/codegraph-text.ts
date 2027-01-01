@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import {
   CHANGED_FILE,
   CHANGED_STATUS,
@@ -37,7 +38,7 @@ import {
 import { linkOmpNatives } from "../../packages/pi-shared/test/omp-natives.ts";
 
 const checkout = resolve(import.meta.dir, "../..");
-const rolePromptFile = join(checkout, "packages/daemon/internal/prompts/roles/core/common.md");
+const rolePromptFile = join(checkout, "packages/daemon/internal/prompts/roles/common.md");
 const deployedProfile = "/home/legion/.omp/profiles/legion";
 const pluginName = "@bopstack/pi-codegraph";
 const installedPlugin = `/opt/omp-plugins/node_modules/${pluginName}`;
@@ -60,7 +61,6 @@ const sources = {
   "c.ts": "export const extra = true;",
 };
 const stepMs = 90_000;
-const runMs = 600_000;
 
 type Options = { keep: boolean; tree?: string };
 type Recipient = "parent" | "deep-worker";
@@ -94,7 +94,6 @@ function parseArgs(args: string[]): Options | undefined {
 }
 
 class Checks {
-  // Model requests repeat earlier tool results. Judge each request, but print each verdict once.
   readonly #printed = new Set<string>();
   failed = false;
 
@@ -145,7 +144,6 @@ function descriptions(value: unknown): string[] {
 function guidelines(system: string): string {
   const start = system.indexOf(guidelinesStart);
   if (start === -1) return "";
-  // The contribution is a block of consecutive lines, separated from the role prompt.
   return system.slice(start).split(/\r?\n\s*\r?\n/, 1)[0] ?? "";
 }
 
@@ -160,7 +158,6 @@ function unnumberedSource(line: string): string {
 
 function toolAuthoredText(action: Probe, text: string): string {
   if (action !== "explore" && action !== "node") return text;
-  // Omit the known fixture's verbatim source, not other text in a numbered or fenced excerpt.
   return text
     .split(/\r?\n/)
     .filter((line) => !sourceLines.has(unnumberedSource(line)))
@@ -176,7 +173,7 @@ function checkResult(checks: Checks, recipient: Recipient, action: Probe, result
     );
   }
   const facts: Record<Probe, readonly (string | RegExp)[]> = {
-    definition: [/^# codegraph\b/im, /\baction\b/],
+    definition: [/^(# )?codegraph — /im, /\baction\b/],
     help: [LEGION_CODEGRAPH_RULE],
     status: ["Pending Changes:", /^\s*Modified:\s+1 files?\s*$/m, CHANGED_STATUS],
     explore: [changedFile, CHANGED_FILE],
@@ -229,7 +226,7 @@ function script(
   const role = (recipient: Recipient) => ({
     recipient,
     probes: recipient === "parent" ? parentProbes : parentProbes.slice(0, 1),
-    transport: undefined as "direct" | "device" | undefined,
+    transport: undefined as "direct" | "device" | "command" | undefined,
     requests: 0,
     next: 0,
     pending: undefined as string | undefined,
@@ -257,7 +254,7 @@ function script(
       : conversation?.includes(parentPrompt)
         ? parent
         : undefined;
-    if (turn === undefined) return end("CodeGraph text proof.");
+    if (turn === undefined) return end("Noted.");
     const { recipient } = turn;
     const side = isSelfCheck(request);
     if (!side) turn.requests++;
@@ -321,7 +318,6 @@ function script(
         turn.done = true;
         return end("The expected tool is missing.");
       }
-      // messageStream assigns this id to the first (and only) tool use in the reply.
       turn.pending = `toolu_${id}_0`;
       if (action) turn.expected.set(turn.pending, action);
       progress(`${recipient} ${action ?? name} result`);
@@ -334,17 +330,26 @@ function script(
       } else if (system.includes(device)) {
         turn.transport = "device";
         return invoke("read", { path: device }, "definition");
+      } else if (system.includes("# Tool Commands")) {
+        turn.transport = "command";
+        return invoke("bash", { command: "codegraph --help" }, "definition");
       } else {
-        checks.record(recipient, "tool definition", `neither codegraph nor ${device} was offered`);
+        checks.record(
+          recipient,
+          "tool definition",
+          `neither codegraph, ${device} nor a tool command was offered`
+        );
         turn.done = true;
         return end("The CodeGraph tool is missing.");
       }
     }
     const args = turn.probes[turn.next++];
     if (args) {
-      return turn.transport === "direct"
-        ? invoke("codegraph", args, args.action)
-        : invoke("write", { path: device, content: JSON.stringify(args) }, args.action);
+      const json = JSON.stringify(args);
+      if (turn.transport === "direct") return invoke("codegraph", args, args.action);
+      return turn.transport === "device"
+        ? invoke("write", { path: device, content: json }, args.action)
+        : invoke("bash", { command: `codegraph --json '${json}'` }, args.action);
     }
     if (turn === worker) {
       turn.done = true;
@@ -407,7 +412,7 @@ function script(
           requests ? undefined : "no model request recorded"
         );
         const needed: Probe[] = probes.map(({ action }) => action);
-        if (transport === "device") needed.push("definition");
+        if (transport !== "direct") needed.push("definition");
         const readDefinition = transport === "direct" || returned.has("definition");
         checks.record(
           recipient,
@@ -460,12 +465,10 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
     await copyFile(deployedConfig, join(agent, "config.yml"));
     configFiles = [deployedConfig, ...configFiles];
   }
-  // The harness's single-model provider shape; keep the pod's config above intact.
   await writeFile(
     join(agent, "models.yml"),
     standinModelsYml(base, [{ provider, models: [model] }])
   );
-  // deep-worker asks for the `deep` role, which the harness's default roles leave out.
   const roles = new Set([...STANDIN_MODEL_ROLES, "deep"]);
   const disabled = new Set([
     "anthropic",
@@ -499,7 +502,6 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
     }
   }
   disabled.delete(provider);
-  // JSON is YAML; using it here keeps model and provider names quoted.
   await writeFile(
     overlay,
     JSON.stringify(
@@ -587,8 +589,6 @@ async function driveRpc(
   }
 }
 
-// The directories a run's scratch must stay outside, each as given and as its real path, so a
-// trailing slash or a symbolic link does not hide that a path is inside one.
 async function protectedRoots(): Promise<string[]> {
   const given = ["/tmp", checkout, process.env.HOME, process.env.LEGION_WORKSPACE]
     .filter((root): root is string => typeof root === "string" && isAbsolute(root))
@@ -597,8 +597,6 @@ async function protectedRoots(): Promise<string[]> {
   return [...new Set([...given, ...real])];
 }
 
-// A path is protected when either its form as given or its real path (through every symbolic
-// link) lies inside a protected root.
 async function isProtected(roots: string[], path: string): Promise<boolean> {
   const given = resolve(path);
   const real = await realpath(given).catch(() => given);
@@ -622,7 +620,7 @@ async function run(options: Options): Promise<number> {
   }
   const tmpDir = await realpath(configuredTmp);
   await access(binary, constants.X_OK);
-  const deadline = performance.now() + runMs;
+  const deadline = performance.now() + timeLeft();
   const scratch = await mkdtemp(join(tmpDir, "codegraph-text."));
   const cleanup: Cleanup = [];
   const checks = new Checks();
@@ -643,7 +641,6 @@ async function run(options: Options): Promise<number> {
       .split(delimiter)
       .filter(Boolean)
       .map((file) => resolve(file));
-    // Do not inherit any OMP_SESSION_* variable, credentials, or overrides of HOME/profile paths.
     const env = {
       ...bunCacheOff,
       HOME: home,
@@ -667,8 +664,6 @@ async function run(options: Options): Promise<number> {
     const standin = serveStandin(cleanup, steps.answer);
     requests = standin.requests;
     await writeProfile(profile, standin.base, overlay, overlays);
-    // Reuse the shared per-binary natives cache when it is outside the protected directories.
-    // Otherwise keep the cache and its staging directory under this run's scratch root.
     const cache = process.env.XDG_CACHE_HOME;
     if (!cache || !isAbsolute(cache) || (await isProtected(roots, cache))) {
       process.env.XDG_CACHE_HOME = scratch;

@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,19 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// heldAttestations is Dispatch's attestation store as #11138's workflowstore.PutAttestation keeps
-// it: by key, a write whose (attempt, entry) is not below the held one replaces the fact, and a
-// write below it changes nothing. fail answers the PUT numbered n (from 0) with a transient error,
-// as a Dispatch restart or a 503 answers it.
 type heldAttestations struct {
 	*stepRecordDispatch
 	mu   sync.Mutex
 	n    int
 	fail func(n int) bool
-	held map[dispatch.AttestationKey]dispatch.AttestationWrite
+	held map[dispatch.AttestationKey]report.AttestationWrite
 }
 
-func (d *heldAttestations) PutAttestation(_ context.Context, _ string, key dispatch.AttestationKey, write dispatch.AttestationWrite) error {
+func (d *heldAttestations) PutAttestation(_ context.Context, _ string, key dispatch.AttestationKey, write report.AttestationWrite) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	n := d.n
@@ -37,19 +35,13 @@ func (d *heldAttestations) PutAttestation(_ context.Context, _ string, key dispa
 	if d.fail != nil && d.fail(n) {
 		return errors.New("Dispatch answered 503 Service Unavailable")
 	}
-	if was, ok := d.held[key]; ok && cmp.Or(cmp.Compare(write.Attempt, was.Attempt), cmp.Compare(write.Entry, was.Entry)) < 0 {
+	if was, ok := d.held[key]; ok && cmp.Or(cmp.Compare(*write.Attempt, *was.Attempt), cmp.Compare(*write.Entry, *was.Entry)) < 0 {
 		return nil
 	}
 	d.held[key] = write
 	return nil
 }
 
-// Two writes of one attestation at one (attempt, entry), the second a different verdict, as the
-// core writes a reviewer's "read" at its completion and its "pass" (approveAttestation) or "fail"
-// (rejectedAttestation) at the round, each queue a row. Dispatch replaces the fact on an equal
-// (attempt, entry), so the outbox sends one key's rows in the order they were made: where the first
-// row's PUT fails and backs off, the second waits for it, and Dispatch ends holding the verdict the
-// daemon's task_attestations holds. The control, where no PUT fails, holds it too.
 func TestTheLaterVerdictOfOneAttemptIsTheOneDispatchHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -99,7 +91,7 @@ func TestTheLaterVerdictOfOneAttemptIsTheOneDispatchHolds(t *testing.T) {
 			}
 
 			client := &heldAttestations{stepRecordDispatch: &stepRecordDispatch{outboxDispatch: &outboxDispatch{}},
-				held: map[dispatch.AttestationKey]dispatch.AttestationWrite{}}
+				held: map[dispatch.AttestationKey]report.AttestationWrite{}}
 			if tc.failFirst {
 				client.fail = func(n int) bool { return n == 0 }
 			}
@@ -121,9 +113,9 @@ func TestTheLaterVerdictOfOneAttemptIsTheOneDispatchHolds(t *testing.T) {
 			if !ok {
 				t.Fatalf("Dispatch holds no attestation of %+v", key)
 			}
-			if got.Verdict != daemonHolds {
+			if *got.Verdict != daemonHolds {
 				t.Fatalf("Dispatch holds verdict %q for %+v after every row ran (PUTs: %d); the daemon's task_attestations holds %q",
-					got.Verdict, key, client.n, daemonHolds)
+					*got.Verdict, key, client.n, daemonHolds)
 			}
 		})
 	}

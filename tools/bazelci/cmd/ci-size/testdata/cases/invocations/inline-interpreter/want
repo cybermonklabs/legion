@@ -1,7 +1,0 @@
-exit 0
-REVIEW	python3	.github/workflows/w.yaml#e2e / step 1	packages/web		python3 -I -c	inline code not followed: .github/scripts/inline.sh:3	run by .github/scripts/inline.sh
-REVIEW	node	.github/workflows/w.yaml#e2e / step 1	packages/web		node -e	inline code not followed: .github/scripts/inline.sh:4	run by .github/scripts/inline.sh
-REVIEW	python3	.github/workflows/w.yaml#e2e / step 1	packages/web		python3 -	inline code not followed: .github/scripts/inline.sh:5	run by .github/scripts/inline.sh
-REVIEW	python3	.github/workflows/w.yaml#e2e / step 1	packages/web		python3 -B - manifest.json	inline code not followed: .github/scripts/inline.sh:8	run by .github/scripts/inline.sh
-invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web		bunx playwright test --config e2e/playwright.config.ts --project=shell	1 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/inline.sh
-REVIEW	bun	.github/workflows/w.yaml#e2e / Print the version	.		bun -e	inline code not followed: .github/workflows/w.yaml:11	a step of .github/workflows/w.yaml

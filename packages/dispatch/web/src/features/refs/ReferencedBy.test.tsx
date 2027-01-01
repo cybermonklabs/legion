@@ -1,21 +1,24 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { pressHeld } from "../../__tests__/held-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode, graphNodeFields, referencedByPageAt } from "../../__tests__/graph-fixture";
+import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { BlockItemKind } from "./block-reference";
+import { IssueReferencedBy } from "./IssueReferencedBy";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
+import type { ReferencedByPage } from "./referenced-by-pages";
 import { COMMENT, formTree } from "./task-form-drawing-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -48,11 +51,18 @@ function blockEdge(
   } satisfies GraphEdge;
 }
 
-/** The panel over a client that already holds CORE-1's summary: an excerpt that is the head of
- *  a stored body is drawn by the renderer, which draws a reference in it to CORE-1 as CORE-1's
- *  status mark and its key. */
 function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue(
+    referencedByPageAt(read.node, read.edges ?? [])
+  );
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({
+    count: read.edges?.length ?? 0,
+  });
+  restorePages = () => {
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
+  };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-1"], {
     documents: [],
@@ -61,18 +71,17 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
     status: "in_progress",
     title: "Fix the thing",
   });
+  const List = read.node.kind === "issue" ? IssueReferencedBy : ReferencedBy;
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy reference={reference} />
+        <List reference={reference} />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { client, getReferences, view };
+  return { client, getReferencedByPage, getReferences, view };
 }
 
-/** Each row of `source` as [its excerpt's words, the first link it holds]. The status mark before
- *  an issue's key holds no text, and a space stands between the two. */
 function excerptRows(source: Element): (string | null | undefined)[][] {
   return [...source.querySelectorAll(":scope > ul > li")].map((row) => [
     row.querySelector("p")?.textContent?.replace(/\s+/g, " "),
@@ -80,14 +89,146 @@ function excerptRows(source: Element): (string | null | undefined)[][] {
   ]);
 }
 
-/** The element a reference to CORE-1 renders into, once CORE-1's summary is read: it names the
- *  issue by its key, its status's words and its title. */
 const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Fix the thing"]';
 
 let restore: (() => void) | undefined;
+let restorePages: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+  restorePages?.();
+  restorePages = undefined;
+});
+
+test("Retry keeps the focus while the references are read again", async () => {
+  const unavailable = new Error("References unavailable.");
+  const answer = Promise.withResolvers<ReferencedByPage>();
+  const getReferencedByPage = spyOn(api, "getReferencedByPage")
+    .mockRejectedValueOnce(unavailable)
+    .mockImplementation(() => answer.promise);
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({ count: 0 });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <IssueReferencedBy reference="dispatch://CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await pressHeld(userEvent.setup(), retry, {
+      name: "Retry",
+      sent: () => getReferencedByPage.mock.calls.length - 1,
+    });
+  } finally {
+    await act(async () => answer.reject(unavailable));
+    view.unmount();
+    client.clear();
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
+  }
+});
+
+const RETRIED_LISTS = [
+  ["a document's list", <ReferencedBy key="list" reference="dispatch://CORE/plan" />],
+  ["today's header", <IssueReferencedBy key="list" reference="dispatch://CORE-1" />],
+  ["the new page's Details", <IssueReferencedBy key="list" page reference="dispatch://CORE-1" />],
+] as const;
+
+for (const [name, list] of RETRIED_LISTS) {
+  test.each([
+    ["pressed once", 1],
+    ["pressed twice", 2],
+    ["pressed while its read already waits", 1],
+  ] as const)(
+    `${name}: Retry, %s without a connection, hands the focus on once the references were read`,
+    async (pressed, presses) => {
+      const unavailable = new Error("References unavailable.");
+      const reads = [
+        spyOn(api, "getReferences")
+          .mockRejectedValueOnce(unavailable)
+          .mockResolvedValue({ edges: [], node: graphNodeFields() } as unknown as GraphReferences),
+        spyOn(api, "getReferencedByPage")
+          .mockRejectedValueOnce(unavailable)
+          .mockResolvedValue(referencedByPageAt(graphNode({ id: "CORE-1", kind: "issue" }), [])),
+      ];
+      const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({
+        count: 0,
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const online = onlineManager.isOnline();
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const view = render(
+        <main>
+          <button type="button">Back</button>
+          <MemoryRouter>
+            <QueryClientProvider client={client}>{list}</QueryClientProvider>
+          </MemoryRouter>
+        </main>
+      );
+      try {
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        if (pressed === "pressed while its read already waits") {
+          act(() => {
+            onlineManager.setOnline(false);
+            void client.refetchQueries({ predicate: ({ state }) => state.status === "error" });
+          });
+          expect(client.getQueryCache().findAll({ fetchStatus: "paused" })).toHaveLength(1);
+        }
+        await pressWithoutConnection(userEvent.setup(), retry, "Retry", presses);
+        await act(async () => onlineManager.setOnline(online));
+        await screen.findByText("Nothing references this yet.");
+        expect(reads.map((read) => read.mock.calls.length).filter((calls) => calls > 0)).toEqual([
+          2,
+        ]);
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
+      } finally {
+        onlineManager.setOnline(online);
+        disarm();
+        view.unmount();
+        stopFocusFixup();
+        client.clear();
+        for (const read of [...reads, getReferencedByCount]) read.mockRestore();
+      }
+    }
+  );
+}
+
+test("Retry says it is busy while the references are read again", async () => {
+  const unavailable = new Error("References unavailable.");
+  const answer = Promise.withResolvers<ReferencedByPage>();
+  const getReferencedByPage = spyOn(api, "getReferencedByPage")
+    .mockRejectedValueOnce(unavailable)
+    .mockImplementation(() => answer.promise);
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({ count: 0 });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <IssueReferencedBy reference="dispatch://CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await userEvent.setup().click(retry);
+    await waitFor(() => expect(getReferencedByPage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+    const said = [
+      retry.textContent,
+      retry.getAttribute("aria-label"),
+      retry.getAttribute("aria-description"),
+    ].join(" ");
+    expect(said).toContain("…");
+  } finally {
+    await act(async () => answer.reject(unavailable));
+    view.unmount();
+    client.clear();
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
+  }
 });
 
 test("an answers edge is labelled Answer", async () => {
@@ -148,8 +289,7 @@ test("two blocks of one document version citing the node are two rows under that
 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await within(panel).findByRole("link", { name: "Artifact · OPS-1" });
-  expect(within(panel).getByRole("heading").textContent).toBe("Referenced by (2)");
-  // One source: the document, its header linked to the document itself.
+  expect(within(panel).getByRole("heading").textContent).toBe("Referenced by");
   const sources = panel.querySelectorAll(":scope > ul > li");
   expect(sources).toHaveLength(1);
   const source = within(sources[0] as HTMLElement);
@@ -157,10 +297,6 @@ test("two blocks of one document version citing the node are two rows under that
     "href",
     "/issues/OPS-1/artifacts/notes-md"
   );
-  // Each block its own row, with its own excerpt and a link to that block, its id encoded as
-  // encodeBlockId writes it. The excerpt is the head of the block's text, drawn by the renderer:
-  // the address in it reads as the issue's status mark and its key, never as the characters
-  // `dispatch://CORE-1`.
   expect(sources[0]?.querySelectorAll(":scope > ul > li")).toHaveLength(2);
   await waitFor(() =>
     expect(excerptRows(sources[0] as HTMLElement)).toEqual([
@@ -169,7 +305,6 @@ test("two blocks of one document version citing the node are two rows under that
     ])
   );
   expect(sources[0]?.querySelectorAll(`${CORE_1_DRAWN} svg[data-status-glyph]`)).toHaveLength(2);
-  // Rows written in one version share their time, and still have keys of their own.
   expect(consoleError.mock.calls.some((call) => String(call[0]).includes("same key"))).toBeFalse();
 });
 
@@ -215,7 +350,6 @@ test("a source of one citing node links to where its mention is: a block at the 
     "href",
     "/projects/CORE/documents/handbook-md#b-hold%5Fit"
   );
-  // A one-node source's header is its only link.
   expect(within(panel).getAllByRole("link")).toHaveLength(2);
 });
 
@@ -236,7 +370,6 @@ test("one source citing two blocks of the shown document is two rows, each linke
       },
       created_at: createdAt,
       direction: "in",
-      // Long enough that the row clamps it and offers to expand it.
       excerpt: { text: `Both of these hold: ${"the plan stands as written. ".repeat(12)}` },
       kind: "mentions",
       node: {
@@ -269,7 +402,6 @@ test("one source citing two blocks of the shown document is two rows, each linke
 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await within(panel).findByRole("link", { name: "Comment · OPS-1" });
-  // Each row as [the block it links to, whether its excerpt is expanded].
   const rows = () =>
     [...panel.querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")].map((row) => [
       within(row)
@@ -282,7 +414,6 @@ test("one source citing two blocks of the shown document is two rows, each linke
     ["/issues/CORE-1/spec#b-b", "false"],
   ]);
 
-  // Expand the excerpt of the row citing b only.
   const showMore = within(panel).getAllByRole("button", { name: "Show more" });
   await user.click(showMore[1] as HTMLElement);
   expect(rows()).toEqual([
@@ -290,16 +421,12 @@ test("one source citing two blocks of the shown document is two rows, each linke
     ["/issues/CORE-1/spec#b-b", "true"],
   ]);
 
-  // The comment stops citing a: its row goes, and b's row keeps its link and its expanded excerpt.
   getReferences.mockResolvedValue({ edges: [citing("b")], node });
   await act(() => client.refetchQueries());
   expect(rows()).toEqual([["/issues/CORE-1/spec#b-b", "true"]]);
   expect(consoleError.mock.calls.some((call) => String(call[0]).includes("same key"))).toBeFalse();
 });
 
-/** An edge from block `blockId` of the ask, comment or message `id` on OPS-1, as the graph lists
- *  a mention a part of an ask, or a block of a comment or message, holds: its node is the block,
- *  naming no document, and its parent the item. */
 function itemBlockEdge(kind: BlockItemKind, id: string, blockId: string, text: string) {
   const item = `dispatch://OPS-1/${kind}/${id}`;
   return {
@@ -347,7 +474,6 @@ test("blocks of one comment citing the node are rows under that comment, labelle
   await within(panel).findByText("Beta cites it too.");
   const sources = panel.querySelectorAll<HTMLElement>(":scope > ul > li");
   expect(sources).toHaveLength(2);
-  // The comment is one source: its header names and opens the comment.
   const commentSource = within(sources[0] as HTMLElement);
   expect(commentSource.getByRole("link", { name: "Comment · OPS-1" })).toHaveAttribute(
     "href",
@@ -359,7 +485,6 @@ test("blocks of one comment citing the node are rows under that comment, labelle
       ["Beta cites it too.", `/issues/OPS-1/comments/${comment}#b-b2`],
     ])
   );
-  // A message's one block is a source of one node: its header opens the message at the block.
   const messageSource = within(sources[1] as HTMLElement);
   expect(messageSource.getByRole("link", { name: "Message · OPS-1" })).toHaveAttribute(
     "href",
@@ -373,9 +498,6 @@ test("blocks of one comment citing the node are rows under that comment, labelle
   expect(sources[1]?.querySelector(CORE_1_DRAWN)).not.toBeNull();
 });
 
-// A citing comment or message carries its post's marks, as every read of the post does: a
-// deleted one has no excerpt left and its row prints the deleted line, an edited one carries
-// ` · edited` beside its time, and one that stands carries neither.
 test("a row of a deleted citing post reads as deleted, an edited one says so, and a standing one neither", async () => {
   const postEdge = (
     kind: "comment" | "message",
@@ -400,8 +522,6 @@ test("a row of a deleted citing post reads as deleted, an edited one says so, an
   });
   const { getReferences, view } = renderPanel({
     edges: [
-      // The deleted post was edited first, so ` · edited` can be drawn, and only the row's own
-      // reading of the delete keeps it off.
       postEdge("comment", "11111111-1111-4111-8111-111111111111", {
         deleted_at: "2026-10-20T11:00:00Z",
         deleted_by: { id: "alice", kind: "user" },
@@ -465,7 +585,6 @@ test("parts of one ask citing the node are rows under that ask, named as the ask
   await within(panel).findByRole("link", { name: "Ask · OPS-1" });
   const sources = panel.querySelectorAll<HTMLElement>(":scope > ul > li");
   expect(sources).toHaveLength(1);
-  // The ask is the source: the question and the option are its rows, each linked to its part.
   expect(within(panel).getByRole("link", { name: "Ask · OPS-1" })).toHaveAttribute(
     "href",
     `/issues/OPS-1/asks/${ask}`
@@ -479,9 +598,6 @@ test("parts of one ask citing the node are rows under that ask, named as the ask
   );
 });
 
-// A project document's comment opens on its document's page (`?comment=`), where a `#b-`
-// fragment names a block of the document: a block of that comment links to the comment, with no
-// fragment.
 test("a block of a project document's comment links to its comment, with no fragment", async () => {
   const comment = "11111111-1111-4111-8111-111111111111";
   const item = `dispatch://CORE/artifact/handbook-md/comment/${comment}`;
@@ -530,9 +646,6 @@ test("a block of a project document's comment links to its comment, with no frag
   );
 });
 
-// The server cuts a block's excerpt where no reference crosses the cut, so a block whose text
-// opens with a reference longer than the cut has an empty excerpt, which still names the block
-// the row links to. The row then draws no excerpt at all, not an empty paragraph.
 test("a block whose excerpt the cut left empty is linked to its block and draws no excerpt", async () => {
   const { getReferences, view } = renderPanel({
     edges: [blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", "")],
@@ -559,9 +672,6 @@ test("a block whose excerpt the cut left empty is linked to its block and draws 
   expect(row.querySelector("[data-markdown-preview], .dispatch-markdown")).toBeNull();
 });
 
-// An excerpt is one of two things, and the panel draws each as what it is: the head of a stored
-// body - a citing comment's here - goes through the renderer, so its markdown is read; a citing
-// issue's title is one line of text already, and is shown as the characters it is.
 test("a citing comment's excerpt is rendered, and a citing issue's title is shown as written", async () => {
   const comment = "11111111-1111-4111-8111-111111111111";
   const written = "See [the plan](https://example.test/plan) **first**";
@@ -623,10 +733,6 @@ test("a citing comment's excerpt is rendered, and a citing issue's title is show
   expect(within(sources[1] as HTMLElement).getByText(written)).toBeDefined();
 });
 
-// A citing block of a document is a block of that document, which its node carries as its
-// `parent`: its excerpt is the document's text, so a `#id` in it names the question of that
-// document. And the excerpt is drawn from the reading the server cut it into, never parsed in
-// the page: the row shows the tree's `later` where the excerpt's markdown says `now`.
 test("a document block's excerpt is drawn from its tree and reads a #id against its document", async () => {
   await warmMarkdownRenderer();
   const answers = answerQuestionOf("artifact", "plan-artifact");
@@ -682,9 +788,6 @@ test("a document block's excerpt is drawn from its tree and reads a #id against 
   expect(panel.textContent).toContain(`Decide ${NAMED_QUESTION} later.`);
 });
 
-// `serves` and `needs` are the edge kinds a typed block's `block[]` attributes make
-// (`blocks.json`): a check or a plan task naming a requirement, and a plan task naming another.
-// Read from the block that is named, the edge says what the citing block does for it.
 test("a serves edge reads as served by and a needs edge as needed by", async () => {
   const plan = "dispatch://CORE-1/artifact/plan-md";
   const verification = "dispatch://CORE-1/artifact/verification-md";
@@ -717,11 +820,39 @@ test("a serves edge reads as served by and a needs edge as needed by", async () 
   expect(within(panel).getByRole("link", { name: "needed by · CORE-1" })).toBeTruthy();
 });
 
-// A refresh of the list that fails draws the line over the list it holds, with Retry, as the Inbox
-// card's panel and the Artifacts tab draw it. Retry is held while the read it sent is out, never
-// disabled: the browser takes the focus off a control that turns disabled, which would leave the
-// keyboard reader who pressed it on the page's body. Held, it keeps the focus, and a second press
-// sends no second read.
+test("a link reads the same under either of its names, told apart by what it comes from", async () => {
+  const from = (kind: "artifact" | "component" | "issue", id: string) => ({
+    created_at: "2026-11-30T00:00:00Z",
+    direction: "in" as const,
+    node: { ...graphNodeFields(), id, kind, project: "CORE" },
+    source_seq: null,
+  });
+  const names = {
+    "Attached document": ["attached_to", "part_of", "artifact"],
+    "Blocked issue": ["blocked_by", "needs", "issue"],
+    "Child issue": ["child_of", "part_of", "issue"],
+    Component: ["depends_on", "needs", "component"],
+  } as const;
+  const { getReferences, view } = renderPanel(
+    {
+      edges: Object.entries(names).flatMap(([label, [old, stays, kind]]) =>
+        [old, stays].map((name) => ({ ...from(kind, `${label} by ${name}`), kind: name }))
+      ),
+      node: { ...graphNodeFields(), id: "CORE-1", issue_key: "CORE-1", kind: "issue" },
+    },
+    "dispatch://CORE-1"
+  );
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  for (const label of Object.keys(names)) {
+    expect(await within(panel).findAllByText(`${label} · CORE`), label).toHaveLength(2);
+  }
+});
+
 test("Retry keeps the focus while the read it sent is out, and a press then sends nothing", async () => {
   const read: GraphReferences = {
     edges: [],
@@ -733,7 +864,7 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
       ref: "dispatch://CORE-1",
     },
   };
-  const { client, getReferences, view } = renderPanel(read);
+  const { client, getReferencedByPage, getReferences, view } = renderPanel(read);
   restore = () => {
     getReferences.mockRestore();
     view.unmount();
@@ -742,30 +873,25 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await within(panel).findByText("Nothing references this yet.");
-  getReferences.mockRejectedValueOnce(
+  getReferencedByPage.mockRejectedValueOnce(
     new ApiError(500, { code: "INTERNAL", error: "The read failed." })
   );
   await act(() => client.refetchQueries());
   const retry = await within(panel).findByRole("button", { name: "Retry" });
-  // The read Retry sends is held until the case answers it.
-  const held = Promise.withResolvers<GraphReferences>();
-  getReferences.mockImplementationOnce(() => held.promise);
-  const before = getReferences.mock.calls.length;
+  const held = Promise.withResolvers<ReferencedByPage>();
+  getReferencedByPage.mockImplementationOnce(() => held.promise);
+  const before = getReferencedByPage.mock.calls.length;
   await pressHeld(userEvent.setup(), retry, {
     name: "Retry",
-    sent: () => getReferences.mock.calls.length - before,
+    sent: () => getReferencedByPage.mock.calls.length - before,
   });
 
-  await act(async () => held.resolve(read));
+  await act(async () => held.resolve(referencedByPageAt(read.node, [])));
   await waitFor(() =>
     expect(within(panel).queryByText("Referenced by unavailable.")).not.toBeInTheDocument()
   );
 });
 
-// A graph excerpt is a cut of its text, and the server leaves the task form's comment out of the
-// excerpt's tree where it can tell the comment is the form's. So the page draws the tree it is
-// sent with the empty cut (`EMPTY_CUT`): a comment still in the tree draws as written, and
-// the page hides nothing the server kept, nor changes the tree.
 test("a graph excerpt whose tree holds a task-shaped comment draws it as the server sent it", async () => {
   await warmMarkdownRenderer();
   const tree = formTree("task-form-checked-heading");

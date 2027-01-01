@@ -16,13 +16,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Rank cues authenticate their raw envelope id before they can consume a scoped processed marker.
-// Each delivery finishes synchronously through consumeMessage before the row reads its effects.
 func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 	t.Parallel()
 	t.Run("stored_project_fields", func(t *testing.T) {
@@ -176,7 +175,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 					pair := readBackPair(t, "issue-updated")
 					subject, envelope = pair.subject, pair.envelope
 				}
-				decoded, err := decodeMessage(subject, "RANK", nil, nil, envelope, r.run.spec.RankWatch)
+				decoded, err := decodeMessage(subject, "RANK", envelope, r.run.spec.RankWatch)
 				if err != nil || decoded.Fact == nil {
 					t.Fatalf("decode duplicate cue = %+v, %v", decoded, err)
 				}
@@ -280,9 +279,6 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 	})
 }
 
-// rankReadBack uses the existing delivery rig with both real HTTP readers. Answers come from the
-// capture files. An empty project page retries, unlike the empty issue-feed answer.
-// The mutex protects answers and request records shared with the HTTP server.
 type rankReadBack struct {
 	*readBack
 	projectAnswer, issueAnswer []byte
@@ -296,7 +292,6 @@ func newRankReadBack(t *testing.T, daemon string) *rankReadBack {
 	return newRankReadBackOn(t, daemon, migratedPool(t))
 }
 
-// newRankReadBackOn is newRankReadBack on the database raw, which another daemon's rig may share.
 func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankReadBack {
 	t.Helper()
 	r := &rankReadBack{readBack: newReadBackOn(t, raw), projectAnswer: readBackCapture(t, "log-beyond-horizon.json"),
@@ -308,10 +303,10 @@ func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankRead
 		r.requests = append(r.requests, request.Method+" "+request.URL.RequestURI())
 		var answer []byte
 		switch request.URL.Path {
-		case "/api/v1/events/log":
-			answer = r.projectAnswer
-		case "/api/v1/issues/ACME-1/events":
-			answer = r.issueAnswer
+		case "/api/v2/events":
+			answer = fmt.Appendf(nil, `{"items":%s,"total":null,"limit":1,"offset":0}`, r.projectAnswer)
+		case "/api/v2/issues/ACME-1/events":
+			answer = dispatchtest.RawPage(r.issueAnswer)
 		default:
 			r.mu.Unlock()
 			t.Errorf("unexpected Dispatch read %s", request.URL)
@@ -323,7 +318,7 @@ func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankRead
 		_, _ = w.Write(answer)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, server.Client().Transport)
+	client := dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport)
 	r.run.spec.ReadDispatchProjectEvent = func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error) {
 		r.mu.Lock()
 		r.projectReads = append(r.projectReads, feedRead{project, id})
@@ -374,10 +369,10 @@ func (r *rankReadBack) requireRankReads(t *testing.T, projects, issues []feedRea
 	}
 	var want []string
 	for _, read := range projects {
-		want = append(want, fmt.Sprintf("GET /api/v1/events/log?after=%d&limit=1", read.id-1))
+		want = append(want, fmt.Sprintf("GET /api/v2/events?after=%d&limit=1", read.id-1))
 	}
 	for _, read := range issues {
-		want = append(want, fmt.Sprintf("GET /api/v1/issues/%s/events?ids=%d", read.key, read.id))
+		want = append(want, fmt.Sprintf("GET /api/v2/issues/%s/events?ids=%d", read.key, read.id))
 	}
 	if !reflect.DeepEqual(r.requests, want) {
 		t.Errorf("Dispatch requests = %v, want %v", r.requests, want)

@@ -191,6 +191,9 @@ const (
 	AskStateResolved AskState = "resolved"
 )
 
+// AskStateChoices lists the values that the manifest declares for the "state" attribute, in its order.
+var AskStateChoices = []string{"open", "answered", "resolved"}
+
 func (v AskView) State() (AskState, bool) {
 	value, ok := (*v.values)["state"].(string)
 	return AskState(value), ok
@@ -220,6 +223,9 @@ const (
 	AskUrgencyBlocking AskUrgency = "blocking"
 )
 
+// AskUrgencyChoices lists the values that the manifest declares for the "urgency" attribute, in its order.
+var AskUrgencyChoices = []string{"low", "med", "high", "blocking"}
+
 func (v AskView) Urgency() (AskUrgency, bool) {
 	value, ok := (*v.values)["urgency"].(string)
 	return AskUrgency(value), ok
@@ -247,6 +253,25 @@ func CheckOf(node *Node) CheckView { return CheckOfValues(&node.Attrs.Block) }
 
 // CheckOfValues views a block's attributes, an opener's attributes, or a patch.
 func CheckOfValues(values *BlockValues) CheckView { return CheckView{values: values} }
+
+func (v CheckView) Base() (string, bool) {
+	value, ok := (*v.values)["base"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetBase(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["base"] = value
+}
+
+// ClearBase removes the attribute and reports whether it was present.
+func (v CheckView) ClearBase() bool {
+	_, present := (*v.values)["base"]
+	delete(*v.values, "base")
+	return present
+}
 
 func (v CheckView) Branches() (string, bool) {
 	value, ok := (*v.values)["branches"].(string)
@@ -305,6 +330,25 @@ func (v CheckView) ClearCIRepo() bool {
 	return present
 }
 
+func (v CheckView) Job() (string, bool) {
+	value, ok := (*v.values)["job"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetJob(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["job"] = value
+}
+
+// ClearJob removes the attribute and reports whether it was present.
+func (v CheckView) ClearJob() bool {
+	_, present := (*v.values)["job"]
+	delete(*v.values, "job")
+	return present
+}
+
 func (v CheckView) NegativeControl() (string, bool) {
 	value, ok := (*v.values)["negative_control"].(string)
 	return value, ok
@@ -321,6 +365,37 @@ func (v CheckView) SetNegativeControl(value string) {
 func (v CheckView) ClearNegativeControl() bool {
 	_, present := (*v.values)["negative_control"]
 	delete(*v.values, "negative_control")
+	return present
+}
+
+// CheckProcedure is the string held by the "procedure" attribute. The installed manifest may add choices.
+type CheckProcedure string
+
+const (
+	CheckProcedureProgram CheckProcedure = "program"
+	CheckProcedureQuery   CheckProcedure = "query"
+	CheckProcedureAgent   CheckProcedure = "agent"
+)
+
+// CheckProcedureChoices lists the values that the manifest declares for the "procedure" attribute, in its order.
+var CheckProcedureChoices = []string{"program", "query", "agent"}
+
+func (v CheckView) Procedure() (CheckProcedure, bool) {
+	value, ok := (*v.values)["procedure"].(string)
+	return CheckProcedure(value), ok
+}
+
+func (v CheckView) SetProcedure(value CheckProcedure) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["procedure"] = string(value)
+}
+
+// ClearProcedure removes the attribute and reports whether it was present.
+func (v CheckView) ClearProcedure() bool {
+	_, present := (*v.values)["procedure"]
+	delete(*v.values, "procedure")
 	return present
 }
 
@@ -343,6 +418,25 @@ func (v CheckView) ClearProgram() bool {
 	return present
 }
 
+func (v CheckView) Removes() (bool, bool) {
+	value, ok := (*v.values)["removes"].(bool)
+	return value, ok
+}
+
+func (v CheckView) SetRemoves(value bool) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["removes"] = value
+}
+
+// ClearRemoves removes the attribute and reports whether it was present.
+func (v CheckView) ClearRemoves() bool {
+	_, present := (*v.values)["removes"]
+	delete(*v.values, "removes")
+	return present
+}
+
 func (v CheckView) Run() (string, bool) {
 	value, ok := (*v.values)["run"].(string)
 	return value, ok
@@ -359,6 +453,44 @@ func (v CheckView) SetRun(value string) {
 func (v CheckView) ClearRun() bool {
 	_, present := (*v.values)["run"]
 	delete(*v.values, "run")
+	return present
+}
+
+func (v CheckView) Runner() (string, bool) {
+	value, ok := (*v.values)["runner"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetRunner(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["runner"] = value
+}
+
+// ClearRunner removes the attribute and reports whether it was present.
+func (v CheckView) ClearRunner() bool {
+	_, present := (*v.values)["runner"]
+	delete(*v.values, "runner")
+	return present
+}
+
+func (v CheckView) Selector() (string, bool) {
+	value, ok := (*v.values)["selector"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetSelector(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["selector"] = value
+}
+
+// ClearSelector removes the attribute and reports whether it was present.
+func (v CheckView) ClearSelector() bool {
+	_, present := (*v.values)["selector"]
+	delete(*v.values, "selector")
 	return present
 }
 
@@ -381,6 +513,25 @@ func (v CheckView) ClearServes() bool {
 	return present
 }
 
+func (v CheckView) Statement() (string, bool) {
+	value, ok := (*v.values)["statement"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetStatement(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["statement"] = value
+}
+
+// ClearStatement removes the attribute and reports whether it was present.
+func (v CheckView) ClearStatement() bool {
+	_, present := (*v.values)["statement"]
+	delete(*v.values, "statement")
+	return present
+}
+
 // CheckSubject is the string held by the "subject" attribute. The installed manifest may add choices.
 type CheckSubject string
 
@@ -389,6 +540,9 @@ const (
 	CheckSubjectProduction CheckSubject = "production"
 	CheckSubjectGraph      CheckSubject = "graph"
 )
+
+// CheckSubjectChoices lists the values that the manifest declares for the "subject" attribute, in its order.
+var CheckSubjectChoices = []string{"code", "production", "graph"}
 
 func (v CheckView) Subject() (CheckSubject, bool) {
 	value, ok := (*v.values)["subject"].(string)
@@ -418,6 +572,9 @@ const (
 	CheckSurfaceAPI     CheckSurface = "api"
 )
 
+// CheckSurfaceChoices lists the values that the manifest declares for the "surface" attribute, in its order.
+var CheckSurfaceChoices = []string{"browser", "cli", "api"}
+
 func (v CheckView) Surface() (CheckSurface, bool) {
 	value, ok := (*v.values)["surface"].(string)
 	return CheckSurface(value), ok
@@ -437,6 +594,25 @@ func (v CheckView) ClearSurface() bool {
 	return present
 }
 
+func (v CheckView) TimeLimit() (string, bool) {
+	value, ok := (*v.values)["time_limit"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetTimeLimit(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["time_limit"] = value
+}
+
+// ClearTimeLimit removes the attribute and reports whether it was present.
+func (v CheckView) ClearTimeLimit() bool {
+	_, present := (*v.values)["time_limit"]
+	delete(*v.values, "time_limit")
+	return present
+}
+
 // CheckWhen is the string held by the "when" attribute. The installed manifest may add choices.
 type CheckWhen string
 
@@ -445,6 +621,9 @@ const (
 	CheckWhenAfterMerge    CheckWhen = "after_merge"
 	CheckWhenDefaultBranch CheckWhen = "default_branch"
 )
+
+// CheckWhenChoices lists the values that the manifest declares for the "when" attribute, in its order.
+var CheckWhenChoices = []string{"before_merge", "after_merge", "default_branch"}
 
 func (v CheckView) When() (CheckWhen, bool) {
 	value, ok := (*v.values)["when"].(string)
@@ -462,5 +641,360 @@ func (v CheckView) SetWhen(value CheckWhen) {
 func (v CheckView) ClearWhen() bool {
 	_, present := (*v.values)["when"]
 	delete(*v.values, "when")
+	return present
+}
+
+// PlanTaskView reads and writes one block's attributes without applying defaults.
+type PlanTaskView struct{ values *BlockValues }
+
+// PlanTaskOf views the attributes of node.
+func PlanTaskOf(node *Node) PlanTaskView { return PlanTaskOfValues(&node.Attrs.Block) }
+
+// PlanTaskOfValues views a block's attributes, an opener's attributes, or a patch.
+func PlanTaskOfValues(values *BlockValues) PlanTaskView { return PlanTaskView{values: values} }
+
+func (v PlanTaskView) Agent() (string, bool) {
+	value, ok := (*v.values)["agent"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetAgent(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["agent"] = value
+}
+
+// ClearAgent removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearAgent() bool {
+	_, present := (*v.values)["agent"]
+	delete(*v.values, "agent")
+	return present
+}
+
+func (v PlanTaskView) Attests() ([]string, bool) {
+	value, ok := (*v.values)["attests"].([]string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetAttests(value []string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["attests"] = value
+}
+
+// ClearAttests removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearAttests() bool {
+	_, present := (*v.values)["attests"]
+	delete(*v.values, "attests")
+	return present
+}
+
+func (v PlanTaskView) Docs() ([]string, bool) {
+	value, ok := (*v.values)["docs"].([]string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetDocs(value []string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["docs"] = value
+}
+
+// ClearDocs removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearDocs() bool {
+	_, present := (*v.values)["docs"]
+	delete(*v.values, "docs")
+	return present
+}
+
+func (v PlanTaskView) FixesDefect() (string, bool) {
+	value, ok := (*v.values)["fixes_defect"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetFixesDefect(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["fixes_defect"] = value
+}
+
+// ClearFixesDefect removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearFixesDefect() bool {
+	_, present := (*v.values)["fixes_defect"]
+	delete(*v.values, "fixes_defect")
+	return present
+}
+
+func (v PlanTaskView) Issue() (string, bool) {
+	value, ok := (*v.values)["issue"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetIssue(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["issue"] = value
+}
+
+// ClearIssue removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearIssue() bool {
+	_, present := (*v.values)["issue"]
+	delete(*v.values, "issue")
+	return present
+}
+
+// PlanTaskMerges is the string held by the "merges" attribute. The installed manifest may add choices.
+type PlanTaskMerges string
+
+const (
+	PlanTaskMergesTrue  PlanTaskMerges = "true"
+	PlanTaskMergesFalse PlanTaskMerges = "false"
+)
+
+// PlanTaskMergesChoices lists the values that the manifest declares for the "merges" attribute, in its order.
+var PlanTaskMergesChoices = []string{"true", "false"}
+
+func (v PlanTaskView) Merges() (PlanTaskMerges, bool) {
+	value, ok := (*v.values)["merges"].(string)
+	return PlanTaskMerges(value), ok
+}
+
+func (v PlanTaskView) SetMerges(value PlanTaskMerges) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["merges"] = string(value)
+}
+
+// ClearMerges removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearMerges() bool {
+	_, present := (*v.values)["merges"]
+	delete(*v.values, "merges")
+	return present
+}
+
+func (v PlanTaskView) Model() (string, bool) {
+	value, ok := (*v.values)["model"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetModel(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["model"] = value
+}
+
+// ClearModel removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearModel() bool {
+	_, present := (*v.values)["model"]
+	delete(*v.values, "model")
+	return present
+}
+
+func (v PlanTaskView) Needs() ([]string, bool) {
+	value, ok := (*v.values)["needs"].([]string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetNeeds(value []string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["needs"] = value
+}
+
+// ClearNeeds removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearNeeds() bool {
+	_, present := (*v.values)["needs"]
+	delete(*v.values, "needs")
+	return present
+}
+
+func (v PlanTaskView) Owner() (string, bool) {
+	value, ok := (*v.values)["owner"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetOwner(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["owner"] = value
+}
+
+// ClearOwner removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearOwner() bool {
+	_, present := (*v.values)["owner"]
+	delete(*v.values, "owner")
+	return present
+}
+
+func (v PlanTaskView) Parent() ([]string, bool) {
+	value, ok := (*v.values)["parent"].([]string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetParent(value []string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["parent"] = value
+}
+
+// ClearParent removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearParent() bool {
+	_, present := (*v.values)["parent"]
+	delete(*v.values, "parent")
+	return present
+}
+
+func (v PlanTaskView) PullRequest() (string, bool) {
+	value, ok := (*v.values)["pull_request"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetPullRequest(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["pull_request"] = value
+}
+
+// ClearPullRequest removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearPullRequest() bool {
+	_, present := (*v.values)["pull_request"]
+	delete(*v.values, "pull_request")
+	return present
+}
+
+func (v PlanTaskView) Role() (string, bool) {
+	value, ok := (*v.values)["role"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetRole(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["role"] = value
+}
+
+// ClearRole removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearRole() bool {
+	_, present := (*v.values)["role"]
+	delete(*v.values, "role")
+	return present
+}
+
+func (v PlanTaskView) Serves() ([]string, bool) {
+	value, ok := (*v.values)["serves"].([]string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetServes(value []string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["serves"] = value
+}
+
+// ClearServes removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearServes() bool {
+	_, present := (*v.values)["serves"]
+	delete(*v.values, "serves")
+	return present
+}
+
+func (v PlanTaskView) Size() (float64, bool) {
+	value, ok := heldMinutesValue((*v.values)["size"])
+	return value, ok
+}
+
+func (v PlanTaskView) SetSize(value float64) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["size"] = value
+}
+
+// ClearSize removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearSize() bool {
+	_, present := (*v.values)["size"]
+	delete(*v.values, "size")
+	return present
+}
+
+func (v PlanTaskView) Skills() ([]string, bool) {
+	value, ok := (*v.values)["skills"].([]string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetSkills(value []string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["skills"] = value
+}
+
+// ClearSkills removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearSkills() bool {
+	_, present := (*v.values)["skills"]
+	delete(*v.values, "skills")
+	return present
+}
+
+func (v PlanTaskView) Steps() (string, bool) {
+	value, ok := (*v.values)["steps"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetSteps(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["steps"] = value
+}
+
+// ClearSteps removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearSteps() bool {
+	_, present := (*v.values)["steps"]
+	delete(*v.values, "steps")
+	return present
+}
+
+// PlanTaskWorkspace is the string held by the "workspace" attribute. The installed manifest may add choices.
+type PlanTaskWorkspace string
+
+const (
+	PlanTaskWorkspaceIssue    PlanTaskWorkspace = "issue"
+	PlanTaskWorkspaceWorktree PlanTaskWorkspace = "worktree"
+	PlanTaskWorkspacePod      PlanTaskWorkspace = "pod"
+)
+
+// PlanTaskWorkspaceChoices lists the values that the manifest declares for the "workspace" attribute, in its order.
+var PlanTaskWorkspaceChoices = []string{"issue", "worktree", "pod"}
+
+func (v PlanTaskView) Workspace() (PlanTaskWorkspace, bool) {
+	value, ok := (*v.values)["workspace"].(string)
+	return PlanTaskWorkspace(value), ok
+}
+
+func (v PlanTaskView) SetWorkspace(value PlanTaskWorkspace) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["workspace"] = string(value)
+}
+
+// ClearWorkspace removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearWorkspace() bool {
+	_, present := (*v.values)["workspace"]
+	delete(*v.values, "workspace")
 	return present
 }

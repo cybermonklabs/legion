@@ -13,14 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// mergeBotCheckRuns is the merge-bot check runs at head: App 42's failure then success, and App
-// 99's failure, the newest.
-const mergeBotCheckRuns = `{"total_count":3,"check_runs":[` +
-	`{"id":7,"name":"merge-bot","head_sha":%[1]q,"conclusion":"failure","app":{"id":42}},` +
-	`{"id":9,"name":"merge-bot","head_sha":%[1]q,"conclusion":"success","app":{"id":42}},` +
-	`{"id":11,"name":"merge-bot","head_sha":%[1]q,"conclusion":"failure","app":{"id":99}}]}`
+const mergeBotCheckRuns = `{"total_count":4,"check_runs":[` +
+	`{"id":7,"name":"merge-bot","head_sha":%[1]q,"external_id":"merge-bot-merge-3","status":"completed","conclusion":"failure","app":{"id":42}},` +
+	`{"id":8,"name":"merge-bot","head_sha":%[1]q,"external_id":"merge-bot-merge-2","status":"completed","conclusion":"failure","app":{"id":42}},` +
+	`{"id":9,"name":"merge-bot","head_sha":%[1]q,"external_id":"merge-bot-merge-3","status":"completed","conclusion":"success","app":{"id":42}},` +
+	`{"id":11,"name":"merge-bot","head_sha":%[1]q,"external_id":"merge-bot-merge-3","status":"completed","conclusion":"failure","app":{"id":99}}]}`
 
-// mergeBotCheckClient is a client of App app whose GitHub answers mergeBotCheckRuns at head.
 func mergeBotCheckClient(t *testing.T, app int64) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -51,9 +49,6 @@ func mergeBotCheckClient(t *testing.T, app int64) *githubapp.Client {
 	return c
 }
 
-// The bot's merge-bot check at a head is the latest run its own App posted there: a run of another
-// App, which GitHub does not take for the bot's, changes nothing, and a client that knows no App id
-// answers an error rather than a conclusion it cannot vouch for.
 func TestMergeBotCheckReadsTheLatestRunOfTheBotsApp(t *testing.T) {
 	if got, err := mergebotgithub.New(mergeBotCheckClient(t, 42)).MergeBotCheck(t.Context(), repo, head); err != nil || got != "success" {
 		t.Fatalf("App 42's merge-bot = %q, %v; want its latest run, success", got, err)
@@ -66,10 +61,6 @@ func TestMergeBotCheckReadsTheLatestRunOfTheBotsApp(t *testing.T) {
 	}
 }
 
-// While a mode writes, the App that posts the bot's merge-bot check is the writer App
-// (WithWriterApp), not the reads' own: the writer App's latest run is the bot's check, also beside
-// a client that knows no App id, and a success another App posted, the reads' own included, is
-// ignored.
 func TestMergeBotCheckReadsTheWriterAppsRuns(t *testing.T) {
 	for _, row := range []struct {
 		name          string
@@ -88,4 +79,15 @@ func TestMergeBotCheckReadsTheWriterAppsRuns(t *testing.T) {
 			}
 		})
 	}
+	t.Run("recovers_only_a_matching_failure", func(t *testing.T) {
+		reads := mergebotgithub.New(mergeBotCheckClient(t, 99)).WithWriterApp(42, "legion-implementer")
+		post := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, ExternalID: "merge-bot-merge-3", Conclusion: "failure"}
+		if got, err := reads.CheckRunForPost(t.Context(), repo, post); err != nil || got != 7 {
+			t.Fatalf("the writer's failure run = %d, %v; want run 7", got, err)
+		}
+		post.ExternalID = "merge-bot-merge-4"
+		if got, err := reads.CheckRunForPost(t.Context(), repo, post); err != nil || got != 0 {
+			t.Fatalf("run for an unseen attempt = %d, %v; want none", got, err)
+		}
+	})
 }

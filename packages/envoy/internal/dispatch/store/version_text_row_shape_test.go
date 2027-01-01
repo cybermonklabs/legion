@@ -3,23 +3,16 @@ package store
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
-// Every invalid delta or schema-version shape of a version's form row (artifact_version_forms) is
-// refused with SQLSTATE 23514 (check_violation), while a valid delta form row, the form row of a
-// whole row with and without a schema version, and a form row that records nothing are taken. A
-// form row names its version by id alone, with no foreign key, so each row here names a version
-// id of its own.
 func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openMigratedTestStore(t, latestVersion)
 
-	// No-op where the migrations have created the table.
 	if _, err := s.Pool.Exec(ctx, `
 		create table if not exists artifact_version_forms (
 		  version_id uuid primary key,
@@ -139,9 +132,8 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	for _, tc := range invalid {
 		t.Run("refuses "+tc.name, func(t *testing.T) {
 			_, err := s.Pool.Exec(ctx, insertSQL, tc.textForm, tc.deltaBase, tc.delta, tc.textSHA256, tc.textLength, tc.schemaVersion)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-				t.Errorf("%s: err = %v, want PostgreSQL SQLSTATE 23514 (check_violation)", tc.name, err)
+			if !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+				t.Errorf("%s: err = %v, want PostgreSQL SQLSTATE %s (check_violation)", tc.name, err, pgerrcode.CheckViolation)
 			}
 		})
 	}

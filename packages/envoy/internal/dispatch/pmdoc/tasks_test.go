@@ -23,6 +23,7 @@ func TestCountTasks(t *testing.T) {
 		{"inside a quote", "> - [x] quoted\n", TaskProgress{Done: 1, Total: 1}},
 		{"code is text", "```\n- [ ] not a task\n```\n\n- [x] real\n", TaskProgress{Done: 1, Total: 1}},
 		{"link is not a checkbox", "- [x](https://example.com) link\n", TaskProgress{}},
+		{"a tab in the box", "- [\t] open\n- [x]\tdone\n", TaskProgress{Done: 1, Total: 2}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc, err := Parse(test.markdown)
@@ -32,20 +33,42 @@ func TestCountTasks(t *testing.T) {
 			if got := CountTasks(doc); got != test.want {
 				t.Fatalf("CountTasks = %+v, want %+v", got, test.want)
 			}
+			if got, err := CountTasksMarkdown(test.markdown); err != nil || got != test.want {
+				t.Fatalf("CountTasksMarkdown = %+v, %v; want %+v", got, err, test.want)
+			}
 		})
 	}
 }
 
-// A task item emptied of its text, as a browser leaves one it has just added, renders as a plain
-// `- ` (render.go), so the live tree's count agrees with its stored rendering's: zero.
+// Not parallel: testing.AllocsPerRun counts the allocations of the whole process.
+func TestADocumentWithoutABoxIsCountedWithoutAParse(t *testing.T) {
+	const paragraphs = 1000
+	plain := strings.Repeat("- A line with a [link](https://example.com) and an array[0].\n\n", paragraphs)
+	allocations := func(markdown string, want TaskProgress) float64 {
+		t.Helper()
+		return testing.AllocsPerRun(5, func() {
+			if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
+				t.Fatalf("CountTasksMarkdown = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+	if parsed := allocations(plain+"- [ ] A task\n", TaskProgress{Total: 1}); parsed < paragraphs {
+		t.Fatalf("the control, a document with a task, took %.0f allocations, want one for each of its %d items at least: it was not parsed", parsed, paragraphs)
+	}
+	if got := allocations(plain, TaskProgress{}); got > 10 {
+		t.Errorf("a document without a box took %.0f allocations, want at most 10: it was parsed", got)
+	}
+}
+
 func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
+		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{typedLineBreak}}}},
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
 	}}}}
 	if got := CountTasks(doc); got != (TaskProgress{Done: 0, Total: 1}) {
-		t.Fatalf("CountTasks = %+v, want 0/1: the empty checked item renders as a plain item", got)
+		t.Fatalf("CountTasks = %+v, want 0/1: an empty checked item renders as a plain item", got)
 	}
 	markdown, err := Render(doc)
 	if err != nil {
@@ -60,9 +83,6 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	}
 }
 
-// A task item emptied of its words that holds a block after it renders as a plain item too
-// (render.go), so the live tree's count skips it as its stored rendering's does, and counts the
-// tasks it holds.
 func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{bulletList(false,
@@ -89,11 +109,6 @@ func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	}
 }
 
-// A stored version whose table the Proof schema refuses still has its task items counted. The
-// shape is LEGION-130's stored spec on the first deploy: a code span holding bare pipes in a row
-// of a two-column table, which goldmark reads as six cells, so ParseRendering refuses the whole
-// document (markWideRows) and the reconciliation reported no progress at all for it; LEGION-36
-// and LEGION-179 failed the same way with three and five cells.
 func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 	t.Parallel()
 	const markdown = "## Requirements\n\n" +
@@ -120,11 +135,6 @@ func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 	}
 }
 
-// On every document both can read, CountTasksMarkdown agrees with CountTasks of the parsed tree:
-// the empty item, closed front matter, and an unclosed `---` opener, which Parse reads as front
-// matter dropping the list under it and which a count reading the markdown alone must drop too
-// (the first version of this counter did not, and creation would have stored 1/2 where the
-// document holds 0/0). Markdown the reader cannot read at all is the error.
 func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -180,10 +190,6 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 	}
 }
 
-// A stored version that starts with a byte order mark has its task items counted as Parse counts
-// them, past the mark: `\ufeff- [x] x` holds one task, done, and front matter behind the mark is
-// front matter, so the count is that of the version without the mark. A second mark is the first
-// character of a paragraph, which holds no task, to both reads.
 func TestCountTasksMarkdownDropsOneLeadingByteOrderMark(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -209,8 +215,6 @@ func TestCountTasksMarkdownDropsOneLeadingByteOrderMark(t *testing.T) {
 	}
 }
 
-// A document the Proof schema refuses for a block beside the list - an html block, an unknown
-// typed block - still has its task items counted, as the wide-row table is.
 func TestCountTasksMarkdownCountsPastOtherSchemaRefusals(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, refusal string }{

@@ -1,21 +1,8 @@
 package daemon
 
-// Each builder of a task writes an outbox row, and the outbox copies the row's role, task and phase
-// onto the delivery it hands the claim (the outbox's start). The phase decides what the claim's
-// machine does with the task: a task of a phase the issue has left is dropped rather than sent, a
-// suspension retires it, and its working copy line is written again at its send from the repository
-// the claim's process works (supervise's currentWorkingCopy). A look and an architect's start name
-// no phase, so neither is dropped for the issue's phase. No send changes a working copy, and none
-// waits for another claim of its issue: each role works in its copy in its own turn.
-//
-// So each builder is pinned where it writes its row: its task reaches the role it is for, once,
-// naming the phase it should, and no other role of the issue is sent anything for it. In every case
-// the daemon's own builder writes the row, through the fact the daemon applies or the pass it runs,
-// and the real outbox executes that row against the daemon's machines. The pod update round's asks
-// are pinned beside the fleet round (TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn).
-
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,10 +10,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -35,18 +26,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// builderProject is the Dispatch project of every issue here; its claims, its trees and its
-// runtime are keyed by the normalized token "legion" (claim.ProjectToken).
 const builderProject = "LEGION"
 
-// The issues the cases drive, one tree each. The production check's look runs under checkRoot's
-// closed root.
 const (
 	builderWaitingRoot   = "LEGION-2602"
 	builderLingeringRoot = "LEGION-2603"
@@ -55,13 +43,6 @@ const (
 	builderPlanningRoot  = "LEGION-2606"
 )
 
-// builderRig is one daemon's workflow and supervision over a database of its own: the record
-// store, the workflow engine and admission as the handlers every fact is applied through, the
-// outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
-// claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon_supervision.go wires it for what these cases read: the step check (Deps.StepStands),
-// the root architect's two answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts
-// each claim's machine reports (workflowRuntime.terminal).
 type builderRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -73,11 +54,8 @@ type builderRig struct {
 	sup       *supervisor
 	rt        *fake.Runtime
 	runner    *outbox
-	// workers is the connection each claim's agent is reached over, made when the rig first boots
-	// or restores the claim; it records every prompt the daemon sends that agent.
-	workers map[claim.Token]*fake.Conn
-	// ran is the newest start row the rig has run.
-	ran int64
+	workers   map[claim.Token]*fake.Conn
+	ran       int64
 }
 
 func newBuilderRig(t *testing.T) *builderRig {
@@ -99,7 +77,7 @@ func newBuilderRig(t *testing.T) *builderRig {
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	sup.OnDurableState(answers.terminal)
+	sup.OnDurableState(answers.claimDurableState)
 	return &builderRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
 		workers: map[claim.Token]*fake.Conn{},
@@ -122,7 +100,6 @@ func (r *builderRig) token(issue string, role claim.Role) claim.Token {
 	return mustClaimToken(r.t, issue, role)
 }
 
-// put records each issue as the workflow holds it.
 func (r *builderRig) put(issues ...record.Issue) {
 	r.t.Helper()
 	for _, issue := range issues {
@@ -130,8 +107,6 @@ func (r *builderRig) put(issues ...record.Issue) {
 	}
 }
 
-// openTree opens root's tree lifecycle as admission opened it when the tree first ran, which a
-// tree keeps through its linger: every claim of it is bound to that lifecycle.
 func (r *builderRig) openTree(root string) {
 	r.t.Helper()
 	if _, err := r.st.OpenTreeLifecycle(r.ctx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -139,14 +114,10 @@ func (r *builderRig) openTree(root string) {
 	}
 }
 
-// builderSession is the session the agent of issue's role registers and the file it keeps it in:
-// the one a live claim is seeded with, and the one a claim that keeps none boots on.
 func builderSession(issue string, role claim.Role) (session, file string) {
 	return "ses_" + issue + "_" + string(role), "/sessions/" + issue + "-" + string(role) + ".jsonl"
 }
 
-// live is the claim of issue's role as a running agent leaves it between turns: launched in tree,
-// registered and ready on its session, holding nothing.
 func (r *builderRig) live(tree, issue string, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -156,16 +127,13 @@ func (r *builderRig) live(tree, issue string, role claim.Role) supervise.Claim {
 		PluginContract: r.sup.deps.PluginContract, Locator: workingPane(token)}
 }
 
-// suspended is the claim of issue's role as a close or a linger leaves it: suspended by the daemon
-// with its session kept, so the start that brings it back resumes that session.
 func (r *builderRig) suspended(tree, issue string, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	c := r.live(tree, issue, role)
-	c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByDaemon, nil
+	c.State, c.Locator = supervise.StateQueued, nil
 	return c
 }
 
-// admitClaims writes each claim as the daemon admits one, bound to its tree's lifecycle.
 func (r *builderRig) admitClaims(claims ...supervise.Claim) {
 	r.t.Helper()
 	for _, c := range claims {
@@ -175,8 +143,6 @@ func (r *builderRig) admitClaims(claims ...supervise.Claim) {
 	}
 }
 
-// restoreClaims builds the machine of every claim the store holds, as a boot restores them, each
-// with its agent's connection.
 func (r *builderRig) restoreClaims() {
 	r.t.Helper()
 	claims, err := snapshotClaims(r.ctx, r.st, "legion")
@@ -191,8 +157,6 @@ func (r *builderRig) restoreClaims() {
 	}
 }
 
-// worker is the connection the agent of token's claim is reached over, registered the first time
-// it is asked for.
 func (r *builderRig) worker(token claim.Token) *fake.Conn {
 	if conn, ok := r.workers[token]; ok {
 		return conn
@@ -203,23 +167,16 @@ func (r *builderRig) worker(token claim.Token) *fake.Conn {
 	return conn
 }
 
-// apply is one fact as the daemon applies it: through the engine and admission, in one transaction
-// keyed by its id.
 func (r *builderRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
-// complete is a phase worker's completion as the completion route applies it (applyCompletion),
-// keyed by its id, which the workflow takes.
 func (r *builderRig) complete(id string, fact intake.HandoffComplete) {
 	r.t.Helper()
 	applyCompletion(r.t, r.pool, id, fact, r.engine, r.admission)
 }
 
-// run runs every start row the outbox holds past the last one the rig ran, oldest first, as the
-// supervise lane runs one — leased, executed and finished — and waits for every send that started.
-// These are the rows the builders wrote; nothing here writes one.
 func (r *builderRig) run() {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
@@ -252,10 +209,9 @@ func (r *builderRig) run() {
 	r.settle()
 }
 
-// settle waits for every send any machine started to have had its outcome handled.
 func (r *builderRig) settle() {
 	for _, m := range r.sup.supervised() {
-		m.Wait()
+		testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
 	}
 }
 
@@ -273,20 +229,15 @@ func (r *builderRig) claimOf(issue string, role claim.Role) supervise.Claim {
 	return r.machine(issue, role).Claim()
 }
 
-// handle hands the claim of issue's role ev, as a source that hands a machine its event directly
-// does, and waits for the send it may start.
 func (r *builderRig) handle(issue string, role claim.Role, ev supervise.Event) {
 	r.t.Helper()
 	m := r.machine(issue, role)
 	if err := m.Handle(r.ctx, ev); err != nil {
 		r.t.Fatalf("%s's %s handled %T: %v", issue, role, ev, err)
 	}
-	m.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
 }
 
-// boot is the agent of issue's role coming up on the launch its claim stands at: the shim's hello,
-// the agent's registration and its ready, on the session the claim keeps, or a fresh one for a
-// claim that has none. The ready is what sends a task the claim holds.
 func (r *builderRig) boot(issue string, role claim.Role) {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -308,7 +259,6 @@ func (r *builderRig) boot(issue string, role claim.Role) {
 	}
 }
 
-// delivered is the delivery id of every prompt the agent of issue's role was sent, in order.
 func (r *builderRig) delivered(issue string, role claim.Role) []string {
 	r.t.Helper()
 	conn, ok := r.workers[r.token(issue, role)]
@@ -322,7 +272,6 @@ func (r *builderRig) delivered(issue string, role claim.Role) []string {
 	return ids
 }
 
-// wantSent holds issue's role to one prompt, of the task delivered as id.
 func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
 	r.t.Helper()
 	if got := r.delivered(issue, role); !slices.Equal(got, []string{id}) {
@@ -330,7 +279,6 @@ func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
 	}
 }
 
-// wantNothingSent holds issue's role to nothing at all: no task held and no prompt.
 func (r *builderRig) wantNothingSent(issue string, role claim.Role) {
 	r.t.Helper()
 	if held := r.claimOf(issue, role).Pending; held != nil {
@@ -341,7 +289,6 @@ func (r *builderRig) wantNothingSent(issue string, role claim.Role) {
 	}
 }
 
-// heldTask is the task the claim of issue's role holds, which the start row the rig ran gave it.
 func (r *builderRig) heldTask(issue string, role claim.Role) supervise.Delivery {
 	r.t.Helper()
 	held := r.claimOf(issue, role).Pending
@@ -351,17 +298,12 @@ func (r *builderRig) heldTask(issue string, role claim.Role) supervise.Delivery 
 	return *held
 }
 
-// TestEachBuildersTaskReachesItsOwnRoleOnce pins five builders where each writes its row (see the
-// file's comment): a look and the root architect's start reach their role naming no phase, the
-// three phase tasks reach the phase owner alone, once each, and a phase task goes at once while
-// another role of the issue is in a turn.
 func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		run  func(r *builderRig)
 	}{
-		{"a production check's look reaches its role naming no phase", aLookNamesNoPhase},
 		{"the root architect's start from admission reaches the architect naming no phase", theArchitectsStartNamesNoPhase},
 		{"a mid-phase re-admission sends the phase owner alone its task", aReadmissionSendsThePhaseOwnerAlone},
 		{"the resume task of a phase owner that comes back ready is sent once", aReadyOwnersResumeTaskIsSentOnce},
@@ -371,38 +313,6 @@ func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 	}
 }
 
-// aLookNamesNoPhase: a production check's look is a start with no phase (workflow's startLook),
-// fenced on the check and its look rather than on a phase, because it runs after the issue's close.
-// The checking role reads production with the working copy as the issue's last phase left it. The
-// look here is the wake a pending report named, coming due as the fact its check_wake row applies
-// (the outbox's checkWake), under a closed root whose linger suspended the implementer the check
-// records: the look's start resumes it and its ready sends the look.
-func aLookNamesNoPhase(r *builderRig) {
-	root := checkRoot()
-	check := openCheck(root, "a1b2c3d4")
-	check.LookOpen = false
-	r.put(root)
-	putProductionCheck(r.t, r.pool, r.records, check)
-	r.openTree(root.Key)
-	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleImplementer))
-	r.restoreClaims()
-
-	r.apply("check-wake", intake.CheckWakeDue{Issue: root.Key, Look: 1, OpenedAt: check.OpenedAt, Reason: "the deploy has not carried the merge"})
-	r.run()
-	r.boot(root.Key, claim.RoleImplementer)
-
-	look := r.heldTask(root.Key, claim.RoleImplementer)
-	if look.Phase != "" || look.CheckLook.Look != 2 || !strings.HasPrefix(look.Task, "Production check of ") {
-		r.t.Fatalf("the implementer holds %+v, want look 2 of the check, naming no phase", look)
-	}
-	r.wantSent(root.Key, claim.RoleImplementer, look.ID)
-}
-
-// theArchitectsStartNamesNoPhase: the start admission writes for a tree's root architect names no
-// phase, since an architect works no phase of its own. That start carries a task only when the root
-// keeps a decision nobody in its tree heard (ParkedDecisionTask), so a person answers an ask of the
-// root while it waits in `todo` for its slot; the controller's tick then admits it, the architect's
-// start launches the architect, and its ready sends the task naming that decision.
 func theArchitectsStartNamesNoPhase(r *builderRig) {
 	const ask = "ask-1"
 	r.put(record.Issue{Key: builderWaitingRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -421,13 +331,248 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 	r.wantSent(builderWaitingRoot, claim.RoleArchitect, start.ID)
 }
 
-// aReadmissionSendsThePhaseOwnerAlone: a person sets a closed root back to `todo` inside its
-// linger, and the promotion that re-admits it brings back every role of its mid-phase child that
-// has run (admit's startMidPhaseMembers). The owner of the child's phase is given the task that
-// carries the phase on, on a start that names the phase, and is sent it once. Every other role
-// comes back on a start that names the phase too, but carries no task, so nothing is sent to it:
-// such a role is brought back so that a person can talk to it, and the work of the phase is the
-// owner's.
+type phaseTaskBoard struct {
+	*readmitTaskBoard
+	store          *store.Store
+	issue          string
+	task           string
+	attempt        string
+	team           string
+	confirmed      map[uint64]report.Binding
+	retiredThrough uint64
+}
+
+func (b *phaseTaskBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	key := claim.TaskLaunch{Issue: issue, Task: b.task, Attempt: attempt, Launch: number}
+	saved, err := b.store.ReadTaskLaunch(ctx, key, b.team)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if issue != b.issue || attempt != b.attempt || binding.TeamRun != b.team || binding.ReadinessRevision != 6 ||
+		binding.BindingID != saved.BindingID || saved.EndedAt != nil || err != nil || number != b.retiredThrough+1 {
+		return report.Confirmation{}, fmt.Errorf("unexpected confirmation for %v: binding=%+v retired through %d read error=%v",
+			key, binding, b.retiredThrough, err)
+	}
+	b.confirmed[number] = binding
+	return report.Confirmation{Placement: &b.placement}, nil
+}
+
+func (b *phaseTaskBoard) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	key := claim.TaskLaunch{Issue: issue, Task: b.task, Attempt: attempt, Launch: number}
+	saved, err := b.store.ReadTaskLaunch(ctx, key, b.team)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if issue != b.issue || attempt != b.attempt || saved.EndedAt == nil || err != nil ||
+		b.confirmed[number].BindingID != saved.BindingID || number != b.retiredThrough+1 {
+		return report.Retirement{}, fmt.Errorf("unexpected retirement for %v: launch=%+v retired through %d read error=%v",
+			key, saved, b.retiredThrough, err)
+	}
+	b.retiredThrough = number
+	return report.Retirement{}, nil
+}
+
+func (b *phaseTaskBoard) confirmation(number uint64) (report.Binding, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	binding, found := b.confirmed[number]
+	return binding, found
+}
+
+type phaseTaskFixture struct {
+	t        *testing.T
+	work     *workflowRuntime
+	board    *phaseTaskBoard
+	snapshot dispatch.WorkflowSnapshot
+	slot     dispatch.WorkflowTaskSlot
+	token    claim.Token
+	machine  *supervise.Machine
+}
+
+type phaseTaskSpecs struct {
+	supervise.Specs
+}
+
+func (s phaseTaskSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.Specs.SpawnSpec(ctx, c)
+	if err != nil {
+		return spec, err
+	}
+	repository := "acme/fallback"
+	if task, ok := taskLaunchFrom(ctx); ok && task.Placement.Repository != "" {
+		repository = task.Placement.Repository
+	}
+	spec.Repository, err = ghrepo.Parse("task placement repository", repository)
+	return spec, err
+}
+
+func setPhaseTaskDeps(st *store.Store, sup *supervisor) {
+	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	sup.deps.TaskSessionOwed = st.TaskSessionOwed
+	sup.deps.Specs = phaseTaskSpecs{Specs: sup.deps.Specs}
+}
+
+func newPhaseTaskFixture(t *testing.T, st *store.Store, runner *outbox, issue string, definition dispatch.WorkflowTask) *phaseTaskFixture {
+	t.Helper()
+	board := &phaseTaskBoard{readmitTaskBoard: newReadmitTaskBoard("LEGION"), store: st, issue: issue, task: definition.ID,
+		confirmed: make(map[uint64]report.Binding)}
+	board.placement = report.Placement{Workspace: "issue", PlaceKey: issue, Repository: definition.Repository}
+	r := &phaseTaskFixture{t: t, board: board,
+		work: &workflowRuntime{pool: st.Pool(), records: runner.records, bootStore: st, dispatch: board,
+			dispatchProject: "LEGION", projectID: "legion", outbox: runner, log: quietLogger()},
+		snapshot: dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+			Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{definition}}},
+		slot:  dispatch.WorkflowTaskSlot{ID: definition.ID, Key: definition.ID, Ready: true, ReadinessRevision: 5},
+		token: mustClaimToken(t, issue, claim.Role(definition.Role)),
+	}
+	sup := runner.supervisor
+	r.reconcile()
+	granted := board.granted()
+	team, err := st.TaskTeamRun(t.Context(), issue)
+	if err != nil || team == "" || len(granted) != 1 {
+		t.Fatalf("take %s of %s: team=%q attempts=%v error=%v, want one granted attempt", definition.ID, issue, team, granted, err)
+	}
+	board.attempt, board.team = granted[0], team
+	r.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: granted[0], TaskKey: definition.ID,
+		TeamRun: team, Current: true, Definition: definition}}
+	r.slot = dispatch.WorkflowTaskSlot{ID: definition.ID, Key: definition.ID, TeamRun: team, Attempt: granted[0], LaunchReady: true, ReadinessRevision: 6}
+	r.reconcile()
+	m, unpin, found, err := sup.MachineOf(t.Context(), r.token)
+	if err != nil || !found {
+		t.Fatalf("load the machine for %s: found=%t error=%v", r.token, found, err)
+	}
+	t.Cleanup(unpin)
+	r.machine = m
+	return r
+}
+
+func (r *phaseTaskFixture) reconcile() {
+	r.t.Helper()
+	ctx := r.t.Context()
+	if err := r.work.settleTaskDeliveries(ctx, r.snapshot); err != nil {
+		r.t.Fatalf("settle launches of %s: %v", r.slot.Key, err)
+	}
+	r.snapshot.Tasks = []dispatch.WorkflowTaskSlot{r.slot}
+	facts, slots, _ := taskGraphInputs(r.snapshot, taskIssueFacts{admitted: true}, r.slot.TeamRun, time.Now())
+	actions := taskgraph.Decide(facts)
+	if len(actions) != 1 || actions[0].Kind != taskgraph.Launch {
+		r.t.Fatalf("actions for %s = %+v, want exactly one launch", r.snapshot.Issue, actions)
+	}
+	if err := r.work.launchSelectedTask(ctx, r.snapshot, slots[actions[0].Task]); err != nil {
+		r.t.Fatalf("reconcile launches of %s: %v", r.slot.Key, err)
+	}
+	if r.machine != nil {
+		testwait.Returns(r.t, "the task worker's decisions in flight to end", r.machine.Wait)
+	}
+}
+
+func (r *phaseTaskFixture) latest(number uint64) store.SavedTaskLaunch {
+	r.t.Helper()
+	l, found, err := r.work.bootStore.LatestTaskLaunch(r.t.Context(), r.snapshot.Issue, r.slot.Key, r.slot.Attempt)
+	if err != nil || !found || l.Launch != number || l.Claim != r.token || l.ProcessGeneration == 0 || l.EndedAt != nil {
+		r.t.Fatalf("latest launch = %+v (found=%t error=%v), want live launch %d of %s bound to a process", l, found, err, number, r.token)
+	}
+	return l
+}
+
+func (r *phaseTaskFixture) give(number uint64, session string) store.SavedTaskLaunch {
+	r.t.Helper()
+	r.latest(number)
+	if _, found := r.board.confirmation(number); !found {
+		r.t.Fatalf("the board never confirmed launch %d", number)
+	}
+	attempt := &r.snapshot.Attempts[0]
+	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.board.placement})
+	r.reconcile()
+	l := r.latest(number)
+	c := r.machine.Claim()
+	if p := c.Pending; l.Session != session || c.Session != session || c.Generation != l.ProcessGeneration ||
+		p == nil || p.ID != l.BindingID || p.TaskLaunch == nil || *p.TaskLaunch != l.TaskLaunch {
+		r.t.Fatalf("claim %s in session %q holds %+v, want delivery for session %q under launch %+v", c.Token, c.Session, p, session, l)
+	}
+	binding, found := r.board.confirmation(number)
+	if !found || binding.Session != session || binding.BindingID != l.BindingID {
+		r.t.Fatalf("Dispatch confirmed %+v (found=%t), want session %q on launch %+v", binding, found, session, l)
+	}
+	attempt.Launches[len(attempt.Launches)-1].Session = binding.Session
+	return l
+}
+
+func (r *phaseTaskFixture) relaunch(first store.SavedTaskLaunch) {
+	r.t.Helper()
+	r.reconcile()
+	ended, err := r.work.bootStore.ReadTaskLaunch(r.t.Context(), first.TaskLaunch, first.TeamRun)
+	if err != nil || ended.EndedAt == nil {
+		r.t.Fatalf("read the dead process's launch: %+v, error=%v, want its durable end", ended, err)
+	}
+	if next := r.latest(first.Launch + 1); next.ProcessGeneration <= first.ProcessGeneration {
+		r.t.Fatalf("the replacement launch reuses process generation %d", next.ProcessGeneration)
+	}
+	r.snapshot.Attempts[0].Launches[0].Retired = true
+}
+
+func (r *phaseTaskFixture) retireRelaunchNotice() string {
+	r.t.Helper()
+	notice := r.machine.Claim().Pending
+	if notice == nil {
+		return ""
+	}
+	if !notice.Relaunch() || notice.TaskLaunch != nil {
+		r.t.Fatalf("the returned worker holds %+v, want only a relaunch notice before its task is given", notice)
+	}
+	for _, ev := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: r.token, DeliveryID: notice.ID},
+		supervise.StreamTurnEnd{Claim: r.token},
+		supervise.StreamPromptResult{Claim: r.token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"},
+	} {
+		if err := r.machine.Handle(r.t.Context(), ev); err != nil {
+			r.t.Fatalf("retire the relaunch notice with %T: %v", ev, err)
+		}
+	}
+	testwait.Returns(r.t, "the relaunch notice to retire", r.machine.Wait)
+	if p := r.machine.Claim().Pending; p != nil {
+		r.t.Fatalf("the returned worker still holds %+v after its relaunch notice", p)
+	}
+	return notice.ID
+}
+
+func wantPhaseTaskPrompts(t *testing.T, conn *fake.Conn, text, notice string, launches ...store.SavedTaskLaunch) {
+	t.Helper()
+	var want, given []string
+	byID := make(map[string]store.SavedTaskLaunch, len(launches))
+	for _, launch := range launches {
+		want = append(want, launch.BindingID)
+		byID[launch.BindingID] = launch
+	}
+	notices := 0
+	for _, prompt := range conn.Prompts() {
+		if notice != "" && prompt.DeliveryID == notice {
+			notices++
+			continue
+		}
+		body, raw, marked := strings.Cut(prompt.Message, "\n\nTask report identity: ")
+		if !marked {
+			t.Errorf("unexpected prompt %s: %s", prompt.DeliveryID, prompt.Message)
+			continue
+		}
+		given = append(given, prompt.DeliveryID)
+		launch := byID[prompt.DeliveryID]
+		var identity reportTaskIdentity
+		if err := json.Unmarshal([]byte(raw), &identity); err != nil || identity.Run != launch.Attempt ||
+			identity.Launch != launch.Launch || identity.BindingID != launch.BindingID {
+			t.Errorf("prompt %s has task identity %s, want %s launch %d binding %s", prompt.DeliveryID, raw,
+				launch.Attempt, launch.Launch, launch.BindingID)
+		}
+		if !strings.Contains(body, text) {
+			t.Errorf("prompt %s did not carry %q: %s", prompt.DeliveryID, text, body)
+		}
+	}
+	if notice != "" && notices != 1 {
+		t.Errorf("prompted with recovery notice %s %d times, want once", notice, notices)
+	}
+	if !slices.Equal(given, want) {
+		t.Errorf("task prompts = %v, want %v in order", given, want)
+	}
+}
+
 func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
 	until := time.Now().Add(time.Hour)
@@ -439,81 +584,94 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 		Project: builderProject, Tree: root.Key, Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "V"})
 	r.openTree(root.Key)
+	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
+		ArtifactID: "approved-spec", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
 	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleArchitect), r.suspended(root.Key, builderMember, claim.RoleImplementer))
 	for _, role := range others {
 		r.admitClaims(r.suspended(root.Key, builderMember, role))
 	}
+	onTheClaimsStore(r.sup, r.st, false)
+	setPhaseTaskDeps(r.st, r.sup)
 	r.restoreClaims()
 
-	// The root closed with no merge in its record: a person's confirmation that its work never
-	// merged (D17) is what lets the todo take today's re-admission.
-	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
-	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
-		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
-	// The owner's start waits for the child's own admission slot (workflow.StartOrOwe), which the
-	// pass after the one that wrote it grants, as the controller's next tick does.
-	r.apply("tick-after-the-readmission", intake.ControllerTick{})
-	r.run()
-	r.boot(builderMember, claim.RoleImplementer)
-	for _, role := range others {
-		if resumed := len(resumesOf(r.rt, r.token(builderMember, role))); resumed != 1 {
-			r.t.Fatalf("the re-admission resumed the child's %s %d times, want its session brought back once by its own start", role, resumed)
+	var childReads []string
+	r.admission.UseTaskReader(func(key string) {
+		if key != root.Key {
+			childReads = append(childReads, key)
 		}
-		r.boot(builderMember, role)
+	})
+	r.apply("tick-while-lingering", intake.ControllerTick{})
+	if len(childReads) != 0 || len(launchesSince(r.rt, r.token(builderMember, claim.RoleImplementer), 0)) != 0 {
+		r.t.Fatal("while its root lingers, the child's task was read or its implementer was launched")
 	}
 
-	want := resumeTaskOf(r.t, r.pool, r.engine, builderMember)
-	resume := r.heldTask(builderMember, claim.RoleImplementer)
-	if resume.Task != want {
-		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q", resume, want)
+	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
+	move := asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 6, Type: "issue.updated",
+		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true, PersonActor: alice.ID, Labels: []string{"legion"}})
+	r.apply("todo-again", move)
+	readmitted := readIssue(r.t, r.pool, root.Key)
+	if readmitted == nil || readmitted.Readmitted() == nil || readmitted.Readmitted().Seq != move.Seq {
+		r.t.Fatalf("after todo the root is %+v, want re-admission at revision %d", readmitted, move.Seq)
 	}
-	r.wantSent(builderMember, claim.RoleImplementer, resume.ID)
+	if !slices.Equal(childReads, []string{builderMember}) {
+		r.t.Fatalf("re-admission asked to read the tasks of %v, want one read of %s", childReads, builderMember)
+	}
+	const text = "Continue implementing the child."
+	task := newPhaseTaskFixture(r.t, r.st, r.runner, childReads[0], dispatch.WorkflowTask{
+		ID: "build", Role: "implementer", Agent: "implementer", Type: "implementation", Repository: root.Repo, Text: text})
+	r.boot(builderMember, claim.RoleImplementer)
+	session, _ := builderSession(builderMember, claim.RoleImplementer)
+	first := task.give(1, session)
+	task.reconcile()
+	wantPhaseTaskPrompts(r.t, r.worker(task.token), text, "", first)
+	if rows := startRowsOf(r.t, r.pool, builderMember); len(rows) != 0 {
+		r.t.Errorf("re-admission left legacy starts for the child: %v", rows)
+	}
+	if starts := launchesSince(r.rt, task.token, 0); len(starts) != 1 || starts[0].Spec.Repository.String() != root.Repo {
+		r.t.Errorf("the child's implementer launched %+v, want one launch in %s", starts, root.Repo)
+	}
 	for _, role := range others {
+		if got := launchesSince(r.rt, r.token(builderMember, role), 0); len(got) != 0 {
+			r.t.Errorf("re-admission launched the child's %s: %+v", role, got)
+		}
 		r.wantNothingSent(builderMember, role)
 	}
 }
 
-// aReadyOwnersResumeTaskIsSentOnce: a phase owner whose claim becomes ready with nothing pending
-// is given its phase's task again (workflow's readyWorkerTask), on a start that names the phase.
-// The tester's process dies mid-testing and the machine relaunches its session; the relaunched
-// agent's ready is the claim becoming ready with nothing pending, which the daemon applies as a
-// fact (workflowRuntime.terminal) read against the claim the store holds. The implementer, idle on
-// the same issue, is sent nothing.
 func aReadyOwnersResumeTaskIsSentOnce(r *builderRig) {
 	issue := record.Issue{Key: builderTestingRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: builderTestingRoot, Title: "Workflow", Phase: phase.Testing, Generation: 1,
 		Status: "in_progress", Rank: "U", HandedOver: true}
-	seedWorkflowTree(r.t, r.dsn(), "legion", issue, r.live(issue.Key, issue.Key, claim.RoleImplementer),
-		r.live(issue.Key, issue.Key, claim.RoleTester))
+	seedWorkflowTree(r.t, r.dsn(), "legion", issue, r.live(issue.Key, issue.Key, claim.RoleImplementer))
+	onTheClaimsStore(r.sup, r.st, false)
+	setPhaseTaskDeps(r.st, r.sup)
 	r.restoreClaims()
-
+	const text = "Finish testing the change."
+	task := newPhaseTaskFixture(r.t, r.st, r.runner, issue.Key, dispatch.WorkflowTask{
+		ID: "test", Role: "tester", Agent: "tester", Type: "testing", Repository: issue.Repo, Text: text})
+	r.boot(issue.Key, claim.RoleTester)
+	session, _ := builderSession(issue.Key, claim.RoleTester)
+	first := task.give(1, session)
 	tester := r.claimOf(issue.Key, claim.RoleTester)
+	calls := len(r.rt.Calls())
 	r.handle(issue.Key, claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *tester.Locator, Kind: runtime.Gone, At: time.Now()}})
+	task.relaunch(first)
 	r.boot(issue.Key, claim.RoleTester)
-	if resumed := len(resumesOf(r.rt, tester.Token)); resumed != 1 {
-		r.t.Fatalf("the tester's death relaunched its session %d times, want once", resumed)
+	notice := task.retireRelaunchNotice()
+	second := task.give(2, session)
+	task.reconcile()
+	if resumes := launchesSince(r.rt, tester.Token, calls); len(resumes) != 1 || resumes[0].Method != "Resume" ||
+		resumes[0].Spec.ResumeSessionID != session || resumes[0].Spec.ResumeSessionFile != tester.SessionFile {
+		r.t.Fatalf("the tester's death resumed %+v, want one resume of %s", resumes, tester.SessionFile)
 	}
-	start := theOneStartRow(r.t, r.pool, issue.Key)
-	if start.role != claim.RoleTester || start.stands != phase.Testing || start.task != resumeTaskOf(r.t, r.pool, r.engine, issue.Key) {
-		r.t.Fatalf("the ready wrote the start %+v, want the tester's testing resume task", start)
+	wantPhaseTaskPrompts(r.t, r.worker(tester.Token), text, notice, first, second)
+	if rows := startRowsOf(r.t, r.pool, issue.Key); len(rows) != 0 {
+		r.t.Errorf("the returning tester's issue has legacy starts: %v", rows)
 	}
-	r.run()
-
-	resume := r.heldTask(issue.Key, claim.RoleTester)
-	if want := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row.ID); resume.ID != want {
-		r.t.Fatalf("the tester holds %+v, want the task of the ready's start row, %s", resume, want)
-	}
-	r.wantSent(issue.Key, claim.RoleTester, resume.ID)
 	r.wantNothingSent(issue.Key, claim.RoleImplementer)
 }
 
-// aPhaseStartGoesAtOnceBesideATurn: a transition starts its phase's worker on one row that carries
-// the task and names the phase (Engine.started, through workflow.StartOrOwe). The planner completes
-// planning from inside its turn, as the handoff route applies that completion, and the implementer
-// the transition creates comes up while that turn still runs: its ready sends its phase task at
-// once, beside the planner's open turn, since the send changes no working copy and so waits for no
-// other claim. The planner is sent nothing.
 func aPhaseStartGoesAtOnceBesideATurn(r *builderRig) {
 	issue := record.Issue{Key: builderPlanningRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: builderPlanningRoot, Title: "Workflow", Phase: phase.Planning, Generation: 1,
@@ -527,7 +685,6 @@ func aPhaseStartGoesAtOnceBesideATurn(r *builderRig) {
 	}
 	r.restoreClaims()
 
-	// The planner is in the turn it completes planning from.
 	r.handle(issue.Key, claim.RolePlanner, supervise.StreamTurnStart{Claim: planner})
 	r.complete("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
 		Summary: "planned", HandoffRecord: "plan-1", HandoffVersion: 1})

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When the list of agent sessions that Dispatch keeps has expired, the Inbox and the reads of asks answer as soon as the Envoy listener gives a new list.
+  They no longer wait until Dispatch has stored that list in its database, which took many seconds on a busy disk.
+  They also take a list that another Dispatch process has just stored, and do not ask the listener again.
+time: 2026-12-29T07:00:00.000000000Z
+custom:
+    Issue: ask-reads-listener-answer

@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# build-listener.sh SOURCE OUT builds the Envoy listener (packages/envoy/cmd/listener) and the
-# fixturebuckets command (packages/envoy/internal/testnats/cmd/fixturebuckets) of one source into
-# the directory OUT, as OUT/listener and OUT/fixturebuckets, for scope.ts. fixturebuckets is built
-# beside the listener because no listener creates a bucket it copies: scope.ts provisions the NATS
-# server with it before the edge listener starts.
-#
-# SOURCE is one of:
-#   - a build directory of packages/envoy/scripts/build-dispatch-build.sh, whose COMMIT file names
-#     the commit;
-#   - a commit of this repository;
-#   - a tree that holds packages/envoy/go.mod, such as a mutant worktree, built as it stands.
-# A commit is built from `git archive` of it, extracted into a directory of its own under OUT that
-# is removed after the build, so no file of this checkout's working tree reaches the binaries.
-# OUT/listener.source names what was built: `commit <sha>`, or `tree <path> <HEAD sha>[ dirty]`.
 set -euo pipefail
 
 fail() {
@@ -24,17 +10,29 @@ fail() {
 source_arg=$1
 out=$2
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=../lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 
 build() {
   local envoy=$1
-  (cd -- "$envoy" && GOTOOLCHAIN=auto go build -o "$out/" ./cmd/listener ./internal/testnats/cmd/fixturebuckets) ||
+  (cd -- "$envoy" && GOTOOLCHAIN=auto go build -o "$out/" ./cmd/listener &&
+    GOTOOLCHAIN=auto go build $(nats_server_stamp .) -o "$out/" ./internal/testnats/cmd/fixturebuckets) ||
     fail "go build of the listener and fixturebuckets in $envoy failed"
 }
 
-if [ -f "$source_arg/COMMIT" ] || ! [ -f "$source_arg/packages/envoy/go.mod" ]; then
+source_mod=
+if [ ! -f "$source_arg/COMMIT" ] && [ -d "$source_arg/packages/envoy" ]; then
+  source_real=$(cd -- "$source_arg" && pwd -P)
+  source_mod=$(GOWORK=off go -C "$source_real/packages/envoy" env GOMOD 2>/dev/null) || source_mod=
+  case "$source_mod" in
+    "$source_real/"*) ;;
+    *) source_mod= ;;
+  esac
+fi
+if [ -f "$source_arg/COMMIT" ] || ! [ -f "$source_mod" ]; then
   if [ -f "$source_arg/COMMIT" ]; then
     commit=$(<"$source_arg/COMMIT")
   else

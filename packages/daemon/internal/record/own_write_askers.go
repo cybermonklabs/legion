@@ -4,26 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// OwnWriteAsker is one status write the daemon makes in Dispatch fenced on a reading, a row of
-// own_write_askers, with who asked for it: the issue, the sequence of the reading the write is
-// fenced on (ReadingSeq), the status it writes, who asked (RequesterPerson, claim.RoleController
-// or claim.RoleArchitect, and "" for the daemon's own write, which no caller asked for), Person,
-// the person who asked through the operator's grant, empty for every other asker, Operation, the
-// write's identity: the Idempotency-Key a write a caller asked for is sent under (api's
-// sendOwnWrite), or the identity of the daemon's own writer (the outbox's row, an acceptance's
-// request), and LandedSeq, the sequence of the write's last event on the issue as Dispatch answered
-// the write, 0 until then. API writes keep the sequence after Dispatch confirms they landed.
-// That includes a direct close rollback, which names no asker. The outbox and the original
-// acceptance write name no asker and do not keep LandedSeq. Dispatch
-// records every such write as the daemon's, so its writer records the row before the write goes,
-// and a real event of the issue past the reading takes it (intake's ApplyFact): the write's own
-// event, or the route's own fact at its sequence.
 type OwnWriteAsker struct {
 	Issue      string
 	ReadingSeq int64
@@ -34,22 +23,12 @@ type OwnWriteAsker struct {
 	LandedSeq  int64
 }
 
-// SameWrite says whether other is the write asker is: the same status at the same reading of the
-// same issue, asked by the same asker. A write a caller asked for is the same write whatever its
-// operation, since a route asking again for it sends it under the key the row holds and Dispatch's
-// keyed layer settles the two as one; the daemon's own write, which no caller asked for, is only its
-// own writer's (Operation), since two such writers send requests of their own.
 func (asker OwnWriteAsker) SameWrite(other OwnWriteAsker) bool {
 	return asker.Issue == other.Issue && asker.ReadingSeq == other.ReadingSeq && asker.Status == other.Status &&
 		asker.Requester == other.Requester && asker.Person == other.Person &&
 		(asker.Requester != "" || asker.Operation == other.Operation)
 }
 
-// Fence is the message the daemon posts on asker's issue to end any chance that asker's write lands
-// later, once one of the daemon's own status writes of the issue is due at that same reading while
-// asker's write has not settled: Dispatch refuses a write fenced on a sequence after which any event
-// came, so a write that has not landed by the message never lands. A write that landed before the
-// message stands, and its event takes asker's row.
 func (asker OwnWriteAsker) Fence() string {
 	who := "itself"
 	switch {
@@ -59,17 +38,14 @@ func (asker OwnWriteAsker) Fence() string {
 		who = "the " + string(asker.Requester)
 	}
 	return fmt.Sprintf("The daemon's write of %s to %s at sequence %d for %s had not settled when another write of its status was due: "+
-		"this message ends any chance that it lands later, and one that landed before it stands.", asker.Issue, asker.Status, asker.ReadingSeq, who)
+		"this comment ends any chance that it lands later, and one that landed before it stands.", asker.Issue, asker.Status, asker.ReadingSeq, who)
 }
 
-// ownWriteAskerColumns are the columns a row is read by, and ownWriteAskerInserted those a write's
-// writer records, before any landed sequence is known.
 const (
 	ownWriteAskerColumns  = `issue, reading_seq, status, requester, person, operation, landed_seq`
 	ownWriteAskerInserted = `issue, reading_seq, status, requester, person, operation`
 )
 
-// scanOwnWriteAsker reads one row selected by ownWriteAskerColumns.
 func scanOwnWriteAsker(row pgx.Row) (OwnWriteAsker, error) {
 	var asker OwnWriteAsker
 	var requester string
@@ -87,13 +63,6 @@ func (s *Postgres) RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker Own
 	case asker.Operation == "":
 		return OwnWriteAsker{}, false, fmt.Errorf("record the asker of the status write of %s at sequence %d: it names no operation", asker.Issue, asker.ReadingSeq)
 	}
-	// An insert that meets another transaction's uncommitted insert or delete at the reading waits
-	// for that transaction, and yields to the row that holds the reading once it ends. A read in the
-	// insert's own statement would read the rows as they stood when the insert began, before that
-	// commit: no row where that transaction recorded one, or a row deleted since. So the row is read
-	// in a statement after the insert, which at read committed begins once the insert has ended and
-	// reads the row that holds the reading then; where that row has been deleted since, it reads
-	// none, and the insert is made again.
 	for {
 		held, err := scanOwnWriteAsker(tx.QueryRow(ctx, `insert into own_write_askers (`+ownWriteAskerInserted+`) values ($1, $2, $3, $4, $5, $6)
 			on conflict (issue, reading_seq) do nothing returning `+ownWriteAskerColumns,
@@ -122,6 +91,12 @@ func (s *Postgres) DropOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWr
 	return nil
 }
 
+// LandOwnWriteAsker keeps landedSeq on the record of asker's write. On a record that names a
+// requester, written under its request key, it is the sequence of the write's last event as
+// Dispatch's answer to that write names it, and intake reads it so. On a record that names none,
+// which intake reads no landing on, the outbox keeps a sequence at which Dispatch shows the issue at
+// the record's status past its reading: Dispatch's answer to the write, or a retry's read that finds
+// the status. That says the write's effect stands, not which event made it.
 func (s *Postgres) LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker, landedSeq int64) error {
 	if landedSeq <= asker.ReadingSeq {
 		return fmt.Errorf("land the status write of %s at sequence %d: Dispatch answered sequence %d, no event past the reading", asker.Issue, asker.ReadingSeq, landedSeq)
@@ -131,6 +106,19 @@ func (s *Postgres) LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWr
 		return fmt.Errorf("land the status write of %s at sequence %d at %d: %w", asker.Issue, asker.ReadingSeq, landedSeq, err)
 	}
 	return nil
+}
+
+// OwnWriteLanded reports whether a record of the daemon's own write of issue to status, read at or
+// after readFrom, has landed: Dispatch showed the issue at that status past the record's reading, so
+// an observation made at readFrom or before is older than the write's effect.
+func OwnWriteLanded(ctx context.Context, s Store, tx pgx.Tx, issue, status string, readFrom int64) (bool, error) {
+	askers, err := s.OwnWriteAskersBelow(ctx, tx, issue, math.MaxInt64)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(askers, func(asker OwnWriteAsker) bool {
+		return asker.Status == status && asker.LandedSeq > 0 && asker.ReadingSeq >= readFrom
+	}), nil
 }
 
 func (s *Postgres) OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue string, seq int64) ([]OwnWriteAsker, error) {
@@ -146,6 +134,9 @@ func (s *Postgres) OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue str
 }
 
 func (s *Postgres) OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct issue from own_write_askers where requester <> '' order by issue`)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose status writes a caller asked for: %w", err)
@@ -158,7 +149,11 @@ func (s *Postgres) OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string
 }
 
 func (s *Postgres) TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error) {
-	asker, err := scanOwnWriteAsker(tx.QueryRow(ctx, `with taken as (delete from own_write_askers where issue = $1 and reading_seq < $2 returning `+ownWriteAskerColumns+`)
+	asker, err := scanOwnWriteAsker(tx.QueryRow(ctx, `with taken as (delete from own_write_askers where issue = $1 and reading_seq < $2 returning `+ownWriteAskerColumns+`),
+		readings as (select (regexp_match(operation, '^legion:outbox:([0-9]+)(:[0-9]+)?$'))[1]::bigint as id, min(reading_seq) as reading_seq
+			from taken where operation ~ '^legion:outbox:[0-9]+(:[0-9]+)?$' group by 1),
+		kept as (update outbox o set first_reading = r.reading_seq from readings r
+			where o.id = r.id and o.issue = $1 and (o.first_reading is null or o.first_reading > r.reading_seq) returning o.id)
 		select `+ownWriteAskerColumns+` from taken order by reading_seq desc limit 1`, issue, seq))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

@@ -1,19 +1,15 @@
-import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { Schema } from "@legion/proof-editor/display";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { pictureClassName } from "../refs/DispatchPicture";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DispatchReferenceRoute } from "../refs/routes";
-import { pictureView } from "./picture-view";
+import { pictureView, type WatchPicture } from "./picture-view";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// Milkdown's `image` node: `src`/`alt`/`title` strings and a `toDOM` that writes them onto an
-// `<img>`.
 const schema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -34,13 +30,10 @@ function picture(src: string, alt = "") {
 }
 
 const noCaret = () => {};
-/** A watcher for tests whose source pins a version or names no artifact: it is never called. */
 const noWatch = () => {
   throw new Error("watchPicture called for a pinned source");
 };
 
-/** A watcher the test drives: `report` sends the latest picture to the view, and `stopped`
- *  counts the view's unsubscribes. */
 function fakeWatch(initial?: string) {
   const fake = {
     asked: [] as string[],
@@ -78,10 +71,6 @@ function linkOf(dom: HTMLElement): HTMLAnchorElement {
   return link;
 }
 
-// The dashboard is served from an origin, where a picture's same-origin bytes route resolves.
-// happy-dom's page starts at `about:blank`, where no relative `src` resolves and every picture
-// errors as its `src` is set, so these tests put the page on one. The test DOM is happy-dom's
-// window (`__tests__/setup.ts` registers it), which TypeScript knows only as the DOM's.
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";
 
@@ -192,16 +181,12 @@ test("a version the browser cannot draw becomes a link to the artifact's page", 
   const click = new MouseEvent("mousedown", { bubbles: true, button: 0 });
   link.dispatchEvent(click);
   expect(view.stopEvent?.(click)).toBe(true);
-  // A primary-button press on the link puts the caret beside the picture, so the selection the
-  // editor restores when Firefox focuses it is next to the link; a secondary button does not.
   expect(caretPlaced).toBe(1);
   link.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
   expect(caretPlaced).toBe(1);
 });
 
 test("an error raised as the source is set is not missed", () => {
-  // At `about:blank` a relative `src` fails to parse, and happy-dom raises `error` from the
-  // attribute setter itself - the earliest a browser can.
   testWindow.happyDOM.setURL("about:blank");
 
   const dom = wrapper("dispatch://CORE-1/artifact/notes-md@v1", "notes.md");
@@ -240,17 +225,14 @@ test("a source that pins no version is its link until the latest version is know
   expect(img.getAttribute("src")).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3");
   expect(img.getAttribute("alt")).toBe("shot.png");
   expect(dom.querySelector("a")).toBeNull();
-  // The picture's events are the editor's again, as a pinned picture's are.
   const press = new MouseEvent("mousedown", { bubbles: true, button: 0 });
   img.dispatchEvent(press);
   expect(view.stopEvent?.(press)).toBe(false);
 
-  // A new version uploaded while the document is open replaces the picture.
   latest.report("/api/v1/issues/CORE-1/artifacts/shot-png/versions/4");
   expect(pictureOf(dom).getAttribute("src")).toBe(
     "/api/v1/issues/CORE-1/artifacts/shot-png/versions/4"
   );
-  // A target that stops being a picture reads as its link again.
   latest.report(undefined);
   expect(dom.querySelector("img")).toBeNull();
   expect(linkOf(dom).getAttribute("data-dispatch-href")).toBe(
@@ -297,7 +279,6 @@ test("only the picture that opened the full-size layer closes it", () => {
   const second = view("dispatch://CORE-1/artifact/shot-png@v2");
   const click = () => new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
   pictureOf(first.dom as HTMLElement).dispatchEvent(click());
-  // A click that reaches the second picture while the first's layer is open opens nothing.
   pictureOf(second.dom as HTMLElement).dispatchEvent(click());
   expect(document.querySelectorAll('[data-testid="picture-lightbox"]')).toHaveLength(1);
 
@@ -346,10 +327,8 @@ test("a plain click on a picture opens it at full size; a modified click does no
   expect(lightbox?.querySelector("img")?.getAttribute("src")).toBe(
     "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
   );
-  // A second click that reaches the picture while it is open opens no second layer.
   img.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
   expect(document.querySelectorAll('[data-testid="picture-lightbox"]')).toHaveLength(1);
-  // A click anywhere on it closes it, and it leaves the page.
   lightbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
@@ -369,4 +348,189 @@ test("a picture from elsewhere, or a reference the grammar refuses, is drawn by 
     expect(dom.hasAttribute("data-dispatch-doc-picture")).toBe(false);
     expect(view.stopEvent).toBeUndefined();
   }
+});
+
+function linkedPicture(src: string, alt: string, link: string, linkTitle = "") {
+  const schema = loadedEngine()?.schema;
+  if (schema === undefined) throw new Error("the Markdown engine did not load");
+  return schema.node("image", { alt, link, linkTitle, src });
+}
+
+function linkedView(src: string, link: string, watch: WatchPicture = noWatch, caret = noCaret) {
+  const view = pictureView(linkedPicture(src, "shot.png", link, "lt"), document, caret, watch);
+  const anchor = view.dom as HTMLElement;
+  const wrapper = anchor.querySelector<HTMLElement>("[data-dispatch-doc-picture]");
+  if (anchor.tagName !== "A" || wrapper?.parentElement !== anchor) {
+    throw new Error(`the view is no link holding the picture's wrapper: ${anchor.outerHTML}`);
+  }
+  return { anchor, view, wrapper };
+}
+
+test("a linked picture from another website is the schema's drawing: the picture inside its link", () => {
+  const view = pictureView(
+    linkedPicture("https://example.invalid/logo.png", "logo", "https://u.com", "lt"),
+    document,
+    noCaret,
+    noWatch
+  );
+  const anchor = view.dom as HTMLElement;
+
+  expect(anchor.tagName).toBe("A");
+  expect(anchor.getAttribute("href")).toBe("https://u.com");
+  expect(anchor.getAttribute("title")).toBe("lt");
+  expect(anchor.querySelector("img")?.getAttribute("src")).toBe("https://example.invalid/logo.png");
+  expect(view.stopEvent).toBeUndefined();
+});
+
+test("a linked Dispatch picture at a version is drawn inside its link, whose click is the link's", () => {
+  let caretPlaced = 0;
+  const { anchor, view, wrapper } = linkedView(
+    "dispatch://CORE-1/artifact/shot-png@v1",
+    "https://u.com",
+    noWatch,
+    () => {
+      caretPlaced += 1;
+    }
+  );
+
+  expect(anchor.getAttribute("href")).toBe("https://u.com");
+  expect(anchor.getAttribute("title")).toBe("lt");
+  expect(wrapper.getAttribute("data-dispatch-doc-picture")).toBe(
+    "dispatch://CORE-1/artifact/shot-png@v1"
+  );
+  const img = pictureOf(wrapper);
+  expect(img.getAttribute("src")).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+  expect(img.className).toBe(pictureClassName);
+  const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+  img.dispatchEvent(click);
+  expect(click.defaultPrevented).toBe(false);
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
+  const press = new MouseEvent("mousedown", { bubbles: true, button: 0 });
+  img.dispatchEvent(press);
+  expect(view.stopEvent?.(press)).toBe(false);
+  expect(caretPlaced).toBe(0);
+});
+
+test("a linked Dispatch picture that pins no version is its short form inside the link until its latest version is known", () => {
+  const latest = fakeWatch();
+  const { anchor, view, wrapper } = linkedView(
+    "dispatch://CORE-1/artifact/shot-png",
+    "https://u.com",
+    latest.watch
+  );
+
+  expect(wrapper.textContent).toBe("CORE-1 shot-png");
+  expect(wrapper.firstElementChild?.tagName).toBe("SPAN");
+  expect(anchor.querySelectorAll("a")).toHaveLength(0);
+  const press = new MouseEvent("mousedown", { bubbles: true, button: 0 });
+  wrapper.firstElementChild?.dispatchEvent(press);
+  expect(view.stopEvent?.(press)).toBe(false);
+
+  latest.report("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3");
+  const img = pictureOf(wrapper);
+  expect(img.getAttribute("src")).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3");
+  const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+  img.dispatchEvent(click);
+  expect(click.defaultPrevented).toBe(false);
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
+
+  latest.report(undefined);
+  expect(wrapper.textContent).toBe("CORE-1 shot-png");
+  expect(anchor.querySelectorAll("a")).toHaveLength(0);
+  view.destroy?.();
+  expect(latest.stopped).toBe(1);
+});
+
+test("a linked Dispatch picture whose version fails is its short form inside the link", () => {
+  const { anchor, wrapper } = linkedView("dispatch://CORE-1/artifact/notes-md@v1", "https://u.com");
+
+  pictureOf(wrapper).dispatchEvent(new Event("error"));
+
+  expect(wrapper.querySelector("img")).toBeNull();
+  expect(wrapper.textContent).toBe("CORE-1 notes-md");
+  expect(wrapper.firstElementChild?.tagName).toBe("SPAN");
+  expect(anchor.querySelectorAll("a")).toHaveLength(0);
+  expect(anchor.getAttribute("href")).toBe("https://u.com");
+});
+
+test("a Dispatch picture linked to dispatch:// carries the address its click opens", () => {
+  const { anchor, wrapper } = linkedView(
+    "dispatch://CORE-1/artifact/shot-png@v1",
+    "dispatch://CORE-2"
+  );
+
+  expect(anchor.getAttribute("data-dispatch-href")).toBe("dispatch://CORE-2");
+  expect(pictureOf(wrapper).getAttribute("src")).toBe(
+    "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
+  );
+});
+
+test("a linked Dispatch picture makes no picture of its dispatch:// source", () => {
+  const made = spyOn(document, "createElement");
+  let pictures: HTMLElement[];
+  try {
+    linkedView("dispatch://CORE-1/artifact/shot-png@v1", "https://u.com");
+    linkedView("dispatch://CORE-1/artifact/shot-png", "dispatch://CORE-2", fakeWatch().watch);
+    pictures = made.mock.results
+      .map(({ value }) => value as HTMLElement)
+      .filter((element) => element.tagName === "IMG");
+  } finally {
+    made.mockRestore();
+  }
+
+  expect(pictures.map((picture) => picture.getAttribute("src"))).toEqual([
+    "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1",
+  ]);
+});
+
+test("a link no text link would draw draws no anchor: the picture is drawn as an unlinked one", () => {
+  const web = pictureView(
+    linkedPicture("https://example.invalid/logo.png", "logo", "javascript:alert(1)"),
+    document,
+    noCaret,
+    noWatch
+  );
+  expect((web.dom as HTMLElement).tagName).toBe("IMG");
+
+  const dispatch = pictureView(
+    linkedPicture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png", "javascript:alert(1)"),
+    document,
+    noCaret,
+    noWatch
+  );
+  const wrapper = dispatch.dom as HTMLElement;
+  expect(wrapper.tagName).toBe("SPAN");
+  expect(wrapper.querySelector("a")).toBeNull();
+  const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+  pictureOf(wrapper).dispatchEvent(click);
+  expect(click.defaultPrevented).toBe(true);
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
+  dispatch.destroy?.();
+});
+
+test("an unlinked Dispatch picture of the editor's own schema keeps its full-size view and its caret", () => {
+  let caretPlaced = 0;
+  const view = pictureView(
+    linkedPicture("dispatch://CORE-1/artifact/shot-png@v1", "shot.png", ""),
+    document,
+    () => {
+      caretPlaced += 1;
+    },
+    noWatch
+  );
+  const wrapper = view.dom as HTMLElement;
+  expect(wrapper.tagName).toBe("SPAN");
+
+  const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+  pictureOf(wrapper).dispatchEvent(click);
+  expect(click.defaultPrevented).toBe(true);
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
+
+  pictureOf(wrapper).dispatchEvent(new Event("error"));
+  const link = linkOf(wrapper);
+  expect(link.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png?v=1");
+  link.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  expect(caretPlaced).toBe(1);
+  view.destroy?.();
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });

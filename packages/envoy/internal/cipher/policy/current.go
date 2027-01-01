@@ -8,13 +8,14 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Current is the live policy. The first load must succeed; a later load that fails keeps the
@@ -35,8 +36,15 @@ import (
 // under that type (readValues), so a value no mint could use is refused
 // (ReasonValueMalformed) from the load that first lists it, at pod start too, rather than at the
 // first mint an agent needed. A secret of no type is never read, and a load that lists what the
-// one before listed reads no value. The value is decoded and dropped: it is never logged, counted
-// by value or kept.
+// one before listed reads no value. A value that decodes is checked against its upstream where the
+// loader checks values (Loader.CheckValue), and one whose check failed is read and checked again
+// by the next load or reread, until appCheckFailures checks in a row of one github-app-kms App and
+// Cloud KMS key version have failed: that check is then parked (ValueCheckParkedMessage), and a
+// load or reread that reads such a value still reads it and checks it at most once each
+// parkedCheckEvery (mayCheck), at once where a check of that App and key version passed elsewhere
+// in the process (Loader.ValueChecked) or where a load within parkedCheckHourly of the park
+// publishes a new Version, and Activate once more before the process serves. The value
+// is decoded and dropped: it is never logged, counted by value or kept.
 type Current struct {
 	loader Loader
 	set    atomic.Pointer[Set]
@@ -67,6 +75,36 @@ type Current struct {
 	now                 func() time.Time
 	descriptor          []byte
 	configurationDigest string
+	// checksMu guards checks, which a value read consults and records without the writer lock
+	// (mayCheck, checked).
+	checksMu sync.Mutex
+	// checks is, for each App and Cloud KMS key version a github-app-kms value names whose check
+	// (Loader.CheckValue) has run since its last check that passed or that GitHub refused, the run
+	// of its checks (appCheckRun). It lives as long as the process: a restart starts with none.
+	checks map[appCheck]*appCheckRun
+	// staged is set while this process has yet to activate its profile generation (Activate):
+	// set then holds a placeholder of no secret and no committed revision, which every fenced
+	// operation refuses, while base holds the prepared load, published by no commit, and every
+	// publish is held back.
+	staged atomic.Bool
+	// prepared is a staged Current's candidate, the commit of the load base holds, and preparedAt
+	// the moment that load began; cleared once the Current activates. Guarded by mu.
+	prepared   policyrev.Candidate
+	preparedAt time.Time
+	// offered is set once Activate has begun offering the prepared candidate: from then on only
+	// Activate prepares a new one, after withdrawing the offer, and Refresh refuses.
+	offered atomic.Bool
+	// unpublished is set while set holds the staged placeholder rather than a set this process
+	// published, so the first publish of a committed set is the process's first (publish).
+	// Guarded by mu.
+	unpublished bool
+	// every and clk are the reload's period and clock, which Activate starts the reload on for a
+	// Current that waited.
+	every time.Duration
+	clk   clock.Clock
+	// activated is closed once this Current publishes a set of a committed revision: at NewCurrent
+	// for one that was not staged, and by Activate for one that was.
+	activated chan struct{}
 }
 
 // valueKey is what a type secret's value is decoded under: the version of the value the listing
@@ -111,6 +149,73 @@ type valueOutcome struct {
 	err     error
 	refused bool
 	why     string
+	version string
+}
+
+// appCheck is what the loader's check of a github-app-kms value asks GitHub about
+// (Loader.CheckValue): the App the value names and the Cloud KMS key version that signs its JSON
+// Web Token, as secrets.ParseValue reads them.
+type appCheck struct{ app, keyVersion string }
+
+// appCheckRun is what Current knows of the checks of one appCheck since its last check that passed
+// or that GitHub refused: how many failed in a row (failed), the secrets whose own check of it
+// failed (names), and parkedAt, the moment the run reached appCheckFailures, zero until then.
+// triedAt is when its latest try began, a try being any check mayCheck let run but the first of a
+// secret outside names once the run parked, and version the Version of the set Current published
+// then.
+type appCheckRun struct {
+	failed   int
+	names    map[string]bool
+	parkedAt time.Time
+	triedAt  time.Time
+	version  string
+}
+
+const (
+	// appCheckFailures is how many checks in a row of one App and Cloud KMS key version may fail
+	// before Current parks that check (mayCheck, ValueCheckParkedMessage).
+	appCheckFailures = 3
+	// parkedCheckEvery is the least time from one check of a parked App and key version to the
+	// next, but for a check that passed elsewhere, a load of a new Version within
+	// parkedCheckHourly of the park, and Activate's re-check (recheckParked).
+	parkedCheckEvery = time.Hour
+	// parkedCheckHourly is how long after the park any load or reread that reads the value checks
+	// it, once parkedCheckEvery has passed since its last check, and a load of a Version other
+	// than the one at its last check checks it at once.
+	parkedCheckHourly = 24 * time.Hour
+)
+
+// ValueCheckParkedMessage is the line Current writes, at WARN, when the loader's check of a
+// github-app-kms value (Loader.CheckValue) has failed appCheckFailures times in a row for one App
+// and Cloud KMS key version, and Current parks that check (mayCheck): name is the whole name in the
+// store of the secret whose check failed last, app and kms_key_version what its value names, error
+// that check's failure, next_try the moment from which the first load or reread that reads the
+// value checks it again, and hourly_until the end of the parkedCheckHourly in which any load or
+// reread checks it, once each parkedCheckEvery, and the first load of each new policy version
+// checks it at once. After that a staged broker's own load, a load of another policy version or a
+// reread of such a secret checks it, still once each parkedCheckEvery at most, and Activate checks
+// it once before the process serves. A load or reread that reads it checks it at once, with no
+// wait, when a check of the same App and key version made elsewhere in the process, such as a
+// release's mint, has passed since (Loader.ValueChecked), which check asks GitHub nothing. A park
+// writes one line: a try that fails after it writes none, and a check that passes or that GitHub
+// refuses ends the park.
+const ValueCheckParkedMessage = "broker: a github-app-kms secret's App check failed 3 times in a row and is parked: it is tried hourly from next_try and at each new policy version until hourly_until, then on a staged load, a new policy version or a reread, at activation, and once another check of its App and key version passes"
+
+// errCheckParked is what a value read comes to when the check of the App and key version its
+// github-app-kms value names is parked and no try is due (mayCheck), so no check ran: readValues
+// records it as a read that failed, which writes no line where that secret's reads were failing
+// already, and it counts as no check.
+var errCheckParked = fmt.Errorf("the check of the GitHub App and Cloud KMS key version this value names failed %d times in a row and is parked, and no try of it is due", appCheckFailures)
+
+// readCause is what made a value read (readValues), which a parked check's try is due by
+// (mayCheck).
+type readCause struct {
+	// reread is the name of the stored secret a reread (RefreshOne, RefreshUnserved) reads, and ""
+	// for a load: a reload, a staged broker's load or a catch-up.
+	reread string
+	// activation is, for Activate's re-check (recheckParked), each parked App and key version it
+	// has checked, so it checks each once; it is nil for every other read.
+	activation map[appCheck]bool
 }
 
 // NewCurrent loads the policy once, failing when that load fails, reads and decodes the value of
@@ -123,7 +228,12 @@ type valueOutcome struct {
 // line, at its first failure, and the reload that ends it one LoadRecoveredMessage line, as
 // enroll.ServingClock.Run does for its beats, so an outage of any length is two lines and not one
 // for each interval. A reload that fails once ctx has ended, the broker shutting down, is no
-// failed load and writes nothing.
+// failed load and writes nothing. A first load whose commit of this process's profile generation
+// waits (policyrev.ErrActivationWaiting), with a Loader.Activation to wait on, leaves the Current
+// staged instead: it publishes nothing of that load, and it does not reload until Activate has
+// committed or adopted a head of its generation, which the caller runs once the rest of its start
+// has succeeded. It reads the values that load lists as any load does (readValues), recording
+// what they come to and publishing none of it.
 func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Current, error) {
 	return NewCurrentOn(ctx, loader, every, clock.Real())
 }
@@ -136,7 +246,8 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now}
+	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, checks: map[appCheck]*appCheckRun{},
+		now: clk.Now, every: every, clk: clk, activated: make(chan struct{})}
 	if loader.Revisions != nil {
 		var err error
 		c.descriptor, c.configurationDigest, err = loader.Configuration.Descriptor()
@@ -144,21 +255,40 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 			return nil, err
 		}
 	}
-	// The loader weighs a secret waiting for its value by c's clock, which PendingValue reads too,
-	// so the two never answer differently. Load and LoadOne run under the writer lock, which SetNow
-	// holds while it changes the clock.
 	c.loader.now = func() time.Time { return c.now() }
-	for attempt := 0; ; attempt++ {
+	for moved := 0; ; {
 		err := c.Refresh(ctx)
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, policyrev.ErrHeadMoved) || attempt == 2 {
+		if !errors.Is(err, policyrev.ErrHeadMoved) || moved == 2 {
 			return nil, err
 		}
+		moved++
 	}
+	if c.Staged() {
+		return c, nil
+	}
+	close(c.activated)
+	c.reloadEvery(ctx)
+	return c, nil
+}
+
+// stage makes c staged: its set a placeholder of no secret and no committed revision, which every
+// fenced operation refuses, until Activate publishes the head. The caller holds mu.
+func (c *Current) stage() {
+	placeholder := NewSet(map[string]Secret{})
+	placeholder.groups = c.loader.Groups
+	c.set.Store(placeholder)
+	c.unpublished = true
+	c.staged.Store(true)
+}
+
+// reloadEvery reloads the policy every c.every on c.clk until ctx ends, each reload given that
+// interval before it fails: NewCurrent's reload.
+func (c *Current) reloadEvery(ctx context.Context) {
 	go func() {
-		ticks := clock.NewTicker(clk, every, false)
+		ticks := clock.NewTicker(c.clk, c.every, false)
 		defer ticks.Stop()
 		failing := false
 		for {
@@ -167,7 +297,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 				return
 			case <-ticks.C():
 				ticks.Took()
-				reload, cancel := clk.WithTimeout(ctx, every)
+				reload, cancel := c.clk.WithTimeout(ctx, c.every)
 				err := c.Refresh(reload)
 				cancel()
 				switch {
@@ -185,7 +315,297 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 			}
 		}
 	}()
-	return c, nil
+}
+
+// ErrActivationStopped is an Activate whose until ended before it finished: the process was told
+// to stop before it served.
+var ErrActivationStopped = errors.New("the activation of this process's profile generation was stopped before it served")
+
+// ErrPrepareAgain is what an Activation answers when this process must take its offer back. Wait
+// answers it when the other addresses offer another snapshot of the candidacy's generation, profile
+// file and configuration, since the store moved between their loads and a load now brings them
+// together. Both Wait and Announce answer it when the NATS hub refuses the process while its offer
+// stands.
+var ErrPrepareAgain = errors.New("this process's offer no longer stands; take it back and load again")
+
+// PrepareEvery is how long a staged Current waits on its prepared load before it loads again, so
+// the candidate it offers stays close to the store, and the validation a commit of it stamps (the
+// moment its listing began) stays well inside requests' PolicyAgeLimit.
+const PrepareEvery = 2 * time.Minute
+
+// Staged reports whether this Current has yet to activate its profile generation: its first load
+// would have committed a generation higher than the head's and had to wait, and Activate has not
+// published a head of its generation yet.
+func (c *Current) Staged() bool { return c.staged.Load() }
+
+// Activated is closed once this Current publishes a set of a committed revision, so work that
+// reads the live policy and is not a request, such as a boot check that only logs, starts once
+// there is one.
+func (c *Current) Activated() <-chan struct{} { return c.activated }
+
+// Activate is the last step before this process serves, run once everything of its start that can
+// fail has succeeded. It records this process's candidacy at its address
+// (Loader.Activation.Announce): for a Current that is not staged, the head it serves, and that is
+// all. A staged Current holds a prepared load, its first load's or a later one's: the complete
+// listing, the values it read and the groups it named, of a candidate it has not committed. It
+// offers that candidate, waits until a commit of it would no longer wait (Loader.Activation.Wait),
+// and then cuts over: it commits the candidate where the head is still the revision the load read
+// over, or adopts the head another process committed of that same snapshot, and publishes it,
+// with no read of the secret store, since every address had a process ready for that snapshot
+// before the head moved. A head that moved otherwise (a revision of the old generation, or a
+// snapshot of another listing), and a load that turns PrepareEvery old, also before its offer was
+// recorded, make it prepare again (prepareAgain) and offer the new candidate. Once it has published
+// the head, by either road, and before it answers, it checks each parked App and key version once
+// more (recheckParked), so a staged process whose checks parked serves a value checked at its
+// activation. Then it starts the reload on ctx, the serving context. until is the process's
+// signal: once it ends, nothing more is offered, the wait and any load end with it, and Activate
+// answers ErrActivationStopped; a re-check it ends records nothing, and Activate answers as having
+// activated, since it has published the head. A Current with no Loader.Activation activates
+// nothing and is never staged.
+func (c *Current) Activate(ctx, until context.Context) error {
+	if c.loader.Activation == nil {
+		return nil
+	}
+	active, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(until, cancel)()
+	stopped := func(err error) error {
+		if err != nil && until.Err() != nil {
+			return fmt.Errorf("%w: %w", ErrActivationStopped, err)
+		}
+		return err
+	}
+	if err := until.Err(); err != nil {
+		return stopped(err)
+	}
+	if !c.Staged() {
+		head := c.Get().Head
+		return stopped(c.loader.Activation.Announce(active, c.candidacy(head.SnapshotDigest, head.Revision)))
+	}
+	activated := func() error {
+		c.recheckParked(active)
+		close(c.activated)
+		c.reloadEvery(ctx)
+		return nil
+	}
+	c.offered.Store(true)
+	for prepare := false; ; {
+		if prepare {
+			outcome, err := c.prepareAgain(active)
+			switch {
+			case err != nil:
+				return stopped(err)
+			case outcome == cutDone:
+				return activated()
+			case outcome == cutWait:
+				continue
+			}
+			prepare = false
+		}
+		if err := c.lock(active); err != nil {
+			return stopped(err)
+		}
+		candidacy, preparedAt, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.preparedAt, c.prepared.Full
+		c.unlock()
+		if c.now().Sub(preparedAt) >= PrepareEvery || !full {
+			prepare = true
+			continue
+		}
+		offer, cancelOffer := c.clk.WithTimeout(active, PrepareEvery-c.now().Sub(preparedAt))
+		err := c.loader.Activation.Announce(offer, candidacy)
+		if err != nil && offer.Err() == nil && !errors.Is(err, ErrPrepareAgain) {
+			cancelOffer()
+			return stopped(err)
+		}
+		if err == nil {
+			err = c.loader.Activation.Wait(offer, candidacy)
+		}
+		cancelOffer()
+		switch {
+		case active.Err() != nil:
+			return stopped(active.Err())
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrPrepareAgain):
+			prepare = true
+			continue
+		case err != nil:
+			return stopped(err)
+		}
+		switch outcome, err := c.cutOver(active, true); {
+		case err != nil:
+			return stopped(err)
+		case outcome == cutDone:
+			return activated()
+		case outcome == cutStale:
+			prepare = true
+		}
+	}
+}
+
+// prepareAgain replaces a staged Current's prepared load with a new one, which it offers next. It
+// withdraws the offer of the one it holds first (Loader.Activation.Withdraw): once that returns, no
+// commit counts the offer any more, and one that did has landed, so it checks the head next and
+// adopts the snapshot it holds, with no read of the secret store, where that snapshot won
+// (cutDone). Otherwise it loads, and a load whose List the store held (no full load) counts as
+// failed, since only a full load activates a generation. A load that fails is logged with
+// PrepareFailedMessage and tried again after PrepareEvery, the offer withdrawn meanwhile (cutWait).
+// A withdrawal that fails leaves the offer as it may still count, a commit holding the head
+// perhaps about to land it: it keeps the candidate, adopts the head where that snapshot has won,
+// and tries the withdrawal again after RetryWithdraw (WithdrawFailedMessage), never loading over
+// an offer it has not taken back. ctx ending, or a head this process cannot reach, ends it.
+func (c *Current) prepareAgain(ctx context.Context) (cutOutcome, error) {
+	if err := c.loader.Activation.Withdraw(ctx); err != nil {
+		outcome, cerr := c.cutOver(ctx, false)
+		switch {
+		case cerr == nil && outcome == cutDone:
+			return cutDone, nil
+		case ctx.Err() != nil:
+			return cutWait, ctx.Err()
+		case errors.Is(cerr, policyrev.ErrConfiguration):
+			return cutWait, cerr
+		}
+		slog.Warn(WithdrawFailedMessage, "error", err, "next", RetryWithdraw)
+		return cutWait, c.pause(ctx, RetryWithdraw)
+	}
+	outcome, err := c.cutOver(ctx, false)
+	if err == nil && outcome == cutDone {
+		return cutDone, nil
+	}
+	if err == nil {
+		err = c.load(ctx)
+	}
+	if err == nil {
+		err = c.lock(ctx)
+	}
+	if err == nil {
+		if !c.prepared.Full {
+			err = errHeldListing
+		}
+		c.unlock()
+	}
+	switch {
+	case err == nil:
+		return cutStale, nil
+	case ctx.Err() != nil:
+		return cutWait, ctx.Err()
+	case errors.Is(err, policyrev.ErrConfiguration):
+		return cutWait, err
+	}
+	slog.Warn(PrepareFailedMessage, "error", err, "next", PrepareEvery)
+	return cutWait, c.pause(ctx, PrepareEvery)
+}
+
+// errHeldListing is a prepared load whose List the store answered from its last result: only a
+// full load activates a generation, so it is no candidate to offer.
+var errHeldListing = fmt.Errorf("%w: the secret store answered the load's listing from its last result", policyrev.ErrIncomplete)
+
+// pause waits d on c's clock, or until ctx ends, and answers ctx's error.
+func (c *Current) pause(ctx context.Context, d time.Duration) error {
+	paused, cancel := c.clk.WithTimeout(ctx, d)
+	defer cancel()
+	<-paused.Done()
+	return ctx.Err()
+}
+
+// RetryWithdraw is how long a staged Current waits after a withdrawal of its offer fails before
+// it looks at the head and tries again: a beat of the broker's, so a commit that counted the offer
+// is adopted within one.
+const RetryWithdraw = 5 * time.Second
+
+// PrepareFailedMessage is the line a staged Current writes, at WARN, when it fails to load a new
+// candidate: its offer stays withdrawn, and it tries again after next.
+const PrepareFailedMessage = "broker: preparing this process's candidate policy again failed; its offer stays withdrawn"
+
+// WithdrawFailedMessage is the line a staged Current writes, at WARN, when the withdrawal of its
+// offer fails: the offer may still count, so it keeps its candidate, adopts the head where that
+// candidate has won, and tries the withdrawal again after next.
+const WithdrawFailedMessage = "broker: withdrawing this process's offer failed; it keeps its candidate and tries again"
+
+// candidacy is this process's candidacy of the load of snapshot over the head of revision base.
+func (c *Current) candidacy(snapshot string, base int64) Candidacy {
+	return Candidacy{Generation: c.loader.Profiles.Generation(), ProfileFile: c.loader.Profiles.FileDigest(), Configuration: c.configurationDigest,
+		Snapshot: snapshot, Base: base}
+}
+
+// cutOutcome is what cutOver and prepareAgain came to.
+type cutOutcome int
+
+const (
+	// cutDone: the head is of the prepared snapshot, and the set is published.
+	cutDone cutOutcome = iota
+	// cutWait: the commit waits again, or a new candidate could not be prepared; nothing changed.
+	cutWait
+	// cutStale: the head moved otherwise, or the prepared load is older than PrepareEvery, and it
+	// no longer fits; or, from prepareAgain, a new candidate is prepared and not offered yet.
+	cutStale
+)
+
+// cutOver is a staged Current's switch to the head of its generation, under the writer lock: it
+// adopts the head another process committed of its prepared snapshot, or, with commit, commits
+// that snapshot over the head its load read, and publishes the set its prepared load built under
+// that head (cutDone). A commit that loses to another process's reads the head again and adopts
+// it where that process committed the same snapshot. It commits no load older than PrepareEvery,
+// so the head it validates is well inside requests' PolicyAgeLimit: the commit runs on a context
+// that ends when the load turns that old, so a commit still waiting for the head's lock then is
+// rolled back rather than land. Where the commit waits again it publishes nothing (cutWait), and
+// where the head moved otherwise, the load is too old to commit, or commit is off and the head is
+// not its snapshot, it publishes nothing and the caller prepares again (cutStale): a commit whose
+// deadline ended its answer may have landed, which the caller's withdrawal and look at the head
+// then find. A head no load of this process reaches (a higher generation, or its own with another
+// file or configuration) refuses the start.
+func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) {
+	if err := c.lock(ctx); err != nil {
+		return cutWait, err
+	}
+	defer c.unlock()
+	head, err := c.loader.Revisions.PolicyIdentity(ctx)
+	if err != nil {
+		return cutWait, err
+	}
+	if !c.holds(head) {
+		age := c.now().Sub(c.preparedAt)
+		switch {
+		case !c.reaches(head):
+			return cutWait, fmt.Errorf("%w: head revision %d is profile generation %d (file %s, configuration %s), which this process's generation %d cannot reach",
+				policyrev.ErrConfiguration, head.Revision, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest, c.prepared.ProfileGeneration)
+		case !commit || head.Revision != c.prepared.Base || age >= PrepareEvery || !c.prepared.Full:
+			return cutStale, nil
+		}
+		fresh, cancel := c.clk.WithTimeout(ctx, PrepareEvery-age)
+		committed, err := c.loader.Revisions.CommitPolicyRevision(fresh, c.prepared)
+		expired := fresh.Err() != nil && ctx.Err() == nil
+		cancel()
+		switch {
+		case errors.Is(err, policyrev.ErrActivationWaiting):
+			return cutWait, nil
+		case errors.Is(err, policyrev.ErrHeadMoved):
+			if head, err = c.loader.Revisions.PolicyIdentity(ctx); err != nil {
+				return cutWait, err
+			}
+			if !c.holds(head) {
+				return cutStale, nil
+			}
+		case err != nil && expired:
+			return cutStale, nil
+		case err != nil:
+			return cutWait, err
+		default:
+			head = committed
+		}
+	}
+	published := *c.base
+	published.Head = head
+	c.base, c.prepared = &published, policyrev.Candidate{}
+	c.staged.Store(false)
+	c.publish(c.withhold(), true)
+	c.warnRedundantProxies()
+	return cutDone, nil
+}
+
+// holds reports whether head is a revision of the snapshot this staged Current holds prepared: its
+// snapshot digest, generation and both digests.
+func (c *Current) holds(head policyrev.Head) bool {
+	return head.Revision != 0 && head.SnapshotDigest == c.prepared.SnapshotDigest && head.ProfileGeneration == c.prepared.ProfileGeneration &&
+		head.ProfileFileDigest == c.prepared.ProfileFileDigest && head.ConfigurationDigest == c.prepared.ConfigurationDigest
 }
 
 // lock takes the writer lock, or answers ctx's error, holding nothing, once ctx has ended first.
@@ -211,18 +631,35 @@ func (c *Current) unlock() { <-c.mu }
 // since the full listing may not show the change yet. recent anchors a name a reread settled, and
 // one an earlier reload's own re-describe caught a change to. Any failed metadata read fails the
 // refresh. Then it reads the value of each type secret the load lists at a version or type
-// this pod has not decoded (readValues), on ctx, and makes live what those decodes leave; a value
-// read that fails fails no refresh. No caller waits on a reload's value reads, so it records the
-// ones it finished however ctx ends, waiting for the writer lock on ctx without its cancellation:
-// a reload whose ctx ends during them - the background reload's interval passing, or the broker
-// shutting down - fails no refresh either, and the read ctx cut short, and the reads after it,
-// are made again at the next load.
+// this pod has not decoded (readValues), on ctx, and makes live what those decodes leave; a
+// github-app-kms value whose App check is parked it reads, and checks only where a try is due
+// (mayCheck). A value read that fails fails no refresh. No caller waits on a reload's value reads,
+// so it records the ones it finished however ctx ends, waiting for the writer lock on ctx without
+// its cancellation: a reload whose ctx ends during them - the background reload's interval
+// passing, or the broker shutting down - fails no refresh either, and the read ctx cut short, and
+// the reads after it, are made again at the next load. A staged Current's Refresh, before Activate
+// offers its candidate, prepares a new candidate instead of publishing (the boot's catch-up after
+// its LISTEN, so the candidate it offers holds what peers announced before it listened); once the
+// offer has begun it refuses, since only Activate, having withdrawn the offer, replaces the
+// candidate.
 func (c *Current) Refresh(ctx context.Context) error {
+	if c.Staged() && c.offered.Load() {
+		return errStaged
+	}
+	return c.load(ctx)
+}
+
+// errStaged is a load, reread or catch-up asked of a staged Current: only Activate loads it once it
+// offers its candidate.
+var errStaged = fmt.Errorf("%w: this process has yet to activate its profile generation", ErrPolicyStale)
+
+// load is Refresh with no staged check, which Activate runs.
+func (c *Current) load(ctx context.Context) error {
 	reads, first, err := c.reload(ctx)
 	if err != nil {
 		return err
 	}
-	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first)
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first, nil, readCause{})
 	return nil
 }
 
@@ -284,10 +721,6 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		if err != nil {
 			return nil, false, err
 		}
-		// A source whose name under the prefix is the slug of no name (NameOfSlug, such as a
-		// stray Foo beside foo) is described under no name: merge records its refusal and
-		// touches no secret, where the name its slug folds onto would take that name's served
-		// secret out of the set.
 		describe := func(id string) {
 			name, ok := NameOfSlug(strings.TrimPrefix(id, c.loader.Configuration.Prefix))
 			if !ok {
@@ -333,30 +766,55 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		set = setOf(c.loader.Profiles, set)
 	}
 	if c.loader.Revisions != nil {
-		set.Head, err = c.commit(ctx, set, head.Revision, now, answered.fresh())
-		if err != nil {
+		var candidate policyrev.Candidate
+		if candidate, err = c.candidateOf(set, head.Revision, now, answered.fresh()); err != nil {
 			return nil, false, err
 		}
-		if c.older(set.Head) {
-			return nil, false, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", policyrev.ErrHeadMoved, set.Head.Revision, c.base.Head.Revision)
+		prepare := c.staged.Load()
+		if !prepare {
+			set.Head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+			prepare = errors.Is(err, policyrev.ErrActivationWaiting) && c.base == nil && c.loader.Activation != nil
+			switch {
+			case prepare:
+				c.stage()
+			case err != nil:
+				return nil, false, err
+			case c.older(set.Head):
+				return nil, false, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", policyrev.ErrHeadMoved, set.Head.Revision, c.base.Head.Revision)
+			}
+		}
+		if prepare {
+			set.Head = policyrev.Head{}
+			c.prepared, c.preparedAt = candidate, now
 		}
 	}
 	first = c.base == nil
 	c.base, c.recent = set, recent
 	reads = c.list()
-	c.publish(c.withhold(), first)
-	live := c.Get()
-	for _, name := range live.redundantProxy {
-		served := live.Secrets[name]
-		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
+	if !c.staged.Load() {
+		c.publish(c.withhold(), first)
+		c.warnRedundantProxies()
 	}
-	// The loader's roster groups go beside the policy's own, since Want reads only the groups it
-	// is given.
 	if c.loader.Groups != nil {
-		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
+		names := c.loader.effective(c.base).GroupNames()
 		c.loader.Groups.Want(append(names, c.loader.Rosters...))
 	}
 	return reads, first, nil
+}
+
+// warnRedundantProxies writes ProxyKindRedundantMessage for each profile of the live set whose
+// proxy names a kind its source already holds. It skips a name the live set does not serve as a
+// profile, so a refusal that runs after the profiles are applied and leaves a name in the list
+// writes no line for it and reads no Profile it does not hold.
+func (c *Current) warnRedundantProxies() {
+	live := c.Get()
+	for _, name := range live.redundantProxy {
+		served, ok := live.Secrets[name]
+		if !ok || served.Profile == nil {
+			continue
+		}
+		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
+	}
 }
 
 // catchUpKey is the context key of one operation's catch-up budget (OneCatchUp).
@@ -404,6 +862,9 @@ func catchUpBudget(ctx context.Context) *atomic.Bool {
 // LoadFailedMessage line: the operation's refusal reports it. An unbound Current has no head to
 // reach and answers ErrPolicyStale.
 func (c *Current) CatchUp(ctx context.Context) error {
+	if c.Staged() {
+		return errStaged
+	}
 	if !catchUpBudget(ctx).CompareAndSwap(false, true) {
 		return fmt.Errorf("%w: this operation has already taken its one catch-up load", ErrPolicyStale)
 	}
@@ -420,7 +881,7 @@ func (c *Current) CatchUp(ctx context.Context) error {
 	default:
 		return fmt.Errorf("%w: its catch-up load: %w", ErrPolicyStale, err)
 	}
-	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first)
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first, nil, readCause{})
 	return nil
 }
 
@@ -540,6 +1001,63 @@ func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 	return c.refresh(ctx, name, secretstore.ReadOptions{})
 }
 
+// VersionReadback reports whether the store identifies the version returned with a value.
+func (c *Current) VersionReadback() bool {
+	_, ok := c.loader.Store.(secretstore.VersionedReader)
+	return ok
+}
+
+// ConfirmedVersion returns the fresh version of a served secret when the caller may use it.
+func (c *Current) ConfirmedVersion(ctx context.Context, name string, lk Lookup, mayUse func(*Set, []string) (bool, error)) (string, error) {
+	reader, ok := c.loader.Store.(secretstore.VersionedReader)
+	if !ok || !lk.Served || lk.version == "" {
+		return "", nil
+	}
+	set := c.Get()
+	names := []string{name}
+	if _, served := set.Secrets[name]; !served {
+		names = set.ProfilesOf(name)
+	}
+	var candidates []string
+	for _, candidate := range names {
+		if served, ok := set.Secrets[candidate]; ok && served.Source == lk.Secret.Source && set.ValueVersion(candidate) == lk.version {
+			candidates = append(candidates, candidate)
+		}
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	allowed, err := mayUse(set, candidates)
+	if err != nil || !allowed {
+		return "", err
+	}
+	version := lk.readVersion
+	if version == "" {
+		_, source, _, err := ParseTypeSource(lk.Secret.Source)
+		if err != nil {
+			return "", err
+		}
+		c.loader.StoreReads.Inc(readValue)
+		_, version, err = reader.ReadVersion(ctx, source, lk.version, secretstore.ReadOptions{})
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := c.lock(ctx); err != nil {
+		return "", err
+	}
+	defer c.unlock()
+	if c.Get() != set {
+		return "", nil
+	}
+	stored, _ := rereadSource(set.profiles, name)
+	state := c.values[stored]
+	if state == nil || state.refused || state.decoded != state.listed || state.decoded.version != lk.version {
+		return "", nil
+	}
+	return version, nil
+}
+
 // RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not
 // serve, the requests miss path's reread: the same reread and merge, with the store let answer
 // its last List, whatever its age (secretstore.ReadOptions.FromLastList). Any session
@@ -552,6 +1070,9 @@ func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, err
 
 // refresh is RefreshOne, its Describe asked with opts.
 func (c *Current) refresh(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
+	if c.Staged() {
+		return Lookup{}, errStaged
+	}
 	if err := c.CheckName(name); err != nil {
 		return Lookup{}, err
 	}
@@ -564,11 +1085,7 @@ func (c *Current) refresh(ctx context.Context, name string, opts secretstore.Rea
 // refreshOne is RefreshOne for a name CheckName passed, but for Moved, its Describes asked with
 // opts.
 func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
-	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
-	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	// The one catch-up this reread may run, the operation's own where ctx carries one (OneCatchUp):
-	// the word path's second reread below shares it.
 	budget := catchUpBudget(ctx)
 	lk, err := c.rereadAndRead(ctx, read, opts, budget)
 	if err != nil {
@@ -577,19 +1094,14 @@ func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.
 	live := c.Get()
 	if profile {
 		if got := profileLookup(live, name); got.Served || got.Reason != "" {
+			if got.Secret.Source == lk.Secret.Source && got.version == lk.version {
+				got.readVersion = lk.readVersion
+			}
 			return got, nil
 		}
 		if refusal, refused := live.Refused[c.storeID(read)]; refused {
 			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
 		}
-		// The live set neither serves nor refuses the name as a profile or word, as when the App a
-		// word's shape names gets no words, so the name is whatever the store holds under it: the
-		// App's own lookup, which the reread above answered, is the answer for no name but the
-		// App's. The name is reread itself, so its answer is merged and recorded as every reread
-		// records it (a stored secret of it records ReasonNameIsAccessWord in the live set); the
-		// App's reread has merged and published by now, so a failure here is not one that merged
-		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
-		// refuses it), so what that reread answers needs no check against the live set.
 		own, err := c.rereadAndRead(ctx, name, opts, budget)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
@@ -607,15 +1119,16 @@ func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.
 	return lk, nil
 }
 
-// rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
-// reread's Lookup once both are recorded; its error where the reread merged nothing; and
-// ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
+// rereadAndRead is reread of name and the value read it calls for (readValues), on ctx, that read
+// being a reread of name to a parked check of its value (mayCheck): the reread's Lookup once both
+// are recorded; its error where the reread merged nothing; and ErrValueUnchecked wrapping ctx's
+// error where the reread merged and the value read was cut.
 func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretstore.ReadOptions, budget *atomic.Bool) (Lookup, error) {
 	lk, reads, err := c.reread(ctx, name, opts, budget)
 	if err != nil {
 		return Lookup{}, err
 	}
-	if err := c.readValues(ctx, ctx, reads, false); err != nil {
+	if err := c.readValues(ctx, ctx, reads, false, &lk, readCause{reread: name}); err != nil {
 		return Lookup{}, fmt.Errorf("%w: %w", ErrValueUnchecked, err)
 	}
 	return lk, nil
@@ -742,8 +1255,6 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 		merge(&merged, name, id, lk)
 		set = setOf(c.loader.Profiles, &merged)
 	}
-	// stale keeps the reread's anchor and answers err, a refusal that leaves the published set
-	// as it was.
 	stale := func(err error) (Lookup, []valueRead, error) {
 		c.recent = recent
 		return Lookup{}, nil, err
@@ -757,9 +1268,6 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 		if !c.sameConfiguration(head) {
 			return stale(ErrPolicyStale)
 		}
-		// A reread that changed nothing, at the revision this process published, has that
-		// revision's snapshot for its candidate, whose commit would write nothing: it adopts the
-		// head it read without one.
 		if changed || head.Revision != c.base.Head.Revision {
 			candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 			if err != nil {
@@ -801,15 +1309,9 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 				return lk, reads, nil
 			}
 		}
-		// The published set never moves to an older revision: a head older than the one this
-		// process published is adopted by nobody (older), and the reread merges nothing.
 		if c.older(head) {
 			return stale(fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision))
 		}
-		// Always copy the shell: an unchanged candidate can still adopt a different head or
-		// observation, and no field of a set already visible to readers is mutated. A head of
-		// another revision or validation pair than the published one is published even where the
-		// reread changed nothing.
 		moved = head.Revision != c.base.Head.Revision || head.ValidatedRevision != c.base.Head.ValidatedRevision || !head.ValidatedAt.Equal(c.base.Head.ValidatedAt)
 		adopted := *set
 		set = &adopted
@@ -961,8 +1463,10 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 
 // readValues reads each value reads names through the loader's store (Store.Read, counted as
 // read=value), on ctx, and decodes it under its type (DecodeValue), dropping the value at
-// once; the reads are made without the writer lock. A read that fails once ctx has ended stops
-// them: it and the reads after it record nothing, and the next load or reread makes them again.
+// once; the reads are made without the writer lock, and cause is the load, reread or re-check that
+// made them, which a parked check's try is due by (mayCheck). A read that fails once ctx has ended
+// stops them: it and the reads after it record nothing, and the next load or reread makes them
+// again.
 // It then takes the writer lock for as long as wait lives (lock) to record the reads it finished.
 // Refresh waits on ctx without its cancellation, so a reload records what it read however ctx
 // ends; RefreshOne waits on ctx itself, as the reread before it did and as RefuseValue does, so a
@@ -983,13 +1487,15 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 //     publish writes as one ServableMessage line;
 //   - the read fails (a permission, a timeout, the store's own failure), or the loader's check
 //     fails for any other reason than the stored value or the binding (an upstream that refused or
-//     did not answer): nothing is decoded, and the secret keeps the state it had, but for a refusal of
-//     another version than the one read, which ends, since a new version was listed. The first
-//     failure of a run writes ValueReadFailedMessage, and the read that succeeds after it
-//     ValueReadRecoveredMessage. A failure recorded after a read of the same key succeeded - a
-//     reload and a reread that read it at once - is stale and records nothing: that key is
-//     decoded, so no later read would come to end the failure it would start.
-func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool) error {
+//     did not answer), or the check of the App and key version a github-app-kms value names is
+//     parked and no try of it is due, so no check runs (mayCheck, errCheckParked): nothing is
+//     decoded, and the secret keeps the state it had, but for a refusal of another version than
+//     the one read, which ends, since a new version was listed. The first failure of a run writes
+//     ValueReadFailedMessage, and the read that succeeds after it ValueReadRecoveredMessage. A
+//     failure recorded after a read of the same key succeeded - a reload and a reread that read it
+//     at once - is stale and records nothing: that key is decoded, so no later read would come to
+//     end the failure it would start.
+func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool, reread *Lookup, cause readCause) error {
 	if len(reads) == 0 {
 		return nil
 	}
@@ -997,21 +1503,19 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 	outcomes := make([]valueOutcome, 0, len(reads))
 	for _, read := range reads {
 		c.loader.StoreReads.Inc(readValue)
-		value, err := c.loader.Store.Read(ctx, read.source, secretstore.ReadOptions{})
+		value, version, err := c.readValue(ctx, read)
 		if err != nil && ctx.Err() != nil {
 			cut = ctx.Err()
 			break
 		}
-		outcome := valueOutcome{valueRead: read}
+		outcome := valueOutcome{valueRead: read, version: version}
 		switch {
 		case errors.Is(err, secretstore.ErrValueNotText):
-			// The sentinel's own words: the store's error around it names the call and the
-			// secret, which the refusal's line names already.
 			outcome.refused, outcome.why = true, secretstore.ErrValueNotText.Error()
 		case err != nil:
 			outcome.err = err
 		default:
-			outcome.refused, outcome.why, outcome.err = c.decode(ctx, read, value)
+			outcome.refused, outcome.why, outcome.err = c.decode(ctx, read, value, cause)
 		}
 		if outcome.err != nil && ctx.Err() != nil {
 			cut = ctx.Err()
@@ -1052,18 +1556,34 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 			changed = true
 		}
 		state.refused, state.refusedAt, state.why = o.refused, o.key.version, o.why
+		if reread != nil && !o.refused && o.key.version == reread.version &&
+			TypeSource(o.key.secretType, o.source) == reread.Secret.Source {
+			reread.readVersion = o.version
+		}
 	}
-	if changed {
+	if changed && !c.staged.Load() {
 		c.publish(c.withhold(), first)
 	}
 	return cut
 }
 
-// decode decodes value, read for read, under its type (DecodeValue), and checks a value that
-// decodes against its upstream where the loader checks values (Loader.CheckValue): whether the
-// value is refused, and why; or else the check's failure for any cause but the stored value or the
-// deployment's binding, which readValues records as a read that failed.
-func (c *Current) decode(ctx context.Context, read valueRead, value string) (refused bool, why string, err error) {
+func (c *Current) readValue(ctx context.Context, read valueRead) (value, version string, err error) {
+	opts := secretstore.ReadOptions{}
+	if reader, ok := c.loader.Store.(secretstore.VersionedReader); ok {
+		return reader.ReadVersion(ctx, read.source, read.key.version, opts)
+	}
+	value, err = c.loader.Store.Read(ctx, read.source, opts)
+	return value, "", err
+}
+
+// decode decodes value, read for read by cause, under its type (DecodeValue), and checks a value
+// that decodes against its upstream where the loader checks values (Loader.CheckValue): whether
+// the value is refused, and why; or else the check's failure for any cause but the stored value or
+// the deployment's binding, which readValues records as a read that failed. A github-app-kms value
+// whose App and key version's check is parked is checked only where mayCheck finds a try due, told
+// whether a check of them passed elsewhere in the process (Loader.ValueChecked), and otherwise
+// decode asks nothing and answers errCheckParked; each check of one it records (checked).
+func (c *Current) decode(ctx context.Context, read valueRead, value string, cause readCause) (refused bool, why string, err error) {
 	if err := DecodeValue(read.key.secretType, value); err != nil {
 		return true, err.Error(), nil
 	}
@@ -1071,7 +1591,16 @@ func (c *Current) decode(ctx context.Context, read valueRead, value string) (ref
 		return false, "", nil
 	}
 	spend, _ := TrimLineEnding(value)
-	switch err := c.loader.CheckValue(ctx, read.name, read.key.secretType, spend); {
+	check, capped := appCheckOf(read.key.secretType, spend)
+	passed := capped && c.loader.ValueChecked != nil && c.loader.ValueChecked(read.key.secretType, spend)
+	if capped && !c.mayCheck(check, read.name, cause, passed) {
+		return false, "", errCheckParked
+	}
+	err = c.loader.CheckValue(ctx, read.name, read.key.secretType, spend)
+	if capped {
+		c.checked(check, read.name, err, ctx.Err() != nil)
+	}
+	switch {
 	case err == nil:
 		return false, "", nil
 	case errors.Is(err, secrets.ErrMintStoredValue), errors.Is(err, secrets.ErrMintNotBound):
@@ -1079,6 +1608,123 @@ func (c *Current) decode(ctx context.Context, read valueRead, value string) (ref
 	default:
 		return false, "", err
 	}
+}
+
+// appCheckOf is the App and Cloud KMS key version a value of secretType names, with true, for a
+// github-app-kms value, whose check asks GitHub; the check of a value of any other type runs at
+// each read that needs it, as it asks GitHub nothing.
+func appCheckOf(secretType, value string) (appCheck, bool) {
+	if secretType != TypeGitHubAppKMS {
+		return appCheck{}, false
+	}
+	parsed, err := secrets.ParseValue(secretType, value)
+	if err != nil {
+		return appCheck{}, false
+	}
+	return appCheck{app: parsed.GitHubAppKMS.AppID, keyVersion: parsed.GitHubAppKMS.KeyVersion}, true
+}
+
+// mayCheck reports whether the check of the App and key version check holds, for the secret name
+// whose value a read by cause found, runs now, and records the moment and the published set's
+// Version as the run's latest try when it does. A check whose run has not parked runs. So does the
+// first of a secret whose own check of it has not failed, since only its check refuses a secret the
+// deployment does not bind (secrets.ErrMintNotBound); it records no try, so a secret that asks
+// GitHub nothing moves no try of the parked check. Otherwise the check is parked. It runs at once
+// where passed says a check of the same App and key version passed elsewhere in the process since,
+// which check asks GitHub nothing, and at a load within parkedCheckHourly of the park whose
+// published Version differs from the one at its last try, so each new Version wakes one try. Else
+// it runs at most once each parkedCheckEvery: at the first load or reread within parkedCheckHourly
+// of the park, and after that at a staged broker's load, a load whose published Version differs
+// from the one at its last try, or a reread of name; and at Activate's re-check once, whenever its
+// last try ran.
+func (c *Current) mayCheck(check appCheck, name string, cause readCause, passed bool) bool {
+	now, version := c.now(), c.Get().Version
+	c.checksMu.Lock()
+	defer c.checksMu.Unlock()
+	run := c.checks[check]
+	if run == nil {
+		run = &appCheckRun{names: map[string]bool{}}
+		c.checks[check] = run
+	}
+	if !run.parkedAt.IsZero() && run.names[name] {
+		switch {
+		case passed:
+		case cause.activation != nil:
+			if cause.activation[check] {
+				return false
+			}
+			cause.activation[check] = true
+		case cause.reread == "" && version != run.version && now.Sub(run.parkedAt) <= parkedCheckHourly:
+		case now.Sub(run.triedAt) < parkedCheckEvery:
+			return false
+		case now.Sub(run.parkedAt) > parkedCheckHourly && !c.staged.Load() && cause.reread != name && version == run.version:
+			return false
+		}
+	}
+	if !run.parkedAt.IsZero() && !run.names[name] {
+		return true
+	}
+	run.triedAt, run.version = now, version
+	return true
+}
+
+// checked records what a check of the App and key version check holds, which mayCheck let run for
+// the secret name, came to: one that passes, or that GitHub refuses (secrets.ErrMintStoredValue),
+// ends the run; one that refuses the secret's binding (secrets.ErrMintNotBound) asked GitHub
+// nothing and leaves it; one its context cut short records nothing, as readValues records nothing
+// of it; and any other failure is one more of the run, which parks at its appCheckFailures-th and
+// writes ValueCheckParkedMessage.
+func (c *Current) checked(check appCheck, name string, err error, cut bool) {
+	c.checksMu.Lock()
+	defer c.checksMu.Unlock()
+	switch {
+	case err == nil, errors.Is(err, secrets.ErrMintStoredValue):
+		delete(c.checks, check)
+		return
+	case cut, errors.Is(err, secrets.ErrMintNotBound):
+		return
+	}
+	run := c.checks[check]
+	if run == nil {
+		run = &appCheckRun{names: map[string]bool{}, triedAt: c.now()}
+		c.checks[check] = run
+	}
+	run.failed++
+	run.names[name] = true
+	if run.failed < appCheckFailures || !run.parkedAt.IsZero() {
+		return
+	}
+	run.parkedAt = c.now()
+	slog.Warn(ValueCheckParkedMessage, "name", c.storeID(name), "app", check.app, "kms_key_version", check.keyVersion, "error", err,
+		"next_try", run.triedAt.Add(parkedCheckEvery), "hourly_until", run.parkedAt.Add(parkedCheckHourly))
+}
+
+// recheckParked is Activate's last read before the process serves: it reads the value of each
+// secret whose check of a parked App and key version failed, where this pod has not decoded it,
+// and checks each such App and key version once, whenever its last check ran (readValues,
+// mayCheck), so a staged process whose checks parked serves a value checked at its activation.
+// ctx ending cuts it short, and the reads it cut are made at the next load or reread.
+func (c *Current) recheckParked(ctx context.Context) {
+	c.checksMu.Lock()
+	var names []string
+	for _, run := range c.checks {
+		if !run.parkedAt.IsZero() {
+			names = slices.AppendSeq(names, maps.Keys(run.names))
+		}
+	}
+	c.checksMu.Unlock()
+	if len(names) == 0 || c.lock(ctx) != nil {
+		return
+	}
+	slices.Sort(names)
+	var reads []valueRead
+	for _, name := range slices.Compact(names) {
+		if read, unread := c.listOne(name); unread {
+			reads = append(reads, read)
+		}
+	}
+	c.unlock()
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, false, nil, readCause{activation: map[appCheck]bool{}})
 }
 
 // RefuseValue refuses the value of the type secret name at version, read as type, as
@@ -1095,9 +1741,6 @@ func (c *Current) decode(ctx context.Context, read valueRead, value string) (ref
 // gone still marks the value, and one past its bound marks nothing, leaving the next mint of the
 // secret, or the next load that reads a new version, to mark it then.
 func (c *Current) RefuseValue(ctx context.Context, name, version, secretType string, cause error) {
-	// A profile or access word has no value of its own: what a release of it decoded is its
-	// source's, so the refusal is the source's, as a load's would be, and every profile or word
-	// of the source is refused or withdrawn with it (withhold).
 	name, _ = c.Get().profiles.SourceOf(name)
 	if c.lock(ctx) != nil {
 		return
@@ -1113,7 +1756,7 @@ func (c *Current) RefuseValue(ctx context.Context, name, version, secretType str
 	}
 	was, wasWhy := state.refused, state.why
 	state.refused, state.refusedAt, state.why = true, version, why
-	if !was || wasWhy != why {
+	if (!was || wasWhy != why) && !c.staged.Load() {
 		c.publish(c.withhold(), false)
 	}
 }
@@ -1146,7 +1789,7 @@ func (c *Current) withhold() *Set {
 		withheld.Secrets, withheld.Refused = served, refused
 		set = setOf(c.loader.Profiles, &withheld)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff)
+	return c.loader.effective(set)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next
@@ -1173,11 +1816,14 @@ func (c *Current) publish(next *Set, first bool) {
 	var before map[string]Refusal
 	var waited map[string]Pending
 	live := c.set.Load()
+	if c.unpublished {
+		live = nil
+	}
 	if next.Head.Revision != 0 && (live == nil || live.Head.Revision != next.Head.Revision) {
 		identity, err := NewHeadIdentity(next.Head).Canonical()
 		if err != nil {
 			panic(err)
-		} // The identity contains only strings and small integers.
+		}
 		slog.Info(PolicyRevisionMessage, "identity", string(identity))
 	}
 	if live != nil {
@@ -1224,10 +1870,9 @@ func (c *Current) publish(next *Set, first bool) {
 	if live == nil {
 		c.profilesApplied(next)
 	}
-	// Every set made live carries the loader's group reader, the reread's as much as the load's,
-	// so no decision reads another; publish names no group to it (reload does, for a full load).
 	next.groups = c.loader.Groups
 	c.set.Store(next)
+	c.unpublished = false
 }
 
 // refusedAttrs are RefusedMessage's fields for the refusal of id: name, reason, owner, first_load,
@@ -1279,7 +1924,8 @@ func (c *Current) serves(set *Set, id string) bool {
 	return served
 }
 
-// Get answers the live policy.
+// Get answers the live policy: while this Current has yet to activate its generation (Staged), a
+// set that serves nothing and decides nothing.
 func (c *Current) Get() *Set { return c.set.Load() }
 
 // Namespaces is the namespaces the profiles file declares (Profiles.Namespaces): the deployment's

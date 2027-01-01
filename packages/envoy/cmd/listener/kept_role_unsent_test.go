@@ -1,9 +1,3 @@
-// What a kept-lane handover does with a call it makes under the role's guard while the listener's
-// main connection is down: the call sends nothing and answers the loss at once (bus.WithLockHeld),
-// the handover lets the guard go while it waits for the connection, and once the connection is
-// back it sends again a cursor write the walk left unsent, takes the guard again and makes every
-// other call again. A report of the walk's that publishes waits for the connection off the guard.
-
 package main
 
 import (
@@ -11,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -19,9 +14,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -29,18 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A discovery of a role's keep-time lanes made under the role's guard while the listener's main
-// connection is down sends nothing and answers the loss at once (bus.Client.KeptRoleForLaneSubjects
-// under bus.WithLockHeld), so keptRoleLanes lets the guard go while it waits for the connection,
-// and once the connection is back takes the guard again and lists the lanes. The hold cuts the main
-// connection and refuses every reconnect before the discovery starts. The row takes the guard while
-// the discovery has not returned and the connection is still down, gives it back, and lets the
-// connection back. The take of the guard is bounded by lockLetGoBound, every other wait by the
-// test's deadline alone, and the discovery's window runs on a fake clock nothing moves.
-//
-// The control is stored.go with KeptRoleForLaneSubjects' own wait for the connection before its
-// request (ensureConnWithContext), which the mark does not shorten: the discovery waits for the
-// connection with the guard held, and the row fails at its take of the guard.
 func TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -73,22 +56,6 @@ func TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown(t *test
 	guard.letGo()
 }
 
-// A sweep's handover of a role no session claims, whose resolution of the role's holder is made
-// under the role's guard while the listener's main connection is down, sends nothing and answers
-// the loss at once (bus.WithLockHeld): the handover lets the guard go while it waits for the
-// connection, and once the connection is back it takes the guard again and resolves the holder
-// again (keptLaneHandover.pass), finds the role unclaimed, walks the lane to the copy that waits for
-// a holder, and the sweep raises the role's wake report (raiseKeptRoleWake). The clock the
-// handover's bounds run on (heldResolutionClock) holds the pass at its resolution's bound until the
-// hold has cut the main connection and refuses every reconnect, so the resolution is made with the
-// connection down; the row takes the guard while the connection is down, gives it back, and lets
-// the connection back. The take of the guard is bounded by lockLetGoBound and the row's other
-// waits by the test's deadline alone; the handover keeps its own bounds on the real clock.
-//
-// The control is role_keep_lanes.go's pass going on from that loss as from a resolution that did
-// not answer: its walk with no holder stops at the copy, no claim record names a holder, so the
-// handover leaves the lane to the role's next claim at WARN, and the sweep raises no wake report;
-// the row fails at its read of the report.
 func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -99,7 +66,7 @@ func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
-	resolving := &heldResolutionClock{Clock: clock.Real(), armed: make(chan struct{}), resume: make(chan struct{})}
+	resolving := &heldResolutionClock{Clock: heldBoundsToTheGiveUp(t), armed: make(chan struct{}), resume: make(chan struct{})}
 	cfg := harness.config
 	cfg.clock = resolving
 	ctx := testwait.Context(t)
@@ -123,10 +90,6 @@ func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *
 	}
 }
 
-// heldResolutionClock is the real clock, except that the first timeout armed for
-// roleKeepHolderBound, a handover's resolution of its role's holder (keptLaneHandover.pass), closes
-// armed and returns only once the row closes resume, so the row acts between the handover's read
-// of the lane and that resolution.
 type heldResolutionClock struct {
 	clock.Clock
 	once          sync.Once
@@ -143,30 +106,10 @@ func (c *heldResolutionClock) WithTimeout(ctx context.Context, d time.Duration) 
 	return c.Clock.WithTimeout(ctx, d)
 }
 
-// A walk whose forward of a kept copy lost its answer with the main connection gives its claim of
-// the copy up (roleKeepLaneCursor.release) under the role's guard while that connection is down, so
-// the bus refuses the release unsent rather than wait for the connection with the guard held. The
-// handover keeps the release (unsentCursorWrite), lets the guard go, waits for the connection and
-// sends the release again before it takes the guard again: the cursor claims nothing once the
-// connection is back, and the pass after the first pause a failed walk earns
-// (roleKeepDrainRetryPause) forwards the copy again, where the walk's own claim would otherwise
-// hold the lane for bus.KeptRoleClaimWindow.
-//
-// The forward goes through the listener's main client (startRoleForward). The hold withholds its
-// acknowledgement, and once the PONG of the forward's flush has reached the client too, cuts the
-// connection and refuses every reconnect, so the forward answers bus.ErrRequestLostWithConnection
-// and the release after it finds the connection down. The row waits until the handover lets the
-// guard go, which it does only once the walk has returned, lets the connection back, and reads the
-// cursor while the handover waits in its pause on a fake clock nothing else moves; then it moves
-// that clock past the pause and requires the copy forwarded a second time and the cursor past it.
-//
-// The control is role_keep.go's release that logs a write it could not make and leaves the claim:
-// the cursor still claims the copy once the connection is back, and the row fails at its read of
-// the cursor.
 func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	rig := newUnsentWriteRig(t, "unsent-release", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return startRoleForward(client, clk)
+		return startRoleForward(client, clk, servesEachRole)
 	})
 	held := rig.hold.Hold(contracts.LegacyAgentSubject(rig.holder))
 	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, time.Now)
@@ -190,30 +133,11 @@ func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	if forwarded := rig.forwardsMade(); forwarded != 2 {
 		t.Fatalf("the walks made %d forwards, want the lost one and the one after the pause", forwarded)
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 }
 
-// A walk whose forward of a kept copy was acknowledged confirms the copy (roleKeepLaneCursor.confirm)
-// under the role's guard; with the main connection down by then, the bus refuses the confirm
-// unsent rather than wait for the connection with the guard held. The handover keeps the confirm
-// (unsentCursorWrite), lets the guard go, waits for the connection and sends the confirm again
-// before it takes the guard again: once the connection is back the cursor stands at the copy with
-// nothing claimed, the copy is reported once as forwarded, and the handover ends with nothing to
-// report and no second forward, where the walk's own claim would otherwise hold the lane for
-// bus.KeptRoleClaimWindow and the next walk would forward the copy again.
-//
-// The forward stand-in holds the walk once its forward is made; the hold then cuts the connection
-// and refuses every reconnect, and the stand-in answers the forward stored. The row waits until the
-// handover lets the guard go, lets the connection back, and reads the cursor and the log while the
-// handover waits in its pause on a fake clock nothing else moves; then it moves that clock past the
-// pause.
-//
-// The control is role_keep.go's confirm that reads back a write the bus refused unsent: the read
-// finds the connection down too, the handover reads the cursor again once the connection is back
-// and finds the write not stored, and the row fails at its read of the cursor, which still claims
-// the copy.
 func TestAConfirmTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	paused := newPausedForward(t)
@@ -226,7 +150,7 @@ func TestAConfirmTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	rig.hold.Restore()
 
 	awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor once the connection was back is %+v, want it kept at the copy at %d with nothing claimed: the confirm the bus refused unsent was not sent again",
 			rig.role, cursor, rig.kept.sequence)
 	}
@@ -242,24 +166,12 @@ func TestAConfirmTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	}
 }
 
-// A cursor write the bus refused unsent is sent again as soon as the connection is back, before the
-// handover takes the role's guard again (keptRoleGuard.awaitReconnect), so the walk's own claim
-// holds the lane no longer than the outage, whoever holds the guard by then. In each row another
-// caller takes the guard while the handover waits for the connection, and still holds it when the
-// connection comes back. The sweep's handover (handOverSweptRole) takes its guard again without a
-// wait, so it ends there, and its release, or its confirm, must have landed by then. A keep's
-// handover (drainKeptRole) waits for the guard, so its confirm must land while the row holds the
-// guard, and the handover goes on once the row gives it back.
-//
-// The control is role_keep.go's awaitReconnect that takes the guard again before it sends the
-// write: the sweep's handover ends with the write not sent, and its rows fail at the read of the
-// cursor, which still claims the copy; the keep's row fails at its wait for the cursor.
 func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("sweep_release", func(t *testing.T) {
 		t.Parallel()
 		rig := newUnsentWriteRig(t, "unsent-release-swept", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-			return startRoleForward(client, clk)
+			return startRoleForward(client, clk, servesEachRole)
 		})
 		held := rig.hold.Hold(contracts.LegacyAgentSubject(rig.holder))
 		ended := rig.startSweptHandover(t)
@@ -286,7 +198,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 		defer other()
 		rig.hold.Restore()
 		testwait.Receive(t, "the sweep's handover to end, the role's guard held by another caller", ended)
-		if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+		if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 			t.Fatalf("role %s's cursor once the sweep's handover ended is %+v, want it kept at the copy at %d with nothing claimed: the confirm the bus refused unsent was not sent before the handover lost the guard",
 				rig.role, cursor, rig.kept.sequence)
 		}
@@ -307,7 +219,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 		want := bus.KeptRoleCursor{Kept: rig.kept.sequence}
 		testwait.Until(t, "the confirm the bus refused unsent to land while another caller holds the role's guard (the last read is the cursor)", func() (bus.KeptRoleCursor, bool) {
 			cursor := rig.cursor(t)
-			return cursor, cursor == want
+			return cursor, reflect.DeepEqual(cursor, want)
 		})
 		other()
 		awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
@@ -321,28 +233,10 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 	})
 }
 
-// A walk ends a kept copy whose hour has passed by claiming it for its dead letter, publishing the
-// dead letter and confirming the copy (endKeptCopyWithPublish). With the main connection down by
-// the publish, the bus refuses the publish unsent under the role's guard, so the stream holds
-// nothing of it, and the walk gives its claim up (roleKeepLaneCursor.release); that release, refused
-// unsent too, is sent again once the connection is back. The cursor then claims nothing while the
-// handover waits in the pause its failed walk earned, and the pass after that pause sends the dead
-// letter again and ends the copy, where the claim would otherwise hold the lane for
-// bus.KeptRoleClaimWindow.
-//
-// The dead letter goes through a stand-in that holds the walk at its first publish; the hold then
-// cuts the connection and refuses every reconnect, and the stand-in makes the listener's publish.
-// The row waits until the handover lets the guard go, lets the connection back, and reads the
-// cursor while the handover waits in its pause on a fake clock nothing else moves; then it moves
-// that clock past the pause.
-//
-// The control is role_keep.go's endKeptCopyWithPublish that returns a publish the bus refused
-// unsent with the claim left where it is: the cursor still claims the copy once the connection is
-// back, and the row fails at its read of the cursor.
 func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	t.Parallel()
 	rig := newUnsentWriteRig(t, "unsent-dead-letter", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return startRoleForward(client, clk)
+		return startRoleForward(client, clk, servesEachRole)
 	})
 	paused := newPausedForward(t)
 	var letters atomic.Int32
@@ -370,7 +264,7 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	if err := testwait.Receive(t, "the handover to end once it sent the dead letter again", ended); err != nil {
 		t.Fatalf("the handover that sent the dead letter again reported %v, want nothing:\n%s", err, rig.harness.logs.String())
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 	if stored := linesIn(rig.harness.logs.String(), roleDeadLetterStoredLine, map[string]any{"role": rig.role}); len(stored) != 1 {
@@ -381,30 +275,11 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	}
 }
 
-// A walk's forward of a kept copy is made under the handover's context, marked as made under the
-// role's guard (bus.WithLockHeld), so a forward made while the listener's main connection is down
-// sends nothing and answers the loss at once (bus.Client.StartRequestStoredWithin), as every other
-// call of the walk does. The walk gives its claim of the copy up, naming no forward of it the
-// stream may hold, and the handover lets the guard go while it waits for the connection, sends that
-// release again once the connection is back, and forwards the copy after the pause a failed walk
-// earns (roleKeepDrainRetryPause).
-//
-// The forward goes through the listener's main client (startRoleForward), its window on the rig's
-// fake clock, which nothing moves until the row passes the pause. A stand-in holds the walk once it
-// has written its claim of the copy and before it makes the forward; the hold then cuts the
-// connection and refuses every reconnect, and the stand-in makes the forward. The row takes the
-// guard while the connection is down, lets the connection back, and reads the cursor and the
-// holder's agent subject while the handover waits in its pause.
-//
-// The control is startRoleForward that makes the forward under a context of its own, or
-// bus.Client's startStoredForward that waits for the connection whatever its context's mark
-// (ensureConnWithContext): the forward waits for the connection with the guard held, on a window
-// the rig's clock never ends, and the row fails at its take of the guard.
 func TestAKeptForwardMadeWhileTheConnectionIsDownLetsTheGuardGo(t *testing.T) {
 	t.Parallel()
 	paused := newPausedForward(t)
 	rig := newUnsentWriteRig(t, "forward-guard-down", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return forwardOncePaused(paused, startRoleForward(client, clk))
+		return forwardOncePaused(paused, startRoleForward(client, clk, servesEachRole))
 	})
 	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, time.Now)
 	testwait.Receive(t, "the walk's forward of the copy, its claim of the copy written", paused.made)
@@ -428,28 +303,16 @@ func TestAKeptForwardMadeWhileTheConnectionIsDownLetsTheGuardGo(t *testing.T) {
 	if forwarded := rig.forwardsMade(); forwarded != 2 {
 		t.Fatalf("the walks made %d forwards, want the one made while the connection was down and the one after the pause", forwarded)
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 }
 
-// A walk whose forward of a kept copy meets the listener's main connection down, with that
-// connection down for good, ends with the loss at once (bus.ErrRequestLostWithConnection): the
-// forward, made under the walk's marked context (bus.WithLockHeld), sends nothing, and the release
-// of the walk's claim of the copy after it is refused unsent too (unsentCursorWrite), naming no
-// forward of the copy unconfirmed. The stand-in holds the walk between its claim of the copy and
-// its forward until the hold has cut the connection and refuses every reconnect; the row never
-// lets the connection back, and waits lockLetGoBound for the walk to return.
-//
-// The control is a forward made under a context of its own or admitted by a wait for the
-// connection (startRoleForward, bus.Client's startStoredForward): the walk waits for the
-// connection on the forward's window, on the rig's fake clock that nothing moves, and the row fails
-// at its wait for the walk.
 func TestAKeptForwardWhoseConnectionStaysDownEndsTheWalkWithTheLoss(t *testing.T) {
 	t.Parallel()
 	paused := newPausedForward(t)
 	rig := newUnsentWriteRig(t, "forward-down-for-good", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return forwardOncePaused(paused, startRoleForward(client, clk))
+		return forwardOncePaused(paused, startRoleForward(client, clk, servesEachRole))
 	})
 	ctx := testwait.Context(t)
 	lane := keptLane{role: rig.role}
@@ -482,7 +345,7 @@ func TestAKeptForwardWhoseConnectionStaysDownEndsTheWalkWithTheLoss(t *testing.T
 	if !errors.Is(got.err, bus.ErrRequestLostWithConnection) || !bus.RequestUnsent(walkFailure(got.err)) || !errors.As(got.err, &unsent) {
 		t.Fatalf("the walk ended with %v, want the forward's loss, unsent, and its release refused unsent", got.err)
 	}
-	if unsent.cursor != (bus.KeptRoleCursor{Kept: head.cursor.Kept}) || got.result.end != roleKeepDrainFailed || got.result.unconfirmed {
+	if !reflect.DeepEqual(unsent.cursor, bus.KeptRoleCursor{Kept: head.cursor.Kept}) || got.result.end != roleKeepDrainFailed || got.result.unconfirmed {
 		t.Fatalf("the walk ended as %+v with its release writing %+v; want a failed walk whose release gives the claim up at %d naming no forward unconfirmed",
 			got.result, unsent.cursor, head.cursor.Kept)
 	}
@@ -494,23 +357,6 @@ func TestAKeptForwardWhoseConnectionStaysDownEndsTheWalkWithTheLoss(t *testing.T
 	}
 }
 
-// A walk ends a kept copy whose delivery mode the role's live holder does not take with one cursor
-// write (roleKeepLaneCursor.end), and its report then answers the copy's sender with the
-// delivery_failed exception every forward path gives that refusal (refusedRoleForwardOutcome). The
-// report publishes that exception, which waits for the listener's main connection within the
-// publish's own bound, so the walk runs it off the role's guard (keptRoleGuard.owe), and the
-// handover lets the guard go before it waits for that report. Once the connection is back the
-// exception goes out and the handover ends.
-//
-// The listener's log holds the report at its line, which it writes before it publishes
-// (applyDeliveryOutcome), until the hold has cut the main connection and refuses every reconnect:
-// the copy's cursor write has landed and its exception's publish meets the connection down. The
-// row takes the guard while the connection is down, lets the connection back, and reads the
-// exception from a connection of its own.
-//
-// The control is the walk that runs the copy's report under the guard: the publish waits for the
-// connection with the guard held, within a bound on the client's clock the fixture holds, and the
-// row fails at its take of the guard.
 func TestARefusedKeptCopysExceptionWaitsForTheConnectionOffTheGuard(t *testing.T) {
 	t.Parallel()
 	const (
@@ -537,7 +383,7 @@ func TestARefusedKeptCopysExceptionWaitsForTheConnectionOffTheGuard(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 	logged := newPausedLine(t, harness.logs, keptRoleRefusalLines.modeUnadvertised)
@@ -567,8 +413,6 @@ func TestARefusedKeptCopysExceptionWaitsForTheConnectionOffTheGuard(t *testing.T
 	}
 }
 
-// forwardOncePaused is start whose first forward paused holds before it is made (pausedForward),
-// so a row acts between a walk's claim of a copy and its forward.
 func forwardOncePaused(paused *pausedForward, start roleForwardStart) roleForwardStart {
 	var attempts atomic.Int32
 	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
@@ -579,10 +423,6 @@ func forwardOncePaused(paused *pausedForward, start roleForwardStart) roleForwar
 	}
 }
 
-// pausedLine is a listener log that passes every write to logs and holds the first write that
-// carries line until the row lets it go (letGo), saying so on reached: a delivery outcome writes
-// its line before it publishes its exception (applyDeliveryOutcome), so the row acts between the
-// two.
 type pausedLine struct {
 	logs    io.Writer
 	line    []byte
@@ -610,11 +450,6 @@ func (p *pausedLine) Write(b []byte) (int, error) {
 
 func (p *pausedLine) letGo() { p.release.Do(func() { close(p.proceed) }) }
 
-// unsentWriteRig is a listener whose main client - the one its kept-lane reads, its cursor writes
-// and its holder resolution go through - reaches the hub through a hold (testnats.ReplyHold), with
-// one copy kept on role's default lane, from a sender of its own, and holder holding role. Its
-// handovers wait their pauses and bound their discovery and resolution on clk, a fake only the row
-// moves, and every forward its walks make is counted before it is made.
 type unsentWriteRig struct {
 	hold         *testnats.ReplyHold
 	client       *bus.Client
@@ -626,8 +461,6 @@ type unsentWriteRig struct {
 	forwards     atomic.Int32
 }
 
-// newUnsentWriteRig builds the rig for role, whose forwards go through what forward builds on the
-// rig's client and clock.
 func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clocktest.Fake) roleForwardStart) *unsentWriteRig {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -638,8 +471,6 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	rig.cfg.clock = rig.clk
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
 	item.SourceSession = "ses_" + role + "_sender"
-	// Kept on the rig's clock, which bounds the keep's publish (roleKeepPublishWindow) on a fake
-	// nothing moves, so a loaded machine does not end the rig's setup.
 	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{})
 	if err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
@@ -654,8 +485,6 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	return rig
 }
 
-// pausedForwardStart is the forward a rig's walks make whose first forward paused holds
-// (pausedForward).
 func pausedForwardStart(paused *pausedForward) func(*bus.Client, *clocktest.Fake) roleForwardStart {
 	var attempts atomic.Int32
 	return func(*bus.Client, *clocktest.Fake) roleForwardStart {
@@ -665,9 +494,6 @@ func pausedForwardStart(paused *pausedForward) func(*bus.Client, *clocktest.Fake
 	}
 }
 
-// startSweptHandover starts the sweep's handover of the rig's role's default lane
-// (handOverSweptRole), under the guard it takes as the sweep does (roleKeepGuards.tryHold), and
-// returns the channel that closes once the handover has returned.
 func (r *unsentWriteRig) startSweptHandover(t *testing.T) <-chan struct{} {
 	t.Helper()
 	release, free := r.cfg.roleKeepDrains.tryHold(r.role)
@@ -682,10 +508,8 @@ func (r *unsentWriteRig) startSweptHandover(t *testing.T) <-chan struct{} {
 	return ended
 }
 
-// forwardsMade is how many forwards the rig's walks have made.
 func (r *unsentWriteRig) forwardsMade() int32 { return r.forwards.Load() }
 
-// cursor reads the role's drain cursor.
 func (r *unsentWriteRig) cursor(t *testing.T) bus.KeptRoleCursor {
 	t.Helper()
 	stored, err := r.client.ReadKeptRoleCursor(testwait.Context(t), r.role)
@@ -695,18 +519,11 @@ func (r *unsentWriteRig) cursor(t *testing.T) bus.KeptRoleCursor {
 	return stored.Cursor
 }
 
-// requireGuardLetGoWhileDown takes role's guard from guards, waiting lockLetGoBound for whatever
-// holds it to let it go, as TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect waits, and gives
-// it back. It fails the test where the guard is still held at that bound, where what holds it
-// returned first, on returned, or where client's connection reads up again while the hold still
-// refuses every reconnect, so a guard the row took is one let go while the connection was down.
 func requireGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, client *bus.Client, role string, returned <-chan T) {
 	t.Helper()
 	takeGuardLetGoWhileDown(t, guards, client, role, returned)()
 }
 
-// takeGuardLetGoWhileDown is requireGuardLetGoWhileDown for a row that goes on holding the guard:
-// it returns the release of the guard it took.
 func takeGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, client *bus.Client, role string, returned <-chan T) func() {
 	t.Helper()
 	guardCtx, cancel := context.WithTimeout(testwait.Context(t), lockLetGoBound)
@@ -728,12 +545,6 @@ func takeGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, client
 	return release
 }
 
-// awaitForwardAwaitingItsAcknowledgement waits until the hold has withheld the stream's
-// acknowledgement of the walk's forward and forwarded the PONG of that forward's flush, which
-// bus.Client.StartRequestStoredWithin sends behind the publish: the forward then waits for its
-// acknowledgement alone, which a cut ends. The acknowledgement can be withheld before the forward
-// sends its flush, and a flush sent once the cut has begun the reconnect waits for the connection
-// with the role's guard held, on a window the rig's fake clock never ends.
 func awaitForwardAwaitingItsAcknowledgement(t *testing.T, held *testnats.HeldReplies) {
 	t.Helper()
 	testwait.Receive(t, "the hold to withhold the acknowledgement of the walk's forward", held.Withheld())

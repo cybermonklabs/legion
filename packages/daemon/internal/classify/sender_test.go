@@ -8,25 +8,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// syncedAt is a synchronize that names its move from before and its sender, at minute of GitHub's
-// clock.
 func syncedAt(before, head, sender string, minute int) runFact {
 	return runFact{head: head, before: before, sender: sender, at: time.Date(2026, 10, 1, 0, minute, 0, 0, time.UTC)}
 }
 
-// lateAt is syncedAt delivered late: after a newer synchronize was applied.
 func lateAt(before, head, sender string, minute int) runFact {
 	f := syncedAt(before, head, sender, minute)
 	f.late = true
 	return f
 }
 
-// A move made twice by different senders is judged by each one's own push, delivered in either
-// order: h0..h1 by the implementer, a forced return h1..h0 by the review App, and h0..h1 by the
-// review App - its red tests pushed again. The two pushes of h0..h1 differ only in who pushed
-// them, which a rule over the pushes alone cannot order (R1); each synchronize names its sender, so
-// the second arrival of h1 takes the review App's push, whichever push of h0..h1 GitHub delivers
-// first, so the head run closes on the same settlement either way.
 func TestASynchronizesSenderTellsTwoPushesOfTheSameTwoHeadsApart(t *testing.T) {
 	dev, app := record.ClassifiedPush{SHA: "h1", Before: "h0", Sender: "dev"}, record.ClassifiedPush{SHA: "h1", Before: "h0", ByReviewApp: true, Sender: "app"}
 	back := record.ClassifiedPush{SHA: "h0", Before: "h1", ByReviewApp: true, Sender: "app"}
@@ -51,11 +42,6 @@ func TestASynchronizesSenderTellsTwoPushesOfTheSameTwoHeadsApart(t *testing.T) {
 	}
 }
 
-// A synchronize to the head the record holds is no move, as the release before read it, whatever
-// it names: the record holds c6, red; the implementer resets the branch to c5, its synchronize late,
-// and pushes c6 again. The synchronize c5>c6 moves nothing, as on main: the branch back at the
-// recorded head after a move whose synchronize was skipped is a loop in a skipped gap (the loop
-// floor), which the comparison with main on both oracles judges better read as no move.
 func TestASynchronizeBackToTheRecordedHeadIsNoMove(t *testing.T) {
 	start := record.PullRequest{HeadSHA: "c6", CheckedHead: "c6", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, HeadUpdatedAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}
@@ -69,10 +55,6 @@ func TestASynchronizeBackToTheRecordedHeadIsNoMove(t *testing.T) {
 	}
 }
 
-// An arrival whose synchronize names a head the record never held waits for the moves between,
-// which the late synchronizes name, and is judged by their pushes in the order GitHub's clock puts
-// them: h0..c1 by the implementer, c1..c2 by the review App, the first synchronize late. Delivered
-// before it or after it, the late one closes the head run on the move the implementer's push made.
 func TestAnArrivalTakesTheMovesALateSynchronizeNames(t *testing.T) {
 	code, tests := record.ClassifiedPush{SHA: "c1", Before: "h0", Sender: "dev"}, record.ClassifiedPush{SHA: "c2", Before: "c1", ByReviewApp: true, Sender: "app"}
 	for _, tc := range []struct {
@@ -93,9 +75,6 @@ func TestAnArrivalTakesTheMovesALateSynchronizeNames(t *testing.T) {
 	}
 }
 
-// NameMove changes nothing - the record returned as it was - with no head run open, with one none
-// of whose arrivals it can be a skipped move of, when it names no sender, or when it was named
-// already; and records the move otherwise.
 func TestNameMoveRecordsOnlyAMoveAnArrivalWaitsFor(t *testing.T) {
 	open := delivered(t, redAtH0(), syncedAt("c1", "c2", "app", 5))
 	if open.Run == nil {
@@ -125,9 +104,6 @@ func TestNameMoveRecordsOnlyAMoveAnArrivalWaitsFor(t *testing.T) {
 	}
 }
 
-// A move queues the later pushes of its two heads oldest first, and past maxRepeats lets the
-// oldest go: seventeen pushes of h0..h1 by seventeen senders after the move was made keep the
-// newest sixteen in the order they arrived, and name the first as the one let go.
 func TestAMoveLetsItsOldestRepeatGoFirst(t *testing.T) {
 	pr := delivered(t, redAtH0(), pushed(record.ClassifiedPush{SHA: "h1", Before: "h0", Sender: "s0"}), syncedAt("h0", "h1", "s0", 1))
 	var dropped Dropped
@@ -151,14 +127,10 @@ func TestAMoveLetsItsOldestRepeatGoFirst(t *testing.T) {
 	}
 }
 
-// secondAt is a synchronize naming its move and sender at second of GitHub's clock, late or not.
 func secondAt(before, head, sender string, second int, late bool) runFact {
 	return runFact{head: head, before: before, sender: sender, at: time.Date(2026, 10, 1, 0, 0, second, 0, time.UTC), late: late}
 }
 
-// GitHub's clock is to the second, so a skipped move can share its second with the record's head,
-// and two skipped moves can share one second and be delivered in either order. Each closes the
-// head run the moment the moves are named, judged as the same history in distinct seconds.
 func TestSkippedMovesInOneSecondCloseTheirHeadRun(t *testing.T) {
 	dev, app := "dev", "app"
 	pushes := []runFact{pushed(record.ClassifiedPush{SHA: "h1", Before: "h0", Sender: dev}), pushed(record.ClassifiedPush{SHA: "c1", Before: "h1", Sender: dev}),
@@ -182,10 +154,6 @@ func TestSkippedMovesInOneSecondCloseTheirHeadRun(t *testing.T) {
 	}
 }
 
-// Moves of one second that lead from the record's head to before in two orders leave the path
-// unled, and the arrival waits for good, judged meanwhile by the newest push of each two heads:
-// h0..c1 and c1..h0 in one second, then c1 arriving from h0's later move, cannot tell which loop
-// the branch made.
 func TestTiedMovesInTwoOrdersLeaveThePathUnled(t *testing.T) {
 	names := []record.Named{
 		{Before: "h0", SHA: "c1", Sender: "dev", At: time.Date(2026, 10, 1, 0, 0, 2, 0, time.UTC)},
@@ -200,10 +168,6 @@ func TestTiedMovesInTwoOrdersLeaveThePathUnled(t *testing.T) {
 	}
 }
 
-// Of the paths a window's moves lead by, the one taking the fewest moves of the second the window
-// starts or ends in is the path: an arrival from the recorded head, c2>c3, in the second of two
-// later skipped moves c3>c2 and c2>c3 - the next arrivals' - takes the empty path, not the loop
-// c2>c3>c2 they also make.
 func TestAPathTakesTheFewestMovesOfItsWindowsSeconds(t *testing.T) {
 	at := time.Date(2026, 10, 1, 0, 0, 2, 0, time.UTC)
 	optional := []record.Named{{Before: "c3", SHA: "c2", Sender: "bob", At: at}, {Before: "c2", SHA: "c3", Sender: "bob", At: at}}
@@ -215,9 +179,6 @@ func TestAPathTakesTheFewestMovesOfItsWindowsSeconds(t *testing.T) {
 	}
 }
 
-// A second copy of the synchronize that reached the recorded head - GitHub can send two for one
-// push - is no move, whatever its clock: h0>h1 applied, then a copy of h0>h1 a second later,
-// moves nothing and opens no head run.
 func TestACopyOfTheSynchronizeThatReachedTheHeadIsNoMove(t *testing.T) {
 	code := record.ClassifiedPush{SHA: "h1", Before: "h0", Sender: "dev"}
 	start := delivered(t, redAtH0(), pushed(code), secondAt("h0", "h1", "dev", 1, false), settles("h1", 2, "ci"))
@@ -227,10 +188,6 @@ func TestACopyOfTheSynchronizeThatReachedTheHeadIsNoMove(t *testing.T) {
 	}
 }
 
-// Pushes of the same two heads on their way, before their move is made, are bounded as they arrive
-// (maxCopies): the first, which the move will take, and the newest maxRepeats, the oldest after the
-// first let go and named (Dropped.Copy). One hundred pushes of h1..h2 while a head run waits leave
-// at most maxCopies in the record and in the run.
 func TestCopiesOfTwoHeadsOnTheirWayAreBounded(t *testing.T) {
 	pr := delivered(t, redAtH0(), arrivesFrom("h0", "h1"))
 	if pr.Run == nil {
@@ -264,11 +221,6 @@ func TestCopiesOfTwoHeadsOnTheirWayAreBounded(t *testing.T) {
 	}
 }
 
-// A loop in a skipped gap is read as the release before reads it, by the shortest chain of its
-// pushes (withoutLoops): the record at h1, red; the review App's h1..c1, the implementer's code
-// c1..c2, the review App's forced return c2..c1 and its c1..c3, every synchronize but c1..c3's late,
-// the loop's first, so the path from h1 takes the loop. The loop c1>c2>c1 is erased, so the move
-// is the review App's alone, as with no move named.
 func TestALoopInASkippedGapIsReadAsTheReleaseBeforeReadsIt(t *testing.T) {
 	start := record.PullRequest{HeadSHA: "h1", CheckedHead: "h1", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, HeadUpdatedAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}
@@ -290,11 +242,6 @@ func TestALoopInASkippedGapIsReadAsTheReleaseBeforeReadsIt(t *testing.T) {
 	}
 }
 
-// A move after a reset whose synchronize was missed is a move, though GitHub's clock puts it in the
-// newest applied second and its head was held before: h0..h1 and h1..h2 arrive, the branch is reset
-// h2..h0 - its synchronize missed, its push delivered or missed too - and moves h0..h1 again in the
-// same second as h2's. Lateness is GitHub's clock alone, as on main, so the head is h1, as on main,
-// and its run waits for the reset's synchronize (the floor of a synchronize never delivered).
 func TestAMoveAfterAMissedResetInTheSameSecondIsAMove(t *testing.T) {
 	const dev = "dev"
 	t1, t2 := time.Date(2026, 10, 1, 0, 0, 1, 0, time.UTC), time.Date(2026, 10, 1, 0, 0, 2, 0, time.UTC)
@@ -318,16 +265,6 @@ func TestAMoveAfterAMissedResetInTheSameSecondIsAMove(t *testing.T) {
 	}
 }
 
-// No synchronize main would apply is dropped: a synchronize in the newest applied second is a move,
-// whatever the record knows of its heads (lateness is GitHub's clock alone, LateLifecycle). Two
-// histories that a same-second lateness rule read as late and lost, each moving the head as on main:
-//
-//   - A stale push. h2's synchronize names x, which the record never held, so its run waits for x;
-//     a push y..x not on the branch's path is recorded, and the branch, having passed b with its
-//     push and synchronize missed, moves b..y in h2's second.
-//   - An awaited head reached again. h0..h1's synchronize is missed, h1..h2 arrives, so the run
-//     waits for h1; the branch is reset h2..h0 with both its webhooks missed, and moves h0..h1 in
-//     h2's second.
 func TestNoSynchronizeMainWouldApplyIsDropped(t *testing.T) {
 	const dev = "dev"
 	second := time.Date(2026, 10, 1, 0, 0, 1, 0, time.UTC)

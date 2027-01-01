@@ -2,10 +2,20 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { DELIVERY_CAPABILITIES } from "@legion/contracts"
-import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
+import {
+  DELIVERY_CAPABILITIES,
+  type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
+import {
+  commandAt,
+  commandLine,
+  MULTI_WORD_COMMANDS,
+  retiredCommand,
+  retiredCommandRefusal,
+} from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
@@ -17,10 +27,16 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import {
   sessionDirectory as dispatchSessionDirectory,
+  registeredCodexSession,
   SESSION_VARIABLES,
 } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
+import { nativeInbound, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
+import { followRefusal } from "@legion/envoy-client/host/follow-answers"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
+import { settledWithin } from "@legion/envoy-client/registration-lane"
 import {
   type SessionConfigFile,
   sessionConfigFile,
@@ -35,24 +51,31 @@ import {
 } from "@legion/envoy-client/transport"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type ToolAnnotations,
+} from "@modelcontextprotocol/sdk/types.js"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
-/** The npm package a Codex session runs, which its registrations name. */
 import {
   name as CODEX_PACKAGE_NAME,
   version as CODEX_PACKAGE_VERSION,
 } from "../../codex/package.json" with { type: "json" }
 import {
   admittingMoves,
+  type ChannelInbound,
+  type ChannelNatsSettings,
   channelReopener,
   closeUnstartedConnection,
   dialChannelInbound,
   sessionAdmission,
 } from "../channel-connection"
 import type { ChannelConnection } from "../channel-topics"
+import type { ClaudeRecordRuntime } from "../claude-record-delivery"
 import { configuredValue, pluginDataDirectory } from "../claude-session"
 import {
+  type ChannelNotification,
   type ChannelNotifier,
   type ChannelSession,
   type ChannelToolRuntime,
@@ -60,18 +83,75 @@ import {
   executeEnvoyTool,
   MCP_SERVER_INFO,
   mcpResult,
+  type OpenHostRecords,
   startChannelSession,
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { processStarted, SessionIdentity } from "../session-identity"
+import {
+  acceptManagedCodexAdmission,
+  attemptManagedCodexAdmission,
+  completeCodexHookNews,
+  confirmCodexHookTake,
+  forgetManagedCodexAcceptance,
+  hasPendingCodexHookTake,
+  isCodexReminder,
+  type ManagedCodexHandoff,
+  type PhaseSource,
+  prepareManagedCodexHandoff,
+  readCodexPhaseNews,
+  readManagedCodexHandoff,
+  readManagedCodexHandoffsOf,
+  readPreparedCodexHandoffs,
+  recordManagedCodexNativeTake,
+  releaseCodexHookTake,
+  retainManagedCodexAcceptance,
+  retryManagedCodexAdmission,
+  returnCodexHookTake,
+} from "../legion/codex-phase-news"
+import { codexRoleAttachment, readCodexThreadMarker } from "../legion/codex-role-binding"
+import type { NativeBuild, NativeSessionOptions } from "../native-channel"
+import { nativeDial } from "../native-dial"
+import { NO_CONNECTION } from "../native-stream"
+import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
+import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
+import { readKeptSourcesSync, statedSources } from "../transcript-sources"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
-import { createCodexDelivery } from "./codex-delivery"
+import {
+  askSideQuestion,
+  type CodexCommand,
+  codexProcessEnv,
+  codexRelayDeliveryWasHandled,
+  codexRelayPhaseSource,
+  readCodexRelayDelivery,
+} from "./codex-cli"
+import {
+  type CodexInboxHandoff,
+  createCodexDelivery,
+  isKeptHandoffOf,
+  type ManagedHandoffs,
+} from "./codex-delivery"
 import { followRollout } from "./codex-history"
-import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
+import {
+  type CodexHostRecords,
+  codexHostRecordsFile,
+  createCodexHostRecords,
+} from "./codex-host-records"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  discardWaiting,
+  hookTakeState,
+  inboxItemName,
+  putInbox,
+  retryHookTake,
+  withRepeatOf,
+} from "./codex-inbox"
+import { type CodexLeftRecords, codexLeftRecords } from "./codex-left-records"
+import { codexMailHarness } from "./codex-mail-harness"
+import { giveMovedMessage } from "./codex-moved-message"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -84,76 +164,75 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
-import { codexRuntime, codexRuntimesDirectory, holdCodexRuntime } from "./codex-runtime"
+import {
+  beginStop,
+  onStop,
+  processStarted,
+  processStartedAt,
+  processStartedLater,
+} from "./codex-process-reads"
+import { takeOverCodexRecords } from "./codex-record-takeover"
+import { lastTurnNames, personBeganAt } from "./codex-rollouts"
+import {
+  codexRuntime,
+  codexRuntimesDirectory,
+  holdCodexRuntime,
+  putBackInstall,
+} from "./codex-runtime"
 import {
   type CodexSessionRecord,
   codexEndedFile,
   codexHome,
   codexPluginDataDirectory,
   codexSessionRecordFile,
+  noteSharedCodexNative,
   publishSharedCodexRegistration,
   readCodexSessionRecord,
   readSharedCodexState,
   reclaimEndedSharedCodexRecords,
   recordOfProcess,
+  recordSharedCodexRegistration,
   type SharedCodexState,
   sessionEnded,
   sharedAppServer,
   sharedAppServerExit,
+  sharedAppServerLater,
   sharedCodexRecordActive,
   sharedCodexRecordFile,
+  wasSharedCodexNative,
   watchRecord,
 } from "./codex-session-record"
+import { codexSessionsBefore } from "./codex-sessions-before"
+import { codexSourceReads, SOURCE_MAX_MS } from "./codex-source-reads"
 import {
   codexStandbyInstallRoot,
   codexStandbyLogFile,
   spawnCodexEnvoyStandby,
 } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
-import { codexTakes } from "./codex-takes"
-import { threadIdShape } from "./codex-thread-id"
+import { decideMove, type SessionStanding } from "./codex-take-rule"
+import { type CodexAdds, codexAdds, codexTakes } from "./codex-takes"
+import { hasCodexHostRecords, threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
-/**
- * The Envoy plugin's MCP server under the Codex CLI: `codex/.codex-plugin/plugin.json`
- * starts `dist/envoy-channel.js --host codex` in the plugin's own directory, as a child of the
- * `codex` process.
- *
- * It serves the Envoy tools and the `dispatch` tool at once, and starts the session's Envoy side
- * when the plugin's `SessionStart` hook records which session the `codex` process runs
- * (`./codex-session-record`), which Codex does at the session's first prompt. From then on it is
- * the Claude Code plugin's session code (`startChannelSession`) with Codex's parts: a line goes
- * into the session through `codex queue` or the `PostToolUse` hook (`./codex-delivery`), a
- * person's message through `./codex-user-turns`, and the live view comes from the session's
- * transcript (`./codex-agent-stream`). A `/new` moves it to the new session's id through the same
- * hand-off file a Claude Code `/clear` writes.
- *
- * Codex starts one such server per thread, so a `codex` process can have several (a `/new` starts
- * one beside the old thread's, and `/side` and `/btw` one each). Only the one that owns the
- * process's sessions (`./codex-owner`) runs the Envoy side. On a shared app server it keeps one
- * runtime per recorded thread, and the other servers forward Envoy tool calls to it.
- */
-
 const CODEX_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
+  "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
+  "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
-/** How often the session record is looked at while the server waits for it, and after. */
 const RECORD_POLL_MS = 250
+export const SAVES_AT_STOP_MS = 1_500
+const ROLLOUT_SCAN_MS = 5_000
+const INSTALL_POLL_MS = 1_000
 
-/** Leave room for teardown within the native ten-second lifecycle bound. */
 const SHUTDOWN_STANDBY_START_MS = 5_000
 
-// If the last thread ended while this helper was waiting, give the existing one-second
-// election time for a final deregistration before the helper exits.
 const STANDBY_EMPTY_GRACE_MS = 2_000
 const STANDBY_LIFETIME_POLL_MS = 500
 
-// Give the new follower two 500 ms polls to find a transcript created after SessionStart.
 const TRANSCRIPT_CATCH_UP_MS = 1_000
 
-/** The capabilities a Codex session advertises: all three, since every one has a way in. */
 const CODEX_CAPABILITIES = DELIVERY_CAPABILITIES
 
 const DispatchToolArguments = z.object({
@@ -161,11 +240,6 @@ const DispatchToolArguments = z.object({
   stdin: z.string().optional(),
 })
 
-/**
- * The call a shared app server's MCP server forwards to the owner, for an Envoy tool of `thread`.
- * A call Codex sent with no thread is refused: under the shared app server one process serves
- * several threads, and a call that names none could only act as the wrong one.
- */
 export function sharedToolCall(
   thread: string | undefined,
   name: string,
@@ -175,15 +249,17 @@ export function sharedToolCall(
   return { args, name, thread }
 }
 
-/** Why a standby server's Envoy tools do not run (`./codex-owner`). */
-const STANDBY_NOTE =
-  "another of this codex process's plugin servers serves its Envoy session, because Codex starts one server per thread and one of them owns the session; after /new, this thread's Envoy tools start once every server started before this one has exited, which for the previous thread's server is thread_unload_delay (60 s by default) after that thread went idle with no subscriber, and messages to this session arrive meanwhile; the dispatch tool works now"
+const NOT_STARTED_NOTE =
+  "this session's Envoy side starts once Codex records the session at its first prompt; a fork or an ephemeral session, which keeps no transcript, is never registered"
 
-/** How often the owning server checks it still owns the session. */
+const OTHER_THREAD_NOTE =
+  "this codex process serves one Envoy session at a time, and another of its threads is that session now; this thread's Envoy tools work again once a person has sent a prompt in it, and the dispatch tool works now"
+
+const EARLIER_THREADS =
+  "the list of this session's earlier Codex threads, so a message that only they show can show again"
+
 const OWNER_RECHECK_MS = 5_000
 
-/** What a Dispatch request of this server names it as: the program and its own package's
- *  release (`codex/package.json`), as claude-envoy's channel server names itself. */
 export const CODEX_ENVOY_USER_AGENT = `codex-envoy/${CODEX_PACKAGE_VERSION}`
 
 export function codexDispatchClient(
@@ -197,63 +273,73 @@ export function codexDispatchClient(
   })
 }
 
-/** The Dispatch client this Codex session acts through, read from the session's Dispatch settings
- *  at each use and bounded to `ms`, or undefined while nothing configures Dispatch: the router
- *  accepts a person's message through it, and the channel reads a card's cut body whole through
- *  it (`ChannelSessionOptions.dispatch`). */
-export function codexSessionDispatch(
+function codexSessionDispatch(
   configFile: SessionConfigFile,
   cwd: string,
+  session?: string | (() => string),
 ): (ms: number) => Promise<DispatchClient | undefined> {
   return async (ms) => {
     const active = activeDispatchSettings(
-      (await sessionDispatchSettings(configFile, process.env, { cwd })).dispatch,
+      (await sessionDispatchSettings(configFile, process.env, { cwd, session })).dispatch,
     )
     return active === null ? undefined : codexDispatchClient(active, ms)
   }
 }
 
-/** Where the channel writes a Codex session's cards: the session's inbox (`deliver`), each naming
- *  the Dispatch message it delivers as `cardDispatchMessageId`, which tags the card's row on the
- *  live view without changing the inbox's wording. */
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem) => Promise<void>,
+  deliver: (item: CodexInboxItem, deliveryKey?: string, about?: string) => Promise<void>,
 ): ChannelNotifier {
-  return {
-    notification: ({ content, eventId, dispatchMessageId, take }) =>
-      deliver({
-        content,
-        ...(eventId === undefined ? {} : { eventId }),
-        ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
-        ...(take === undefined ? {} : { take }),
-      }),
+  const give = async (
+    notification: ChannelNotification,
+    deliveryKey?: string,
+  ): Promise<undefined> => {
+    const { content, eventId, dispatchMessageId, identity, status, session, line, cameBy } =
+      notification
+    const item: CodexInboxItem = {
+      content,
+      ...(eventId === undefined ? {} : { eventId }),
+      ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
+      ...(identity === undefined ? {} : { cardIdentity: identity }),
+      ...(status === true ? { status } : {}),
+      ...(line === undefined ? {} : { line }),
+      ...(cameBy === undefined ? {} : { cameBy }),
+    }
+    await deliver(item, deliveryKey, session)
   }
+  return { notification: give, card: give }
 }
 
-/**
- * The Codex thread whose turn made a tool call, from the request's `_meta.threadId`.
- * No session record, inherited environment or alternate metadata field can supply its author.
- */
 export function callingThread(meta: unknown): string | undefined {
   if (typeof meta !== "object" || meta === null || !("threadId" in meta)) return undefined
   const thread = meta.threadId
-  // Checked once here: everything downstream (CODEX_THREAD_ID, the transcript search) takes it.
   return typeof thread === "string" && threadIdShape(thread) ? thread : undefined
 }
 
 export function dispatchToolDefinition() {
   return {
     description:
-      'Runs an allowed `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch answers without `needs_change` (a Dispatch older than the command), or when their write\'s answer is lost. It exits 2 on a usage error or a session or configuration it cannot use.',
+      "Run allowed Dispatch commands as this session, outside Codex's sandbox. Read the command output and exit code. " +
+      'Use `args: ["--help"]` to list CLI commands, including some this tool refuses. ' +
+      "Use `dispatch proxy` and `dispatch login` only in a terminal outside this tool. " +
+      "This tool refuses commands that start a process you name, change shared sign-in, write to a host path you name or print a credential. " +
+      "`dispatch api` accepts only GET here. Omit `--method` and `--method-file`. " +
+      "`dispatch result` records this session's issue check, not a project job. Omit `--project` and `--project-file`. " +
+      "Dispatch exits 0 on success, 1 on refusal or failure, and 2 for invalid usage, session or configuration. " +
+      "The wrapper also reports 2 if it rejects the call, cannot start Dispatch, or the process stops by signal. " +
+      "Read the diagnostic. If it says `stopped by`, check whether any write took effect before retrying. " +
+      "Retry a read that returns `ANSWER_NOT_KEPT`. " +
+      "If `dispatch issue blocker add` or `dispatch issue blocker remove` exits 1, check the issue before retrying. The write may have succeeded.",
     inputSchema: {
       properties: {
         args: {
-          description: "The command's words after `dispatch`.",
+          description:
+            'Pass each argument after `dispatch` as one item. For example, use `["search", "--query", "merge queue"]`.',
           items: { type: "string" },
           type: "array",
         },
         stdin: {
-          description: "What the command reads on standard input, where a flag says `-`.",
+          description:
+            "Pass text on standard input when a flag reads `-`, for example `--body-file -`.",
           type: "string",
         },
       },
@@ -264,37 +350,9 @@ export function dispatchToolDefinition() {
   }
 }
 
-/** How long the plugin lets its `dispatch` command run before it kills it: 13 min 20 s. The
- *  command's client starts a write within its default deadline, and a write Dispatch may still be
- *  running extends that deadline once, to Dispatch's run window and the last answer's silence
- *  bound (`DISPATCH_WRITE_RETRY`); the default deadline once more is the room the process has to
- *  start before its first request and to exit after its last. A kill sooner ends a write Dispatch
- *  still runs, and the agent cannot tell whether it landed. */
 const DISPATCH_TOOL_TIMEOUT_MS =
   2 * DISPATCH_TOOL_DEADLINE_MS + DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
 
-/**
- * How one `dispatch` CLI subcommand stands under the four host-boundary rules that govern what
- * Codex's pre-approved `dispatch` MCP tool may run outside the sandbox:
- * - `process`: starts a host process whose program, argv or shell text the caller names;
- * - `signIn`: changes the machine's shared sign-in;
- * - `hostFile`: writes a host file at a path the caller names, or replaces a shared credential's
- *   file with another sign-in. The routine refresh of the existing device login is not this; see
- *   `SESSION_COMMAND`;
- * - `secret`: prints a live credential of this machine's, which the tool's answer would carry
- *   into the model's context.
- * Each field is `null` when the command stays inside that rule, or the one-sentence reason it
- * leaves it. The fixed helpers an ordinary command starts keep the `process` rule. The tmux pane
- * lookup and git remote lookups (`../envoy-client/src/dispatch-cwd.ts`) use fixed argv, the calling
- * thread's turn directory and this server's filtered `PATH` (`dispatchCommandEnv`). The `!` token
- * command of the session's own envoy.json (`../envoy-client/src/envoy-config.ts`) runs under
- * `/bin/sh -c` in that file's directory, so `!./get-token` resolves there. This server chooses the
- * file (`ENVOY_CONFIG_FILE`) and sets the environment; no tool argument reaches these helpers.
- * `tests/codex-dispatch-tool.test.ts` lists each one in the bundle with why. The tool runs
- * only a command named in {@link DISPATCH_TOOL_COMMANDS} whose four fields are each `null`, and
- * refuses any option listed in `refusedOptions` (for a command that stays inside the rules on its
- * own, except when that option leaves the calling session or a rule).
- */
 export interface DispatchToolCommand {
   readonly process: string | null
   readonly signIn: string | null
@@ -303,15 +361,6 @@ export interface DispatchToolCommand {
   readonly refusedOptions?: Readonly<Record<string, string>>
 }
 
-/**
- * A spec command that calls Dispatch as this session, starts no process the caller names, changes
- * no shared sign-in, writes no file the caller names and prints no credential. Besides this session's Dispatch state
- * directory, the one file it may write outside the plugin's own state is the machine's device
- * login, where the configured identity is one (`AGENT_SECRETS_MACHINE_IDENTITY=device-login`):
- * the routine refresh of that existing sign-in rewrites its file, `AGENT_SECRETS_DEVICE_LOGIN_FILE`
- * or `~/.config/legion/device-login.json` (`saveDeviceLogin` in
- * `@legion/cipher-client/device-login`), under its lock beside it, keeping the same sign-in.
- */
 const SESSION_COMMAND: DispatchToolCommand = {
   hostFile: null,
   process: null,
@@ -324,12 +373,6 @@ const API_WRITE_REASON =
 const JOB_RESULT_REASON =
   "it records a CI job result outside the calling session; omit --project to record an issue check result as this session"
 
-/**
- * Every subcommand of the bundled `dispatch.js`, classed under the three host-boundary rules. The
- * tool runs a subcommand only when it is listed here with all three rules `null` (so an unknown or
- * newly added subcommand is refused by default). `tests/codex-dispatch-tool.test.ts` holds this
- * table to every subcommand `dispatch.js --help` lists.
- */
 export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
   "accept-suggestion": SESSION_COMMAND,
   answer: SESSION_COMMAND,
@@ -348,10 +391,10 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "artifact-rename": SESSION_COMMAND,
   "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
+  check: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
-  constraint: SESSION_COMMAND,
-  constraints: SESSION_COMMAND,
+  config: SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
   "delete-message": SESSION_COMMAND,
   "delivery-rank": SESSION_COMMAND,
@@ -369,7 +412,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
       "prints this machine's live Envoy credential, which the tool's answer would carry into the model's context",
     signIn: null,
   },
-  finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
   followers: SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
@@ -380,8 +422,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "issue blocker remove": SESSION_COMMAND,
   "issue-update": SESSION_COMMAND,
   issues: SESSION_COMMAND,
-  lens: SESSION_COMMAND,
-  lenses: SESSION_COMMAND,
   limits: SESSION_COMMAND,
   login: {
     hostFile:
@@ -396,15 +436,12 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   message: SESSION_COMMAND,
   "next-issue": SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
+  "parent-approve": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
   plans: SESSION_COMMAND,
-  pointer: SESSION_COMMAND,
-  "premortem-convert": SESSION_COMMAND,
   priorities: SESSION_COMMAND,
   project: SESSION_COMMAND,
-  "project-update": SESSION_COMMAND,
   projects: SESSION_COMMAND,
-  proposed: SESSION_COMMAND,
   proxy: {
     hostFile: "creates a unix socket on the host at the caller-named --socket path",
     process: "starts the caller-named command as a host process outside Codex's sandbox",
@@ -416,6 +453,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   related: SESSION_COMMAND,
   "reopen-comment": SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
+  requirement: SESSION_COMMAND,
   "resolve-ask": SESSION_COMMAND,
   "resolve-comment": SESSION_COMMAND,
   result: {
@@ -427,20 +465,16 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   },
   results: SESSION_COMMAND,
   review: SESSION_COMMAND,
-  risk: SESSION_COMMAND,
   search: SESSION_COMMAND,
   "send-to-agent": SESSION_COMMAND,
-  settle: SESSION_COMMAND,
   "spec-form": SESSION_COMMAND,
   "spec-source": SESSION_COMMAND,
-  state: SESSION_COMMAND,
   steps: SESSION_COMMAND,
   suggest: SESSION_COMMAND,
   unfollow: SESSION_COMMAND,
   whoami: SESSION_COMMAND,
 }
 
-/** Whether `entry` is allowed to run through Codex's `dispatch` tool. */
 export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
   return (
     entry.process === null &&
@@ -450,13 +484,6 @@ export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
   )
 }
 
-/**
- * The subcommand `args` names, and the words after it: a name of more than one word whose words
- * begin `args` (`commandAt`), and otherwise the first word. Words that begin such a name
- * (`MULTI_WORD_COMMANDS`) but for its last word (`issue blocker`, `issue blocker move`) name that
- * unfinished subcommand, the words given up to the one that differs, which no entry holds, so the
- * tool refuses it as unknown rather than run it as the one-word command its first word is.
- */
 function toolSubcommand(args: readonly string[]): {
   readonly subcommand: string
   readonly rest: readonly string[]
@@ -473,15 +500,21 @@ function toolSubcommand(args: readonly string[]): {
   return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
 }
 
-/**
- * Checks `args` against {@link DISPATCH_TOOL_COMMANDS} before running `dist/dispatch.js`. Returns
- * the refusal line to answer with when the subcommand is not allowed, is unknown, or carries a
- * refused option, and `undefined` when the call may run. Empty `args` and a leading `--help` only
- * print the command list and are allowed.
- */
+function retiredToolRefusal(name: string): string | undefined {
+  const command = retiredCommand(name)
+  if (command === undefined) return undefined
+  if (command.method === undefined) return retiredCommandRefusal(command, { sessionId: undefined })
+  const refusal = `dispatch ${name} was not called: this command is gone, and a Codex session cannot do its job.`
+  if (command.comment === undefined) return refusal
+  const comment = commandLine("dispatch_comment", { body: command.comment, issue: "DSP-1" })
+  return `${refusal} With your own values in it, this comment leaves the text for a reader: ${comment}`
+}
+
 export function dispatchToolRefusal(args: readonly string[]): string | undefined {
   const [first] = args
   if (first === undefined || first === "--help") return undefined
+  const retired = retiredToolRefusal(first)
+  if (retired !== undefined) return retired
   const { subcommand, rest } = toolSubcommand(args)
   const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, subcommand)
     ? DISPATCH_TOOL_COMMANDS[subcommand]
@@ -511,21 +544,13 @@ export function dispatchToolRefusal(args: readonly string[]): string | undefined
   return undefined
 }
 
-/**
- * File and directory settings that must keep this server's meaning after the child changes cwd.
- * `true` means the owning reader trims the path; `false` means its bytes are the path.
- * Broker paths come from cipher-client's BROKER_VARIABLES (held to this list by the tests);
- * Dispatch/Envoy token files, session state and TLS trust files are read directly by the CLI or Bun.
- * `XDG_CONFIG_HOME` and an inherited `ENVOY_CONFIG_FILE` are left as given: their readers refuse a
- * relative value (`neutralConfig` and `handedConfigPath` in `@legion/envoy-client/envoy-config`),
- * as this server's own `sessionConfigFile` does, so the child refuses where the server did.
- */
 const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   AGENT_SECRETS_DEVICE_LOGIN_FILE: true,
   AGENT_SECRETS_KEY_DIR: true,
   AGENT_SECRETS_MACHINE_TOKEN_FILE: true,
   AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: true,
   AGENT_SECRETS_SIGNIN_DIR: false,
+  CIPHER_TOKEN_FILE: true,
   DISPATCH_BROKER_DPOP_KEY_FILE: false,
   DISPATCH_BROKER_TOKEN_FILE: false,
   DISPATCH_STATE_DIR: false,
@@ -538,28 +563,13 @@ const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   XDG_STATE_HOME: false,
 }
 
-/** The `PATH` the `dispatch` child gets when no entry of this server's own is absolute. */
 const DISPATCH_TOOL_DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 
-/**
- * The absolute entries of `path`, in order, else {@link DISPATCH_TOOL_DEFAULT_PATH}. An empty or
- * relative entry names a directory of the child's working directory, the calling thread's turn
- * directory, which a checkout fills: there it would choose which `tmux`, `jj` or `git` the CLI's
- * fixed helpers start, outside Codex's sandbox.
- */
 function absolutePathEntries(path: string | undefined): string {
   const entries = (path ?? "").split(delimiter).filter((entry) => isAbsolute(entry))
   return entries.length > 0 ? entries.join(delimiter) : DISPATCH_TOOL_DEFAULT_PATH
 }
 
-/**
- * The environment handed to `dist/dispatch.js` for a `dispatch` tool call of `sessionId`. Drops
- * every variable a `dispatch` command reads a session id from (`SESSION_VARIABLES`) so attribution
- * comes only from `sessionId` (Codex's calling thread), and sets `DISPATCH_HOST=codex` and
- * `CODEX_THREAD_ID`. Credential and state paths resolve from this server's directory, never from
- * the checkout the child runs in, and `PATH` keeps only its absolute entries
- * (`absolutePathEntries`), so no program of the checkout runs as one of the CLI's helpers.
- */
 export function dispatchCommandEnv(
   baseEnv: Readonly<Record<string, string | undefined>>,
   options: {
@@ -587,19 +597,6 @@ export function dispatchCommandEnv(
   return env
 }
 
-/**
- * Pins the Dispatch server of a `dispatch` tool call to the one this server's own configuration
- * names, so no file in the directory the command runs in chooses it. The command reads a
- * checkout's `.envoy/envoy.json` in its working directory, and no directory above it
- * (`readEnvoyConfig` in `@legion/envoy-client/envoy-config`), and takes that file's server, its
- * token and its `enabled` only while DISPATCH_URL is unset (`dispatchTarget` in
- * `@legion/envoy-client/dispatch-config`). A DISPATCH_URL this server's environment sets is kept;
- * otherwise the one `configFile` and the environment name (`sessionDispatchUrl`), read from
- * `ownDirectory`, is set, which leaves every other source as it was: the chosen file's token goes
- * with its own server's origin. Answers whether a server is pinned; none is where that
- * configuration turns Dispatch off, names none or cannot be located, and the caller then runs the
- * command in `ownDirectory`.
- */
 async function pinOwnDispatchServer(
   env: Record<string, string>,
   configFile: SessionConfigFile,
@@ -613,10 +610,6 @@ async function pinOwnDispatchServer(
   return true
 }
 
-/** Runs the plugin's own `dispatch` command (`dist/dispatch.js`) with this server's Bun, outside
- *  Codex's sandbox, and answers its exit code and everything it printed, in order. Bun reads a
- *  `bunfig.toml` (whose `preload` runs code) and `.env` files from the working directory, which is
- *  the calling thread's and so a checkout's: `--config=/dev/null` and `--no-env-file` read neither. */
 export function runDispatchCommand(
   script: string,
   args: readonly string[],
@@ -651,16 +644,11 @@ export function runDispatchCommand(
         output: signal === null ? output : `${output}dispatch: stopped by ${signal}\n`,
       })
     })
-    // A command that exits without reading all of a long stdin raises EPIPE here, which
-    // would otherwise end this server; the command's own exit code is the answer.
     child.stdin.on("error", () => undefined)
     child.stdin.end(stdin)
   })
 }
 
-/** The plugin's state directory: the one Codex names (`pluginDataDirectory`), else the one it
- *  hands its hooks, worked out from where it installed the plugin, else a directory of the
- *  plugin's own under the person's state home. */
 function stateDirectoryFor(pluginRoot: string): string {
   return (
     pluginDataDirectory(process.env, "codex") ??
@@ -673,26 +661,13 @@ function stateDirectoryFor(pluginRoot: string): string {
   )
 }
 
-/** Where a plugin server or standby runs its build from, once it has started (`runningBuild`). */
 interface CodexBuild {
-  /** Where Codex installed the build. */
   readonly installRoot: string
-  /** The bundle there, whose path names the build (`installedPluginVersion`). */
   readonly installedBundle: string
-  /** The directory the build runs from, and this process's working directory: `installRoot`, or
-   *  its copy (`./codex-runtime`). Its `dist/dispatch.js` serves the `dispatch` tool. */
   readonly directory: string
-  /** The bundle this process runs, in `directory`, which a standby it starts runs too. */
   readonly runningBundle: string
 }
 
-/**
- * Where this process runs its build from from now on, given `installRoot`, where Codex installed
- * the build. A process started where Codex installed the build in its plugin cache, which Codex
- * deletes when it installs another version, makes and holds a copy of the build there
- * (`codexRuntime`) and works in it; a standby a server started in that copy holds it too. A build
- * anywhere else runs where it is, as does one whose copy cannot be made, which `warn` says.
- */
 async function runningBuild(
   installRoot: string,
   stateDirectory: string,
@@ -735,44 +710,77 @@ async function runningBuild(
   }
 }
 
-/** What a plugin server or standby runs with, given `installRoot`, where Codex installed its build
- *  (`runningBuild`). */
 async function codexRuntimeOptions(
   installRoot: string,
   codexPid: number,
   warn: (text: string) => void,
 ): Promise<CodexRuntimeOptions> {
   const stateDirectory = stateDirectoryFor(installRoot)
+  const podSession = registeredCodexSession(process.env)
+  const registrant = process.env["CODEX_ENVOY_POD_REGISTRATION_PID"]
+  const refused = new Set<string>()
   return {
+    adds: codexAdds(),
     build: await runningBuild(installRoot, stateDirectory, warn),
     codexPid,
     configFile: sessionConfigFile("codex", process.env),
+    podSession,
+    podRefusal:
+      podSession === undefined || registrant === String(codexPid)
+        ? undefined
+        : `CODEX_ENVOY_POD_REGISTRATION_PID names ${registrant === undefined ? "no process" : `process ${registrant}`}, not this Codex (process ${codexPid}): only the Codex the pod's launcher started registers the pod session and receives its messages`,
     stateDirectory,
     warn,
+    recordRefused: (reason) => {
+      if (refused.has(reason)) return
+      refused.add(reason)
+      warn(reason)
+    },
   }
 }
 
-/** Resolves with the record once the `SessionStart` hook has written it for a session that has not
- *  ended, polling the file. */
+function keepInstall(build: CodexBuild, warn: (text: string) => void): void {
+  if (build.directory === build.installRoot) return
+  const { directory, installRoot } = build
+  const backoff = new ThreadStartBackoff()
+  let looking = false
+  const poll = setInterval(() => {
+    if (looking || !backoff.mayStart(installRoot)) return
+    looking = true
+    void putBackInstall(directory, installRoot)
+      .then(
+        () => backoff.ended(installRoot),
+        (error: unknown) => {
+          const wait = backoff.failed(installRoot, directory, performance.now())
+          warn(
+            `could not put back ${installRoot}, which Codex deleted, so this session's hooks fail: ${messageFor(error)}; trying again in ${Math.round(wait / 1000)} s`,
+          )
+        },
+      )
+      .finally(() => {
+        looking = false
+      })
+  }, INSTALL_POLL_MS)
+  poll.unref()
+  onStop(() => clearInterval(poll))
+}
+
 function waitForRecord(
   file: string,
-  pid: number,
+  started: Promise<string | undefined>,
   signal: AbortSignal,
   ended: (sessionId: string) => Promise<boolean>,
+  refused: (reason: string) => void,
 ): Promise<CodexSessionRecord | undefined> {
   return new Promise((done) => {
     const look = (): void => {
-      void readCodexSessionRecord(file)
+      void readCodexSessionRecord(file, refused)
         .then(async (record) => {
-          // A record an earlier process with the same id left behind names no session of this
-          // one, and a session that has ended is not registered again (a takeover after `/new`,
-          // before the new thread's first prompt).
-          if (record === undefined || !recordOfProcess(record, pid)) return
+          if (record === undefined || !recordOfProcess(record, await started)) return
           if (await ended(record.session_id)) return
           unwatchFile(file, look)
           done(record)
         })
-        // A read that failed is tried again at the next poll.
         .catch(() => undefined)
     }
     watchFile(file, { interval: RECORD_POLL_MS }, look)
@@ -784,46 +792,125 @@ function waitForRecord(
   })
 }
 
-export async function runCodexEnvoyServer(): Promise<void> {
+function codexEnvoyTool(
+  tool: ReturnType<typeof channelToolDefinitions>[number] & { annotations?: ToolAnnotations },
+) {
+  if (tool.name === "envoy_whoami")
+    return { ...tool, annotations: { ...tool.annotations, readOnlyHint: true } }
+  // Codex can refuse the call before this server has a chance to explain the result.
+  if (tool.name === "envoy_send")
+    return {
+      ...tool,
+      description: `${tool.description} If Codex says "MCP tool call requires approval, but approval policy is never", report the message as unsent. A permission change during a turn may take effect only on the next turn. Confirm authorization before retrying.`,
+    }
+  return tool
+}
+
+interface Observed<T> {
+  known?: { readonly value: T }
+  readonly waiters: Set<(value: T) => void>
+}
+
+function observe<T>(fact: Promise<T>, stopped: () => boolean): Observed<T> {
+  const observed: Observed<T> = { waiters: new Set() }
+  void fact.then((value) => {
+    if (stopped()) return
+    observed.known = { value }
+    for (const waiter of observed.waiters) waiter(value)
+    observed.waiters.clear()
+  })
+  return observed
+}
+
+export interface CodexNativeBuild extends NativeBuild {
+  readonly takesBackQueued?: boolean
+}
+
+export async function runCodexEnvoyServer(native?: CodexNativeBuild): Promise<void> {
+  try {
+    await serveCodex(native)
+  } finally {
+    await beginStop()
+  }
+}
+
+async function serveCodex(native: CodexNativeBuild | undefined): Promise<void> {
   const codexPid = process.ppid
-  const shared = sharedAppServer(codexPid)
-  let legacy: CodexThreadRuntime | undefined
-  let notReady = "this session's Envoy side starts at its first prompt"
   const stopping = new AbortController()
-  // The server's tell gate over its stop (`stop`, R24 of dispatch://INFRA-3589): once the stop
-  // has begun, a warning of its own is written nowhere. The session reads the same stop from
-  // `startSignal`, and the client's stop gate from `stopping.signal` too.
+  onStop(() => stopping.abort())
+  const stopped = (): boolean => stopping.signal.aborted
+  const sharedness = observe(sharedAppServerLater(codexPid), stopped)
+  const codexStarted = processStartedLater(codexPid)
+  const observedCodexStart = observe(codexStarted, stopped)
+  let legacy: CodexThreadRuntime | undefined
+  let isOwner = false
+  const callServed = async (
+    thread: string | undefined,
+    name: string,
+    args: unknown,
+  ): Promise<unknown> => {
+    if (legacy === undefined) throw new Error(`Envoy is not ready: ${NOT_STARTED_NOTE}`)
+    return await legacy.call(name, args, thread)
+  }
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
-  // Codex starts the server in the directory it installed the plugin in (`"cwd": "./"`).
-  const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
+  const options = { ...(await codexRuntimeOptions(process.cwd(), codexPid, warn)), native }
   const { build, configFile, stateDirectory } = options
+  keepInstall(build, warn)
   const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
-  /** This server's entry, once `waitForOwnership` published it. */
   let self: CodexServerEntry | undefined
   let recheck: ReturnType<typeof setInterval> | undefined
-  /** Whether session `sessionId` of this process has ended (`SessionEnd`'s marker). */
+  let closeTools: (() => Promise<void>) | undefined
   const endedNow = (sessionId: string): Promise<boolean> =>
     sessionEnded(codexEndedFile(stateDirectory, codexPid, sessionId))
+  const within = async <T>(
+    fact: Observed<T>,
+    signal?: AbortSignal,
+    by?: number,
+  ): Promise<T | undefined> => {
+    if (fact.known !== undefined) return fact.known.value
+    const ended =
+      signal === undefined ? stopping.signal : AbortSignal.any([stopping.signal, signal])
+    if (ended.aborted) return undefined
+    const { promise, resolve } = Promise.withResolvers<T | undefined>()
+    const stop = (): void => resolve(undefined)
+    fact.waiters.add(resolve)
+    ended.addEventListener("abort", stop, { once: true })
+    const id = by === undefined ? undefined : setTimeout(stop, Math.max(0, by - performance.now()))
+    try {
+      return await promise
+    } finally {
+      clearTimeout(id)
+      fact.waiters.delete(resolve)
+      ended.removeEventListener("abort", stop)
+    }
+  }
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
     instructions: CODEX_INSTRUCTIONS,
   })
-  const tools = [...channelToolDefinitions(), dispatchToolDefinition()]
+  const tools = [...channelToolDefinitions().map(codexEnvoyTool), dispatchToolDefinition()]
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const thread = callingThread(request.params._meta)
     if (request.params.name === "dispatch") {
-      const answer = await runDispatchTool(request.params.arguments, thread)
+      const answer = await runDispatchTool(toolContext, request.params.arguments, thread, signal)
       return {
         content: [{ text: answer.text, type: "text" as const }],
         ...(answer.isError ? { isError: true } : {}),
       }
     }
     const { name, arguments: args } = request.params
-    if (shared) {
+    const refusal = followRefusal(name, { stopping: stopped() })
+    if (refusal !== undefined) throw new Error(refusal)
+    if (options.podRefusal !== undefined) {
+      throw new Error(
+        `Envoy is off in this Codex: ${options.podRefusal}; its dispatch tool still works`,
+      )
+    }
+    if ((await within(sharedness, signal)) || !isOwner) {
       return mcpResult(
         await callSharedCodexTool(
           serversDirectory,
@@ -832,98 +919,48 @@ export async function runCodexEnvoyServer(): Promise<void> {
         ),
       )
     }
-    if (legacy === undefined) throw new Error(`Envoy is not ready: ${notReady}`)
-    return mcpResult(await legacy.call(name, args))
+    return mcpResult(await callServed(thread, name, args))
   })
 
-  /** Runs the plugin's `dispatch` command in a child process, as `thread`, the Codex thread
-   *  `_meta.threadId` names, and answers what it printed and its exit code. The child runs where
-   *  that thread's newest turn ran (else its own session record's directory, else the current
-   *  record's, else the person's home) once its Dispatch server is pinned to this server's own,
-   *  and in the plugin's own directory when none is. Codex names the thread on every tool call
-   *  (`callingThread`), so a fork or a second session of the same process acts as itself and never
-   *  as the session Envoy registered. */
-  const runDispatchTool = async (
-    raw: unknown,
-    thread: string | undefined,
-  ): Promise<{ readonly text: string; readonly isError?: boolean }> => {
-    const parsed = DispatchToolArguments.safeParse(raw)
-    if (!parsed.success)
-      return {
-        isError: true,
-        text: `dispatch: the tool takes args (a list of strings) and an optional stdin\n[exit 2]`,
-      }
-    const refusal = dispatchToolRefusal(parsed.data.args)
-    if (refusal !== undefined) return { isError: true, text: `${refusal}\n[exit 2]` }
-    if (thread === undefined) {
-      return {
-        isError: true,
-        text: "dispatch: this call names no Codex thread in _meta.threadId, so the dispatch tool ran nothing: it acts only as the thread Codex names there, never as a session a record or an argument names\n[exit 2]",
-      }
-    }
-    // The record, read now when the server has not seen it yet: the hook writes it before the turn's
-    // first request, and the server reads it on a poll.
-    const read = shared
-      ? await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
-      : await readCodexSessionRecord(recordFile)
-    const current = read !== undefined && recordOfProcess(read, codexPid) ? read : undefined
-    const sessionId = thread
-    const own = current?.session_id === sessionId ? current : undefined
-    const home = own?.codex_home ?? codexHome(process.env)
-    const env = dispatchCommandEnv(process.env, {
-      configFilePath: configFile.path,
-      home,
-      sessionId,
-    })
-    // The command runs where the thread's newest turn ran, for its relative paths and its
-    // repository, only once its Dispatch server is this server's own; with none, it runs in the
-    // plugin's own directory, where no checkout's envoy.json can turn Dispatch on, and no
-    // transcript is read for it.
-    const pinned = await pinOwnDispatchServer(env, configFile, build.directory)
-    const turnCwd = pinned
-      ? ((await latestTurnCwd(own?.transcript_path ?? (await findTranscript(home, sessionId)))) ??
-        own?.cwd ??
-        current?.cwd ??
-        homedir())
-      : build.directory
-    const { code, output } = await runDispatchCommand(
-      join(build.directory, "dist", "dispatch.js"),
-      parsed.data.args,
-      parsed.data.stdin ?? "",
-      { cwd: turnCwd, env },
-    )
-    return { text: `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]` }
+  const toolContext: DispatchToolContext = {
+    build,
+    codexPid,
+    configFile,
+    observedCodexStart,
+    recordFile,
+    sharedness,
+    stateDirectory,
+    within,
   }
 
-  const stop = (): void => stopping.abort()
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const
+  const stop = (): void => void beginStop()
   process.stdin.once("end", stop)
-  for (const signal of signals) process.once(signal, stop)
 
   try {
     await server.connect(new StdioServerTransport())
-    // One server per codex process owns its Envoy session (`./codex-owner`): Codex starts one per
-    // thread, and the others stand by, serving their thread's `dispatch` calls, until every server
-    // older than them is gone.
-    notReady = STANDBY_NOTE
+    if (options.podRefusal !== undefined) {
+      warn(options.podRefusal)
+      if (!stopped()) {
+        const { promise, resolve } = Promise.withResolvers<void>()
+        stopping.signal.addEventListener("abort", () => resolve(), { once: true })
+        await promise
+      }
+      return
+    }
     const owning = await waitForOwnership(
       serversDirectory,
       process.pid,
-      processStarted(process.pid) ?? null,
+      (await within(observe(processStartedLater(process.pid), stopped))) ?? null,
       stopping.signal,
       (entry) => {
         self = entry
       },
       undefined,
       undefined,
-      // The tell gate: a look that fails once the stop has begun writes no warning.
       warn,
     )
     if (owning === undefined) return
-    notReady =
-      "this session's Envoy side starts once Codex records the session at its first prompt; a fork or an ephemeral session, which keeps no transcript, is never registered"
-    // The owner looks again every few seconds and warns if it finds another owner, which the order
-    // of publication rules out while every entry is readable.
+    isOwner = true
     const owned = owning
     recheck = setInterval(() => {
       void stillOwner(serversDirectory, owned).then(
@@ -937,100 +974,219 @@ export async function runCodexEnvoyServer(): Promise<void> {
       )
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
+    const shared = await within(sharedness)
+    if (shared === undefined) return
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
     } else {
-      const record = await waitForRecord(recordFile, codexPid, stopping.signal, endedNow)
-      if (record === undefined) return
-      legacy = startCodexThreadRuntime(record, options, { recordFile, endedNow })
-      const abort = (): void => legacy?.stop()
-      stopping.signal.addEventListener("abort", abort, { once: true })
-      if (stopping.signal.aborted) abort()
-      await legacy.done
+      closeTools = await serveSharedCodexTools(serversDirectory, owning, ({ thread, name, args }) =>
+        callServed(thread, name, args),
+      ).catch((error: unknown) => {
+        warn(
+          `the Envoy tools of this codex process's other threads do not work: ${messageFor(error)}`,
+        )
+        return undefined
+      })
+      while (!stopped()) {
+        const record = await waitForRecord(
+          recordFile,
+          codexStarted,
+          stopping.signal,
+          endedNow,
+          options.recordRefused,
+        )
+        if (record === undefined) return
+        const runtime = startCodexThreadRuntime(record, options, {
+          recordFile,
+          endedNow,
+          started: codexStarted,
+        })
+        legacy = runtime
+        const abort = (): void => runtime.stop()
+        stopping.signal.addEventListener("abort", abort, { once: true })
+        if (stopped()) abort()
+        await runtime.done
+        stopping.signal.removeEventListener("abort", abort)
+      }
     }
   } finally {
+    void beginStop()
     clearInterval(recheck)
     process.stdin.off("end", stop)
-    for (const signal of signals) process.off(signal, stop)
+    await closeTools?.().catch(() => undefined)
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)
     await server.close().catch(() => undefined)
   }
 }
 
-/** A shared app server can stop its sole MCP child while other threads are loaded. The detached
- *  standby leaves MCP stdio to Codex's own children and takes over the existing owner election. */
+async function runDispatchTool(
+  context: DispatchToolContext,
+  raw: unknown,
+  thread: string | undefined,
+  signal: AbortSignal,
+): Promise<{ readonly text: string; readonly isError?: boolean }> {
+  const {
+    build,
+    codexPid,
+    configFile,
+    observedCodexStart,
+    recordFile,
+    sharedness,
+    stateDirectory,
+    within,
+  } = context
+  const parsed = DispatchToolArguments.safeParse(raw)
+  if (!parsed.success)
+    return {
+      isError: true,
+      text: `dispatch: the tool takes args (a list of strings) and an optional stdin\n[exit 2]`,
+    }
+  const refusal = dispatchToolRefusal(parsed.data.args)
+  if (refusal !== undefined) return { isError: true, text: `${refusal}\n[exit 2]` }
+  if (thread === undefined) {
+    return {
+      isError: true,
+      text: "dispatch: this call names no Codex thread in _meta.threadId, so the dispatch tool ran nothing: it acts only as the thread Codex names there, never as a session a record or an argument names\n[exit 2]",
+    }
+  }
+  const factsBy = performance.now() + DISPATCH_TOOL_TIMEOUT_MS
+  const shared = (await within(sharedness, signal, factsBy)) ?? true
+  const read = shared
+    ? await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
+    : await readCodexSessionRecord(recordFile)
+  const current =
+    read !== undefined && recordOfProcess(read, await within(observedCodexStart, signal, factsBy))
+      ? read
+      : undefined
+  if (signal.aborted) {
+    return {
+      isError: true,
+      text: "dispatch: the call was cancelled before its command ran\n[exit 2]",
+    }
+  }
+  const sessionId = thread
+  const own = current?.session_id === sessionId ? current : undefined
+  const home = own?.codex_home ?? codexHome(process.env)
+  const env = dispatchCommandEnv(process.env, {
+    configFilePath: configFile.path,
+    home,
+    sessionId,
+  })
+  const pinned = await pinOwnDispatchServer(env, configFile, build.directory)
+  const turnCwd = pinned
+    ? ((await latestTurnCwd(
+        await findTranscript(home, sessionId, own?.transcript_path).catch(
+          () => own?.transcript_path ?? null,
+        ),
+      )) ??
+      own?.cwd ??
+      current?.cwd ??
+      homedir())
+    : build.directory
+  const { code, output } = await runDispatchCommand(
+    join(build.directory, "dist", "dispatch.js"),
+    parsed.data.args,
+    parsed.data.stdin ?? "",
+    { cwd: turnCwd, env },
+  )
+  return { text: `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]` }
+}
+
+interface DispatchToolContext {
+  readonly build: CodexBuild
+  readonly codexPid: number
+  readonly configFile: SessionConfigFile
+  readonly observedCodexStart: Observed<string | undefined>
+  readonly recordFile: string
+  readonly sharedness: Observed<boolean>
+  readonly stateDirectory: string
+  readonly within: <T>(
+    fact: Observed<T>,
+    signal?: AbortSignal,
+    by?: number,
+  ) => Promise<T | undefined>
+}
+
 export async function runCodexEnvoyStandby(
   codexPid: number,
   appServerStart: string,
   fromHook: boolean,
+  native?: CodexNativeBuild,
+): Promise<void> {
+  try {
+    await standBy(codexPid, appServerStart, fromHook, native)
+  } finally {
+    await beginStop()
+  }
+}
+
+async function standBy(
+  codexPid: number,
+  appServerStart: string,
+  fromHook: boolean,
+  native: CodexNativeBuild | undefined,
 ): Promise<void> {
   if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
 
   const warn = (text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`)
-  const options = await codexRuntimeOptions(
-    codexStandbyInstallRoot(process.env) ?? process.cwd(),
-    codexPid,
-    warn,
-  )
+  const installRoot = codexStandbyInstallRoot(process.env) ?? process.cwd()
+  const options = { ...(await codexRuntimeOptions(installRoot, codexPid, warn)), native }
+  if (options.podRefusal !== undefined) return
   const { stateDirectory } = options
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
-  if (!appServerRuns(codexPid, appServerStart)) {
-    // A stop can overtake a standby's start: the app server unloaded every thread, and the owner
-    // may not have lived to deregister them.
-    await deregisterAfterAppServerExit(options, appServerStart)
-    return
-  }
-  if (fromHook) {
-    // SessionStart can run while Codex is still starting its normal MCP server.
-    await delay(RECORD_POLL_MS)
-    if ((await acceptingCodexOwner(serversDirectory)) !== undefined) return
-    if (!appServerRuns(codexPid, appServerStart)) {
-      await deregisterAfterAppServerExit(options, appServerStart)
-      return
-    }
-  }
   const stopping = new AbortController()
-  const stop = (): void => stopping.abort()
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const
-  for (const signal of signals) process.once(signal, stop)
+  onStop(() => stopping.abort())
+  const stop = (): void => void beginStop()
   let entry: CodexServerEntry | undefined
-  let waiting = true
-  let checking = false
-  let emptySince: number | undefined
-  const checkLifetime = async (): Promise<void> => {
-    if (!appServerRuns(codexPid, appServerStart)) {
-      stop()
-      return
-    }
-    if (!waiting || checking || stopping.signal.aborted) return
-    checking = true
-    try {
-      if (fromHook) {
-        const owner = await acceptingCodexOwner(serversDirectory)
-        if (waiting && owner !== undefined && owner.pid !== process.pid) {
-          stop()
-          return
-        }
-      }
-      const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart)
-      if (!waiting) return
-      if (state.live.size > 0) emptySince = undefined
-      else {
-        emptySince ??= performance.now()
-        if (
-          state.endedRegistrations.length === 0 ||
-          performance.now() - emptySince >= STANDBY_EMPTY_GRACE_MS
-        )
-          stop()
-      }
-    } catch {
-      // A read failure does not establish that Codex unloaded its threads.
-    } finally {
-      checking = false
-    }
-  }
-  const lifetime = setInterval(() => void checkLifetime(), STANDBY_LIFETIME_POLL_MS)
+  let lifetime: ReturnType<typeof setInterval> | undefined
+  let leftToOwner = false
   try {
+    if (!appServerRuns(codexPid, appServerStart)) return
+    if (fromHook) {
+      await delay(RECORD_POLL_MS)
+      if (stopping.signal.aborted) return
+      if ((await acceptingCodexOwner(serversDirectory)) !== undefined) {
+        leftToOwner = true
+        return
+      }
+      if (!appServerRuns(codexPid, appServerStart)) return
+    }
+    if (stopping.signal.aborted) return
+    let waiting = true
+    let checking = false
+    let emptySince: number | undefined
+    const checkLifetime = async (): Promise<void> => {
+      if (!appServerRuns(codexPid, appServerStart)) {
+        stop()
+        return
+      }
+      if (!waiting || checking || stopping.signal.aborted) return
+      checking = true
+      try {
+        if (fromHook) {
+          const owner = await acceptingCodexOwner(serversDirectory)
+          if (waiting && owner !== undefined && owner.pid !== process.pid) {
+            stop()
+            return
+          }
+        }
+        const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart)
+        if (!waiting) return
+        if (state.live.size > 0) emptySince = undefined
+        else {
+          emptySince ??= performance.now()
+          if (
+            state.endedRegistrations.length === 0 ||
+            performance.now() - emptySince >= STANDBY_EMPTY_GRACE_MS
+          )
+            stop()
+        }
+      } catch {
+      } finally {
+        checking = false
+      }
+    }
+    lifetime = setInterval(() => void checkLifetime(), STANDBY_LIFETIME_POLL_MS)
     const owner = await waitForOwnership(
       serversDirectory,
       process.pid,
@@ -1048,24 +1204,17 @@ export async function runCodexEnvoyStandby(
     waiting = false
     await runSharedCodexOwner(serversDirectory, owner, options, stopping.signal, appServerStart)
   } finally {
+    void beginStop()
     clearInterval(lifetime)
-    for (const signal of signals) process.off(signal, stop)
     if (entry !== undefined) await unregisterServer(serversDirectory, entry).catch(() => undefined)
-    await deregisterAfterAppServerExit(options, appServerStart)
+    if (!leftToOwner) await deregisterAfterAppServerExit(options, appServerStart)
   }
 }
 
-/** Whether app server `codexPid`, started at `started`, still runs. Its command is read too: a
- *  dead, unreaped Linux process can still report its old start time. Its command is gone. */
 function appServerRuns(codexPid: number, started: string): boolean {
-  return processStarted(codexPid) === started && sharedAppServer(codexPid)
+  return processStarted(codexPid) === started && sharedAppServer(codexPid) === true
 }
 
-/** A stopped app server unloaded every thread. An owner that stopped while it still ran kept its
- *  loaded threads' registrations for the standby, and the standby is the only process that
- *  outlives the app server: one guarded DELETE each, as a runtime's own shutdown sends. A standby
- *  whose app server still runs, or that cannot read whether it exited, leaves them: the threads
- *  may still be loaded. */
 async function deregisterAfterAppServerExit(
   options: CodexRuntimeOptions,
   appServerStart: string,
@@ -1092,17 +1241,22 @@ async function deregisterAfterAppServerExit(
 }
 
 interface CodexRuntimeOptions {
+  readonly adds: CodexAdds
   readonly build: CodexBuild
   readonly stateDirectory: string
   readonly codexPid: number
   readonly configFile: ReturnType<typeof sessionConfigFile>
+  readonly podSession?: string | undefined
+  readonly podRefusal?: string | undefined
+  readonly native?: CodexNativeBuild | undefined
   readonly warn: (text: string) => void
+  readonly recordRefused: (reason: string) => void
 }
 
 interface CodexThreadRuntime {
   readonly done: Promise<void>
   readonly stop: (retainRegistration?: () => Promise<boolean>) => void
-  readonly call: (tool: string, args: unknown) => Promise<unknown>
+  readonly call: (tool: string, args: unknown, thread?: string) => Promise<unknown>
 }
 
 async function runSharedCodexOwner(
@@ -1112,7 +1266,7 @@ async function runSharedCodexOwner(
   signal: AbortSignal,
   standbyFor?: string,
 ): Promise<void> {
-  const { stateDirectory, codexPid, warn } = options
+  const { stateDirectory, codexPid, podSession, warn, recordRefused } = options
   const started = processStarted(codexPid)
   if (started === undefined || (standbyFor !== undefined && started !== standbyFor)) {
     warn(`the start of codex process ${codexPid} cannot be read; its threads cannot register`)
@@ -1133,16 +1287,11 @@ async function runSharedCodexOwner(
   let creatingStandby: Promise<void> | undefined
   let idleExit = false
   const provisionStandby = async (shutdown = false): Promise<void> => {
-    // Shutdown gets one fresh attempt after any normal provision operation finishes.
     if (shutdown && creatingStandby !== undefined) {
-      await creatingStandby.catch(() => {
-        // The normal poll reports its failure. Shutdown still needs its own attempt.
-      })
+      await creatingStandby.catch(() => {})
     }
     if ((standbyFor !== undefined && !idleExit) || standby?.published === true) return
     creatingStandby ??= (async () => {
-      // A sibling plugin server can take over while the app server runs, but it stops with the
-      // app server: only a separate standby outlives it to deregister the threads.
       if (await hasSeparateStandby(serversDirectory, owner)) {
         standbyBackoff.ended(serversDirectory)
         if (standby !== undefined) standby.published = true
@@ -1151,7 +1300,6 @@ async function runSharedCodexOwner(
       if (standby !== undefined || (!shutdown && !standbyBackoff.mayStart(serversDirectory))) return
       if (processStarted(codexPid) !== started) return
       const failed = (text: string): void => {
-        // Only publication clears startup failures, not a spawn or time spent unpublished.
         const wait = standbyBackoff.failed(serversDirectory, started, performance.now())
         warn(`${text}; trying again in ${Math.round(wait / 1000)} s`)
       }
@@ -1202,16 +1350,9 @@ async function runSharedCodexOwner(
     if ((!signal.aborted && !idleExit) || !appServerRuns(codexPid, started)) return false
     if (standbyFor !== undefined && !idleExit)
       return await hasStandbyServer(serversDirectory, owner)
-    // A sibling plugin server stops with the app server; only a separate standby outlives it to
-    // deregister the threads.
     if (await hasSeparateStandby(serversDirectory, owner)) return true
 
-    // The stopping marker must precede this final scan: a hook that already saw us accepting
-    // left its record for this scan; a later hook sees the marker and prepares a successor.
-    // An idle standby must also replace itself when that earlier hook wrote a new thread.
     const { live } = await readSharedCodexState(stateDirectory, codexPid, started)
-    // Even one recorded thread needs a successor: Codex can stop this MCP process for an
-    // unrecorded ephemeral thread while the recorded thread remains loaded.
     if (live.size === 0) return false
     const deadline = Date.now() + SHUTDOWN_STANDBY_START_MS
     await provisionStandby(true)
@@ -1229,7 +1370,6 @@ async function runSharedCodexOwner(
     process.stderr.write(
       `envoy-channel: the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (${SHUTDOWN_STANDBY_START_MS} ms)\n`,
     )
-    // A sibling is trusted only once the app server outlives the deadline.
     return appServerRuns(codexPid, started) && (await hasStandbyServer(serversDirectory, owner))
   }
   const stopThreads = (): void => {
@@ -1245,8 +1385,6 @@ async function runSharedCodexOwner(
           !(await sharedCodexRecordActive(file, generation))
         )
           return false
-        // An unloaded thread must still leave the registry. A loaded sibling keeps its route
-        // until the standby re-registers it with a fresh client instance.
         return (
           (await shutdownStandby) === true &&
           processStarted(codexPid) === started &&
@@ -1261,22 +1399,29 @@ async function runSharedCodexOwner(
   signal.addEventListener("abort", stopThreads, { once: true })
   try {
     while (!signal.aborted) {
-      const state = await readSharedCodexState(stateDirectory, codexPid, started).catch(
-        (error: unknown) => {
-          warn(`could not read Codex thread records: ${messageFor(error)}`)
-          return undefined
-        },
-      )
+      const state = await readSharedCodexState(stateDirectory, codexPid, started, (file) =>
+        readCodexSessionRecord(file, recordRefused),
+      ).catch((error: unknown) => {
+        warn(`could not read Codex thread records: ${messageFor(error)}`)
+        return undefined
+      })
       if (signal.aborted) break
       if (state !== undefined) {
         for (const [thread, slot] of threads) {
           if (state.live.get(thread)?.generation !== slot.generation) slot.runtime.stop()
         }
         backoff.forgetChanged(state.live)
-        for (const [thread, record] of state.live) {
-          // A new load of the same id waits until the old runtime releases its relay and inbox.
-          if (threads.has(thread)) continue
-          if (!backoff.mayStart(thread)) continue
+        const ready = state.live
+          .entries()
+          .filter(([thread]) => !threads.has(thread) && backoff.mayStart(thread))
+        const preferred = state.liveRegistrations[0]?.record.session_id
+        const candidates =
+          podSession === undefined
+            ? ready
+            : threads.size !== 0
+              ? []
+              : ready.filter(([thread]) => preferred === undefined || thread === preferred).take(1)
+        for (const [thread, record] of candidates) {
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
           const slot = { generation: record.generation, runtime }
@@ -1356,16 +1501,11 @@ async function runSharedCodexOwner(
   }
 }
 
-/** A successor cleans registrations the previous owner left when a thread was still loaded, and
- *  a standby that reads that its app server exited, including one that starts after the exit,
- *  cleans every thread's (`deregisterAfterAppServerExit`). Each DELETE names the recorded
- *  instance, so a late cleanup cannot remove a resumed thread. */
 export async function cleanEndedSharedRegistrations(
   registrations: SharedCodexState["endedRegistrations"],
-  { configFile, warn }: Pick<CodexRuntimeOptions, "configFile" | "warn">,
+  { configFile, podSession, warn }: Pick<CodexRuntimeOptions, "configFile" | "podSession" | "warn">,
   backoff: ThreadStartBackoff,
 ): Promise<void> {
-  // Registration files name individual client instances, not thread loads.
   backoff.forgetChanged(
     new Map(
       registrations.map(({ file, clientInstanceID }) => [file, { generation: clientInstanceID }]),
@@ -1376,9 +1516,15 @@ export async function cleanEndedSharedRegistrations(
       if (!backoff.mayStart(file)) return
       const startedAt = performance.now()
       try {
+        if (await wasSharedCodexNative(file)) {
+          await rm(file, { force: true })
+          backoff.ended(file)
+          return
+        }
+        const sessionID = podSession ?? record.session_id
         const { envoy } = await sessionSettings(configFile, process.env, {
           cwd: record.cwd,
-          session: () => record.session_id,
+          session: sessionID,
         })
         if (!envoy.enabled) return
         const client = createEnvoyClient({
@@ -1386,9 +1532,8 @@ export async function cleanEndedSharedRegistrations(
           credential: envoy.credential,
           fetch,
         })
-        // Allow a fresh credential while leaving time for the Agents roster's five-second cache.
         await client.unregisterSession({
-          sessionID: record.session_id,
+          sessionID,
           clientInstanceID,
           timeoutMs: 1_000,
         })
@@ -1402,12 +1547,24 @@ export async function cleanEndedSharedRegistrations(
   )
 }
 
-/** One registration, relay, transcript and queue target. Only the legacy process runtime can
- *  change thread id via a `/new` hand-off. */
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
-  { stateDirectory, codexPid, configFile, build, warn }: CodexRuntimeOptions,
-  legacy?: { recordFile: string; endedNow: (thread: string) => Promise<boolean> },
+  {
+    adds,
+    stateDirectory,
+    codexPid,
+    configFile,
+    build,
+    podSession,
+    native: nativeBuild,
+    warn,
+    recordRefused,
+  }: CodexRuntimeOptions,
+  legacy?: {
+    recordFile: string
+    endedNow: (thread: string) => Promise<boolean>
+    started: Promise<string | undefined>
+  },
 ): CodexThreadRuntime {
   let record = bound
   let runtime: ChannelToolRuntime | undefined
@@ -1419,6 +1576,10 @@ function startCodexThreadRuntime(
   let stopWatchingRecord: () => void = () => undefined
   let follower: TranscriptFollower | undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
+  const recordStores = new Map<string, CodexHostRecords>()
+  let leftRecords: CodexLeftRecords | undefined
+  const newSourceReads = () =>
+    codexSourceReads(podSession === undefined ? SOURCE_MAX_MS : Infinity, warn)
   const stopping = new AbortController()
   const stopped = Promise.withResolvers<void>()
   let retainRegistration: (() => Promise<boolean>) | undefined
@@ -1442,47 +1603,54 @@ function startCodexThreadRuntime(
   }
 
   const run = async (): Promise<void> => {
-    /** Whether the session the record names has ended, as its marker last said. */
+    const marker = process.env["LEGION_CODEX_THREAD_FILE"]
+    const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
+    const sessionOf = (thread: string): string => podSession ?? thread
+    const boundSession = sessionOf(bound.session_id)
+    if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
-    // Lines an earlier owner of this session left waiting: that server is gone, so no write waits on
-    // them, and Envoy sends each one's frame again.
-    await discardWaiting(codexInboxDirectory(stateDirectory, bound.session_id))
-    /** Whether the session code, the live view and the transcript follower have started; a `/new`
-     *  before then is applied once they have. */
+    let attachRole: (() => Promise<void>) | undefined
     let ready = false
-    /** Moves this server's Codex parts to the session `next` names (`/new`): the delivery's turn
-     *  state and waiting lines, the live view, and the transcript followed. The Envoy session code
-     *  follows the hand-off file the hook wrote beside the record on its own. */
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
-    // Watched from now, so a `/new` while the session starts is seen, and read once at once, so an
-    // end marked between the bind's own read and this watch is seen too.
     if (legacy !== undefined)
       stopWatchingRecord = watchRecord(
         legacy.recordFile,
-        codexPid,
+        legacy.started,
         legacy.endedNow,
         (next, ended) => {
-          if (next.session_id === record.session_id) {
-            // The same session ended (`SessionEnd`), or runs again (`/resume`). Before the delivery
-            // exists, its creation reads `recordEnded` instead.
-            if (ended !== recordEnded) {
-              recordEnded = ended
-              if (ended) delivery?.sessionEnded()
-              else
-                void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
-            }
+          const isMoved = next.session_id !== record.session_id
+          if (isMoved && podSession === undefined) {
+            record = next
+            recordEnded = ended
+            if (ready) moveTo(next)
             return
           }
-          record = next
-          recordEnded = ended
-          if (ready) moveTo(next)
+          if (isMoved && !ended) {
+            stop(async () => true)
+            return
+          }
+          if (ended !== recordEnded) {
+            recordEnded = ended
+            if (ended) delivery?.sessionEnded()
+            else {
+              void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
+              void attachRole?.()
+            }
+          }
         },
         RECORD_POLL_MS,
+        recordRefused,
       )
-    const id = new SessionIdentity(bound.session_id, bound.cwd)
+    const id = new SessionIdentity(boundSession, bound.cwd)
+    const receiptWaitMs =
+      process.env["LEGION_CODEX_THREAD_FILE"] !== undefined &&
+      process.env["LEGION_CODEX_PANE_RECEIPT"] === undefined
+        ? 100_000
+        : 30_000
     const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
       cwd: bound.cwd,
       session: () => id.id,
+      codexPaneWait: AbortSignal.any([stopping.signal, AbortSignal.timeout(receiptWaitMs)]),
     })
     if (notice !== null) warn(notice)
     const title = await sessionTitle(
@@ -1505,9 +1673,9 @@ function startCodexThreadRuntime(
       return
     }
 
+    const sessionsBefore = codexSessionsBefore(stateDirectory)
     const command = (): CodexCommand => ({
       codexHome: record.codex_home,
-      // Codex's own environment, not this server's: Codex gave this server only `env_vars`.
       env: codexProcessEnv(codexPid, process.env),
       executable: record.codex_executable ?? "codex",
     })
@@ -1516,27 +1684,411 @@ function startCodexThreadRuntime(
       credential: envoy.credential,
       noCredential: envoy.noCredential,
       fetch: globalThis.fetch,
-      // A listener that asks for no credential answers a request without one as it answers any
-      // other, so the only record that this thread's calls carry none is this line.
       withoutCredential: withoutCredentialOncePerSession(
         (line) => {
           warn(`dispatch: ${line}`)
         },
         () => id.id,
       ),
-      // The stop gate: once `stop` has begun, no call of the session's registration or role
-      // state is sent, the DELETE of the stop apart.
       stopping: () => stopping.signal.aborted,
     })
     const clientInstanceID = newClientInstanceID()
-    /** The session the `codex` process runs now, as its record names it: what `codex queue` and the
-     *  inbox are addressed by, which moves at `/new` before the Envoy session code adopts the new
-     *  id from the hand-off file. */
     const runningSession = (): string => record.session_id
-    const takes = codexTakes(stateDirectory, warn)
+    const stores = new Map<string, CodexHostRecords>()
+    const leftSessions = new Set<string>()
+    const nativeSessions = new Set<string>()
+    const hadRecords = new Map<string, boolean>()
+    const rolloutOf = new Map<string, string>()
+    let storeSteps: Parameters<OpenHostRecords>[0]["steps"] | undefined
+    const recordsOpen = Promise.withResolvers<void>()
+    let recordRuntime: ClaudeRecordRuntime | undefined
+    const openRecords: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
+      storeSteps ??= steps
+      const named = (): CodexSessionRecord | undefined =>
+        [record, bound].find(({ session_id }) => sessionOf(session_id) === binding.sessionId)
+      const target = named()
+      if (target === undefined) {
+        return { kind: "unavailable", reason: "Codex has not named this session's rollout yet" }
+      }
+      const { sessionId } = binding
+      const isKnown = hadRecords.get(sessionId) ?? hasCodexHostRecords(stateDirectory, sessionId)
+      hadRecords.set(sessionId, isKnown)
+      rolloutOf.set(sessionId, target.transcript_path)
+      const store =
+        recordStores.get(binding.sessionId) ??
+        createCodexHostRecords({
+          binding,
+          thread: target.session_id,
+          codexHome: target.codex_home,
+          stateDirectory,
+          transcriptPath: () => named()?.transcript_path ?? null,
+          steps,
+          sourceReads: newSourceReads(),
+        })
+      recordStores.set(binding.sessionId, store)
+      const opened = await takeOverCodexRecords({
+        binding,
+        records: store,
+        stateDirectory,
+        listenerTopics,
+      })
+      if (opened.kind !== "found") return opened
+      const history = await store.listLegacyRows()
+      if (history.kind === "unavailable") return history
+      stores.set(binding.sessionId, store)
+      if (binding.sessionId === boundSession) recordsOpen.resolve()
+      const hasShownNothing = history.kind === "absent" || history.value.length === 0
+      const isFirst =
+        !isKnown &&
+        hasShownNothing &&
+        podSession === undefined &&
+        target.source === "startup" &&
+        transcriptSources(sessionId).kind === "none"
+      const records = {
+        ...store,
+        isEmpty: async () => ({ kind: "found", value: isFirst }) as const,
+      }
+      return { kind: "found", value: { records, view: opened.value } }
+    }
+    const storeOf = (sessionId: string): CodexHostRecords => {
+      const store = stores.get(sessionId)
+      if (store !== undefined) return store
+      if (storeSteps === undefined || !leftSessions.has(sessionId)) {
+        throw new Error("this Codex session's records are not open")
+      }
+      const left =
+        recordStores.get(sessionId) ??
+        createCodexHostRecords({
+          binding: { sessionId, journalId: sessionId },
+          thread: sessionId,
+          codexHome: record.codex_home,
+          stateDirectory,
+          steps: storeSteps,
+          sourceReads: newSourceReads(),
+        })
+      recordStores.set(sessionId, left)
+      stores.set(sessionId, left)
+      return left
+    }
+    const outages = new Map<string, RecordsOutage>()
+    const outageOf = (thread: string): RecordsOutage => {
+      const known = outages.get(thread)
+      if (known !== undefined) return known
+      const outage = recordsOutage({
+        show: (text, isOver, began) => {
+          const line = { of: "places", session: sessionOf(thread), outage: began, isOver } as const
+          const item = { content: text, status: true, line } as const
+          codexDelivery.deliver(item, undefined, thread).catch((error: unknown) => {
+            warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
+          })
+        },
+        stopping: () => stopping.signal.aborted,
+      })
+      outages.set(thread, outage)
+      return outage
+    }
+    const standing = (left: string): SessionStanding => ({
+      isPod: podSession !== undefined,
+      role: nativeSessions.has(left) ? "none" : (session?.role() ?? "not known"),
+    })
+    const takes = codexTakes({
+      stateDirectory,
+      adds,
+      command,
+      warn,
+      sessionOf,
+      of: storeOf,
+      before: {
+        ...sessionsBefore,
+        async of(sessionId) {
+          const before = await sessionsBefore.of(sessionId)
+          for (const each of before) leftSessions.add(each.sessionId)
+          return before
+        },
+      },
+      handoffs: async (identity) => {
+        if (phaseRole === undefined || identity.sessionId !== boundSession) return []
+        const kept = await handoffsOf(await phaseRole(), identity)
+        return kept.map(({ handoff: { clientId, admission } }) => ({
+          clientId,
+          thread: bound.session_id,
+          admission,
+        }))
+      },
+      hold: (sessionId) =>
+        recordRuntime?.binding.sessionId === sessionId ? recordRuntime.hold : undefined,
+      process: () => ({
+        pid: codexPid,
+        started: record.codex_started ?? undefined,
+        generation: record.generation,
+      }),
+      standing,
+      outageOf,
+      signal: stopping.signal,
+    })
     let following: string | undefined
+    let followedRollout = bound.transcript_path
+    const managedSession =
+      marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
+    const phaseRole =
+      marker !== undefined &&
+      managedSession === bound.session_id &&
+      bound.codex_home === process.env["CODEX_HOME"]
+        ? () =>
+            codexRelayPhaseSource(
+              bound.codex_home,
+              bound.session_id,
+              marker,
+              Number(process.env["LEGION_GENERATION"]),
+              stopping.signal,
+            )
+        : undefined
+    const managedItem = async (
+      handoff: ManagedCodexHandoff,
+      known?: CodexInboxItem["identity"],
+    ): Promise<CodexInboxItem> => {
+      const attempt = handoff.attempt ?? undefined
+      const identity =
+        known ??
+        (await storeOf(boundSession).acceptedIdentity(
+          handoff.messageId,
+          handoff.eventId ?? undefined,
+          attempt,
+        ))
+      return {
+        content: handoff.content,
+        dispatchMessageId: handoff.messageId,
+        ...(attempt === undefined ? {} : { dispatchAttempt: attempt }),
+        take: { sessionId: boundSession, messageId: handoff.messageId },
+        ...(handoff.eventId === null ? {} : { eventId: handoff.eventId }),
+        ...(identity === undefined ? {} : { identity }),
+      }
+    }
+    const planHandoff = async (
+      handoff: ManagedCodexHandoff,
+      inbox: string,
+      known?: CodexInboxItem["identity"],
+    ) => {
+      if (handoff.inbox !== inbox)
+        throw new Error("The accepted Codex handoff belongs to another inbox")
+      return {
+        inbox,
+        entry: handoff.entry,
+        item: await managedItem(handoff, known),
+        stage: handoff.admission === "prepared" && handoff.hostConfirmed === 0,
+      }
+    }
+    const handoffsOf = async (source: PhaseSource, card: HandledIdentity) => {
+      const named = await readManagedCodexHandoffsOf(source, {
+        messageId: card.person?.id,
+        eventId: card.eventId,
+      })
+      const items = await Promise.all(
+        named.map(async (handoff) => ({ handoff, item: await managedItem(handoff) })),
+      )
+      return items.filter(({ item }) => isKeptHandoffOf(item, card))
+    }
+    const isServed = (): boolean =>
+      record.session_id === managedSession && record.codex_home === bound.codex_home
+    const managedHandoffs: ManagedHandoffs | undefined = phaseRole && {
+      async prepare({ inbox, entry }, item) {
+        if (!isServed()) return undefined
+        const handoff = await prepareManagedCodexHandoff(await phaseRole(), inbox, entry, item)
+        return await planHandoff(handoff, inbox, item.identity)
+      },
+      async resume(inbox, card) {
+        if (!isServed()) return undefined
+        const [kept] = await handoffsOf(await phaseRole(), card)
+        return kept && (await planHandoff(kept.handoff, inbox, kept.item.identity))
+      },
+      async giveAgain({ inbox, entry }) {
+        const source = await phaseRole()
+        const handoff = await readManagedCodexHandoff(source, inbox, entry)
+        if (handoff === null) return undefined
+        await retryManagedCodexAdmission(source, handoff.clientId)
+        const again = await readManagedCodexHandoff(source, inbox, entry)
+        return again === null ? undefined : await planHandoff(again, inbox)
+      },
+      isPending: async ({ inbox, entry }) =>
+        await hasPendingCodexHookTake(await phaseRole(), inbox, entry),
+      async isTaken({ inbox, entry }) {
+        const source = await phaseRole()
+        const handoff = await readManagedCodexHandoff(source, inbox, entry)
+        if (handoff === null) return false
+        const { clientId } = handoff
+        if (await codexRelayDeliveryWasHandled(source.home, source.sessionID, clientId)) return true
+        const receipt = await readCodexRelayDelivery(source.home, source.sessionID, clientId)
+        if (receipt?.consumed !== true) return false
+        await recordManagedCodexNativeTake(source, clientId)
+        return true
+      },
+      async confirm({ inbox, entry }) {
+        const source = await phaseRole()
+        const { hooks } = await readCodexPhaseNews(source, true)
+        const take = hooks.find((hook) => hook.inbox === inbox && hook.entry === entry)
+        if (take !== undefined) await confirmCodexHookTake(source, take)
+      },
+      async putBack({ inbox, entry }) {
+        const source = await phaseRole()
+        const handoff = await readManagedCodexHandoff(source, inbox, entry)
+        if (handoff?.reservation == null) retryHookTake(inbox, entry)
+        else await returnCodexHookTake(source, inbox, entry, handoff.reservation)
+      },
+      async recover(directory) {
+        if (!stores.has(boundSession)) return []
+        const recovered: { name: string; item: CodexInboxItem }[] = []
+        for (const handoff of await readPreparedCodexHandoffs(await phaseRole(), directory)) {
+          const { entry } = handoff
+          const item = await managedItem(handoff)
+          const where = await takes.whereIsEntry({
+            inbox: directory,
+            entry,
+            thread: bound.session_id,
+            item,
+          })
+          if (where.kind === "shown") {
+            await managedHandoffs?.confirm({ inbox: directory, entry })
+          } else if (where.kind === "nowhere" && handoff.reservation === null) {
+            await putInbox(directory, item, entry)
+          } else if (where.kind === "with codex" && where.spot === "running add") {
+            recovered.push({ name: entry, item })
+          }
+        }
+        return recovered
+      },
+    }
+    if (managedHandoffs !== undefined) {
+      await discardWaiting(inbox, (entry) =>
+        managedHandoffs.isPending({ inbox, entry }).catch((error: unknown) => {
+          warn(`could not read the managed Codex inbox while starting: ${messageFor(error)}`)
+          return true
+        }),
+      )
+    }
+    const queue = async (
+      item: CodexInboxItem,
+      deliveryKey?: string,
+      handoff?: CodexInboxHandoff,
+    ): Promise<void> => {
+      const target = record
+      if (legacy === undefined) await requireActive()
+      const managed =
+        phaseRole !== undefined &&
+        target.session_id === managedSession &&
+        target.codex_home === bound.codex_home
+          ? await phaseRole()
+          : undefined
+      if (deliveryKey !== undefined && managed === undefined) {
+        throw new Error(
+          "The Codex relay delivery does not belong to the native parent thread and home",
+        )
+      }
+      const registered =
+        managed === undefined || handoff === undefined
+          ? null
+          : await readManagedCodexHandoff(managed, handoff.inbox, handoff.entry)
+      if (
+        registered !== null &&
+        (registered.admission !== "prepared" || registered.hostConfirmed !== 0)
+      )
+        return
+      if (managed !== undefined && handoff !== undefined && registered?.reservation != null) {
+        if ((await hookTakeState(handoff.inbox, handoff.entry)) !== "server") {
+          throw new Error("The native queue does not own the reserved Codex inbox item")
+        }
+        await releaseCodexHookTake(managed, handoff.inbox, handoff.entry, registered.reservation)
+      }
+      const phase =
+        managed === undefined ? undefined : await readCodexPhaseNews(managed, handoff !== undefined)
+      const pending =
+        handoff === undefined
+          ? undefined
+          : phase?.hooks.find((row) => row.inbox === handoff.inbox && row.entry === handoff.entry)
+      const declaration =
+        registered !== null
+          ? (registered.declaration ?? undefined)
+          : pending === undefined
+            ? phase?.wait?.sequence
+            : (pending.declaration ?? undefined)
+      const waitId =
+        registered !== null
+          ? registered.waitId
+          : pending === undefined
+            ? phase?.wait?.id
+            : pending.waitId
+      const prepared =
+        managed === undefined || (declaration === undefined && !registered?.hookTargetCaptured)
+          ? undefined
+          : {
+              claimToken: managed.claimToken,
+              generation: managed.generation,
+              target:
+                declaration !== undefined && waitId == null
+                  ? { kind: "declaration" as const, sequence: declaration }
+                  : { kind: "wait" as const, id: waitId ?? null },
+            }
+      if (target !== record) {
+        throw new Error(
+          "the Codex session changed while preparing its queue; the message is sent again",
+        )
+      }
+      await takes.queue(
+        target.session_id,
+        registered === null
+          ? item
+          : withRepeatOf(await managedItem(registered, item.identity), item),
+        managed === undefined
+          ? undefined
+          : {
+              deliveryKey,
+              signal: stopping.signal,
+              prepared,
+              ...(registered === null
+                ? {}
+                : {
+                    admission: {
+                      clientId: registered.clientId,
+                      attempt: (requireOpen, place) =>
+                        attemptManagedCodexAdmission(
+                          managed,
+                          registered.clientId,
+                          requireOpen,
+                          place,
+                        ),
+                      accept: () => acceptManagedCodexAdmission(managed, registered.clientId),
+                      retry: () => retryManagedCodexAdmission(managed, registered.clientId),
+                    },
+                  }),
+            },
+      )
+      if (managed !== undefined && pending !== undefined && registered === null) {
+        await completeCodexHookNews(managed, pending).catch((error: unknown) => {
+          warn(
+            `could not settle the Codex hook handoff after native queue acceptance: ${messageFor(error)}`,
+          )
+        })
+      }
+    }
+    const giveToCurrent = async (item: CodexInboxItem, named: HandledIdentity): Promise<void> => {
+      for (;;) {
+        const sessionId = sessionOf(record.session_id)
+        if (sessionId === named.sessionId) {
+          throw new StartupDeferral("the Codex session that this message belongs to is back")
+        }
+        const runtime = recordRuntime
+        if (runtime?.binding.sessionId === sessionId && !runtime.isClosed()) {
+          try {
+            return await giveMovedMessage(runtime, item, { ...named, sessionId }, deliver)
+          } catch (error) {
+            if (!(error instanceof StartupDeferral) && !runtime.isClosed()) throw error
+          }
+        }
+        await delay(RECORD_POLL_MS, undefined, { signal: stopping.signal })
+      }
+    }
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
+      managed: managedHandoffs,
       synchronize: async () => {
         const timer = new AbortController()
         const signal = AbortSignal.any([stopping.signal, timer.signal])
@@ -1547,15 +2099,14 @@ function startCodexThreadRuntime(
               moveTo(record)
               continue
             }
-            const current = follower
             const target = record
+            await followNewest(target)
+            const current = follower
             const bindingCurrent = (): boolean =>
               current === follower && target === record && following === target.session_id
             await current?.read(signal)
             if (legacy === undefined) await requireActive()
             signal.throwIfAborted()
-            // A /new may replace the follower while this one reads. Classify only after a fresh
-            // read of the follower of the session the record names now, under the same bound.
             if (bindingCurrent()) return bindingCurrent
           }
         }
@@ -1565,49 +2116,46 @@ function startCodexThreadRuntime(
             delay(TRANSCRIPT_CATCH_UP_MS, undefined, { signal }),
           ])
           if (bindingCurrent === undefined) {
-            throw new Error("the Codex transcript is still being read")
+            throw new StartupDeferral("the Codex transcript is still being read")
           }
           return bindingCurrent
         } finally {
           timer.abort()
         }
       },
-      queue: async (item) => {
-        const target = record
-        if (legacy === undefined) await requireActive()
-        const transcript =
-          target.transcript_path ?? (await findTranscript(target.codex_home, target.session_id))
-        if (target !== record) {
-          throw new Error(
-            "the Codex session changed while preparing its queue; the message is sent again",
-          )
-        }
-        if (follower === undefined && transcript !== null) {
-          follow(target.session_id, transcript)
-        }
-        await takes.queue(command(), target.session_id, item, transcript)
+      queue,
+      passOn: (item) => {
+        const named = takes.movedFrom(item, record.session_id)
+        return named === undefined ? undefined : giveToCurrent(item, named)
       },
+      settle: takes.settle,
+      entry: takes.entry,
+      move: (about) => decideMove(standing(sessionOf(about))),
       sessionId: runningSession,
       warn,
     })
     delivery = codexDelivery
     const deliver = codexDelivery.deliver
-    // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
 
-    /** Reads the transcript of the session `sessionId` into the delivery's turn state, the takes
-     *  and the live view, from its first line, naming each row it delivered from that session's
-     *  own inbox; the live view answers "Load earlier turns" from it. A `/new` starts this again on
-     *  the new session's transcript and inbox. */
-    const follow = (sessionId: string, path: string | null): void => {
+    const transcriptSources = (session: string, held?: string): TranscriptSources => {
+      const ofThread = record.session_id === session ? record.transcript_path : null
+      const rollout = held ?? (podSession === undefined ? ofThread : followedRollout)
+      return rollout === null
+        ? UNKNOWN_TRANSCRIPT_SOURCES
+        : statedSources(readKeptSourcesSync(rollout), session)
+    }
+
+    const follow = (sessionId: string, path: string, codexHome: string): void => {
       follower?.stop()
-      follower = undefined
       following = sessionId
-      if (path === null) return
+      followedRollout = path
       follower = followRollout({
+        codexHome,
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
+        isReminder: (clientId) => isCodexReminder(codexHome, sessionId, clientId),
         onEvent: (event) => {
-          takes.observe(event)
+          if (event.kind === "user" || event.kind === "event") recordRuntime?.rowsChanged()
           if (event.kind === "turn-started") codexDelivery.turnStarted()
           else if (event.kind === "turn-ended") {
             void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
@@ -1618,12 +2166,99 @@ function startCodexThreadRuntime(
         warn,
       })
     }
+    const followNewest = async (target: CodexSessionRecord): Promise<void> => {
+      const path = await findTranscript(
+        target.codex_home,
+        target.session_id,
+        target.transcript_path,
+      )
+      const held = await follower?.withFile(async () => true)
+      const moved = target !== record || following !== target.session_id || stopping.signal.aborted
+      if (moved || path === null || path === followedRollout) return
+      const newer = basename(path) > basename(followedRollout)
+      if (held === true && !newer) return
+      codexDelivery.turnForgotten()
+      follow(target.session_id, path, target.codex_home)
+    }
+    const rolloutScan = setInterval(() => {
+      void followNewest(record).catch(() => undefined)
+    }, ROLLOUT_SCAN_MS)
+    rolloutScan.unref?.()
+    stopping.signal.addEventListener("abort", () => clearInterval(rolloutScan), { once: true })
 
     moveTo = (next) => {
       if (stopping.signal.aborted) return
+      outages.get(next.session_id)?.sessionChanged()
+      if ("off" in envoy.inbound) id.set(next.session_id)
       stream?.rebind(next.session_id)
-      follow(next.session_id, next.transcript_path)
+      follow(next.session_id, next.transcript_path, next.codex_home)
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
+    }
+
+    const useStream = (next: ChannelConnection): void => {
+      connection = next
+      stream?.useConnection(next)
+    }
+    const sharedFile = sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id)
+    const left = codexLeftRecords({ codexHome: () => record.codex_home, stateDirectory })
+    leftRecords = left
+    const nativeOptions = (
+      path: CodexNativeBuild,
+      nats: ChannelNatsSettings,
+      name: string,
+    ): NativeSessionOptions => {
+      const dial = nativeDial({
+        nats,
+        name,
+        listenerUrl: envoy.url,
+        signal: stopping.signal,
+        stopping: () => stopping.signal.aborted,
+        warn,
+        useStream,
+      })
+      return {
+        ...path,
+        ...dial,
+        openSessionMail(opening) {
+          nativeSessions.add(opening.session)
+          if (generation !== undefined) {
+            void noteSharedCodexNative(sharedFile, clientInstanceID).catch((error: unknown) =>
+              warn(`could not note that this thread left the listener — ${messageFor(error)}`),
+            )
+          }
+          return path.openSessionMail(opening)
+        },
+        async dialRelay(served, given) {
+          if (generation !== undefined) {
+            await recordSharedCodexRegistration(sharedFile, generation, clientInstanceID)
+          }
+          nativeSessions.delete(served)
+          return await dial.dialRelay(served, given)
+        },
+        takesBackQueued: path.takesBackQueued ?? false,
+        deliveryModes: () => ({ kind: "known", takes: CODEX_CAPABILITIES }),
+        harness: codexMailHarness({
+          delivery: codexDelivery,
+          mayHaveSeen: (identity) => takes.mayHaveSeen(runningSession(), identity),
+          isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
+        }),
+        recordOf: left.of,
+        async startsNew(previous, next) {
+          if (legacy === undefined || podSession !== undefined) return false
+          const served = await readCodexSessionRecord(legacy.recordFile)
+          if (served?.session_id !== next) return false
+          if (served.source !== "startup" && served.source !== "clear") return false
+          const began = await personBeganAt(served.transcript_path)
+          const read = await stores.get(previous)?.latestTurn(previous)
+          if (began === undefined || read?.kind !== "found") return false
+          const { value: turn } = read
+          const isOver =
+            turn !== undefined && turn.state !== "running" && turn.at > 0 && turn.at <= began
+          if (!isOver) return false
+          const rollout = rolloutOf.get(previous)
+          return rollout !== undefined && !(await lastTurnNames(rollout, next).catch(() => true))
+        },
+      }
     }
 
     await requireActive()
@@ -1636,35 +2271,32 @@ function startCodexThreadRuntime(
         stopping: () => stopping.signal.aborted,
       })
     } else {
-      // Dialled as the Claude Code session's connection is (`dialChannelInbound`): NATS with a
-      // seed, no credential, or the session's broker token, which is then kept renewed and, at a
-      // `/new`, moved to the new session's (`followSession`) before that session's subjects are
-      // taken; or the listener's relay socket, opened again for the new session at a `/new`. A
-      // connection that closes for good is replaced as the Claude Code one is (`channelReopener`):
-      // Codex starts no plugin server again for a thread whose server lost its connection.
       const natsName = channelConnectionName(
         `codex-envoy-channel-${id.id}`,
         build.installedBundle,
         CODEX_PACKAGE_NAME,
       )
-      // Stopping during the token or dial wait ends this runtime's start without failure.
-      const dialled = await dialChannelInbound(
-        inbound,
-        envoy.url,
-        () => id.id,
-        natsName,
-        warn,
-        connect,
-        stopping.signal,
-        // The relay socket opens no socket again once the server's stop has begun.
-        () => stopping.signal.aborted,
-      )
+      const nats = nativeInbound(inbound)
+      const native =
+        nativeBuild !== undefined && marker === undefined && nats !== undefined
+          ? nativeOptions(nativeBuild, nats, natsName)
+          : undefined
+      const dialled: ChannelInbound =
+        native === undefined
+          ? await dialChannelInbound(
+              inbound,
+              envoy.url,
+              () => id.id,
+              natsName,
+              warn,
+              connect,
+              stopping.signal,
+              () => stopping.signal.aborted,
+            )
+          : { connection: NO_CONNECTION, stop: () => undefined, liveView: true }
       connection = dialled.connection
       stopNatsKeeper = dialled.stop
       await requireActive()
-      // Which id the connection is admitted as, where its broker token admits one session at a
-      // time: the dial's, then each `/new`'s once its move lands. The live view takes a new id's
-      // control subject only then (`CodexAgentStreamOptions.admitted`).
       const admission = dialled.followSession === undefined ? undefined : sessionAdmission(id.id)
       const admitting = admittingMoves(admission, id)
       const followSession = admitting(dialled.followSession)
@@ -1681,27 +2313,25 @@ function startCodexThreadRuntime(
           stopNatsKeeper = stop
         },
         admitting,
-        useConnection: (next) => {
-          connection = next
-          stream?.useConnection(next)
-        },
+        useConnection: useStream,
       })
       stream = startCodexAgentStream({
         connection,
         liveView: dialled.liveView,
         sessionId: id.id,
+        startedAt: processStartedAt(codexPid, Date.now()),
         warn,
+        transcriptSources,
         ...(admission === undefined
           ? {}
           : { admitted: (next: string) => admission.admitted(next) }),
       })
-      // Learn the turn state before accepting forwarded deliveries through the listener.
-      follow(bound.session_id, bound.transcript_path)
+      follow(bound.session_id, bound.transcript_path, bound.codex_home)
       if (generation !== undefined) {
         const published =
           bound.codex_started !== null &&
           (await publishSharedCodexRegistration(
-            sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id),
+            sharedFile,
             generation,
             bound.codex_started,
             clientInstanceID,
@@ -1711,9 +2341,21 @@ function startCodexThreadRuntime(
           stop()
           return
         }
+        if (native !== undefined) await noteSharedCodexNative(sharedFile, clientInstanceID)
         await requireActive()
       }
-      const sessionDispatch = codexSessionDispatch(configFile, bound.cwd)
+      const sessionDispatch = codexSessionDispatch(
+        configFile,
+        bound.cwd,
+        podSession ?? (() => id.id),
+      )
+      const notifier = codexCardNotifier((item, key, session) =>
+        deliver(
+          item,
+          marker === undefined ? undefined : key,
+          podSession === undefined ? session : undefined,
+        ),
+      )
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,
@@ -1721,47 +2363,114 @@ function startCodexThreadRuntime(
         configFile,
         connection,
         dispatch: sessionDispatch,
-        ...(legacy === undefined ? {} : { handoffPid: codexPid }),
+        ...(legacy === undefined || podSession !== undefined
+          ? {}
+          : { handoffPid: codexPid, waitsForLeftRole: true }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
         ...(followSession === undefined ? {} : { followSession }),
         ...(dialled.reportOutagesTo === undefined
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
-        notifier: codexCardNotifier(deliver),
+        notifier,
         pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state, reply, taken) =>
-          createCodexUserTurnRouter({
-            ask: async (question) => {
+        hostRecords: {
+          open: openRecords,
+          file: (sessionId) => codexHostRecordsFile(stateDirectory, sessionId),
+          isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
+          knowsTakes: true,
+          ...(podSession === undefined
+            ? { leaves: sessionsBefore.note }
+            : { removalLoses: EARLIER_THREADS }),
+        },
+        router: (_state, reply, _taken, _tell, records) => {
+          recordRuntime = records
+          return createCodexUserTurnRouter({
+            records,
+            ask: async (question, sessionId) => {
               if (legacy === undefined) await requireActive()
-              return askSideQuestion(command(), id.id, question)
+              const thread = podSession === undefined ? sessionId : runningSession()
+              return askSideQuestion(command(), thread, question)
             },
             deliver,
             dispatch: sessionDispatch,
-            taken,
+            managedAcceptance:
+              phaseRole === undefined
+                ? undefined
+                : (sessionId) => {
+                    if (
+                      sessionId !== managedSession ||
+                      record.session_id !== sessionId ||
+                      record.codex_home !== bound.codex_home
+                    )
+                      return undefined
+                    return {
+                      request: async (delivery, create) =>
+                        retainManagedCodexAcceptance(
+                          await phaseRole(),
+                          delivery.id,
+                          delivery.attempt,
+                          create,
+                        ),
+                      forget: async (delivery) =>
+                        forgetManagedCodexAcceptance(
+                          await phaseRole(),
+                          delivery.id,
+                          delivery.attempt,
+                        ),
+                      handoff: async (delivery, item) => {
+                        await prepareManagedCodexHandoff(
+                          await phaseRole(),
+                          inbox,
+                          inboxItemName(),
+                          item,
+                          delivery.attempt,
+                        )
+                      },
+                    }
+                  },
             reply,
+            runningSession: () => sessionOf(runningSession()),
             sessionId: () => id.id,
-            state,
             warn,
-          }),
-        reopen,
-        // Cancel a start still flushing through connection redials when this runtime stops.
+          })
+        },
+        ...(native === undefined ? { reopen } : { native }),
+        savesAtStopMs: SAVES_AT_STOP_MS,
         startSignal: stopping.signal,
         stateDirectory,
         title,
+        transcriptSources,
         userAgent: CODEX_ENVOY_USER_AGENT,
         ...(dispatch.enabled ? { stampTitle } : {}),
       })
       session = started
       await requireActive()
+      attachRole = codexRoleAttachment({
+        marker: process.env["LEGION_CODEX_THREAD_FILE"],
+        sessionID: () => id.id,
+        ended: () => recordEnded,
+        client,
+        clientInstanceID,
+        session: started,
+        signal: stopping.signal,
+        log: warn,
+      })
+      void attachRole()
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (following === undefined) follow(bound.session_id, bound.transcript_path)
+    if (following === undefined) follow(bound.session_id, bound.transcript_path, bound.codex_home)
 
     ready = true
-    // A `/new` the record watcher saw while the session was starting.
     if (record.session_id !== following) moveTo(record)
+    if (phaseRole !== undefined && !recordEnded) {
+      void follower
+        ?.read(AbortSignal.any([stopping.signal, AbortSignal.timeout(TRANSCRIPT_CATCH_UP_MS)]))
+        .then(() => recordsOpen.promise)
+        .then(() => (recordEnded ? undefined : codexDelivery.sessionResumed()))
+        .catch((error: unknown) => warn(messageFor(error)))
+    }
     await stopped.promise
   }
   const done = run()
@@ -1774,11 +2483,14 @@ function startCodexThreadRuntime(
       follower?.stop()
       stream?.stop()
       stopNatsKeeper()
-      // Finish both teardowns before this owner's successor can drain the inbox.
       const settled = await Promise.allSettled([
         delivery?.stop(),
         session?.shutdown(retainRegistration),
       ])
+      await settledWithin(
+        Promise.all([leftRecords, ...recordStores.values()].map((store) => store?.close())),
+        SHUTDOWN_SETTLE_MS,
+      )
       if (connection !== undefined) {
         if (session === undefined) await closeUnstartedConnection(connection)
         else await connection.close().catch(() => undefined)
@@ -1790,11 +2502,20 @@ function startCodexThreadRuntime(
   return {
     done,
     stop,
-    async call(tool, args) {
+    async call(tool, args, thread) {
       if (stopping.signal.aborted)
-        throw new Error("Envoy is not ready: the calling Codex thread has no active session")
+        throw new Error(
+          followRefusal(tool, { stopping: true }) ??
+            "Envoy is not ready: the calling Codex thread has no active session",
+        )
       await requireActive()
+      if (thread !== undefined && thread !== record.session_id) {
+        throw new Error(`Envoy is not ready: ${OTHER_THREAD_NOTE}`)
+      }
       if (runtime === undefined) throw new Error(`Envoy is not ready: ${notReady}`)
+      if (runtime.identity.id !== (podSession ?? record.session_id)) {
+        throw new Error("Envoy is not ready: the calling Codex thread is starting")
+      }
       return executeEnvoyTool(runtime, tool, args)
     },
   }

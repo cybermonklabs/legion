@@ -5,8 +5,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -17,21 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// mergeWindowEvaluator is the merge window's evaluator of repos the boot runs: it loads each
-// repository's snapshot through the process's attributor, every open pull request that is not a
-// draft for a repository whose bot mode is not off (LoadEveryWindowSnapshot), asks the conflict
-// worker the boot names, posts the merge-window check run through gitHub at each repository's
-// queue cap, and hands each evaluation of a pass that judges a repository to bot
-// (Evaluator.OnEvaluation), which only keeps it.
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
-	return &mergewindow.Evaluator{
-		Pool:       pool,
-		GitHub:     gitHub,
-		Worker:     worker,
-		Repos:      repos,
-		ClaimRepos: mergeBotRepositories(boot.MergeBotModes, repos),
-		QueueCaps:  boot.MergeWindowQueueCaps,
-		Log:        slog.Default(),
+	evaluator := &mergewindow.Evaluator{
+		Pool:                pool,
+		GitHub:              gitHub,
+		Worker:              worker,
+		Repos:               repos,
+		ClaimRepos:          mergeBotRepositories(boot.MergeBotModes, repos),
+		QueueCaps:           boot.MergeWindowQueueCaps,
+		Log:                 slog.Default(),
+		CIGate:              boot.MergeWindowCIGate,
+		RunningHolderLimits: boot.MergeWindowRunningHolderLimits,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
@@ -41,28 +39,32 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
 			return snapshot, err
 		},
-		OnEvaluation:   bot.OnEvaluation,
-		OnPass:         bot.OnPass,
-		WantsJudgement: bot.WantsJudgement,
 	}
+	if bot != nil {
+		evaluator.OnEvaluation = bot.OnEvaluation
+		evaluator.OnPass = bot.OnPass
+		evaluator.WantsJudgement = bot.WantsJudgement
+	}
+	return evaluator
 }
 
-// newMergeBot supplies the boot's modes and retry policy, records, GitHub reads,
-// gate results, staging worker, issue teller and land-mode writes. Its loop runs
-// outside the merge window's evaluation passes. writer is what its writes go out with
-// (openMergeBotWriter); a bot with a broker writes as the broker's App, so its reads take that
-// App's push runs as the bot's.
-func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
-	gate := api.NewGateReader(deps, worker)
+func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
+	gate := apiMoveDelivery.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)
 	reads := mergebotgithub.New(gitHub)
 	if writer.grants != nil {
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
+	if pool != nil {
+		reads = reads.WithStoredRuns(func(ctx context.Context, repo, sha, event string) (cievents.StoredRuns, error) {
+			return cievents.WorkflowRunsAt(ctx, pool, repo, sha, mergebotgithub.CIWorkflow, event)
+		})
+	}
 	stagingReads := reads.ForStaging(slog.Default())
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
+		Intervals:     boot.mergeBotIntervals(),
 		Stacks:        boot.MergeBotStacks,
 		Store:         records,
 		GitHub:        &reads,
@@ -71,34 +73,27 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Results:       gate.ResultsAt,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
-		Teller:        api.NewMergeBotTeller(deps),
-		Flaky:         mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
+		Teller:        apiMoveDelivery.NewMergeBotTeller(deps),
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
 	}
-	if boot.MergeBotFast {
-		bot.Intervals = mergebot.FastIntervals()
-	}
-	// A nil *conflicts.Client in the interface field would read as a configured worker, and the
-	// staging step's nil check would let it through to a nil dereference.
 	if worker != nil {
 		bot.Builder = worker
+	}
+	if gitHub != nil {
+		bot.OwnCI = reads.OwnCI
 	}
 	return bot
 }
 
-// startMergeBotLoop launches the existing loop only for an enabled repository.
-// Construction and evaluator hooks remain installed even when every repository is off.
-func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
+func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) <-chan struct{} {
 	for _, repo := range repos {
 		if bot.WantsJudgement(repo) {
-			start()
-			return
+			return runner.startTrackedJob(jobMergeBot, func() { bot.Run(ctx) })
 		}
 	}
+	return nil
 }
 
-// mergeBotReadSince enables the process barrier when any served repository's bot is enabled.
-// The same zero/nonzero result controls both snapshot interpretation and freshness reads.
 func mergeBotReadSince(ctx context.Context, pool *store.Pool, repos []string, modes mergebot.Modes) (time.Time, error) {
 	for _, repo := range repos {
 		if modes.Of(repo) != mergebot.ModeOff {

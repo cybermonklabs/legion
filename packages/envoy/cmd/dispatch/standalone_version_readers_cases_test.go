@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// The four readers hold 6 + 5 + 8 + 4 = 23 cases. version-2 is one case, and holds all four
-// projects to their own exact bytes.
 func (arm *standaloneReaderArm) checkReader(t *testing.T, reader string) {
 	t.Helper()
 	switch reader {
@@ -185,8 +183,6 @@ func (arm *standaloneReaderArm) checkReplay(t *testing.T) {
 	})
 }
 
-// One invocation of the production export library's markdown function, as its own shell test
-// calls it. This is not an acceptance driver: Go owns the fixture, the stale file and assertions.
 const standaloneExportRead = `set -euo pipefail
 . "$1"
 dispatch_export_open standalone-version-readers
@@ -217,7 +213,7 @@ func (arm *standaloneReaderArm) checkExport(t *testing.T) {
 			fault := false
 			switch spec.name {
 			case "bytes":
-				fault = command.Code == 1 && standaloneAbsent(file) && strings.Contains(command.Stderr, "parse error") && strings.Contains(command.Stderr, "GET /artifacts/"+spec.id+"/versions/1 answered no markdown")
+				fault = command.Code == 1 && standaloneAbsent(file) && strings.Contains(command.Stderr, "parse error") && strings.Contains(command.Stderr, "GET /artifacts/"+spec.id+"/versions/1 answered 200 with no whole JSON")
 			case "json-empty":
 				fault = command.Code == 0 && standaloneFileIs(file, "")
 			default:

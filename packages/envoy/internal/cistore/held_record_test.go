@@ -2,8 +2,8 @@ package cistore
 
 import (
 	"errors"
-	"fmt"
 	"maps"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,23 +11,18 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two commits these rows hold records of. heldCommit is written as GitHub writes a SHA-1
-// repository's commit (40 hexadecimal digits) and heldCommit2 as it writes a SHA-256 one's (64),
-// which some of Legion's repositories use: the commit index reads neither length.
 const (
 	heldCommit  = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 	heldCommit2 = "0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978"
 )
 
-// heldRun is the check run a delivery that names no pull request carries onto the records of its
-// commit: the rerun of a check that ended after its pull request merged.
 func heldRun(owner, repo, sha string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner: owner, Repo: repo, SHA: sha,
@@ -36,8 +31,6 @@ func heldRun(owner, repo, sha string) contracts.CIObservation {
 	}
 }
 
-// bucketKeys is every key the CI bucket holds, read through its jetstream handle, and no key where
-// it holds none.
 func bucketKeys(t *testing.T, s *Store) []string {
 	t.Helper()
 	keys, err := s.watcher.KV().WatchHandle().Keys(testnats.Context(t))
@@ -50,7 +43,6 @@ func bucketKeys(t *testing.T, s *Store) []string {
 	return keys
 }
 
-// indexedKeys is the commit index as the store holds it, each commit with its keys.
 func indexedKeys(s *Store) map[string]map[string]struct{} {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -61,9 +53,6 @@ func indexedKeys(s *Store) map[string]map[string]struct{} {
 	return index
 }
 
-// copyIndex is the index the copy's own rows say the store should hold: every row of a record of a
-// pull request, keyed by its commit. A row with no number is no pull request's record and is left
-// out, as storedLocked leaves it out.
 func copyIndex(s *Store) map[string]map[string]struct{} {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -81,10 +70,6 @@ func copyIndex(s *Store) map[string]map[string]struct{} {
 	return want
 }
 
-// requireIndexFollowsCopy fails unless the commit index holds exactly the keys the copy holds,
-// grouped by commit, and unless it holds keys of wantKeys records: an index that followed nothing
-// and a copy that holds nothing read the same way, so each row says how many records the copy is
-// expected to hold.
 func requireIndexFollowsCopy(t *testing.T, s *Store, what string, wantKeys int) {
 	t.Helper()
 	index, want := indexedKeys(s), copyIndex(s)
@@ -100,8 +85,6 @@ func requireIndexFollowsCopy(t *testing.T, s *Store, what string, wantKeys int) 
 	}
 }
 
-// settledRecord writes h's record to the bucket settled at its own snapshot (putRecord), its last
-// event a minute before fake's now, so a held write that changes it must re-arm it.
 func settledRecord(t *testing.T, s *Store, h head, fake *clocktest.Fake) State {
 	t.Helper()
 	putRecord(t, s, h, func(st *State) {
@@ -115,10 +98,8 @@ func settledRecord(t *testing.T, s *Store, h head, fake *clocktest.Fake) State {
 	return getState(t, s, h.owner, h.repo, h.number, h.sha)
 }
 
-// A check run of a commit that names no pull request goes onto every record the store holds of
-// that commit, under either spelling of the repository, and onto no record of another commit or
-// another repository. Each record it changed is re-armed, so the summary loop settles it again.
 func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -134,16 +115,18 @@ func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 		before[h.key()] = settledRecord(t, s, h, fake)
 	}
 	fake.Advance(time.Second)
-	heads, err := s.RecordHeld(t.Context(), heldRun("acme", "widgets", heldCommit))
+	answered := func(decision Decision, changed bool) []HeldRecord {
+		return []HeldRecord{
+			{CIHead: contracts.CIHead{Owner: seven.owner, Repo: seven.repo, Number: seven.number, SHA: seven.sha}, Decision: decision, Changed: changed},
+			{CIHead: contracts.CIHead{Owner: eight.owner, Repo: eight.repo, Number: eight.number, SHA: eight.sha}, Decision: decision, Changed: changed},
+		}
+	}
+	records, err := s.RecordHeld(t.Context(), heldRun("acme", "widgets", heldCommit))
 	if err != nil {
 		t.Fatalf("record the run onto the held records: %v", err)
 	}
-	want := []contracts.CIHead{
-		{Owner: seven.owner, Repo: seven.repo, Number: seven.number, SHA: seven.sha},
-		{Owner: eight.owner, Repo: eight.repo, Number: eight.number, SHA: eight.sha},
-	}
-	if fmt.Sprint(heads) != fmt.Sprint(want) {
-		t.Fatalf("RecordHeld answered %+v, want %+v, in that order", heads, want)
+	if want := answered(DecisionNew, true); !slices.Equal(records, want) {
+		t.Fatalf("RecordHeld answered %+v, want %+v, in that order", records, want)
 	}
 	for _, h := range []head{seven, eight} {
 		st := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -163,13 +146,20 @@ func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 				h.key(), st.Generation, st.Checks, before[h.key()].Generation)
 		}
 	}
+	redelivered, err := s.RecordHeld(t.Context(), heldRun("acme", "widgets", heldCommit))
+	if want := answered(DecisionRepeat, false); err != nil || !slices.Equal(redelivered, want) {
+		t.Fatalf("RecordHeld of the run's redelivery answered %+v, %v, want %+v: each record held the run already", redelivered, err, want)
+	}
+	rerun := heldRun("acme", "widgets", heldCommit)
+	rerun.CheckRunID, rerun.URL, rerun.ObservedAt = 501, "https://example-host/runs/501", "2026-12-17T03:20:00Z"
+	rerunRecords, err := s.RecordHeld(t.Context(), rerun)
+	if want := answered(DecisionTransition, true); err != nil || !slices.Equal(rerunRecords, want) {
+		t.Fatalf("RecordHeld of a later run of the name answered %+v, %v, want %+v", rerunRecords, err, want)
+	}
 }
 
-// A held write makes no record. A commit the store holds no record of takes the delivery nowhere,
-// and a key the copy still holds that the bucket no longer does is never written again: the record
-// a purge took away would otherwise be made afresh, keyed by a pull request whose head has moved
-// on, and kept for the bucket's whole age.
 func TestRecordHeldMakesNoRecord(t *testing.T) {
+	t.Parallel()
 	t.Run("a commit with no record", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
@@ -188,12 +178,10 @@ func TestRecordHeldMakesNoRecord(t *testing.T) {
 		defer cleanup()
 		s := openStore(t, conn)
 		h := head{"acme", "widgets", "42", heldCommit}
-		// The copy's row of a record purged from the bucket before the copy heard of it: the
-		// store's own hooks index it, as they index a row the watcher delivers.
 		purged := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Generation: 1, Schema: recordSchema}
 		_, epoch := s.watcher.Handle()
 		s.mu.Lock()
-		s.cache.Put(s.watcher, epoch, h.key(), cachedOf(purged, 1), 1)
+		s.cache.Put(s.watcher, epoch, h.key(), cachedOf(purged, 1, ""), 1)
 		s.mu.Unlock()
 		if heads := s.heldHeads(h.owner, h.repo, h.sha); len(heads) != 1 {
 			t.Fatalf("the commit index names %+v for the purged key, want the one row the copy holds", heads)
@@ -208,9 +196,6 @@ func TestRecordHeldMakesNoRecord(t *testing.T) {
 	})
 }
 
-// staleKV is the CI bucket as a copy behind the stream's leader answers it: a direct read of key
-// answers it missing, though the leader holds it. The leader's own read is the store's other handle
-// (bus.KeyValue.GetFromLeader), which this wrapper does not reach.
 type staleKV struct {
 	natsgo.KeyValue
 	key   string
@@ -225,10 +210,8 @@ func (kv *staleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A held write that a copy of the bucket behind its leader answers missing reads the record from
-// the leader before it gives up on it: the record the index names is held, and the delivery is
-// written onto it rather than dropped with a 200.
 func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -250,9 +233,8 @@ func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
 	}
 }
 
-// A completed check suite that names no pull request goes onto the records of its commit as a
-// listed one would: the suite is recorded, the record re-armed, and its webhook mark kept.
 func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -281,10 +263,8 @@ func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
 	}
 }
 
-// The commit index holds what the copy holds, through every way the copy takes a row and gives one
-// up: a record stored and stored again, a delete marker and a purge, the sweep of a completed read
-// of the whole bucket, the expiry sweep's own drop, and a bucket deleted and created again.
 func TestTheCommitIndexFollowsTheCopy(t *testing.T) {
+	t.Parallel()
 	t.Run("a put and an update", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
@@ -363,7 +343,6 @@ func TestTheCommitIndexFollowsTheCopy(t *testing.T) {
 	})
 }
 
-// waitDropped waits until the copy holds no row of key.
 func waitDropped(t *testing.T, s *Store, key string) {
 	t.Helper()
 	testwait.Until(t, "the copy to drop its row of "+key, func() (bool, bool) {
@@ -372,10 +351,8 @@ func waitDropped(t *testing.T, s *Store, key string) {
 	})
 }
 
-// A held write leaves the record's webhook mark as it finds it: a record Dispatch's read made
-// stays unmarked, so Dispatch's pass keeps reading its head on its own wait, and a record a
-// webhook wrote keeps the time of that mark.
 func TestRecordHeldKeepsTheWebhookMarkAsFound(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -404,5 +381,135 @@ func TestRecordHeldKeepsTheWebhookMarkAsFound(t *testing.T) {
 	}
 	if st := getState(t, s, webhook.owner, webhook.repo, webhook.number, webhook.sha); !st.Webhook || st.WebhookAt != marked.WebhookAt {
 		t.Fatalf("a held write moved the webhook record's mark to %t at %d, want it kept at %d", st.Webhook, st.WebhookAt, marked.WebhookAt)
+	}
+}
+
+func TestHeldWritersStampOnlyChangedRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		held    func(*Store, head, contracts.RepositoryIDs) (int, error)
+		webhook func(*Store, head, contracts.RepositoryIDs) error
+		repeats int
+	}{
+		{"a check run", func(s *Store, h head, repository contracts.RepositoryIDs) (int, error) {
+			observation := heldRun(h.owner, h.repo, h.sha)
+			observation.Repository = repository
+			records, err := s.RecordHeld(t.Context(), observation)
+			return len(records), err
+		}, func(s *Store, h head, repository contracts.RepositoryIDs) error {
+			observation := heldRun(h.owner, h.repo, h.sha)
+			observation.Number, observation.Repository = h.number, repository
+			_, err := s.Record(t.Context(), observation)
+			return err
+		}, 2},
+		{"a check suite", func(s *Store, h head, repository contracts.RepositoryIDs) (int, error) {
+			observation := h.suite("901", "completed", "success", "2026-12-17T03:10:00Z")
+			observation.Number, observation.Repository = "", repository
+			records, err := s.RecordHeld(t.Context(), observation)
+			return len(records), err
+		}, func(s *Store, h head, repository contracts.RepositoryIDs) error {
+			observation := h.suite("901", "completed", "success", "2026-12-17T03:10:00Z")
+			observation.Repository = repository
+			_, err := s.RecordSuite(t.Context(), observation)
+			return err
+		}, 2},
+		{"a commit status", func(s *Store, h head, repository contracts.RepositoryIDs) (int, error) {
+			observation := heldStatus(h.owner, h.repo, h.sha, "success", "2026-12-17T03:10:00Z")
+			observation.Repository = repository
+			records, err := s.RecordStatusHeld(t.Context(), observation)
+			return len(records), err
+		}, nil, 2},
+		{"a workflow run", func(s *Store, h head, repository contracts.RepositoryIDs) (int, error) {
+			records, err := s.RecordSuiteEventHeld(t.Context(), contracts.SuiteEventObservation{
+				Owner: h.owner, Repo: h.repo, SHA: h.sha, Repository: repository,
+				SuiteID: "901", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "902", Attempt: 1,
+			})
+			return len(records), err
+		}, func(s *Store, h head, repository contracts.RepositoryIDs) error {
+			_, err := s.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
+				Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Repository: repository,
+				SuiteID: "901", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "902", Attempt: 1,
+			})
+			return err
+		}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			heads := []head{{"acme", "widgets", "7", heldCommit}, {"acme", "widgets", "8", heldCommit}}
+			for i, h := range heads {
+				putRecord(t, s, h, func(st *State) {
+					st.RepositoryID, st.RepositoryNodeID = "100", "R_initial"
+					if i == 1 {
+						st.Webhook, st.WebhookAt = true, 1234
+					}
+				})
+			}
+			delivered := contracts.RepositoryIDs{ID: "200", NodeID: "R_delivered"}
+			if records, err := tc.held(s, heads[0], delivered); err != nil || records != 2 {
+				t.Fatalf("the first held write answered %d records, %v, want both records changed", records, err)
+			}
+			written := make([]storedRecord, len(heads))
+			for i, h := range heads {
+				written[i] = getRecord(t, s, h.key())
+				st := written[i].state
+				if st.RepositoryID != "200" || st.RepositoryNodeID != "R_delivered" {
+					t.Fatalf("%s holds repository IDs %q %q after the held write, want 200 R_delivered", h.key(), st.RepositoryID, st.RepositoryNodeID)
+				}
+				if st.Webhook != (i == 1) || (i == 0 && st.WebhookAt != 0) || (i == 1 && st.WebhookAt != 1234) {
+					t.Fatalf("%s has webhook mark %t at %d after the held write, want its original mark", h.key(), st.Webhook, st.WebhookAt)
+				}
+			}
+			repeated := contracts.RepositoryIDs{ID: "300", NodeID: "R_repeated"}
+			if records, err := tc.held(s, heads[0], repeated); err != nil || records != tc.repeats {
+				t.Fatalf("the repeated held write answered %d records, %v, want %d", records, err, tc.repeats)
+			}
+			for i, h := range heads {
+				got := getRecord(t, s, h.key())
+				if got.revision != written[i].revision || got.state.RepositoryID != "200" || got.state.RepositoryNodeID != "R_delivered" {
+					t.Fatalf("%s changed on a repeated held write: revision %d -> %d, IDs %q %q", h.key(), written[i].revision, got.revision, got.state.RepositoryID, got.state.RepositoryNodeID)
+				}
+				if tc.webhook == nil {
+					continue
+				}
+				if err := tc.webhook(s, h, repeated); err != nil {
+					t.Fatalf("the attributed webhook: %v", err)
+				}
+				got = getRecord(t, s, h.key())
+				if i == 0 {
+					if got.revision == written[i].revision || !got.state.Webhook || got.state.WebhookAt == 0 ||
+						got.state.RepositoryID != "300" || got.state.RepositoryNodeID != "R_repeated" {
+						t.Fatalf("the marking-only webhook left revision %d with mark %t at %d and IDs %q %q, want a marked write with 300 R_repeated",
+							got.revision, got.state.Webhook, got.state.WebhookAt, got.state.RepositoryID, got.state.RepositoryNodeID)
+					}
+				} else if got.revision != written[i].revision {
+					t.Fatalf("the already-marked record changed on a repeated attributed webhook: revision %d -> %d", written[i].revision, got.revision)
+				}
+			}
+		})
+	}
+}
+
+func TestRecordHeldSupplementalFactsRemainARepeat(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	h := head{"acme", "widgets", "7", heldCommit}
+	run := heldRun(h.owner, h.repo, h.sha)
+	putRecord(t, s, h, func(st *State) {
+		st.Checks[run.CheckName] = Check{
+			Name: run.CheckName, CheckRunID: checkRunID(run.CheckRunID), URL: run.URL,
+			Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt,
+		}
+	})
+	run.SuiteID = "9021"
+	records, err := s.RecordHeld(t.Context(), run)
+	want := []HeldRecord{{CIHead: contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, Decision: DecisionRepeat, Changed: true}}
+	if err != nil || !slices.Equal(records, want) {
+		t.Fatalf("supplemental suite answered %+v, %v, want %+v", records, err, want)
+	}
+	if got := getRecord(t, s, h.key()).state.Checks["lint"]; got.CheckRunID != 500 || got.SuiteID != "9021" {
+		t.Fatalf("the supplemental write holds lint %+v, want run500 with suite9021", got)
 	}
 }

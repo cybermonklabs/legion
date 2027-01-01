@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// The workflow BROKER_EXCHANGE_WORKFLOWS lists here: a run of release.yaml on main of
-// example-org/example-repo, given project and person.
 const (
 	workflowRepository = "example-org/example-repo"
 	workflowPath       = ".github/workflows/release.yaml"
@@ -22,14 +20,6 @@ const (
 	workflowSession    = "example-release"
 )
 
-// TestTheBinaryExchangesAWorkflowRunsGitHubToken runs the REAL broker binary with a workflow
-// listed in BROKER_EXCHANGE_WORKFLOWS and a stand-in for GitHub's issuer, and trades a run's
-// token minted by that issuer: it is answered an access token whose introspection names the
-// session the request named, the entry's person and its one project; and the same token
-// presented again is refused, because a run mints a token per request and the exchange takes each
-// once. No other binary test drives the github identity provider. The control,
-// TestTheBinaryRefusesAWorkflowRunOfAnotherRef, lists the workflow on another ref, and the same
-// trade is refused.
 func TestTheBinaryExchangesAWorkflowRunsGitHubToken(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -38,8 +28,9 @@ func TestTheBinaryExchangesAWorkflowRunsGitHubToken(t *testing.T) {
 	githubKey := github.PublishKey(t, "github-key")
 	key := proofKey(t)
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	broker := startBroker(t, brokerOptions{Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-		"BROKER_EXCHANGE_WORKFLOWS="+workflowRepository+"="+workflowPath+"="+workflowRef+"="+project+"="+person)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		"BROKER_EXCHANGE_WORKFLOWS="+workflowRepository+"="+workflowPath+"="+workflowRef+"="+project+"="+person, giveUp)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "github": true, "workflows": 1})
 	live := newLiveBroker(broker.Addr, key)
 	runToken := mintWorkflowRunToken(t, github, githubKey, workflowRef)
@@ -73,16 +64,15 @@ func TestTheBinaryExchangesAWorkflowRunsGitHubToken(t *testing.T) {
 	}
 }
 
-// TestTheBinaryRefusesAWorkflowRunOfAnotherRef is the control of the test above: the same
-// workflow listed on another ref, and the run's trade is refused invalid_request with no token.
 func TestTheBinaryRefusesAWorkflowRunOfAnotherRef(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	cluster.PublishKey(t, "cluster-key")
 	githubKey := github.PublishKey(t, "github-key")
-	broker := startBroker(t, brokerOptions{Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-		"BROKER_EXCHANGE_WORKFLOWS="+workflowRepository+"="+workflowPath+"=refs/heads/release="+project+"="+person)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		"BROKER_EXCHANGE_WORKFLOWS="+workflowRepository+"="+workflowPath+"=refs/heads/release="+project+"="+person, giveUp)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "github": true, "workflows": 1})
 	status, body := newLiveBroker(broker.Addr, proofKey(t)).exchange(t, workflowForm(mintWorkflowRunToken(t, github, githubKey, workflowRef)))
 	if status != http.StatusBadRequest || body["error"] != "invalid_request" || body["access_token"] != nil {
@@ -90,21 +80,21 @@ func TestTheBinaryRefusesAWorkflowRunOfAnotherRef(t *testing.T) {
 	}
 }
 
-// mintWorkflowRunToken is a token GitHub's issuer mints for one run of the listed workflow on
-// gitRef, for the workflow audience, with a jti of its own. mintRunToken is the result entry's
-// run (token_exchange_test.go), which carries the run's own claims too.
 func mintWorkflowRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, gitRef string) string {
 	t.Helper()
+	return github.Mint(t, key, workflowRunClaims(github, gitRef))
+}
+
+func workflowRunClaims(github *oidctest.Issuer, gitRef string) map[string]any {
 	run := workflowRepository + "/" + workflowPath + "@" + gitRef
 	claims := github.Claims("repo:"+workflowRepository+":ref:"+gitRef, workflowAudience)
 	claims["jti"] = "run-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
 	claims["repository"], claims["workflow_ref"], claims["job_workflow_ref"], claims["ref"] = workflowRepository, run, run, gitRef
-	return github.Mint(t, key, claims)
+	return claims
 }
 
-// workflowForm is the trade of a run's token for an access token under workflowSession.
 func workflowForm(runToken string) url.Values {
 	form := exchangeForm(runToken, workflowSession)
 	form.Set("subject_token_type", oauthwire.SubjectTokenTypeGitHub)

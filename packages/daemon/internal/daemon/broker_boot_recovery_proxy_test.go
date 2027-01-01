@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 )
 
-// bootProxyObserver keeps HTTP status provenance apart from transport failures.
-// Its callbacks capture only in memory; a snapshot owns its maps for encoding after unlock.
 type bootProxyObserver struct {
 	mu                       sync.Mutex
 	diagnostics              *bootDiagnostics

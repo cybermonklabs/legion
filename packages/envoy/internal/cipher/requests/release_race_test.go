@@ -16,11 +16,12 @@ import (
 
 // TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing: checkRelease reads the grant live before
 // the release reads or mints anything, and the release writes its grant.used row last, so the
-// grant can end in between. A real release of LOGIN_KEY, a google-login secret, by the session
-// (Values) and by the proxy (AirlockValues), runs while its minter ends the grant: the session
-// revokes it (RevokeGrant), the enrollment is revoked, an adoption moves the grant to another
-// enrollment, the grant expires, or the enrollment's lease lapses, each committed before the minter
-// returns. Two more hold a writer open past the mint, so the release's last check must wait for
+// grant can end in between. A real release of LOGIN_KEY, a google-login secret behind the proxy,
+// by the session (Values), which reads the type's metadata, and by the proxy (AirlockValues),
+// which mints, runs while that read or that mint ends the grant: the session revokes it
+// (RevokeGrant), the enrollment is revoked, an adoption moves the grant to another enrollment,
+// the grant expires, or the enrollment's lease lapses, each committed before the read or the
+// minter returns. Two more hold a writer open past it, so the release's last check must wait for
 // it: a revoke written and not yet committed, and a lock on the grant's row held until the grant
 // has expired, which the check must compare with the clock once it holds the row, not with when
 // its transaction began. The revoke in flight runs once more on a pool whose transactions begin at
@@ -28,8 +29,9 @@ import (
 // its lock with 40001 once the revoke committed. Each answers ErrGrantNotLive with no value and no
 // grant.used row.
 //
-// Control, in the test: with nothing changed during the mint, the same release answers its one
-// value and writes its one row.
+// Control, in the test: with nothing changed during the read or the mint, the same release
+// answers its one value and writes its one row.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 	t.Parallel()
 	for _, proxy := range []bool{false, true} {
@@ -50,8 +52,6 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					m.Store.Pool = storetest.RepeatableReadByDefault(t, m.Store)
 					t.Cleanup(func() { m.Store.Pool = serverDefault })
 				}
-				// held is the writer a change leaves open past the mint, which the test commits once
-				// the release waits behind it.
 				held := make(chan pgx.Tx, 1)
 				hold := func(ctx context.Context, statement string) error {
 					tx, err := m.Store.Pool.Begin(ctx)
@@ -65,34 +65,44 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					held <- tx
 					return nil
 				}
-				minted := false
-				m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
-					minted = true
-					var err error
+				reached := false
+				during := func(ctx context.Context) error {
+					reached = true
 					switch change {
 					case "grant revoke":
-						err = m.RevokeGrant(ctx, grantID, enr)
+						return m.RevokeGrant(ctx, grantID, enr, nil)
 					case "enrollment revoke":
-						_, err = m.Store.Pool.Exec(ctx, `update enrollments set revoked_at=now() where id=$1`, enr)
+						_, err := m.Store.Pool.Exec(ctx, `update enrollments set revoked_at=now() where id=$1`, enr)
+						return err
 					case "adoption":
-						_, err = m.Store.Pool.Exec(ctx, `update grants set enrollment_id=$2 where id=$1`, grantID, other)
+						_, err := m.Store.Pool.Exec(ctx, `update grants set enrollment_id=$2 where id=$1`, grantID, other)
+						return err
 					case "grant expiry":
-						_, err = m.Store.Pool.Exec(ctx, `update grants set expires_at=now()-interval '1 second' where id=$1`, grantID)
+						_, err := m.Store.Pool.Exec(ctx, `update grants set expires_at=now()-interval '1 second' where id=$1`, grantID)
+						return err
 					case "lease expiry":
-						_, err = m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at=now()-interval '1 hour' where id=$1`, enr)
+						_, err := m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at=now()-interval '1 hour' where id=$1`, enr)
+						return err
 					case "revoke in flight", "revoke in flight on a repeatable read pool":
-						err = hold(ctx, `update grants set revoked_at=now(), revoked_by='human:`+fixtureOperator+`' where id=$1`)
+						return hold(ctx, `update grants set revoked_at=now(), revoked_by='human:`+fixtureOperator+`' where id=$1`)
 					case "expiry while the row is held":
-						// FOR NO KEY UPDATE, the lock a revoke's own update takes: a key check of
-						// the grant passes it, so the release waits at its last check alone.
-						if _, err = m.Store.Pool.Exec(ctx, `update grants set expires_at=clock_timestamp()+interval '1 second' where id=$1`, grantID); err == nil {
-							err = hold(ctx, `select 1 from grants where id=$1 for no key update`)
+						if _, err := m.Store.Pool.Exec(ctx, `update grants set expires_at=clock_timestamp()+interval '1 second' where id=$1`, grantID); err != nil {
+							return err
 						}
+						return hold(ctx, `select 1 from grants where id=$1 for no key update`)
 					}
-					if err != nil {
-						return secrets.Minted{}, err
-					}
-					return secrets.Minted{Value: "minted-access-token"}, nil
+					return nil
+				}
+				m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {
+					Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+						if err := during(ctx); err != nil {
+							return secrets.Minted{}, err
+						}
+						return secrets.Minted{Value: "minted-access-token"}, nil
+					},
+					Metadata: func(ctx context.Context, _ secrets.MintRequest) (secrets.Metadata, error) {
+						return secrets.Metadata{}, during(ctx)
+					},
 				}}
 				type answer struct {
 					values int
@@ -115,8 +125,6 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 				var got *answer
 				select {
 				case tx := <-held:
-					// The release answers before it waits only where nothing makes it wait, so the
-					// wait is read beside its answer, and the writer commits either way.
 					pid := tx.Conn().PgConn().PID()
 					waited := testwait.Until(t, "the release to wait behind the open writer, or answer", func() (bool, bool) {
 						select {
@@ -146,8 +154,8 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					a := <-done
 					got = &a
 				}
-				if !minted {
-					t.Fatalf("the release never reached the mint: %v", got.err)
+				if !reached {
+					t.Fatalf("the release never reached its metadata read or its mint: %v", got.err)
 				}
 				rows := len(grantUsedDetails(t, m, grantID))
 				if change == "none" {
@@ -214,8 +222,6 @@ func TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver(t *testing.T) {
 					release, err := m.Values(ctx, bGrant, b, ReleaseCall{})
 					released <- answer{len(release.Values), err}
 				}()
-				// A release that answers without waiting is a release that took no lock on the row,
-				// and this fails at once rather than waiting for a waiter that never comes.
 				pid := writer.Conn().PgConn().PID()
 				var early answer
 				if waiting := testwait.Until(t, "pod B's release to wait behind its grant's writer, or answer", func() (bool, bool) {

@@ -9,6 +9,7 @@
 package modeltest
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // The protocols a Request names.
@@ -33,6 +36,12 @@ const (
 
 // unscripted is the message of the error a request no rule answers gets.
 const unscripted = "the stand-in model has no reply scripted for this request"
+
+// pieceRunes is how many characters each piece of a reply with a ChunkDelay holds.
+const pieceRunes = 20
+
+// piecesBeforeRest is how many pieces a reply with a Rest sends before it waits.
+const piecesBeforeRest = 3
 
 // Reply is what the stand-in answers one request with.
 type Reply struct {
@@ -52,6 +61,13 @@ type Reply struct {
 	// content_block_stop, message_delta and message_stop, as a proxy ends one when its upstream
 	// breaks.
 	CutBeforeStop bool
+	// ChunkDelay, when set, streams the text in pieces of pieceRunes characters, each this long
+	// after the one before, as a model writes its reply; a reply that is not streamed comes whole.
+	ChunkDelay time.Duration
+	// Rest, when set with a ChunkDelay, keeps what follows the first piecesBeforeRest pieces back
+	// until the test closes it, or until the request is abandoned, so a test reads part of the
+	// reply before the model writes the rest.
+	Rest <-chan struct{}
 }
 
 // Rule answers the requests it matches with its Reply. A request is matched by the first rule,
@@ -165,12 +181,8 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 		Model: wire.Model, Text: strings.Join(texts, "\n"), Stream: wire.Stream, Body: body,
 	}
 	reply, scripted := m.answer(request)
-	if reply.Delay > 0 {
-		select {
-		case <-time.After(reply.Delay):
-		case <-r.Context().Done():
-			return
-		}
+	if reply.Delay > 0 && clock.Real().Sleep(r.Context(), reply.Delay) != nil {
+		return
 	}
 	if reply.Hold != nil {
 		select {
@@ -185,9 +197,9 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 	case reply.Status != 0 && reply.Status != http.StatusOK:
 		writeError(w, protocol, reply.Status, reply.Text)
 	case protocol == Anthropic:
-		writeAnthropic(w, request, reply.Text, reply.CutBeforeStop)
+		writeAnthropic(r.Context(), w, request, reply)
 	default:
-		writeChat(w, request, reply.Text, wire.StreamOptions != nil && wire.StreamOptions.IncludeUsage)
+		writeChat(r.Context(), w, request, reply, wire.StreamOptions != nil && wire.StreamOptions.IncludeUsage)
 	}
 }
 
@@ -245,7 +257,8 @@ func writeError(w http.ResponseWriter, protocol string, status int, message stri
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func writeAnthropic(w http.ResponseWriter, request Request, text string, cutBeforeStop bool) {
+func writeAnthropic(ctx context.Context, w http.ResponseWriter, request Request, reply Reply) {
+	text := reply.Text
 	usage := map[string]any{"input_tokens": tokens(request.Text), "output_tokens": tokens(text)}
 	if !request.Stream {
 		w.Header().Set("Content-Type", "application/json")
@@ -262,8 +275,13 @@ func writeAnthropic(w http.ResponseWriter, request Request, text string, cutBefo
 		"stop_reason": nil, "stop_sequence": nil, "usage": map[string]any{"input_tokens": usage["input_tokens"], "output_tokens": 0},
 	}})
 	events.send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
-	events.send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": text}})
-	if cutBeforeStop {
+	for i, piece := range piecesOf(text, reply.ChunkDelay) {
+		if i > 0 && !events.pause(ctx, reply, i) {
+			return
+		}
+		events.send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": piece}})
+	}
+	if reply.CutBeforeStop {
 		return
 	}
 	events.send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
@@ -271,7 +289,8 @@ func writeAnthropic(w http.ResponseWriter, request Request, text string, cutBefo
 	events.send("message_stop", map[string]any{"type": "message_stop"})
 }
 
-func writeChat(w http.ResponseWriter, request Request, text string, includeUsage bool) {
+func writeChat(ctx context.Context, w http.ResponseWriter, request Request, reply Reply, includeUsage bool) {
+	text := reply.Text
 	usage := map[string]any{"prompt_tokens": tokens(request.Text), "completion_tokens": tokens(text), "total_tokens": tokens(request.Text) + tokens(text)}
 	if !request.Stream {
 		w.Header().Set("Content-Type", "application/json")
@@ -286,12 +305,35 @@ func writeChat(w http.ResponseWriter, request Request, text string, includeUsage
 		return map[string]any{"id": "chatcmpl-standin", "object": "chat.completion.chunk", "created": 1, "model": request.Model, "choices": choices, "usage": usage}
 	}
 	events := newEvents(w)
-	events.send("", chunk([]any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": text}, "finish_reason": nil}}, nil))
+	for i, piece := range piecesOf(text, reply.ChunkDelay) {
+		delta := map[string]any{"content": piece}
+		if i == 0 {
+			delta["role"] = "assistant"
+		} else if !events.pause(ctx, reply, i) {
+			return
+		}
+		events.send("", chunk([]any{map[string]any{"index": 0, "delta": delta, "finish_reason": nil}}, nil))
+	}
 	events.send("", chunk([]any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}, nil))
 	if includeUsage {
 		events.send("", chunk([]any{}, usage))
 	}
 	events.done()
+}
+
+// piecesOf is text in the pieces a streamed reply sends it in: pieces of pieceRunes characters,
+// the last holding the rest, where every is set, and the whole text where it is not.
+func piecesOf(text string, every time.Duration) []string {
+	if every <= 0 {
+		return []string{text}
+	}
+	runes := []rune(text)
+	var pieces []string
+	for len(runes) > pieceRunes {
+		pieces = append(pieces, string(runes[:pieceRunes]))
+		runes = runes[pieceRunes:]
+	}
+	return append(pieces, string(runes))
 }
 
 // events writes a server-sent event stream.
@@ -313,6 +355,24 @@ func (e events) send(name string, v any) {
 		fmt.Fprintf(e.w, "event: %s\n", name)
 	}
 	fmt.Fprintf(e.w, "data: %s\n\n", data)
+}
+
+// pause sends what was written so far and waits reply's ChunkDelay, and before the first piece of
+// its Rest for that too, or until ctx ends, and says whether the stream goes on.
+func (e events) pause(ctx context.Context, reply Reply, piece int) bool {
+	_ = http.NewResponseController(e.w).Flush()
+	if clock.Real().Sleep(ctx, reply.ChunkDelay) != nil {
+		return false
+	}
+	if reply.Rest == nil || piece != piecesBeforeRest {
+		return true
+	}
+	select {
+	case <-reply.Rest:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // done ends a Chat Completions stream.

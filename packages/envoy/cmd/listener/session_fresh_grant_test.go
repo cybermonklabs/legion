@@ -10,18 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A registration in the fresh naming mode whose user may not read the selection bucket is refused
-// 503 no_grant, as a refused consumer call is: the read refusal is the grant's, not lost selection
-// state, and nothing is created. The control is the same registration by a user the server lets
-// read the bucket, which gets its consumer.
 func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	// Not parallel: its row of a refused read sets an environment variable of the whole process
-	// (t.Setenv of NATS_NKEY_SEED), which Go refuses under a parallel parent.
 	seed, public := testnats.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
@@ -38,21 +34,19 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 			t.Fatalf("connect the listener's client: %v", err)
 		}
 		t.Cleanup(client.Close)
-		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
+		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh))...)
 		if err != nil {
 			t.Fatalf("open the session-consumer connection: %v", err)
 		}
 		t.Cleanup(delivery.close)
-		// Its calls wait until the give-up, as freshDelivery's do: this row asserts which refusal a
-		// registration gets, not how soon.
-		delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
+		delivery.registrationCallBudget = testwait.Remaining(t, testwait.Margin())
 		if !delivery.consumers.Fresh() {
 			t.Fatal("the session-consumer connection did not take the listener client's fresh mode")
 		}
 		outcome, refusal, unlock := delivery.consumerFor(ctx, nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)
+		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil, sessionAsked{})
 		unlock()
 		return refusal, outcome
 	}
@@ -68,9 +62,9 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	})
 	t.Run("a refused read", func(t *testing.T) {
 		t.Setenv("NATS_NKEY_SEED", seed)
-		refusal, _ := register(t, "ses_refused_read")
-		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonNoGrant {
-			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, deliveryReasonNoGrant)
+		refused, _ := register(t, "ses_refused_read")
+		if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
+			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refused, refusal.NoGrant)
 		}
 	})
 }

@@ -13,15 +13,12 @@ import (
 	"slices"
 )
 
-// runCommits writes each commit a question set names (each base, and each question's below, head
-// and protected), once and sorted, one id to a line, so that a caller can fetch by id the ones its
-// clone lacks. It logs counts only, and -h exits 0, since a caller probes the mode with it.
 func runCommits(_ context.Context, args []string, log *slog.Logger, stdout io.Writer) error {
 	fs := flag.NewFlagSet("commits", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
 	questionsPath := fs.String("questions", "", "path to questions JSON or JSON.gz file")
-	outPath := fs.String("out", "", "path to output file (one 40-hex commit SHA per line)")
+	outPath := fs.String("out", "", "path to output file (one full commit id per line)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -68,7 +65,6 @@ func runCommits(_ context.Context, args []string, log *slog.Logger, stdout io.Wr
 	slices.Sort(commits)
 
 	var buf bytes.Buffer
-	buf.Grow(len(commits) * 41)
 	for _, sha := range commits {
 		buf.WriteString(sha)
 		buf.WriteByte('\n')

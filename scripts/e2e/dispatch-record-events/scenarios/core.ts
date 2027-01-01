@@ -1,9 +1,6 @@
-// run.sh's core mode: one record per step or plan write that sets a field, published on the record
-// family alone, in no issue's event list, with the issue's sequence, its fenced writes and alice's
-// unread dot unmoved.
 import { frames, streamCounts } from "../driver/bus";
 import { iso } from "../driver/clock";
-import { type Answer, asDaemon, daemon, type Json, must, req, signIn } from "../driver/http";
+import { type Answer, asDaemon, daemon, type Json, req, signIn } from "../driver/http";
 import { options } from "../driver/options";
 import {
   issueEvents,
@@ -12,6 +9,7 @@ import {
   logAfter,
   logHead,
   markRead,
+  stepRecords,
   withoutChanged,
 } from "../driver/reads";
 import { recordTypes } from "../driver/records";
@@ -232,7 +230,6 @@ export async function core(): Promise<void> {
     );
   }
 
-  // The issue's own event lists hold no record; the whole log holds each one, owned by no issue.
   {
     const v1 = (await issueEvents(key, 1)).filter((event) => recordTypes.includes(event.type));
     const v2 = (await issueEvents(key, 2)).filter((event) => recordTypes.includes(event.type));
@@ -252,7 +249,6 @@ export async function core(): Promise<void> {
     );
   }
 
-  // The issue as alice reads it is as it was before the record writes.
   {
     const after = await listed(key);
     check(
@@ -273,12 +269,9 @@ export async function core(): Promise<void> {
     );
   }
 
-  // The timeline as the record family alone states it equals the steps read.
   {
-    const steps = await must("GET", `/api/v1/issues/${key}/steps`, { cookie: sessions.alice });
     const fromApi = new Map<string, Json>();
-    for (const task of steps.tasks ?? [])
-      for (const runRecord of task.steps ?? []) fromApi.set(runRecord.id, runRecord);
+    for (const runRecord of await stepRecords(key)) fromApi.set(runRecord.id, runRecord);
     const fromBus = new Map<string, Json>();
     for (const frame of frames()
       .filter(
@@ -329,26 +322,25 @@ export async function core(): Promise<void> {
     );
   }
 
-  // A fenced write sent at the sequence read before a record write is not refused.
   const surfaces: { label: string; send: (sequence: number) => Promise<Answer> }[] = [
     {
-      label: "PATCH /api/v1/issues/{key} (title)",
+      label: "PATCH /api/v2/issues/{key} (title)",
       send: (sequence) =>
         req(
           "PATCH",
-          `/api/v1/issues/${key}`,
+          `/api/v2/issues/${key}`,
           { cookie: sessions.alice },
           { expected_sequence: sequence, title: `A run of steps, fenced at ${sequence}` }
         ),
     },
     {
-      label: "POST /api/v1/issues/{key}/status-change",
+      label: "PATCH /api/v2/issues/{key} (status, with its children)",
       send: (sequence) =>
         req(
-          "POST",
-          `/api/v1/issues/${key}/status-change`,
+          "PATCH",
+          `/api/v2/issues/${key}`,
           { cookie: sessions.alice },
-          { expected_sequence: sequence, status: "todo" }
+          { expected_sequence: sequence, include_children: true, status: "todo" }
         ),
     },
     {
@@ -388,13 +380,12 @@ export async function core(): Promise<void> {
     );
   }
 
-  // The other quiet events light the dot as on main: a change of role holders moves last_seq.
   {
     const read = await lastSeq(key);
     await markRead(key, read);
     const holders = await req(
       "PUT",
-      `/api/v1/issues/${key}/role-holders`,
+      `/api/v2/issues/${key}/role-holder-set`,
       { bearer: options.agentToken },
       { actor: daemon(), holders: [{ role: "implementer", session: "ses_implementer" }] }
     );
@@ -406,6 +397,5 @@ export async function core(): Promise<void> {
     );
   }
 
-  // What the event store's writer reads: the ENVOY_NOTIFICATIONS stream.
   await streamCounts(key);
 }

@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// TestTheMigrationLockPollKeepsItsSchedule: a boot that finds the migration key held by another
-// runner (lockMigrations) sleeps 50 ms before its second try, twice as long before each try after
-// it, and 1 s before every try once the doubling reaches it, read as lockMigrations reads it:
-// migrationLockBackoff's Next of nothing, then Next of the pause it last took.
 func TestTheMigrationLockPollKeepsItsSchedule(t *testing.T) {
 	t.Parallel()
 	want := []time.Duration{
@@ -22,5 +18,21 @@ func TestTheMigrationLockPollKeepsItsSchedule(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("a boot's pauses between its tries for the migration key = %v, want %v", got, want)
+	}
+}
+
+func TestTheIssueLastEventFillKeepsItsSchedule(t *testing.T) {
+	t.Parallel()
+	want := []time.Duration{
+		100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond,
+		1600 * time.Millisecond, 2 * time.Second, 2 * time.Second,
+	}
+	backoff := issueLastEventIDFillInForce.backoff()
+	var got []time.Duration
+	for range want {
+		got = append(got, backoff.Next())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the fill's waits for issues that other transactions hold = %v, want %v", got, want)
 	}
 }

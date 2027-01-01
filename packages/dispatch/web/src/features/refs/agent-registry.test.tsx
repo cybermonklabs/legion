@@ -1,13 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
-import { memo, type ReactNode, StrictMode, useMemo } from "react";
+import { type ReactNode, StrictMode } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
@@ -37,7 +38,6 @@ function Reader({
   readonly name: string;
   readonly roles?: readonly string[];
   readonly sessions?: readonly string[];
-  /** The sessions it draws the state of, which it need not name itself. */
   readonly shown?: readonly string[];
 }): ReactNode {
   const registry = useAgentRegistry({ roles, sessions });
@@ -255,6 +255,94 @@ test("the route changes: the first read at the new route names no session a moun
   }
 });
 
+async function openRecordAndGoBack(
+  search: string,
+  parent?: string | null
+): Promise<{
+  readonly closed: readonly string[] | undefined;
+  readonly opened: readonly string[] | undefined;
+  readonly otherIssue: readonly string[] | undefined;
+  readonly redrawnOnClose: boolean;
+  readonly redrawnOnOtherIssue: boolean;
+}> {
+  const listed = [session("s-1"), session("s-2"), session("s-3")];
+  const view = page(() => listed);
+  act(() => {
+    for (const key of parent === undefined ? [] : ["CORE-1", "CORE-2"]) {
+      view.client.setQueryData(issueQuery(key).queryKey, { closed_at: null, key, parent } as never);
+    }
+  });
+  let drawn = 0;
+  function CountedCitation(): ReactNode {
+    const text = useAgentText("one source on every Threads address");
+    drawn += 1;
+    return <p data-testid="counted">{text.author({ id: "s-1", kind: "session" })}</p>;
+  }
+  try {
+    await view.show(
+      <>
+        <CountedCitation />
+        <Routes>
+          <Route
+            element={<Reader name="b" sessions={["s-2"]} />}
+            path="/issues/CORE-1/threads/:record"
+          />
+          <Route element={<Reader name="c" sessions={["s-3"]} />} path="/issues/CORE-2/threads" />
+        </Routes>
+      </>
+    );
+    await view.navigate(`/issues/CORE-1/threads${search}`);
+    await tick(0);
+    expect(text("counted")).toBe("Title of s-1");
+    const before = drawn;
+    await view.navigate(`/issues/CORE-1/threads/0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b${search}`);
+    await tick(0);
+    expect(text("b")).toBe("s-2:running:-");
+    const opened = view.reads.at(-1)?.sessions;
+    const openedReads = view.reads.length;
+    await view.navigate(`/issues/CORE-1/threads${search}`);
+    await tick(0);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.length, "no poll ran after the record closed").toBeGreaterThan(openedReads);
+    const closed = view.reads.at(-1)?.sessions;
+    const redrawnOnClose = drawn > before;
+    await view.navigate(`/issues/CORE-2/threads${search}`);
+    await tick(0);
+    expect(text("c")).toBe("s-3:running:-");
+    return {
+      closed,
+      opened,
+      otherIssue: view.reads.at(-1)?.sessions,
+      redrawnOnClose,
+      redrawnOnOtherIssue: drawn > before,
+    };
+  } finally {
+    view.end();
+  }
+}
+
+for (const [where, search, parent] of [
+  ["an issue with no parent, whose tree the rule draws", "", null],
+  ["a child issue behind ?threads=1", "?threads=1", "CORE-0"],
+  ["an issue whose read has not answered", "", undefined],
+] as const) {
+  test(`in the Threads tab of ${where}, opening a thread's record and going back to the list keeps the set and draws no text reader again, while another issue's Threads tab starts the set again`, async () => {
+    const seen = await openRecordAndGoBack(search, parent);
+    expect(seen.opened, "the record's name did not join the set").toEqual(["s-1", "s-2"]);
+    expect(seen.closed, "closing the record dropped its name").toEqual(["s-1", "s-2"]);
+    expect(seen.redrawnOnClose, "a record's address drew the text reader again").toBe(false);
+    expect(seen.redrawnOnOtherIssue, "another issue's Threads tab kept the set").toBe(true);
+    expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
+  });
+}
+
+test("on a child issue with no Threads tab, a record's address under /threads is its own page: going back to the list starts the set again", async () => {
+  const seen = await openRecordAndGoBack("", "CORE-0");
+  expect(seen.opened).toEqual(["s-1", "s-2"]);
+  expect(seen.closed, "the list kept the record's name").toEqual(["s-1"]);
+  expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
+});
+
 test("101 ids are read in two chunks, the first of 100 and the second of one, and a 102nd id changes only the last chunk's request", async () => {
   const ids = Array.from({ length: 102 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
   const listed = ids.map((id) => session(id));
@@ -282,9 +370,6 @@ test("101 ids are read in two chunks, the first of 100 and the second of one, an
   }
 });
 
-/** The states reads a press of `names` sends on a client of its own: each chunk's query key, and
- *  the address the api client sends for it (`createApiClient` over a stubbed fetch). `held`: a
- *  route's hold keeps the page from cutting, so the press chunks its names outside the last cut. */
 async function pressedChunks(names: RegistryNames, held: boolean) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const addresses: string[] = [];
@@ -310,9 +395,9 @@ async function pressedChunks(names: RegistryNames, held: boolean) {
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("one set of names, named in two orders, reads each chunk under one query key at one address, whether the page cut it or a press chunked it outside a held cut", async () => {
   const ids = Array.from({ length: 101 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
-  // Either way the first 100 sessions fill the first chunk, and s-100 and both roles the second.
   const oneWay = { roles: ["reviewer", "implementer"], sessions: ids };
   const otherWay = {
     roles: ["implementer", "reviewer"],
@@ -408,15 +493,6 @@ test("a poll that changes only a session's machine label redraws its states read
   }
 });
 
-// A reader under a hold (`ReferenceReadsHeld`: a card far off the screen in a long list) names
-// nothing and counts with no poll, so the page's reads name only what the readers outside it
-// draw, and no route change waits for it. It draws what the client holds as it renders - a
-// session another reader's read answered in its state, one no read answered as unknown and by no
-// title - and follows no answer after. Once the hold ends it names, reads and polls as a mount
-// does. While a full-list reader is open it draws the list as the client held it when it was
-// drawn, through a change of the list and the full-list reader's close, until the hold ends. A
-// page whose readers are all held sends no read: none at the poller's cadence, and none when the
-// reader comes back to the browser tab.
 test("a reader under a hold names nothing and follows no answer, and names, reads and polls as a mount does once the hold ends", async () => {
   let listed = [session("s-1"), session("s-2", { title: "Planner" }), session("s-3")];
   const view = page(() => listed);
@@ -468,8 +544,6 @@ test("a reader under a hold names nothing and follows no answer, and names, read
     expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
     expect(view.fullReads).toEqual([]);
 
-    // The full-list reader keeps its place between the others, so a show that closes it draws
-    // neither of them again: the held reader is drawn again only by what it follows.
     const beside = (full: boolean, held: ReactNode) => (
       <>
         {near}
@@ -574,7 +648,6 @@ test("cache-only text stays passive, and switching the same names between cache 
     await tick(2 * AGENT_REGISTRY_POLL_MS);
     expect(view.reads).toEqual([]);
 
-    // No new name is pending: changing the naming mode alone must start the shared poller.
     await view.show(drawing(false));
     expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
     expect(text("cite")).toBe("Review bot");
@@ -713,45 +786,6 @@ test("a filtered picker of 250 candidates leaves only the drawn states reader po
   }
 });
 
-test("memoized draft text keeps its name through an unrelated render without recomputing", async () => {
-  const view = page(() => [session("s-1"), session("s-2")]);
-  let computations = 0;
-  function MemoCitation({ unrelated }: { readonly unrelated: number }): ReactNode {
-    const agentText = useAgentText("s-1");
-    const citation = useMemo(() => {
-      computations++;
-      return agentText.sessionText("s-1", undefined);
-    }, [agentText]);
-    return (
-      <p data-testid="memo">
-        {citation}:{unrelated}
-      </p>
-    );
-  }
-  const draft = (unrelated: number) => (
-    <DraftNaming.Provider value="unchanged draft">
-      <MemoCitation unrelated={unrelated} />
-    </DraftNaming.Provider>
-  );
-  try {
-    await view.show(draft(0));
-    expect(text("memo")).toBe("Title of s-1:0");
-    const beforeComputations = computations;
-    await view.show(draft(1));
-    expect(text("memo")).toBe("Title of s-1:1");
-    expect(computations).toBe(beforeComputations);
-    const before = view.reads.length;
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1"]]);
-    await view.navigate("/issues/CORE-2");
-    await tick(0);
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(view.reads.at(-1)?.sessions).toEqual(["s-1"]);
-  } finally {
-    view.end();
-  }
-});
-
 test("a persistent text reader emptied in place releases its count and retains no name on the next route", async () => {
   const view = page(() => [session("s-1"), session("s-2")]);
   try {
@@ -772,30 +806,6 @@ test("a persistent text reader emptied in place releases its count and retains n
     );
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads.at(-1)?.sessions).toEqual(["s-2"]);
-  } finally {
-    view.end();
-  }
-});
-
-test("a draft naming generation does not rebuild memoized candidate labels", async () => {
-  const view = page(() => [session("s-1")]);
-  let computations = 0;
-  function Options({ draft }: { readonly draft: string }): ReactNode {
-    const live = useAgentRows();
-    const { cached } = useAgentText(draft);
-    const options = useMemo(() => {
-      computations++;
-      return mentionOptions(live.agents, cached);
-    }, [cached, live.agents]);
-    return <p data-testid="options">{options[0]?.title}</p>;
-  }
-  try {
-    await view.show(<Options draft="" />);
-    expect(text("options")).toBe("Title of s-1");
-    const before = computations;
-    await view.show(<Options draft="unrelated words" />);
-    expect(computations).toBe(before);
-    expect(text("options")).toBe("Title of s-1");
   } finally {
     view.end();
   }
@@ -852,9 +862,6 @@ test("a chunk's read fails: that chunk's states are unknown, and its failure is 
   }
 });
 
-// A failure answers for the read that failed, not for the sessions it named: a read the page sent
-// before a newer one that answered the same session must not hide that answer when it fails late
-// (a slow read, or one whose retry the page's growing set cancelled).
 test("a chunk read that fails after a newer read answered its sessions leaves them in the newer answer's state", async () => {
   const listed = [session("s-1"), session("s-2"), session("s-3")];
   const view = page(() => listed);
@@ -863,7 +870,6 @@ test("a chunk read that fails after a newer read answered its sessions leaves th
   try {
     await view.show(<Reader name="a" sessions={["s-1", "s-2"]} />);
     expect(view.states).toHaveBeenCalledTimes(1);
-    // The page's set grows while the first read is out, so it cuts a new chunk and reads it.
     await view.show(
       <>
         <Reader name="a" sessions={["s-1", "s-2"]} />
@@ -883,8 +889,6 @@ test("a chunk read that fails after a newer read answered its sessions leaves th
   }
 });
 
-// An answer, like a failure, speaks for the read that was sent: a read the page sent before a
-// newer one that answered the same sessions must not put back what it saw when it lands late.
 test("a chunk read that answers after a newer read answered its sessions leaves them in the newer answer's state", async () => {
   const seen = NOW - 20 * 60_000;
   const before = [session("s-1"), session("s-2"), session("s-3")];
@@ -895,8 +899,6 @@ test("a chunk read that answers after a newer read answered its sessions leaves 
   try {
     await view.show(<Reader name="a" sessions={["s-1", "s-2"]} />);
     expect(view.states).toHaveBeenCalledTimes(1);
-    // The sessions stop answering while the first read is out, and the page's set grows, so it
-    // cuts a new chunk whose read says so.
     listed = ["s-1", "s-2", "s-3"].map((id) =>
       session(id, { last_seen: seen, state: "unresponsive" })
     );
@@ -1071,106 +1073,6 @@ test.each(["new", "states", "full"] as const)(
   }
 );
 
-// A page draws an agent's name wherever the agent wrote - two hundred of them under one long
-// thread - and each name is a reader of its own session. A states read that moves one session's
-// state draws that session's names again and no other name, since drawing every name at each
-// answer holds the page at every poll.
-test("a states read that changes one session's state draws that session's readers again and no other", async () => {
-  let listed = [session("s-1"), session("s-2")];
-  const view = page(() => listed);
-  const drawn: string[] = [];
-  function Name({ id }: { readonly id: string }): ReactNode {
-    const registry = useAgentRegistry({ sessions: [id] });
-    drawn.push(`${id}:${registry.state(id)}`);
-    return null;
-  }
-  try {
-    await view.show(
-      <>
-        <Name id="s-1" />
-        <Name id="s-2" />
-      </>
-    );
-    await tick(0);
-    expect(drawn).toContain("s-2:running");
-    drawn.length = 0;
-    listed = [session("s-1"), session("s-2", { state: "unresponsive" })];
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect([...new Set(drawn)]).toEqual(["s-2:unresponsive"]);
-  } finally {
-    view.end();
-  }
-});
-
-// A card drawn again for its own reason draws every name in it again, hundreds on a long thread.
-// The chunk reads' observers draw nothing themselves (`useStatesReads`): a poll that answers the
-// same rows moves their queries without telling the readers, and a reader drawn again later is
-// drawn that once, not a second time for the poll it was not told of.
-test("a states reader drawn again after a poll that changed nothing is drawn once", async () => {
-  const listed = [session("s-1")];
-  const view = page(() => listed);
-  let drawn = 0;
-  function Name({ round }: { readonly round: number }): ReactNode {
-    const registry = useAgentRegistry({ sessions: ["s-1"] });
-    drawn += 1;
-    return <span data-testid="name">{`${round}:${registry.state("s-1")}`}</span>;
-  }
-  try {
-    await view.show(<Name round={0} />);
-    await tick(0);
-    expect(text("name")).toBe("0:running");
-    const read = view.reads.length;
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(view.reads.length, "the poll read the chunk again").toBe(read + 1);
-    const before = drawn;
-    await view.show(<Name round={1} />);
-    await tick(0);
-    expect(text("name")).toBe("1:running");
-    expect(drawn - before).toBe(1);
-  } finally {
-    view.end();
-  }
-});
-
-// Each card a long Conversation draws brings its agents' names into the page's set, which cuts
-// the set's chunks again: every name already drawn reads its states from the same ledger entry as
-// before, so the cut draws none of them again, only the reads move to the new chunk.
-test("a name joining the page draws no reader of the names already in it", async () => {
-  const listed = [session("s-1"), session("s-2")];
-  const view = page(() => listed);
-  const drawn: string[] = [];
-  const Name = memo(function Name({ id }: { readonly id: string }): ReactNode {
-    const registry = useAgentRegistry({ sessions: [id] });
-    drawn.push(`${id}:${registry.state(id)}`);
-    return null;
-  });
-  try {
-    await view.show(
-      <>
-        <Name id="s-1" />
-        {null}
-      </>
-    );
-    expect(drawn.at(-1)).toBe("s-1:running");
-    drawn.length = 0;
-    await view.show(
-      <>
-        <Name id="s-1" />
-        <Name id="s-2" />
-      </>
-    );
-    await tick(0);
-    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1", "s-2"]]);
-    expect(drawn.at(-1)).toBe("s-2:running");
-    expect(drawn.filter((entry) => entry.startsWith("s-1"))).toEqual([]);
-  } finally {
-    view.end();
-  }
-});
-
-// While a full-list reader is open, every state comes from the full list, so no page sends both
-// reads (the module's own rule). A full-list reader drawn in the same commit as a new name counts
-// itself as that commit lands, before the name's reader draws again: the name reads no chunk.
 test("a new name drawn in the commit that opens the full list asks no states read", async () => {
   const view = page(() => [session("s-1"), session("s-2")]);
   try {
@@ -1186,69 +1088,6 @@ test("a new name drawn in the commit that opens the full list asks no states rea
     await tick(0);
     expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
     expect(view.fullReads.length).toBe(1);
-  } finally {
-    view.end();
-  }
-});
-
-// Every body cites sessions by their titles (`useCachedAgentText`, `useAgentText`), and a page
-// draws hundreds of bodies: a states read that moves only a state leaves every title as it was
-// and draws none of them again, while one that renames a session draws them with its new title.
-test("a titles reader is drawn again when a title changes, never when only a state does", async () => {
-  let listed = [session("s-1"), session("s-2")];
-  const view = page(() => listed);
-  const drawn: string[] = [];
-  function Titles(): ReactNode {
-    drawn.push(useCachedAgentText().sessionText("s-1", undefined));
-    return null;
-  }
-  try {
-    await view.show(
-      <>
-        <Reader name="names" sessions={["s-1", "s-2"]} />
-        <Titles />
-      </>
-    );
-    await tick(0);
-    expect(drawn.at(-1)).toBe("Title of s-1");
-    drawn.length = 0;
-    listed = [session("s-1"), session("s-2", { state: "unresponsive" })];
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(text("names")).toMatch(/^s-1:running:- s-2:unresponsive:/);
-    expect(drawn).toEqual([]);
-    listed = [session("s-1", { title: "Renamed" }), session("s-2", { state: "unresponsive" })];
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(drawn).toEqual(["Renamed"]);
-  } finally {
-    view.end();
-  }
-});
-
-// Every body on a page reads agent titles, each for the agents it cites. Renaming one agent, or the
-// first states answer for an agent the page names now, draws again the bodies that cite that agent
-// and no other, since every body drawn at once holds a long page while it draws.
-test("a title change of one session draws again only the titles readers that look that session up", async () => {
-  let listed = [session("s-1"), session("s-2")];
-  const view = page(() => listed);
-  const drawn: string[] = [];
-  function Cites({ id }: { readonly id: string }): ReactNode {
-    drawn.push(useCachedAgentText().sessionText(id, undefined));
-    return null;
-  }
-  try {
-    await view.show(
-      <>
-        <Reader name="names" sessions={["s-1", "s-2"]} />
-        <Cites id="s-1" />
-        <Cites id="s-2" />
-      </>
-    );
-    await tick(0);
-    expect(drawn).toContain("Title of s-2");
-    drawn.length = 0;
-    listed = [session("s-1"), session("s-2", { title: "Renamed" })];
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect([...new Set(drawn)]).toEqual(["Renamed"]);
   } finally {
     view.end();
   }

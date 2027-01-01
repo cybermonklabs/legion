@@ -24,9 +24,8 @@ import (
 const failedTargetsSummary = "Writes a test leg's failed-target file (mergebot.FailedTargetsFile) after its verdict failed."
 
 const failedTargetsDescription = failedTargetsSummary + `
-It runs in a test leg of ci.yaml on a merge group, and on the merge bot's staging run, after the
-leg's verdict step (.github/scripts/leg-failed-targets.sh), and its file is the artifact
-bazel-failed-<check run id> that ci-ok (merge-bot-check untouched) and the merge bot read.
+The leg-based CI used this command after a failed test leg. It writes the matching
+bazel-failed-<check run id> artifact that untouched and the merge bot read.
 Evidence: the verdict step's judgment (leg/ordinary/verdict.json, from bazel-cache verdict: each
 target's outcome and native status, and the packages the command deleted), one file of bazel
 query labels for each failed target (its line 1 the label, then the source files and BUILD files
@@ -38,15 +37,18 @@ no input shows (outside the sandbox, on the network, on a server the job's tests
 external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
 with a failed status goes in, and only when its files all read; every other target is left out,
 as a reason. A target whose own build failed keeps the verdict's failure class, log line and the
-spawn's exit, and whether its class is infrastructure (every class but the action's own error,
-ownFailureClasses), from which the reader names no member, as from a spawn a signal ended. The
-out-of-memory kill counts the ordinary run recorded (--oom-kills, ci-leg.sh's oom-kills.json) go
-in as oom_kills, null for a count it could not read; a rise in either marks the file.
-The file is compact JSON within the reader's FailedTargetsLimit; past it the targets whose entries
-are largest are left out.
+spawn's exit and whether its class is infrastructure, from which the reader names no member,
+as from a spawn a signal ended. The recorded out-of-memory kill counts (--oom-kills, from
+oom-kills.json) go in as oom_kills. A count it could not read is null; a rise in either marks the file.
+The global names include each checkout file that .bazelrc, or a file it imports, names as an
+option value, such as the --downloader_config file.
+Optional evidence: --outputs identifies each failed target's own test log, and --tree lists
+the targets that depend on //:tree. The file keeps comparable failure records, named paths
+for whole-tree targets, the leg's canonical Bazel options and separate leg and target defects.
+The JSON writer drops records and named paths first, then other optional evidence, to fit the
+reader's FailedTargetsLimit. If that is not enough, it leaves out the largest target entries.
 Exit status: 0 the file is written, 1 it could not be written, 2 invalid arguments.`
 
-// globalNames can change every target's actions while no graph edge reaches them.
 var globalNames = []string{
 	".bazelignore", ".bazelrc", ".bazelversion", "MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel",
 	"WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", "bun.lock", "go.mod", "go.sum", "go.work",
@@ -55,65 +57,40 @@ var globalNames = []string{
 
 var starlarkLabel = regexp.MustCompile(`"(?:@@)?//([^":]*):([^"]+)"`)
 
-// legVerdict mirrors nativeReport in tools/bazelci/cmd/bazel-cache/verdict.go, which envoy cannot
-// import: the tools module depends on envoy.
 type legVerdict struct {
-	Outcome  string      `json:"outcome"`
-	Complete bool        `json:"complete"`
-	Reasons  []string    `json:"reasons"`
-	Targets  []legTarget `json:"targets"`
-	// DeletedPackages is null where the build events held no canonical command line.
-	DeletedPackages *[]string `json:"deleted_packages"`
-	// InfrastructureExit is Bazel's exit where it is none of 0, 1 and 3, else 0.
-	InfrastructureExit int32 `json:"infrastructure_exit"`
+	Outcome            string      `json:"outcome"`
+	Complete           bool        `json:"complete"`
+	Reasons            []string    `json:"reasons"`
+	Targets            []legTarget `json:"targets"`
+	DeletedPackages    *[]string   `json:"deleted_packages"`
+	Options            []string    `json:"options"`
+	InfrastructureExit int32       `json:"infrastructure_exit"`
 }
 
-// legTarget mirrors nativeTargetVerdict: one target of a legVerdict.
 type legTarget struct {
 	Label    string   `json:"label"`
 	Outcome  string   `json:"outcome"`
 	Complete bool     `json:"complete"`
 	Reasons  []string `json:"reasons"`
 	Status   string   `json:"status"`
-	// Failure is the target's own failed build: its class, log line and spawn exit (nativeFailure).
-	Failure *struct {
+	Failure  *struct {
 		Class string `json:"class"`
 		Log   string `json:"log"`
 		Exit  int32  `json:"exit"`
 	} `json:"failure"`
 }
 
-// failedTarget is the target's entry in the file, with the inputs given: its label and status, and
-// its own failed build's class, log line and spawn exit, with whether the class is infrastructure.
 func (t legTarget) failedTarget(inputs []string) mergebot.FailedTarget {
 	target := mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs}
 	if f := t.Failure; f != nil {
-		target.Class, target.Log, target.Exit, target.Infrastructure = f.Class, f.Log, f.Exit, infrastructureClass(f.Class)
+		target.Class, target.Log, target.Exit, target.Infrastructure = f.Class, f.Log, f.Exit, mergebot.InfrastructureBuildFailureClass(f.Class)
 	}
 	return target
 }
 
-// ownFailureClasses are the classes of a failed build (the verdict's failure class: Bazel's failure
-// detail category and code) that come from the target's own action exiting with an error:
-// spawn.NON_ZERO_EXIT, a process that ran on its inputs and exited nonzero, as a compile error does.
-// Every other class is infrastructure (infrastructureClass), and FindCause names no member from it:
-// a remote, cache, file-system, sandbox, worker, out-of-memory, timeout or lost-input failure, an
-// internal error, and a class that Bazel 8.9.0's src/main/protobuf/failure_details.proto does not
-// hold, whose meaning no list can know. Of Bazel's codes, many that are no action's own error still
-// end a build with exit 1 (worker.NO_RESPONSE, execution.ACTION_INPUT_LOST, sandbox's Docker
-// failures), so the exit code cannot draw the line. A class read as infrastructure that was a
-// member's fault splits a group whose member could have left alone; a class read as the member's
-// that was infrastructure would remove a member that broke nothing.
-var ownFailureClasses = []string{"spawn.NON_ZERO_EXIT"}
-
-// infrastructureClass says a failed build's class is infrastructure: a class, and none of
-// ownFailureClasses. A failure with no class is neither, and the reader names no member from it.
-func infrastructureClass(class string) bool {
-	return class != "" && !slices.Contains(ownFailureClasses, class)
-}
-
 type failedTargetsInput struct {
 	verdict, inputs, tools, executed, rules, oomKills, workspace string
+	outputs, tree                                                string
 }
 
 func runFailedTargets(args []string, stdout, stderr io.Writer) int {
@@ -128,9 +105,11 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&in.verdict, "verdict", "", "the verdict step's judgment of the ordinary run (bazel-cache verdict's verdict.json)")
 	fs.StringVar(&in.inputs, "inputs", "", "the directory of one bazel query file for each failed target")
 	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools ci.yaml executes")
-	fs.StringVar(&in.executed, "executed", "", "ci.yaml's executed files (ci-executed.json)")
+	fs.StringVar(&in.executed, "executed", "", "the files the run executes outside Bazel (ci-executed.json, from executed-inputs)")
 	fs.StringVar(&in.rules, "rules", "", "the failed targets' own rules (bazel query --output=streamed_jsonproto), for their tags and local attribute")
-	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run (ci-leg.sh's oom-kills.json)")
+	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run")
+	fs.StringVar(&in.outputs, "outputs", "", "directory of <n>.label and <n>.log pairs, with <n>.cut for a truncated log")
+	fs.StringVar(&in.tree, "tree", "", "Bazel query labels of failed targets that depend on //:tree")
 	fs.StringVar(&in.workspace, "workspace", os.Getenv("BUILD_WORKSPACE_DIRECTORY"), "the checkout's root")
 	fs.StringVar(&out, "out", "", "the failed-target file to write")
 	if err := fs.Parse(args); err != nil {
@@ -169,34 +148,47 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		Packages: []string{}, Targets: []mergebot.FailedTarget{},
 	}
 	var reasons []string
-	reason := func(format string, args ...any) { reasons = append(reasons, fmt.Sprintf(format, args...)) }
+	legDefects := []string{}
+	legDefect := func(format string, args ...any) {
+		text := fmt.Sprintf(format, args...)
+		reasons = append(reasons, text)
+		legDefects = append(legDefects, text)
+	}
 
 	var verdict legVerdict
 	if b, err := os.ReadFile(in.verdict); err != nil {
-		reason("the verdict is unreadable: %v", err)
+		legDefect("the verdict is unreadable: %v", err)
 	} else if err := json.Unmarshal(b, &verdict); err != nil {
-		reason("the verdict is not JSON: %v", err)
+		legDefect("the verdict is not JSON: %v", err)
 	} else if !verdict.Complete {
-		reason("the verdict is %s, complete false: %s", verdict.Outcome, strings.Join(verdict.Reasons, "; "))
+		legDefect("the verdict is %s, complete false: %s", verdict.Outcome, strings.Join(verdict.Reasons, "; "))
 	}
+	file.BazelOptions = verdict.Options
 	deleted := []string{}
 	if verdict.DeletedPackages == nil {
-		reason("the verdict names no deleted packages: the run's build events hold no canonical command line, so the packages are unknown")
+		legDefect("the verdict names no deleted packages: the run's build events hold no canonical command line, so the packages are unknown")
 	} else {
 		deleted = *verdict.DeletedPackages
 	}
 	queried, err := readQueryFiles(in.inputs)
 	if err != nil {
-		reason("%v", err)
+		legDefect("%v", err)
 	}
-	shared, sharedErr := executedInputs(in.executed, in.tools)
+	shared, unfound, sharedErr := executedInputs(in.executed, in.tools)
 	if sharedErr != nil {
-		reason("%v", sharedErr)
+		legDefect("%v", sharedErr)
+	} else if files, missing := checkoutFiles(in.workspace, shared); len(missing) == 0 {
+		files = append(files, unfound...)
+		slices.Sort(files)
+		files = slices.Compact(files)
+		file.ExecutedFiles = &files
 	}
 	rules, rulesErr := readRules(in.rules)
 	if rulesErr != nil {
-		reason("%v", rulesErr)
+		legDefect("%v", rulesErr)
 	}
+	wholeTree := readWholeTreeLabels(in.tree)
+	outputs := indexFailedTargetOutputs(in.outputs)
 	failed := 0
 	for _, t := range verdict.Targets {
 		if t.Outcome == "PASS" && t.Complete {
@@ -204,98 +196,89 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		}
 		failed++
 		if t.Outcome != "FAIL" || !t.Complete {
-			reason("%s is %s, complete %t: %s", t.Label, t.Outcome, t.Complete, strings.Join(t.Reasons, "; "))
+			legDefect("%s is %s, complete %t: %s", t.Label, t.Outcome, t.Complete, strings.Join(t.Reasons, "; "))
 		}
 		failedStatus := slices.Contains(mergebot.FailedStatuses, t.Status)
 		if !failedStatus {
-			reason("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
+			legDefect("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
 		}
 		if t.Outcome != "FAIL" || !failedStatus {
-			// A test that never ran (a run cut or crashed before it) or a pass the
-			// verdict could not show whole failed nothing a member could have broken: kept, it
-			// would name a member alone whose change caused nothing.
-			reason("%s is left out, as it did not fail", t.Label)
+			legDefect("%s is left out, as it did not fail", t.Label)
 			continue
 		}
 		own, ok := queried[t.Label]
 		if !ok {
-			reason("no query names the inputs of %s", t.Label)
+			legDefect("no query names the inputs of %s", t.Label)
 		}
 		inputs, missing := checkoutFiles(in.workspace, append(own, shared...))
 		if len(missing) > 0 {
-			reason("%s reads %s, which the checkout does not hold", t.Label, strings.Join(missing, ", "))
+			legDefect("%s reads %s, which the checkout does not hold", t.Label, strings.Join(missing, ", "))
 		}
 		if !ok || len(missing) > 0 || sharedErr != nil {
-			// The reader removes a member that a failed target names alone, so a target whose inputs
-			// did not read whole could name one where another member's change reaches it through
-			// what did not read.
-			reason("%s is left out, as the files it reads did not read whole", t.Label)
+			legDefect("%s%s", t.Label, mergebot.LeftOutUnread)
 			continue
 		}
+		target := t.failedTarget(inputs)
+		label := ruleLabel(t.Label)
+		target.WholeTree = wholeTree[label]
+		rule, ruleOK := rules[label]
 		if rulesErr == nil {
-			if rule, ok := rules[ruleLabel(t.Label)]; !ok {
-				reason("no rule of %s was read, so whether it can read a state no input shows is unknown", t.Label)
-			} else if found := rule.undeclaredState(); len(found) > 0 {
-				reason("%s can read a state no input shows (%s)", t.Label, strings.Join(found, ", "))
+			if !ruleOK {
+				target.Defects = []string{"no rule read"}
+				reasons = append(reasons, fmt.Sprintf("no rule of %s was read, so whether it can read a state no input shows is unknown", t.Label))
+			} else if target.Defects = rule.undeclaredState(); len(target.Defects) > 0 {
+				reasons = append(reasons, fmt.Sprintf("%s can read a state no input shows (%s)", t.Label, strings.Join(target.Defects, ", ")))
 			}
 		}
-		file.Targets = append(file.Targets, t.failedTarget(inputs))
+		if t.Status == "FAILED" {
+			records, paths := readFailureRecords(outputs[label], in.workspace, label, rule.class)
+			target.Records = records
+			if target.WholeTree {
+				target.NamedPaths = paths
+			}
+		}
+		file.Targets = append(file.Targets, target)
 	}
 	slices.SortFunc(file.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
 	if failed == 0 {
-		reason("the verdict names no failed target")
+		legDefect("the verdict names no failed target")
 	}
 	packages, err := bazelPackages(in.workspace, deleted)
 	if err != nil {
-		reason("%v", err)
+		legDefect("%v", err)
 	}
 	file.Packages = packages
 	names, err := moduleFileNames(in.workspace)
 	if err != nil {
-		reason("%v", err)
+		legDefect("%v", err)
 	}
-	file.GlobalNames = append(slices.Clone(globalNames), names...)
+	rcNames, rcDirs, err := bazelrcFileNames(in.workspace)
+	if err != nil {
+		legDefect("%v", err)
+	}
+	file.GlobalNames = append(append(slices.Clone(globalNames), names...), rcNames...)
 	slices.Sort(file.GlobalNames)
 	file.GlobalNames = slices.Compact(file.GlobalNames)
+	file.GlobalDirs = append(file.GlobalDirs, rcDirs...)
+	slices.Sort(file.GlobalDirs)
+	file.GlobalDirs = slices.Compact(file.GlobalDirs)
 	file.Complete = len(reasons) == 0
 	file.Reason = strings.Join(reasons, "; ")
+	file.LegDefects = &legDefects
 	var oom oomReading
 	if in.oomKills != "" {
 		oom = readOOMReading(in.oomKills)
-		file.OOMKills = &mergebot.OOMKills{Machine: oom.VMStat.rise(), Cgroup: oom.Cgroup.rise()}
+		file.OOMKills = oom.Kills()
 		file.OOMControl = oom.Control
 	}
 	file.Infrastructure = legInfrastructure(verdict, oom)
+	file.InfrastructureExit = verdict.InfrastructureExit
 	return file
 }
 
-// oomReading is ci-leg.sh's oom-kills.json: each count of the kernel's out-of-memory kills before
-// and after the ordinary run, the machine's (/proc/vmstat) and the job cgroup's (memory.events),
-// nil where the step could not read it, and control, what the planted kill that shows each count
-// can see one did: `ran`, or `not_run (exit N)` where it could not run and the counts are used as
-// read, unproven. A file that cannot be read gives every count nil. given says the writer was told
-// where the counts are (--oom-kills), so a count with no reading is missing evidence, not a writer
-// that reads none.
 type oomReading struct {
-	VMStat  oomCounts `json:"vmstat"`
-	Cgroup  oomCounts `json:"cgroup"`
-	Control string    `json:"control"`
-	given   bool
-}
-
-type oomCounts struct {
-	Before *int `json:"before"`
-	After  *int `json:"after"`
-}
-
-// rise is how much the count rose over the run, nil where it was not read on both sides of it, or
-// fell, which no count of the kernel's does: a reading that cannot be trusted is no reading.
-func (c oomCounts) rise() *int {
-	if c.Before == nil || c.After == nil || *c.After < *c.Before {
-		return nil
-	}
-	n := *c.After - *c.Before
-	return &n
+	mergebot.OOMReading
+	given bool
 }
 
 func readOOMReading(name string) oomReading {
@@ -307,28 +290,16 @@ func readOOMReading(name string) oomReading {
 	return oom
 }
 
-// legInfrastructure is why the leg's failure may be infrastructure's (FailedTargetsFile's
-// infrastructure), empty where it is not. It is the one rule of an unknown cause for the whole
-// verdict: Bazel's exit was none of 0, 1 and 3; or a target of the verdict failed to build, and the
-// kernel's out-of-memory killer ended a process while the run lasted, by the machine's count or the
-// job cgroup's, or neither count read, since such a kill can end the compiler or linker that
-// rules_go's builder runs, after which the builder exits 1 as for a compile error; or a target of
-// the verdict failed to build with a failure that names no member
-// (FailedTarget.UnknownBuildFailure: an infrastructure class, a spawn a signal ended, no class or
-// no log line). It reads every target of the verdict, so a target that the file leaves out, for
-// inputs that did not read whole, or that limited cuts to the reader's size, still marks it. The
-// out-of-memory counts mark no file whose failures are all failed tests: R5 names the member a
-// failed test reaches, whatever else the runner's kernel killed.
 func legInfrastructure(verdict legVerdict, oom oomReading) string {
 	if verdict.InfrastructureExit != 0 {
 		return fmt.Sprintf("Bazel exited %d, none of 0, 1 and 3", verdict.InfrastructureExit)
 	}
 	if slices.ContainsFunc(verdict.Targets, func(t legTarget) bool { return t.Status == "FAILED_TO_BUILD" }) {
 		for _, count := range []struct {
-			counts oomCounts
+			counts mergebot.OOMCounter
 			source string
 		}{{oom.VMStat, "/proc/vmstat oom_kill"}, {oom.Cgroup, "the job cgroup's memory.events oom_kill"}} {
-			if n := count.counts.rise(); n != nil && *n > 0 {
+			if n := count.counts.Rise(); n != nil && *n > 0 {
 				noun := "processes"
 				if *n == 1 {
 					noun = "process"
@@ -336,33 +307,24 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 				return fmt.Sprintf("the kernel's out-of-memory killer ended %d %s while the run lasted (%s %d to %d)", *n, noun, count.source, *count.counts.Before, *count.counts.After)
 			}
 		}
-		// Missing evidence is an unknown cause: with neither count read on both sides of the run, a
-		// kill during it cannot be ruled out. One count that reads is enough to rule it out.
-		if oom.given && oom.VMStat.rise() == nil && oom.Cgroup.rise() == nil {
+		if oom.given && oom.VMStat.Rise() == nil && oom.Cgroup.Rise() == nil {
 			return "the kernel's out-of-memory kill counts did not read before and after the run, so a kill during it cannot be ruled out"
 		}
 	}
 	for _, t := range verdict.Targets {
-		if why := t.failedTarget(nil).UnknownBuildFailure(); why != "" {
-			return fmt.Sprintf("%s failed to build %s", t.Label, why)
+		if mark := t.failedTarget(nil).BuildFailureMark(); mark != "" {
+			return mark
 		}
 	}
 	return ""
 }
 
 type failedRule struct {
+	class string
 	tags  []string
 	local bool
 }
 
-// undeclaredState names what lets the test fail from a state no input shows, so its failure cannot
-// show that a group whose members reach none of its inputs is not at fault: the tags no-sandbox and
-// local, and local = True, run it outside Bazel's sandbox; requires-network lets it reach the
-// network (bazel/go/services.bzl's SANDBOX_EXITS); job-service=<service>, a tag of the targets of
-// heads before the macros dropped job_services, gave it a server the job's tests share; external
-// marks a test whose result its inputs do not decide, as service_test_tags keeps it on a service
-// owner whose sandbox exits it takes away, since its tests still read the checkout and the host's
-// tools.
 func (r failedRule) undeclaredState() []string {
 	var found []string
 	if r.local {
@@ -376,8 +338,6 @@ func (r failedRule) undeclaredState() []string {
 	return found
 }
 
-// readRules reads `bazel query --output=streamed_jsonproto` of the failed targets: each rule's tags
-// and local attribute, by label.
 func readRules(name string) (rules map[string]failedRule, err error) {
 	if name == "" {
 		return nil, errors.New("no rules of the failed targets were read (--rules), so whether each can read a state no input shows is unknown")
@@ -397,6 +357,7 @@ func readRules(name string) (rules map[string]failedRule, err error) {
 		var target struct {
 			Rule *struct {
 				Name      string `json:"name"`
+				Class     string `json:"ruleClass"`
 				Attribute []struct {
 					Name            string   `json:"name"`
 					StringListValue []string `json:"stringListValue"`
@@ -412,7 +373,7 @@ func readRules(name string) (rules map[string]failedRule, err error) {
 		if target.Rule == nil {
 			continue
 		}
-		var rule failedRule
+		rule := failedRule{class: target.Rule.Class}
 		for _, a := range target.Rule.Attribute {
 			switch a.Name {
 			case "tags":
@@ -425,20 +386,53 @@ func readRules(name string) (rules map[string]failedRule, err error) {
 	}
 }
 
-// ruleLabel is a main-repository label as both the verdict and a query write it.
 func ruleLabel(label string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(label, "@@"), "@")
 }
 
-// limited is file's compact JSON within limit bytes with the newline it is written with, and the
-// file it encodes. Past the limit it keeps whole the failed targets whose entries are smallest that
-// fit, in label order, and is not complete: a target it leaves out is a failure it does not
-// explain, so no group lands on it, and each target it keeps still names every member whose change
-// reaches it. Where not one target fits, the file holds none.
 func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.FailedTargetsFile, error) {
 	data, err := json.Marshal(file)
 	if err != nil || len(data)+len("\n") <= limit {
 		return data, file, err
+	}
+	if file.ExecutedFiles != nil {
+		file.ExecutedFiles = nil
+		data, err = json.Marshal(file)
+		if err != nil || len(data)+len("\n") <= limit {
+			return data, file, err
+		}
+	}
+	copied := false
+	if slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
+		return len(t.Records) != 0 || len(t.NamedPaths) != 0
+	}) {
+		file.Targets = slices.Clone(file.Targets)
+		copied = true
+		for i := range file.Targets {
+			file.Targets[i].Records, file.Targets[i].NamedPaths = nil, nil
+		}
+		data, err = json.Marshal(file)
+		if err != nil || len(data)+len("\n") <= limit {
+			return data, file, err
+		}
+	}
+	hasTargetMetadata := slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
+		return t.WholeTree || len(t.Defects) != 0
+	})
+	if hasTargetMetadata || file.LegDefects != nil || len(file.BazelOptions) != 0 {
+		if hasTargetMetadata {
+			if !copied {
+				file.Targets = slices.Clone(file.Targets)
+			}
+			for i := range file.Targets {
+				file.Targets[i].WholeTree, file.Targets[i].Defects = false, nil
+			}
+		}
+		file.LegDefects, file.BazelOptions = nil, nil
+		data, err = json.Marshal(file)
+		if err != nil || len(data)+len("\n") <= limit {
+			return data, file, err
+		}
 	}
 	sizes := make([]int, len(file.Targets))
 	smallest := make([]int, len(file.Targets))
@@ -520,40 +514,36 @@ func labelPaths(labels []string) []string {
 	return paths
 }
 
-// executedInputs is what ci.yaml executes and reads: every target of a run takes it as an input.
-func executedInputs(executed, tools string) ([]string, error) {
+func executedInputs(executed, tools string) (paths, missing []string, err error) {
 	b, err := os.ReadFile(executed)
 	if err != nil {
-		return nil, fmt.Errorf("ci-executed.json is unreadable: %v", err)
+		return nil, nil, fmt.Errorf("ci-executed.json is unreadable: %v", err)
 	}
-	var list struct{ Files, Data, Tools []string }
+	var list struct{ Files, Data, Tools, Missing []string }
 	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
+		return nil, nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
 	}
 	if len(list.Files) == 0 {
-		return nil, errors.New("ci-executed.json lists no file ci.yaml executes")
+		return nil, nil, errors.New("ci-executed.json lists no file ci.yaml executes")
 	}
-	paths := append(slices.Clone(list.Files), list.Data...)
+	paths = append(slices.Clone(list.Files), list.Data...)
 	if len(list.Tools) > 0 {
 		if tools == "" {
-			return nil, errors.New("ci-executed.json lists tools, and no query names their inputs")
+			return nil, nil, errors.New("ci-executed.json lists tools, and no query names their inputs")
 		}
 		b, err := os.ReadFile(tools)
 		if err != nil {
-			return nil, fmt.Errorf("the tools' query is unreadable: %v", err)
+			return nil, nil, fmt.Errorf("the tools' query is unreadable: %v", err)
 		}
 		toolPaths := labelPaths(strings.Split(string(b), "\n"))
 		if len(toolPaths) == 0 {
-			return nil, errors.New("the tools' query names no file")
+			return nil, nil, errors.New("the tools' query names no file")
 		}
 		paths = append(paths, toolPaths...)
 	}
-	return paths, nil
+	return paths, list.Missing, nil
 }
 
-// checkoutFiles is every path the paths reach, as mergebot.FailedTarget.Inputs asks (cause.go). A
-// link is named by the path git records for it, so a change git lists reaches it. A path that
-// cannot be resolved inside the checkout is missing, so the file cannot be complete.
 func checkoutFiles(workspace string, paths []string) (files, missing []string) {
 	root, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
@@ -581,7 +571,6 @@ func (w *inputWalk) rel(full string) (string, bool) {
 	return filepath.ToSlash(r), true
 }
 
-// maxLinks is Linux's MAXSYMLINKS.
 const maxLinks = 40
 
 func (w *inputWalk) visit(p string) {
@@ -621,10 +610,6 @@ func (w *inputWalk) visit(p string) {
 	}
 }
 
-// follow resolves rest from dir, a real directory ("" the checkout's root), as the kernel does: a
-// link is followed where it is met, so a ".." after it applies to the link's target. Each link met
-// is recorded by its git path. It is false where the path leaves the checkout, a link cannot be
-// read, or more than maxLinks links would be followed.
 func (w *inputWalk) follow(dir, rest string, links *int) (string, bool) {
 	parts := strings.Split(rest, "/")
 	for i, part := range parts {
@@ -702,9 +687,6 @@ func bazelPackages(workspace string, deleted []string) ([]string, error) {
 	return packages, nil
 }
 
-// moduleFileNames is the base name of each file that MODULE.bazel names by label, directly or
-// through the Starlark files it names: module extensions and repository rules read them, and no
-// graph edge from a test reaches them.
 func moduleFileNames(workspace string) ([]string, error) {
 	var names []string
 	seen := map[string]bool{"MODULE.bazel": true}
@@ -735,4 +717,102 @@ func moduleFileNames(workspace string) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+func bazelrcFileNames(workspace string) (names, dirs []string, err error) {
+	seen := map[string]bool{".bazelrc": true}
+	queue := []string{".bazelrc"}
+	for len(queue) > 0 {
+		file := queue[0]
+		queue = queue[1:]
+		b, err := os.ReadFile(filepath.Join(workspace, file))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s is unreadable: %v", file, err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 || strings.HasPrefix(fields[0], "#") {
+				continue
+			}
+			for _, field := range fields[1:] {
+				if strings.HasPrefix(field, "#") {
+					break
+				}
+				var values []string
+				if !strings.HasPrefix(field, "-") {
+					values = append(values, field)
+				}
+				for rest, ok := field, true; ok; {
+					if _, rest, ok = strings.Cut(rest, "="); ok {
+						values = append(values, rest)
+					}
+				}
+				for _, value := range values {
+					value = strings.Trim(value, `"'`)
+					p, ok := checkoutFileNamed(workspace, value)
+					if !ok {
+						if pkg, ok := checkoutPackageLabeled(workspace, value); ok {
+							dirs = append(dirs, pkg)
+						}
+						continue
+					}
+					if seen[p] {
+						continue
+					}
+					seen[p] = true
+					names = append(names, path.Base(p))
+					if fields[0] == "import" || fields[0] == "try-import" {
+						queue = append(queue, p)
+					}
+				}
+			}
+		}
+	}
+	return names, dirs, nil
+}
+
+func checkoutPackageLabeled(workspace, value string) (string, bool) {
+	if rest := strings.TrimLeft(value, "@"); strings.HasPrefix(rest, "//") {
+		value = rest
+	}
+	rest, ok := strings.CutPrefix(value, "//")
+	if !ok {
+		return "", false
+	}
+	pkg, _, _ := strings.Cut(rest, ":")
+	if pkg == "" || !filepath.IsLocal(pkg) || path.Clean(pkg) != pkg {
+		return "", false
+	}
+	for _, build := range []string{"BUILD.bazel", "BUILD"} {
+		if info, err := os.Stat(filepath.Join(workspace, pkg, build)); err == nil && info.Mode().IsRegular() {
+			return pkg, true
+		}
+	}
+	return "", false
+}
+
+func checkoutFileNamed(workspace, value string) (string, bool) {
+	value = strings.TrimPrefix(value, "%workspace%/")
+	if rest := strings.TrimLeft(value, "@"); strings.HasPrefix(rest, "//") {
+		value = rest
+	}
+	if rest, ok := strings.CutPrefix(value, "//"); ok {
+		pkg, name, ok := strings.Cut(rest, ":")
+		if !ok {
+			return "", false
+		}
+		value = path.Join(pkg, name)
+	}
+	if value == "" || !filepath.IsLocal(value) {
+		return "", false
+	}
+	p := path.Clean(value)
+	info, err := os.Stat(filepath.Join(workspace, p))
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	return p, true
 }

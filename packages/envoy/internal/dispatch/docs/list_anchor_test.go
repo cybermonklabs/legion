@@ -9,16 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// listAnchorFixture is the document every case below anchors in: a bullet list of two items whose
-// first item holds a nested list, and a decision after it.
 const listAnchorFixture = "- a\n  - x\n  - y\n- b\n\n" + askFixture
 
-// List content an insert or a move anchors inside a list joins that list: beside the item the
-// anchor stands in, or as an item of the list whose own block the anchor is. Content that is no
-// list content lands beside the block holding the anchor among the children of that block's own
-// parent - the innermost typed block, list item or blockquote holding it - or of the document
-// where none does, so a paragraph anchored on a nested item's text lands in that item, beside its
-// text, and one anchored on a block of a decision lands in the decision, beside that block.
 func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -98,9 +90,6 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 	}
 }
 
-// A move of a list item anchored outside every list is still the move no list can take: the item
-// cannot stand in the decision whose paragraph the anchor names, where a move of any other block
-// lands.
 func TestApplyOperationMoveOfAListItemOutsideEveryListIsRefused(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(listAnchorFixture)
@@ -118,7 +107,6 @@ func TestApplyOperationMoveOfAListItemOutsideEveryListIsRefused(t *testing.T) {
 	}
 }
 
-// listItemBlockID is the id of the list item whose text is text, the block a move relocates.
 func listItemBlockID(t *testing.T, tree *pmdoc.Node, text string) string {
 	t.Helper()
 	paragraph := blockIDOfText(t, tree, text)

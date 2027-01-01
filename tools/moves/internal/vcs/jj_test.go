@@ -2,11 +2,14 @@ package vcs_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -15,11 +18,57 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// jjHistory is gitHistory in a jj workspace: main is a bookmark on U, and @ is an empty commit
-// on H, as a branch owner's workspace stands when it takes main forward.
+var jjHistoryTemplates [2]struct {
+	sync.Once
+	dir  string
+	seed history
+}
+
+func TestMain(m *testing.M) {
+	code := testrepo.Run(m)
+	for i := range jjHistoryTemplates {
+		if dir := jjHistoryTemplates[i].dir; dir != "" {
+			if err := os.RemoveAll(dir); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				code = 1
+			}
+		}
+	}
+	os.Exit(code)
+}
+
 func jjHistory(t *testing.T, colocate bool) history {
 	t.Helper()
+	template := &jjHistoryTemplates[0]
+	if colocate {
+		template = &jjHistoryTemplates[1]
+	}
+	template.Do(func() {
+		dir, err := os.MkdirTemp("", "moves-jj-history-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		template.dir = dir
+		template.seed = buildJJHistory(t, dir, colocate)
+	})
+	if template.seed.dir == "" {
+		t.Fatal("another case could not initialize the Jujutsu history")
+	}
 	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(template.dir)); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := template.seed
+	h.dir = root
+	return h
+}
+
+func buildJJHistory(t *testing.T, dir string, colocate bool) history {
+	t.Helper()
 	mode := "--no-colocate"
 	if colocate {
 		mode = "--colocate"
@@ -39,21 +88,14 @@ func jjHistory(t *testing.T, colocate bool) history {
 	testrepo.JJ(t, dir, "describe", "-m", "branch")
 	head := id()
 	testrepo.JJ(t, dir, "new")
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return history{dir: root, base: base, head: head, upstream: upstream}
+	return history{dir: dir, base: base, head: head, upstream: upstream}
 }
 
-// dirRenameHistory is a jj workspace whose target U renames old/ to new/ while the branch H adds
-// old/c.txt, as jjHistory stands. With content, both sides also edit line 2 of f.txt.
 func dirRenameHistory(t *testing.T, colocate, content bool) history {
 	t.Helper()
 	return dirRenameHistoryAdding(t, colocate, content, "c.txt", "c by the branch\n")
 }
 
-// dirRenameHistoryAdding is dirRenameHistory with the branch adding old/<name> holding added.
 func dirRenameHistoryAdding(t *testing.T, colocate, content bool, name, added string) history {
 	t.Helper()
 	dir := t.TempDir()
@@ -92,10 +134,9 @@ func dirRenameHistoryAdding(t *testing.T, colocate, content bool, name, added st
 	return history{dir: root, base: base, head: head, upstream: upstream}
 }
 
-// noCarryLeftovers fails the test where a ref or bookmark the carry names is left behind.
 func noCarryLeftovers(t *testing.T, dir string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -116,8 +157,8 @@ func parentsOf(t *testing.T, dir, revset string) string {
 
 func TestJJMissingOriginTargetSaysToFetch(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	h := jjHistory(t, true)
 	origin := filepath.Join(t.TempDir(), "origin.git")
 	testrepo.Git(t, h.dir, "tag", "main", h.base)
@@ -151,17 +192,97 @@ func TestJJMissingOriginTargetSaysToFetch(t *testing.T) {
 	}
 }
 
+// The no-identity remedy gets copied into scripts and test sandboxes whose HOME and
+// XDG_CONFIG_HOME are temporary while JJ_CONFIG still names the person's own config. jj writes
+// `config set --user` into the first file that JJ_CONFIG names and that exists, whatever HOME is,
+// and -R does not scope it, so the remedy names --repo, which writes this repository's own config
+// and ignores JJ_CONFIG.
+func TestJJNoIdentityRemedyLeavesThePersonsOwnConfig(t *testing.T) {
+	// Not parallel: t.Setenv of HOME, XDG_CONFIG_HOME and JJ_CONFIG, and JJ_USER and JJ_EMAIL unset.
+	testrepo.RequireJJ(t)
+	h := jjHistory(t, true)
+	m := cleanMerge(t, h)
+	sandbox := t.TempDir()
+	person := filepath.Join(sandbox, "person", ".config", "jj", "config.toml")
+	const own = "# the person's own jj config, inherited through JJ_CONFIG\n[ui]\ncolor = \"never\"\n"
+	for _, dir := range []string{filepath.Dir(person), filepath.Join(sandbox, "home"), filepath.Join(sandbox, "config")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(person, []byte(own), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(sandbox, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(sandbox, "config"))
+	t.Setenv("JJ_CONFIG", person)
+	for _, name := range []string{"JJ_USER", "JJ_EMAIL"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx := context.Background()
+	co, err := vcs.Detect(ctx, h.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := refusalOf(t, co.WriteClean(ctx, m, false), "no-identity")
+	var remedies []string
+	for i, part := range strings.Split(refusal.Next, "`") {
+		if i%2 == 1 && strings.Contains(part, " config set ") {
+			remedies = append(remedies, part)
+		}
+	}
+	if len(remedies) != 2 {
+		t.Fatalf("the no-identity Next %q names %d jj config set commands, want 2 (user.name and user.email)", refusal.Next, len(remedies))
+	}
+	fill := strings.NewReplacer("'<name>'", "'carry test'", "'<email>'", "'carry@example.invalid'")
+	for _, remedy := range remedies {
+		command := fill.Replace(remedy)
+		if command == remedy {
+			t.Fatalf("the remedy %q has no '<name>' or '<email>' to fill in", remedy)
+		}
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Dir = sandbox
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", command, err, out)
+		}
+	}
+	got, err := os.ReadFile(person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != own {
+		t.Fatalf("following the no-identity remedy %q changed the person's own jj config %s, which JJ_CONFIG named while HOME and XDG_CONFIG_HOME were a sandbox's; it now holds:\n%s", refusal.Next, person, got)
+	}
+	if err := co.WriteClean(ctx, m, false); err != nil {
+		t.Fatalf("the carry still refuses after the person follows its no-identity remedy: %v", err)
+	}
+	control := exec.Command("jj", "-R", h.dir, "config", "set", "--user", "user.name", "control")
+	control.Dir = sandbox
+	if out, err := control.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", control, err, out)
+	}
+	if got, err := os.ReadFile(person); err != nil || !strings.Contains(string(got), `name = "control"`) {
+		t.Fatalf("a --user write in this sandbox did not reach %s, so this test cannot see the remedy write the person's config: %q, %v", person, got, err)
+	}
+}
+
 func TestJJAdapter(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	for _, colocate := range []bool{true, false} {
 		name := "no-colocate"
 		if colocate {
 			name = "colocate"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			t.Run("detects jj and starts from an empty working copy", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				co, err := vcs.Detect(ctx, h.dir)
 				if err != nil {
@@ -180,6 +301,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("refuses a working copy that holds changes with an ASCII path literal", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				const changed = "dir/name with café.txt"
 				testrepo.Write(t, h.dir, map[string]string{changed: "changed\n"})
@@ -192,6 +314,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("refuses a conflicted working copy", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "new", h.head, h.upstream)
 				co, _ := vcs.Detect(ctx, h.dir)
@@ -199,6 +322,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteClean makes the merge with parents H then U under an empty @", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				co, _ := vcs.Detect(ctx, h.dir)
 				m := cleanMerge(t, h)
@@ -220,6 +344,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteConflict leaves a jj conflict in @ that jj git push refuses", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				co, _ := vcs.Detect(ctx, h.dir)
 				if err := co.WriteConflict(ctx, conflictOf(t, co, h)); err != nil {
@@ -249,6 +374,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteConflict rejects invalid stages before changing the workspace", func(t *testing.T) {
+				t.Parallel()
 				for _, stage := range []int{0, 4} {
 					h := jjHistory(t, colocate)
 					co, _ := vcs.Detect(ctx, h.dir)
@@ -270,10 +396,8 @@ func TestJJAdapter(t *testing.T) {
 				}
 			})
 
-			// git's merge-tree follows the target's rename of f.txt, whose line 2 it also edits,
-			// and conflicts at renamed.txt with the branch's edit of that line: jj holds the
-			// conflict, the branch's edit in it.
 			t.Run("WriteConflict holds a conflict git found through a rename, the branch's edit kept", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "new", h.upstream)
 				testrepo.Write(t, h.dir, map[string]string{"renamed.txt": "l1\nU\nl3\n"})
@@ -304,16 +428,13 @@ func TestJJAdapter(t *testing.T) {
 				noCarryLeftovers(t, h.dir)
 			})
 
-			// The target renames old/ to new/ and the branch adds old/c.txt: git's merge-tree, with
-			// merge.directoryRenames=conflict, reports one stage, the branch's file at new/c.txt,
-			// which jj's merge of git's versions alone would take clean. jj holds it as a conflict,
-			// alone and beside a content conflict, exactly where git leaves one.
 			for _, content := range []bool{false, true} {
 				want := "new/c.txt"
 				if content {
 					want = "f.txt\nnew/c.txt"
 				}
 				t.Run("WriteConflict holds a one-stage file-location entry as a conflict, conflicted "+strings.ReplaceAll(want, "\n", " and "), func(t *testing.T) {
+					t.Parallel()
 					h := dirRenameHistory(t, colocate, content)
 					co, _ := vcs.Detect(ctx, h.dir)
 					c := conflictOf(t, co, h)
@@ -336,10 +457,8 @@ func TestJJAdapter(t *testing.T) {
 				})
 			}
 
-			// The branch adds an empty old/.gitkeep under the directory the target renames: one
-			// stage at new/.gitkeep, an empty file. A forced base that were empty too would equal
-			// the branch's side and lose the file with no conflict.
 			t.Run("WriteConflict holds a one-stage empty file as a conflict", func(t *testing.T) {
+				t.Parallel()
 				h := dirRenameHistoryAdding(t, colocate, false, ".gitkeep", "")
 				co, _ := vcs.Detect(ctx, h.dir)
 				c := conflictOf(t, co, h)
@@ -355,8 +474,8 @@ func TestJJAdapter(t *testing.T) {
 				noCarryLeftovers(t, h.dir)
 			})
 
-			// Three stages, one side empty: the branch empties f.txt and the target edits its line 2.
 			t.Run("WriteConflict holds a three-stage conflict with one empty side", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "edit", h.head)
 				testrepo.Write(t, h.dir, map[string]string{"f.txt": ""})
@@ -377,6 +496,7 @@ func TestJJAdapter(t *testing.T) {
 			})
 
 			t.Run("WriteTree puts a tree in @", func(t *testing.T) {
+				t.Parallel()
 				h := jjHistory(t, colocate)
 				co, _ := vcs.Detect(ctx, h.dir)
 				tree := rev(t, h.dir, h.upstream+"^{tree}")

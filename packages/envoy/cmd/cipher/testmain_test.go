@@ -3,14 +3,14 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// inheritedSettings are unset by TestMain so tests do not take these settings from the
-// caller's environment. Tests that need a setting set it themselves.
 var inheritedSettings = []string{
 	"AGENT_SECRETS_ENROLL_WAIT",
 	"CIPHER_POLICY_STALE_RETRY_BUDGET",
@@ -28,13 +28,36 @@ var inheritedSettings = []string{
 	"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
 	"GOOGLE_CLOUD_UNIVERSE_DOMAIN",
 	renewTestSecondVar,
+	"CIPHER_AIRLOCK_TLS_URL",
+	"TEST_TOTAL_SHARDS",
+	"TEST_SHARD_INDEX",
+	"TEST_SHARD_STATUS_FILE",
 }
 
-// TestMain unsets inheritedSettings, including in self-exec helper copies. Commands run in
-// this process (runIn) start no sign-in renewer: os.Executable names the test binary, not
-// agent-secrets. The renewer's tests run the built binary, which starts one
-// (signin_renewer_linux_test.go). After tests, cmdtest.Main removes built binaries.
+var childTests = map[string]string{
+	"TestAgentSecretsResolvedHelper":                 resolvedHostsVar,
+	"TestAirlockTLSGoClientChild":                    tlsClientURLVar,
+	"TestCreateSignalHelper":                         "AGENT_SECRETS_CREATE_HELPER",
+	"TestGcloudSignInSignalHelper":                   "AGENT_SECRETS_GCLOUD_SIGNAL_HELPER",
+	"TestGrantSessionHelper":                         "AGENT_SECRETS_GRANT_HELPER",
+	"TestPromptJobHelper":                            "AGENT_SECRETS_JOB_HELPER",
+	"TestPromptSignalHelper":                         "AGENT_SECRETS_PROMPT_HELPER",
+	"TestProxyTrustStoreVarsChild":                   "AGENT_SECRETS_STORE_VARS_CHILD_INPUT",
+	"TestRegisterAcceptsARootAboveTheLauncherHelper": "AGENT_SECRETS_ROOT_ABOVE_HELPER",
+	"TestRegisterLauncherHelper":                     "AGENT_SECRETS_LAUNCHER_HELPER",
+}
+
 func TestMain(m *testing.M) {
+	var children []string
+	for name, variable := range childTests {
+		if os.Getenv(variable) == "" {
+			children = append(children, name)
+		}
+	}
+	if len(children) > 0 {
+		slices.Sort(children)
+		testwait.SkipChildTests(children...)
+	}
 	for _, name := range inheritedSettings {
 		if err := os.Unsetenv(name); err != nil {
 			fmt.Fprintf(os.Stderr, "unset %s: %v\n", name, err)

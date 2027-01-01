@@ -1,19 +1,22 @@
 package bus
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The retention durable's filters are accepted on the stream's full subject list, and the control
-// shows nats-server refuses one consumer's overlapping filters (error 10138).
 func TestTheRetentionDurableFiltersAreAcceptedAndOverlappingFiltersAreRefused(t *testing.T) {
 	t.Parallel()
 	_, js := startClusterJetStream(t)
@@ -39,8 +42,6 @@ func TestTheRetentionDurableFiltersAreAcceptedAndOverlappingFiltersAreRefused(t 
 	}
 }
 
-// addressedLanesOnly is a retention durable narrowed to the addressed lanes: the agent and team
-// inboxes and their exception lanes. A control: it does not cover a followed GitHub topic.
 func addressedLanesOnly() *nats.ConsumerConfig {
 	durable := RetentionDurableConfig()
 	durable.FilterSubjects = []string{
@@ -52,11 +53,6 @@ func addressedLanesOnly() *nats.ConsumerConfig {
 	return &durable
 }
 
-// A take-over deletes delivery-events and creates it again at its floor. The retention durable
-// keeps the non-CI message the deleted consumer covered, so the re-created one delivers it. The
-// controls show the durable is what keeps it: under limits retention it stays with no durable, and
-// under interest retention it is lost with no durable or one narrowed to the addressed lanes. A CI
-// copy that delivery-events alone covers is lost by the same delete.
 func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.T) {
 	t.Parallel()
 	full := RetentionDurableConfig()
@@ -96,8 +92,6 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			if err := js.DeleteConsumer(Stream, other.Durable); err != nil {
 				t.Fatal(err)
 			}
-			// docs/testing/a-request-after-a-delete-on-a-cluster.md: AddConsumer below reads the
-			// name just deleted before it creates it.
 			cluster.AwaitMetaApplied(t)
 			_, err = js.GetMsg(Stream, ack.Sequence)
 			if !row.kept {
@@ -111,10 +105,20 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			}
 			other.DeliverPolicy = nats.DeliverByStartSequencePolicy
 			other.OptStartSeq = ack.Sequence
-			if _, err := js.AddConsumer(Stream, &other); err != nil {
+			created, err := js.AddConsumer(Stream, &other)
+			if err != nil {
 				t.Fatalf("re-create delivery-events at its floor: %v", err)
 			}
-			sub, err := js.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
+			var leader string
+			if created.Cluster != nil {
+				leader = created.Cluster.Leader
+			}
+			member := cluster.Member(leader)
+			if member < 0 {
+				t.Fatalf("the re-created delivery-events names leader %q, no member of the cluster", leader)
+			}
+			reader := cluster.MemberJetStream(t, member)
+			sub, err := reader.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,13 +130,6 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 	}
 }
 
-// A client that has not confirmed this generation's retention durable leaves an interest stream
-// that a lower generation stamped as it is, so no subject arrives before a durable covers it. Once
-// HoldRetention makes its retention steps, as envoy-listener calls it for the session listener, it
-// creates the durable and only then raises the stream; the hub sees the two requests in that order.
-// The raise is a start's full ensure, not a keeper pass's add-only write: the older stream carries
-// a narrower subject (notifications.legion.*.state) where this build carries notifications.legion.>,
-// which overlaps it, and only the full ensure replaces it.
 func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -159,7 +156,7 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 			t.Fatal(err)
 		}
 	}
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	client.HoldRetention()
@@ -172,8 +169,7 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable after the raise: %v", err)
 	}
-	// The hub sent every request it got before the flush's answer, so the channel holds them all.
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	var order []string
@@ -187,8 +183,301 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	}
 }
 
-// A CI copy no consumer covers is not stored: the retention durable does not cover CI copies.
-func TestTheRetentionDurableDoesNotKeepCICopies(t *testing.T) {
+func TestHoldRetentionOverADeletedStreamMakesTheStreamAndItsDurable(t *testing.T) {
+	t.Parallel()
+	url, _, js := ownServer(t)
+	_, held := heldKeeper()
+	client := startOwning(t, url, held, WithInterestRetention(true))
+	if err := js.DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream under its running client: %v", err)
+	}
+	client.HoldRetention()
+	info := readStream(t, js, Stream)
+	if generation := MetadataGeneration(info.Config.Metadata, streamGenerationKey); generation != streamConfigGeneration || info.Config.Retention != nats.InterestPolicy {
+		t.Fatalf("HoldRetention made the stream at generation %d with %s retention, want generation %d with %s", generation, info.Config.Retention, streamConfigGeneration, nats.InterestPolicy)
+	}
+	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+		t.Fatalf("the retention durable of the stream that HoldRetention made: %v", err)
+	}
+}
+
+func ownerBeforeItsRetention(t *testing.T, url string, fake *clocktest.Fake) (*Client, *capturedLogs) {
+	t.Helper()
+	return ownerBeforeItsRetentionWith(t, url, answered(t, WithClock(fake))...)
+}
+
+func ownerBeforeItsRetentionWith(t *testing.T, url string, options ...ConnectOption) (*Client, *capturedLogs) {
+	t.Helper()
+	logs := captureLogs()
+	client, err := ConnectOwningStream([]string{url}, append(options, WithReplicas(1), WithName(t.Name()), WithLogger(logs.logger))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client, logs
+}
+
+func holdRetention(client *Client) *running[struct{}] {
+	return runCall(func() (struct{}, error) { client.HoldRetention(); return struct{}{}, nil })
+}
+
+func requireRetentionHeld(t *testing.T, held *running[struct{}], logs *capturedLogs) {
+	t.Helper()
+	if _, err := held.await(t, "the start to go on once the lost request's limit passed"); err != nil {
+		t.Fatal(err)
+	}
+	for _, gaveUp := range []string{
+		"envoy nats retention durable not created before the stream's ensure",
+		"envoy nats stream retention not switched; the keeper tries again",
+	} {
+		if records := logs.recordsWithMsg(t, gaveUp); len(records) != 0 {
+			t.Fatalf("a start whose request drew no answer gave up: %v", records)
+		}
+	}
+}
+
+func TestAReadOfTheRetentionDurableThatNoServerAnswersIsSentAgain(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
+	client, logs := ownerBeforeItsRetention(t, relay.URL(), fake)
+
+	relay.Arm(1)
+	held := holdRetention(client)
+	awaitSent(t, relay, 1, "the start's first read of the retention durable, which the relay drops")
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", held.ended)
+	requireRetentionHeld(t, held, logs)
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("reads sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+}
+
+func TestACreateOfTheRetentionDurableThatNoServerAnswersIsSentAgain(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
+	client, logs := ownerBeforeItsRetention(t, relay.URL(), fake)
+
+	relay.Arm(1)
+	held := holdRetention(client)
+	awaitSent(t, relay, 1, "the start's first create of the retention durable, which the relay drops")
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost create's limit", held.ended)
+	requireRetentionHeld(t, held, logs)
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("creates sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+}
+
+func TestACreateOfTheRetentionDurableWhoseAnswerAloneIsLostFindsTheDurableItMade(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	hold := testnats.StartReplyHold(t, uri)
+	client, logs := ownerBeforeItsRetention(t, hold.URL(), fake)
+	_, js := setUpJetStream(t, uri)
+
+	lost := hold.Hold(jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
+	held := holdRetention(client)
+	testwait.Receive(t, "the first create's answer, which the relay keeps", lost.Withheld())
+	hold.Release()
+	made, err := js.ConsumerInfo(Stream, RetentionDurable)
+	if err != nil {
+		t.Fatalf("read the durable that the first create made: %v", err)
+	}
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the limit of the create whose answer was lost", held.ended)
+	requireRetentionHeld(t, held, logs)
+	found, err := js.ConsumerInfo(Stream, RetentionDurable)
+	if err != nil {
+		t.Fatalf("read the durable after the start: %v", err)
+	}
+	if !found.Created.Equal(made.Created) {
+		t.Fatalf("the durable was made at %s, and again at %s: the second create must find the first one's", made.Created, found.Created)
+	}
+}
+
+func answerWithoutLeader(t *testing.T, conn *nats.Conn, js nats.JetStreamContext, subject string) {
+	t.Helper()
+	if _, err := conn.Subscribe(subject, func(asked *nats.Msg) {
+		durable := RetentionDurableConfig()
+		info, err := js.AddConsumer(Stream, &durable)
+		if err != nil {
+			t.Errorf("make the retention durable behind its leaderless answer: %v", err)
+			return
+		}
+		info.Cluster = &nats.ClusterInfo{Name: "test"}
+		body, err := json.Marshal(info)
+		if err != nil {
+			t.Errorf("write the leaderless answer: %v", err)
+			return
+		}
+		if err := asked.Respond(body); err != nil {
+			t.Errorf("send the leaderless answer: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAClientOnItsDefaultsSendsALostReadOfEachDurableAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		durable string
+		start   func(*Client) error
+	}{
+		{ClickHouseDurable, func(client *Client) error { return client.EnsureClickHouseDurable(context.Background()) }},
+		{RetentionDurable, func(client *Client) error { client.HoldRetention(); return nil }},
+	} {
+		t.Run(row.durable, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			reads := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, row.durable))
+			client, logs := ownerBeforeItsRetentionWith(t, reads.URL())
+
+			reads.Arm(1)
+			began := time.Now()
+			requireRetentionHeld(t, runCall(func() (struct{}, error) { return struct{}{}, row.start(client) }), logs)
+			if took := time.Since(began); took < firstReadLimit {
+				t.Fatalf("the start went on after %s, before the lost read's limit of %s", took, firstReadLimit)
+			}
+			if sends := reads.Sent(); sends < 2 {
+				t.Fatalf("reads sent = %d, want at least 2: the lost one and one that was answered", sends)
+			}
+		})
+	}
+}
+
+var clocksOfAStart = []struct {
+	name    string
+	stands  bool
+	options func(t *testing.T) []ConnectOption
+}{
+	{"on a clock that stands", true, func(t *testing.T) []ConnectOption { return answered(t, WithClock(clocktest.New(time.Now()))) }},
+	{"on the client's defaults", false, func(*testing.T) []ConnectOption { return nil }},
+}
+
+func TestAStartWaitsForTheLeaderOfTheRetentionDurableItMade(t *testing.T) {
+	t.Parallel()
+	for _, row := range clocksOfAStart {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireStartWaitsForTheLeader(t, row.options(t)...)
+		})
+	}
+}
+
+func requireStartWaitsForTheLeader(t *testing.T, options ...ConnectOption) {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	creates := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
+	reads := testnats.StartUnansweredRelayOn(t, creates.URL(), jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
+	client, logs := ownerBeforeItsRetentionWith(t, reads.URL(), options...)
+	conn, js := setUpJetStream(t, uri)
+	const leaderless = "test.leaderless"
+	answerWithoutLeader(t, conn, js, leaderless)
+
+	creates.Misdirect(0, 1<<20, leaderless)
+	const leaderlessReads = 5
+	reads.Misdirect(0, leaderlessReads, leaderless)
+	requireRetentionHeld(t, holdRetention(client), logs)
+	if sends := reads.Sent(); sends <= leaderlessReads {
+		t.Fatalf("reads of the durable sent = %d, want more than %d: a start goes on only once the durable it made has a leader", sends, leaderlessReads)
+	}
+	if waited := logs.recordsWithMsg(t, "envoy nats durable has no leader yet, waiting"); len(waited) != 1 {
+		t.Fatalf("the wait for the leader logged %v, want one line, at its first miss", waited)
+	}
+}
+
+func TestASwitchOfTheRetentionKeepsWhatWasWrittenWhileItsReadWasLost(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		write     func(*nats.StreamConfig)
+		uncovered int
+	}{
+		{"by a newer build", func(stream *nats.StreamConfig) {
+			stream.Metadata[streamGenerationKey] = strconv.Itoa(streamConfigGeneration + 1)
+			stream.MaxAge += time.Hour
+			stream.Subjects = append(stream.Subjects, "notifications.newer.>")
+		}, 0},
+		{"by hand, a subject that no durable covers", func(stream *nats.StreamConfig) {
+			stream.Subjects = append(stream.Subjects, "notifications.handmade.>")
+		}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireSwitchKeepsWhatWasWritten(t, row.write, row.uncovered)
+		})
+	}
+}
+
+func requireSwitchKeepsWhatWasWritten(t *testing.T, write func(*nats.StreamConfig), uncovered int) {
+	t.Helper()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
+	logs := captureLogs()
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithReplicas(1), WithInterestRetention(true), WithClock(fake), WithLogger(logs.logger))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(client.Close)
+	_, js := setUpJetStream(t, uri)
+
+	relay.Arm(1)
+	held := holdRetention(client)
+	awaitSent(t, relay, 1, "the switch's read of the retention durable, which the relay drops")
+	written := readStream(t, js, Stream).Config
+	write(&written)
+	if _, err := js.UpdateStream(&written); err != nil {
+		t.Fatalf("write the stream while the switch waits: %v", err)
+	}
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", held.ended)
+	requireRetentionHeld(t, held, logs)
+	got := readStream(t, js, Stream).Config
+	generation, want := MetadataGeneration(got.Metadata, streamGenerationKey), MetadataGeneration(written.Metadata, streamGenerationKey)
+	if generation != want || got.MaxAge != written.MaxAge || got.Retention != written.Retention || !slices.Equal(got.Subjects, written.Subjects) {
+		t.Fatalf("the stream after the switch is generation %d with max age %s, %s retention and subjects %v, want what was written: %d, %s, %s and %v",
+			generation, got.MaxAge, got.Retention, got.Subjects, want, written.MaxAge, written.Retention, written.Subjects)
+	}
+	if warned := logs.recordsWithMsg(t, "envoy nats stream retention not switched: no retention durable covers these subjects of the stream"); len(warned) != uncovered {
+		t.Fatalf("the switch logged %v, want %d lines on subjects that no durable covers", warned, uncovered)
+	}
+}
+
+func TestTheRetentionSwitchKeepsABatchSettingEnabledWhileItWaits(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	uri, conn, js := ownServer(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
+	logs := captureLogs()
+	client := startOwning(t, relay.URL(), WithReplicas(1), WithInterestRetention(true), WithClock(fake), WithLogger(logs.logger))
+	requireAllowsBatches(t, conn, "the initial stream setup", false)
+
+	relay.Arm(1)
+	held := holdRetention(client)
+	awaitSent(t, relay, 1, "the switch's read of the retention durable, which the relay drops")
+	setStreamAllowsBatches(t, conn, true)
+	requireAllowsBatches(t, conn, "the write during the lost read", true)
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", held.ended)
+	requireRetentionHeld(t, held, logs)
+
+	if retention := readStream(t, js, Stream).Config.Retention; retention != nats.InterestPolicy {
+		t.Fatalf("the stream uses %s retention, want interest", retention)
+	}
+	requireAllowsBatches(t, conn, "the switch of retention", true)
+}
+
+func TestTheRetentionDurableKeepsCIReferencesAndReceiptsWithoutFollowers(t *testing.T) {
 	t.Parallel()
 	_, js := startClusterJetStream(t)
 	cfg := *streamCfg
@@ -201,126 +490,63 @@ func TestTheRetentionDurableDoesNotKeepCICopies(t *testing.T) {
 	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatalf("create the retention durable on the full stream: %v", err)
 	}
-	ack, err := js.Publish("notifications.github.example.repo.ci.workflow_job.completed", []byte("ci"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.GetMsg(Stream, ack.Sequence); err == nil {
-		t.Fatal("CI message was retained without a CI reader")
-	} else if err != nats.ErrMsgNotFound {
-		t.Fatalf("read CI message: %v", err)
-	}
-}
-
-// With no reader but the retention durable, a non-CI message is stored and leaves at MaxAge.
-// Under interest retention nothing else removes it: no consumer acknowledges it and none is
-// deleted.
-func TestTheRetentionDurableKeepsANonCIMessageUntilMaxAge(t *testing.T) {
-	t.Parallel()
-	_, js := startClusterJetStream(t)
-	cfg := *streamCfg
-	cfg.Retention = nats.InterestPolicy
-	cfg.Replicas = 1
-	cfg.MaxAge = 2 * time.Second
-	cfg.Duplicates = time.Second
-	if _, err := js.AddStream(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	durable := RetentionDurableConfig()
-	if _, err := js.AddConsumer(Stream, &durable); err != nil {
-		t.Fatal(err)
-	}
-	ack, err := js.Publish("notifications.dispatch.issue.TEST-1.updated", []byte("event"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	published := time.Now()
-	// Near the age limit, three quarters of it, the message is still stored: nothing but MaxAge
-	// removes it. A removal any time before that fails here.
-	time.Sleep(time.Until(published.Add(cfg.MaxAge * 3 / 4)))
-	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-		t.Fatalf("non-CI message removed before MaxAge: %v", err)
-	}
-	testwait.Eventually(t, "message to expire at MaxAge", func() bool {
-		_, err := js.GetMsg(Stream, ack.Sequence)
-		return errors.Is(err, nats.ErrMsgNotFound)
-	})
-}
-
-// A CI copy two readers cover stays until both acknowledge it, then leaves.
-func TestACICopyLeavesAfterBothReadersAcknowledge(t *testing.T) {
-	t.Parallel()
-	_, js := startClusterJetStream(t)
-	cfg := *streamCfg
-	cfg.Retention = nats.InterestPolicy
-	cfg.Replicas = 1
-	if _, err := js.AddStream(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	durable := RetentionDurableConfig()
-	if _, err := js.AddConsumer(Stream, &durable); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"ci-one", "ci-two"} {
-		reader := nats.ConsumerConfig{Durable: name, FilterSubject: "notifications.github.*.*.ci.>", AckPolicy: nats.AckExplicitPolicy}
-		if _, err := js.AddConsumer(Stream, &reader); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ack, err := js.Publish("notifications.github.example.repo.ci.workflow_job.completed", []byte("ci"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for index, name := range []string{"ci-one", "ci-two"} {
-		sub, err := js.PullSubscribe("notifications.github.*.*.ci.>", name, nats.Bind(Stream, name))
+	for _, subject := range []string{
+		"notifications.github.example.repo.ci.workflow_job.completed",
+		"notifications.github.example.repo.ci.receipt",
+		"notifications.github.example.repo.ci.repair",
+	} {
+		ack, err := js.Publish(subject, []byte("ci metadata"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		messages, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
-		if err != nil || len(messages) != 1 {
-			t.Fatalf("fetch %s: %d messages, %v", name, len(messages), err)
-		}
-		if err := messages[0].AckSync(); err != nil {
-			t.Fatal(err)
-		}
-		if index == 0 {
-			if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-				t.Fatalf("CI copy lost before both readers acknowledged: %v", err)
-			}
+		if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
+			t.Errorf("read %s without a CI follower: %v", subject, err)
 		}
 	}
-	testwait.Eventually(t, "CI copy to leave after both acknowledgements", func() bool {
-		_, err := js.GetMsg(Stream, ack.Sequence)
-		return errors.Is(err, nats.ErrMsgNotFound)
-	})
 }
 
-// The passed-over count (pendingOn) makes a consumer of the stream's own copies: nats-server
-// refuses a consumer with fewer copies than an interest stream has (server/consumer.go:776-784).
-func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
+func TestNarrowingAThreeCopyInterestStreamRequiresNoCountingConsumer(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithInterestRetention(true))...)
+	owner := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithInterestRetention(true))...)
+	const session = "ses_cluster_narrowing"
 	const subject = "notifications.team.narrowed"
-	publishStored(t, owner, subject, "one")
-	publishStored(t, owner, subject, "two")
 	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	count, err := consumers.pendingOn(testwait.Context(t), "s-test", subject, 1)
-	if err != nil || count != 2 {
-		t.Fatalf("pendingOn = %d, %v; want two messages", count, err)
+	var dropped []string
+	consumers.SetNarrowed(func(_ string, topics []string, _ bool) { dropped = topics })
+	ctx := testwait.Context(t)
+	conn := testnats.Connect(t, consumers.client.Connection().ConnectedUrl())
+	t.Cleanup(conn.Close)
+	creates := testnats.FollowConsumerCreates(t, conn, Stream)
+	if _, err := consumers.Ensure(ctx, session, []string{subject}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if requests := creates.Take(t); len(requests) == 0 {
+		t.Fatal("the observer missed the session's initial consumer create")
+	}
+	publishStored(t, owner, subject, "one")
+	publishStored(t, owner, subject, "two")
+	if err := consumers.UpdateFilter(ctx, session, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(dropped, []string{subject}) {
+		t.Fatalf("dropped subjects %v, want only %s", dropped, subject)
+	}
+	for _, request := range creates.Take(t) {
+		if strings.HasPrefix(request.Subject, "$JS.API.CONSUMER.CREATE."+Stream+".p-") {
+			t.Errorf("narrowing created a counting consumer: %s", request.Subject)
+		}
 	}
 }
 
-// A listener without the setting creates the retention durable and leaves limits retention; one
-// with it switches the stream, and the first one's keeper passes do not switch it back.
 func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval))...)
+	limits := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval))...)
 	js := cluster.JetStream(t)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
 		t.Fatalf("default retention = %s, want limits", got)
@@ -328,7 +554,7 @@ func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable is missing before the switch: %v", err)
 	}
-	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
+	interest := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
 		t.Fatalf("opted-in retention = %s, want interest", got)
 	}

@@ -1,46 +1,52 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { githubAccountQuery } from "../../api/github-account";
 import { whoAmIQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { invalidateGitHubSnippets } from "../refs/github-snippets";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsSubmitButton } from "./classes";
+import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
+import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 
-/** The sign-in address that returns the person to Settings once they have signed in again. */
 function signInAgainAddress(): string {
   const query = copyAddress();
   query.set("next", "/settings");
   return addressPath("/auth/start", query);
 }
 
-/** GitHub account, in one column: heading, linked login or sign-in, then account actions.
- * Connect navigates an ordinary same-origin form. Tokens never enter this page. */
 export function GitHubAccountSection(): ReactNode {
   const queryClient = useQueryClient();
   const user = useQuery(whoAmIQuery());
   const principalKey = user.data?.principal_key;
   const query = githubAccountQuery(principalKey);
   const account = useQuery(query);
+  const [, holdThroughRead] = useReadBound(query.queryKey);
   const disconnect = useKeyedWrite({
     inline: true,
     label: () => "Disconnect GitHub",
     method: "DELETE",
-    write: (_input: void, bounds) => api.disconnectGitHubAccount(bounds),
-    onSuccess: (status) => {
+    write: (_variables, bounds) => api.disconnectGitHubAccount(bounds),
+    onMutate: pressOfWrite,
+    onSuccess: (status, _input, press: WritePress) => {
       invalidateGitHubSnippets();
       if (status === null) {
-        void queryClient.invalidateQueries({ queryKey: query.queryKey });
-      } else {
-        replaceQueryData(queryClient, query.queryKey, () => status);
+        return holdThroughRead(invalidateWaitingForPaused(queryClient, query.queryKey), press);
       }
+      replaceQueryData(queryClient, query.queryKey, () => status);
+      void queryClient.invalidateQueries({ queryKey: query.queryKey });
     },
+    onError: (error, _input, press) =>
+      endedWithoutVerdict(error)
+        ? holdThroughRead(invalidateWaitingForPaused(queryClient, query.queryKey), press ?? null)
+        : undefined,
   });
   const status = account.data;
   return (
@@ -55,7 +61,7 @@ export function GitHubAccountSection(): ReactNode {
       ) : account.isError ? (
         <QueryError
           message={apiErrorMessage(account.error, "Couldn't read the GitHub account.")}
-          onRetry={() => void account.refetch()}
+          onRetry={() => account.refetch()}
           retrying={account.isFetching}
         />
       ) : status === undefined ? null : (
@@ -66,24 +72,31 @@ export function GitHubAccountSection(): ReactNode {
           <div className="flex flex-wrap items-center gap-3">
             {status.state === "connected" ? null : (
               <form action="/auth/github/start" method="post">
-                <button className={settingsSubmitButton} type="submit">
+                <Button type="submit" variant="primary">
                   {status.state === "reconnect_required" ? "Reconnect GitHub" : "Connect GitHub"}
-                </button>
+                </Button>
               </form>
             )}
             {status.state === "unlinked" ? null : (
-              <button
-                className={settingsSubmitButton}
-                type="button"
-                {...heldPress(disconnect.isPending, () => disconnect.mutate())}
+              <Button
+                onClick={heldPress(disconnect.isPending, () => disconnect.mutate()).onClick}
+                pending={disconnect.isPending}
+                variant="primary"
               >
                 Disconnect GitHub
-              </button>
+              </Button>
             )}
           </div>
           {disconnect.isError ? (
             <QueryError
-              message={apiErrorMessage(disconnect.error, "Couldn't disconnect GitHub.")}
+              message={
+                endedStopped(disconnect)
+                  ? stoppedWriteNote("the disconnect", "made", {
+                      anew: "Pressing Disconnect GitHub again sends a new disconnect, so check first which account is connected now.",
+                      stopped: disconnect.error,
+                    })
+                  : apiErrorMessage(disconnect.error, "Couldn't disconnect GitHub.")
+              }
             />
           ) : null}
         </div>

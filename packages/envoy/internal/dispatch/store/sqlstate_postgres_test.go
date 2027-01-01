@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,7 +76,6 @@ func TestReadSQLStateReadsWhatPostgresAnswers(t *testing.T) {
 			s := ReadSQLState(err)
 			wantCode, wantCancellation := tt.code, tt.want
 			if tt.want == CallerLeft && s.PgError() == nil {
-				// With pgx's default deadline watcher, the canceled caller usually gets a context error.
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("canceling the caller returned %v, want a context cancellation or a query_canceled error", err)
 				}
@@ -85,8 +85,8 @@ func TestReadSQLStateReadsWhatPostgresAnswers(t *testing.T) {
 				t.Errorf("ReadSQLState(%v) did not read %s", err, wantCode)
 			}
 			for _, row := range rows {
-				if got, want := TextNamesSQLState(text, row.code), row.code == wantCode; got != want {
-					t.Errorf("TextNamesSQLState(%q, %s) = %v, want %v", text, row.code, got, want)
+				if got, want := sqlstatetest.InText(text, row.code), row.code == wantCode; got != want {
+					t.Errorf("sqlstatetest.InText(%q, %s) = %v, want %v", text, row.code, got, want)
 				}
 			}
 			if got := ReadCancellation(statementCtx, err); got != wantCancellation {

@@ -1,9 +1,3 @@
-// Package plant writes the files of a planted pull request: one finding for each tool of the
-// quality report, one ShellCheck error, one path with no class and one SQL file sqruff cannot
-// parse. One scratch draft pull request then shows every row of the report; a draft's run starts
-// no test job, so neither stop runs for it, where a ready pull request's test legs run both. The
-// files live under testdata, at the paths they are planted at, so this repository's own census
-// classes them as test data and no gate or tool reads them where they are kept.
 package plant
 
 import (
@@ -22,11 +16,8 @@ import (
 //go:embed testdata
 var planted embed.FS
 
-// storedSuffix ends the stored name of a planted shell file: the repository adds no shell file
-// (no .sh name, no execute bit), so Files strips it and Write makes the file executable.
 const storedSuffix = ".planted"
 
-// Files returns each planted file's repository path and its bytes.
 func Files() (map[string][]byte, error) {
 	files := map[string][]byte{}
 	err := fs.WalkDir(planted, "testdata", func(p string, d fs.DirEntry, err error) error {
@@ -43,9 +34,6 @@ func Files() (map[string][]byte, error) {
 	return files, err
 }
 
-// Write writes every planted file into the work tree of repo, a shell file executable. It refuses
-// a work tree whose `git status --porcelain` lists anything, so the planted commit holds the
-// planted files alone.
 func Write(ctx context.Context, repo string) error {
 	out, err := gitx.Run(ctx, repo, nil, "status", "--porcelain")
 	if err != nil {

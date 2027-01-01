@@ -8,6 +8,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -16,21 +17,15 @@ type TaskProgress struct {
 	Total int
 }
 
-// CountTasksMarkdown is CountTasks of a stored rendering read as markdown alone: the task items
-// goldmark's tree holds, counted before the Proof schema's refusals (refuseBlocks, Validate) and
-// without converting the tree. A document the schema refuses still has its checkboxes read as
-// Parse reads them, since the task-list extension sets each item's checkbox on the goldmark tree
-// and conversion only copies it (taskCheckbox, which parseListItem reads too). Front matter is
-// read as Parse reads it, an unclosed opener included, and so is a byte order mark the markdown
-// starts with, dropped before the first line (text.WithoutLeadingMark), so the two agree on every
-// document both can read; a task item emptied of its text is skipped as CountTasks skips it. What
-// is still an error is what the reader itself refuses: markdown nested past its bounds
-// (parseSource). A read-back's budget counts no elements and this read checks no table padding,
-// so neither refuses.
+var taskBox = regexp.MustCompile(`\[[ \txX]\]`)
+
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	source := []byte(LineFeeds(unmarked))
+	source := []byte(lineending.ToLF(unmarked))
+	if !taskBox.Match(source) {
+		return TaskProgress{}, nil
+	}
 	_, rest, unclosed := parseFrontmatterBlock(source)
 	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {
@@ -48,8 +43,6 @@ func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 		if checkbox == nil {
 			return ast.WalkContinue, nil
 		}
-		// The checkbox is the paragraph's first inline; an item whose paragraph holds nothing
-		// else is the empty item CountTasks skips, which the renderer writes as a plain `- `.
 		if checkbox.NextSibling() == nil && item.FirstChild().NextSibling() == nil {
 			return ast.WalkContinue, nil
 		}
@@ -71,16 +64,6 @@ func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {
 	return checkbox
 }
 
-// CountTasks counts the document's task items as its rendering carries them, nested lists and
-// lists inside callouts and quotes included. A task item is a list item whose `checked` attribute
-// is set (Parse sets it from `- [ ]` and `- [x]`, and leaves it nil for a plain item) and whose
-// first paragraph is not empty: the renderer writes an item whose first paragraph is empty as a
-// plain item (render.go, opensWithEmptyParagraph), so a blank checkbox a browser has just added is
-// not a task until its paragraph holds something, nor is a task whose paragraph was emptied above
-// blocks of its own, and the count of a live tree equals the count of the markdown its version
-// stores. A first paragraph that holds only an inline HTML comment (`- [x] <!-- -->`) holds no
-// text but is not empty, so that item is a task. Code is never a list, so nothing inside a code
-// block counts.
 func CountTasks(doc *Node) TaskProgress {
 	var progress TaskProgress
 	Walk(doc, func(node *Node) bool {
@@ -110,37 +93,36 @@ func LeadingTaskCheckbox(markdown string) (checked, found bool, width int) {
 	return match[1] != " ", true, len(match[0])
 }
 
-func TaskItemAt(doc *Node, position int) bool {
-	return taskItemPathAt(doc, position) != nil
+func (d ValidDocument) TaskItemAt(position int) bool {
+	return d.taskItemPathAt(position) != nil
 }
 
-func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
-	path := taskItemPathAt(doc, position)
+func (d ValidDocument) SetTaskChecked(position int, checked bool) (*Node, error) {
+	path := d.taskItemPathAt(position)
 	if path == nil {
 		return nil, fmt.Errorf("%w: task item at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	item := nodeAtPath(out, path)
+	out, item := pathCopy(d.doc, path)
 	core := attrsOf[ListItemAttrs](item.Attrs.Core)
 	core.Checked = Some(checked)
 	item.Attrs.Core = core
 	item.Attrs = item.Attrs.withoutCarried("checked")
-	if err := out.Validate(); err != nil {
+	if err := d.validateChanged(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func taskItemPathAt(doc *Node, position int) []int {
+func (d ValidDocument) taskItemPathAt(position int) []int {
 	var item []int
-	walk(doc, func(node *Node, path []int, pos, _ int) bool {
+	d.near(Range{From: position, To: position})(func(node *Node, path []int, pos, _ int) bool {
 		if node.Type != "paragraph" || pos+1 != position {
 			return true
 		}
 		if path[len(path)-1] != 0 {
 			return false
 		}
-		parent := nodeAtPath(doc, path[:len(path)-1])
+		parent := nodeAtPath(d.doc, path[:len(path)-1])
 		if _, task := attrsOf[ListItemAttrs](parent.Attrs.Core).Checked.Get(); parent.Type == "list_item" && task {
 			item = slices.Clone(path[:len(path)-1])
 		}

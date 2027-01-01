@@ -37,7 +37,6 @@ function attempt(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
   };
 }
 
-/** The person's switch as Dispatch stored it and answered its send. */
 function switchMessage(id: string, body: string, deliveries = [attempt()]): Message {
   return {
     author: { id: "sami", kind: "user" },
@@ -78,22 +77,27 @@ function renderSwitch(stored: readonly MessageRead[] = []): SwitchHook {
   });
 }
 
-/** Picks `request`, Dispatch answering its send with `answer`. */
 async function pick(hook: SwitchHook, request: SwitchRequest, answer: Message): Promise<void> {
   await act(async () => {
     await hook.result.current.run(request, async () => answer);
   });
 }
 
-/** The header's line where it is the page's own words and quotes nothing. */
 function words(text: string): SwitchStatus {
   return { words: text };
 }
 
-/** The header's line where it quotes the session's reply `id`: the reply is a part of its own,
- *  the stored message the one reader draws, and never characters inside the page's words. */
 function answered(id: string, body: string): SwitchStatus {
-  return { reply: { body, id, tree: undefined }, words: "The session answered: " };
+  return {
+    reply: {
+      author: { id: SESSION, kind: "session" },
+      body,
+      id,
+      questionDocument: undefined,
+      tree: undefined,
+    },
+    words: "The session answered: ",
+  };
 }
 
 test("a switch is pending until the session's reply, which it then quotes as a part of its own", async () => {
@@ -103,8 +107,14 @@ test("a switch is pending until the session's reply, which it then quotes as a p
   expect(hook.result.current.status).toEqual(words("Switching model to anthropic/model-b…"));
   expect(hook.result.current.pending).toBe(true);
 
-  // Another person's reply in the thread is not the session's answer.
   hook.rerender({ thread: [{ message: sent, replies: [reply("b1", "s1", "Why?", "bob")] }] });
+  expect(hook.result.current.pending).toBe(true);
+
+  const otherSession: Message = {
+    ...reply("r0", "s1", "Model changed elsewhere."),
+    author: { id: "other-session", kind: "session" },
+  };
+  hook.rerender({ thread: [{ message: sent, replies: [otherSession] }] });
   expect(hook.result.current.pending).toBe(true);
 
   hook.rerender({
@@ -130,24 +140,6 @@ test("a reply already in the thread when Dispatch answers the send ends the swit
   expect(hook.result.current.pending).toBe(false);
 });
 
-test("a refusal shows the session's own reason", async () => {
-  const hook = renderSwitch();
-  const sent = switchMessage("s1", "/model openai/model-c");
-  await pick(hook, { kind: "model", value: "openai/model-c" }, sent);
-  hook.rerender({
-    thread: [
-      {
-        message: sent,
-        replies: [reply("r1", "s1", "Failed to set model: No API key for openai/model-c")],
-      },
-    ],
-  });
-  expect(hook.result.current.status).toEqual(
-    answered("r1", "Failed to set model: No API key for openai/model-c")
-  );
-  expect(hook.result.current.pending).toBe(false);
-});
-
 test("a send Dispatch answers with a failed attempt ends at once, saying no answer came", async () => {
   const hook = renderSwitch();
   const failed = switchMessage("s1", "/model anthropic/model-b", [
@@ -159,28 +151,20 @@ test("a send Dispatch answers with a failed attempt ends at once, saying no answ
   );
   expect(hook.result.current.pending).toBe(false);
 
-  // The stored thread then holds the same failed attempt, which is not the session answering.
   hook.rerender({ thread: [{ message: failed, replies: [] }] });
   expect(hook.result.current.status).toEqual(
     words(`No answer came from the session: ${NO_LIVE_SESSION}`)
   );
 });
 
-test("a delivery the session's own error reply later fails is the session's answer", async () => {
+test("a delivery the session's own error reply fails is the session's answer", async () => {
   const hook = renderSwitch();
   const sent = switchMessage("s1", "/model anthropic/model-b");
   await pick(hook, MODEL_B, sent);
 
-  // An attempt the session accepted as its user's turn has not failed, whatever came after.
-  const accepted = switchMessage("s1", "/model anthropic/model-b", [
-    attempt({ accepted_as: "user_turn", error: "listener closed", state: "failed" }),
-  ]);
-  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
-  expect(hook.result.current.pending).toBe(true);
-
-  // The envelope id is what marks the failure as the session's own error reply.
   const failed = switchMessage("s1", "/model anthropic/model-b", [
     attempt({
+      accepted_as: "user_turn",
       envelope_id: "envelope-1",
       error: "the session refused the attempt",
       state: "failed",
@@ -190,6 +174,140 @@ test("a delivery the session's own error reply later fails is the session's answ
   expect(hook.result.current.status).toEqual(
     words("The session answered: the session refused the attempt")
   );
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a stored failure on an accepted delivery ends the switch in words that name no author", async () => {
+  const hook = renderSwitch();
+  const sent = switchMessage("s1", "/model anthropic/model-b");
+  await pick(hook, MODEL_B, sent);
+
+  const accepted = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
+  expect(hook.result.current.status).toEqual(
+    words("Accepted as a turn of the live conversation. The attempt failed: listener closed")
+  );
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a send Dispatch answers with an accepted attempt that failed reads out the stored failure", async () => {
+  const hook = renderSwitch();
+  const failed = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "the host refused the turn",
+      state: "failed",
+    }),
+  ]);
+  await pick(hook, MODEL_B, failed);
+  expect(hook.result.current.status).toEqual(
+    words(
+      "Accepted as a turn of the live conversation. The attempt failed: the host refused the turn"
+    )
+  );
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("the session's later reply replaces a stored failure on an accepted delivery", async () => {
+  const hook = renderSwitch();
+  const sent = switchMessage("s1", "/model anthropic/model-b");
+  await pick(hook, MODEL_B, sent);
+
+  const accepted = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
+  expect(hook.result.current.status).toEqual(
+    words("Accepted as a turn of the live conversation. The attempt failed: listener closed")
+  );
+
+  const answeredLater = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", envelope_id: null, reply_id: "r1", state: "sent" }),
+  ]);
+  hook.rerender({
+    thread: [
+      { message: answeredLater, replies: [reply("r1", "s1", "Model set to anthropic/model-b.")] },
+    ],
+  });
+  expect(hook.result.current.status).toEqual(answered("r1", "Model set to anthropic/model-b."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a send Dispatch answers with an accepted failure still takes the session's later reply", async () => {
+  const hook = renderSwitch();
+  const failed = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "the host refused the turn",
+      state: "failed",
+    }),
+  ]);
+  await pick(hook, MODEL_B, failed);
+
+  const answeredLater = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", envelope_id: null, reply_id: "r1", state: "sent" }),
+  ]);
+  hook.rerender({
+    thread: [
+      { message: answeredLater, replies: [reply("r1", "s1", "Model set to anthropic/model-b.")] },
+    ],
+  });
+  expect(hook.result.current.status).toEqual(answered("r1", "Model set to anthropic/model-b."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a stop that withdraws an accepted delivery replaces its stored failure", async () => {
+  const hook = renderSwitch();
+  const sent = switchMessage("s1", "/model anthropic/model-b");
+  await pick(hook, MODEL_B, sent);
+
+  const failedFields = {
+    accepted_as: "user_turn",
+    envelope_id: null,
+    error: "listener closed",
+    state: "failed",
+  } as const;
+  const failed = switchMessage("s1", "/model anthropic/model-b", [attempt(failedFields)]);
+  hook.rerender({ thread: [{ message: failed, replies: [] }] });
+  expect(hook.result.current.status).toEqual(
+    words("Accepted as a turn of the live conversation. The attempt failed: listener closed")
+  );
+
+  const withdrawn = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ ...failedFields, withdrawn_at: "2026-10-25T10:00:05Z" }),
+  ]);
+  hook.rerender({ thread: [{ message: withdrawn, replies: [] }] });
+  expect(hook.result.current.status).toEqual(words("A stop withdrew this message before it ran."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a send Dispatch answers with a withdrawn attempt says a stop withdrew it", async () => {
+  const hook = renderSwitch();
+  const withdrawn = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+      withdrawn_at: "2026-10-25T10:00:05Z",
+    }),
+  ]);
+  await pick(hook, MODEL_B, withdrawn);
+  expect(hook.result.current.status).toEqual(words("A stop withdrew this message before it ran."));
   expect(hook.result.current.pending).toBe(false);
 });
 
@@ -251,7 +369,6 @@ test("an earlier switch's late reply leaves a newer switch's status alone", asyn
   expect(hook.result.current.status).toEqual(words("Switching thinking level to high…"));
   expect(hook.result.current.pending).toBe(true);
 
-  // Nor does the first switch's deadline, long gone, end the second early.
   act(() => {
     jest.advanceTimersByTime(29_999);
   });

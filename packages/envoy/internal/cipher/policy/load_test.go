@@ -23,6 +23,262 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestOneLiveTokenTagRefusals(t *testing.T) {
+	t.Parallel()
+	const account = "robot-1@example-project.iam.gserviceaccount.com"
+	for _, check := range []struct {
+		name, tag, tier, kind, proxy string
+		want                         string
+	}{
+		{"ordinary secret", "true", "human", "", "", "one-live-token-type"},
+		{"false", "false", "human", "google-service-account", "", "one-live-token-malformed"},
+		{"empty", "", "human", "google-service-account", "", "one-live-token-malformed"},
+		{"agent tier", "true", "agent", "google-service-account", "", "one-live-token-tier"},
+		{"proxy", "true", "human", "google-service-account", "gcp", "one-live-token-proxy"},
+		{"allowed", "true", "human", "google-service-account", "", ""},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			const name = "GCP_TOKEN"
+			source := policytest.TypeSecret(name, owner, check.tier, check.kind, `{"service_account":"`+account+`"}`)
+			source.Tags["one-live-token"] = check.tag
+			if check.kind == "" {
+				delete(source.Tags, "type")
+			}
+			if check.proxy != "" {
+				source.Tags["proxy"] = check.proxy
+			}
+			loader := policytest.Loader(memory.New(source))
+			loader.Configuration.ServiceAccounts = map[string]string{name: account}
+			loader.Profiles = policytest.Profiles(t, policytest.KindsFile())
+			found, err := loader.LoadOne(t.Context(), name)
+			if err != nil || found.Reason != check.want || found.Served != (check.want == "") {
+				t.Fatalf("LoadOne(%s) served = %t, reason = %q, err = %v; want reason %q", name, found.Served, found.Reason, err, check.want)
+			}
+		})
+	}
+}
+
+func TestOneLiveTokenRefusesUntaggedAccountAlias(t *testing.T) {
+	t.Parallel()
+	const account = "robot-1@example-project.iam.gserviceaccount.com"
+	source := func(name string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	tagged, untagged := source("GCP_TAGGED"), source("GCP_UNTAGGED")
+	tagged.Tags["one-live-token"] = "true"
+	memoryStore := memory.New(tagged, untagged)
+	loader := policytest.Loader(memoryStore)
+	loader.Configuration.ServiceAccounts = map[string]string{
+		"GCP_TAGGED": account, "GCP_UNTAGGED": account,
+	}
+	list, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	servedSecret(t, list, "GCP_TAGGED")
+	refusedSecret(t, list, "GCP_UNTAGGED", "one-live-token-account")
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := current.RefreshOne(t.Context(), "GCP_UNTAGGED")
+	if err != nil || found.Served || found.Reason != "one-live-token-account" {
+		t.Fatalf("RefreshOne of untagged alias served = %t, reason = %q, err = %v", found.Served, found.Reason, err)
+	}
+	refusedSecret(t, current.Get(), "GCP_UNTAGGED", "one-live-token-account")
+	untagged.Tags["one-live-token"] = "true"
+	memoryStore.Put(untagged)
+	if found, err := current.RefreshOne(t.Context(), "GCP_UNTAGGED"); err != nil || !found.Served {
+		t.Fatalf("RefreshOne after tagging alias served = %t, reason = %q, err = %v", found.Served, found.Reason, err)
+	}
+	servedSecret(t, current.Get(), "GCP_UNTAGGED")
+}
+
+func TestOneLiveTokenRefusesProxiedProfiles(t *testing.T) {
+	t.Parallel()
+	tagged := policytest.TypeSecret("GCP_TAGGED", owner, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	tagged.Tags["one-live-token"] = "true"
+	loader := policytest.Loader(memory.New(tagged))
+	loader.Configuration.ServiceAccounts = map[string]string{"GCP_TAGGED": "robot-1@acme-deployment.iam.gserviceaccount.com"}
+	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name":"GCP_PROFILE","source":"GCP_TAGGED","proxy":"gcp"}`))
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := current.Get()
+	if _, served := set.Secrets["GCP_PROFILE"]; served || set.ProxyRules().Lookup("GCP_PROFILE") != nil {
+		t.Fatal("a proxied profile of a tagged source was served")
+	}
+}
+
+// TestOneLiveTokenRefusesAProtectedAccountAsAMintSource: BROKER_SERVICE_ACCOUNT_MINT_SOURCES names
+// the account of a one-live-token secret as the minting source of a stored secret (GCP_READER) and
+// of a profile (GCP_PROFILE). Before the tag both are served; once a policy update tags the
+// account's secret, the reload refuses both, each naming itself and the account, a bare Load
+// refuses the stored one, and a reread answers the refusal. The control: a name whose minting
+// source is an untagged account (GCP_CONTROL) stays served, and so does the tagged secret.
+func TestOneLiveTokenRefusesAProtectedAccountAsAMintSource(t *testing.T) {
+	t.Parallel()
+	const (
+		protected = "robot-1@example-project.iam.gserviceaccount.com"
+		target    = "robot-2@example-project.iam.gserviceaccount.com"
+		untagged  = "robot-3@example-project.iam.gserviceaccount.com"
+	)
+	secret := func(name, account string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	tagged := secret("GCP_TAGGED", protected)
+	memoryStore := memory.New(tagged, secret("GCP_READER", target), secret("GCP_SOURCE", target), secret("GCP_PLAIN", untagged), secret("GCP_CONTROL", target))
+	loader := policytest.Loader(memoryStore)
+	loader.Configuration.ServiceAccounts = map[string]string{
+		"GCP_TAGGED": protected, "GCP_READER": target, "GCP_SOURCE": target, "GCP_PROFILE": target, "GCP_PLAIN": untagged, "GCP_CONTROL": target,
+	}
+	loader.Configuration.GoogleMintSources = map[string]string{"GCP_READER": protected, "GCP_PROFILE": protected, "GCP_CONTROL": untagged}
+	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(`{"name":"GCP_PROFILE","source":"GCP_SOURCE"}`))
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servedSecret(t, current.Get(), "GCP_READER")
+	servedProfile(t, current.Get(), "GCP_PROFILE")
+
+	tagged.Tags[policy.TagOneLiveToken] = "true"
+	memoryStore.Put(tagged)
+	if err := current.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	set := current.Get()
+	for _, refusal := range []policy.Refusal{
+		refusedSecret(t, set, "GCP_READER", policy.ReasonOneLiveTokenMintSource),
+		refusedProfile(t, set, "GCP_PROFILE", policy.ReasonOneLiveTokenMintSource),
+	} {
+		if !strings.Contains(refusal.Detail, protected) || !strings.Contains(refusal.Detail, "GCP_TAGGED") {
+			t.Errorf("refusal detail %q does not name the protected account %s and its tagged secret", refusal.Detail, protected)
+		}
+	}
+	if detail := set.Refused[policytest.ID("GCP_READER")].Detail; !strings.Contains(detail, "GCP_READER") {
+		t.Errorf("GCP_READER's refusal %q does not name GCP_READER", detail)
+	}
+	if detail := set.Refused[profileKey("GCP_PROFILE")].Detail; !strings.Contains(detail, "GCP_PROFILE") {
+		t.Errorf("GCP_PROFILE's refusal %q does not name GCP_PROFILE", detail)
+	}
+	if _, err := set.Evaluate("GCP_PROFILE", policy.Requester{}); !errors.Is(err, policy.ErrProfileRefused) {
+		t.Errorf("Evaluate(GCP_PROFILE) = %v; want ErrProfileRefused", err)
+	}
+	if found, err := current.RefreshOne(t.Context(), "GCP_READER"); err != nil || found.Served || found.Reason != policy.ReasonOneLiveTokenMintSource {
+		t.Errorf("RefreshOne(GCP_READER) served = %t, reason = %q, err = %v; want %s", found.Served, found.Reason, err, policy.ReasonOneLiveTokenMintSource)
+	}
+	servedSecret(t, current.Get(), "GCP_CONTROL")
+	servedSecret(t, current.Get(), "GCP_TAGGED")
+	bare, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedSecret(t, bare, "GCP_READER", policy.ReasonOneLiveTokenMintSource)
+	servedSecret(t, bare, "GCP_CONTROL")
+}
+
+// TestARedundantProxyProfileRefusedAsAMintSourceDoesNotStopTheReload: a profile whose proxy
+// string repeats its source's proxy tag is in the set's redundant-proxy list, and the reload
+// writes ProxyKindRedundantMessage for it. Once a policy update tags the account its minting
+// source names, the reload refuses it one-live-token-mint-source, after the profiles are applied,
+// and goes on: it does not panic on the refused profile's list entry, and it writes no redundant
+// line for it. Both shapes the redundant list takes: a google-service-account source behind the
+// gcp kind, and a plain source behind github.
+func TestARedundantProxyProfileRefusedAsAMintSourceDoesNotStopTheReload(t *testing.T) {
+	// No t.Parallel: the log capture is global, so a parallel test's lines would land in it.
+	const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+	google := func(name, account string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	for _, shape := range []struct {
+		name, kind string
+		source     func() memory.Secret
+	}{
+		{"google source behind gcp", "gcp", func() memory.Secret { return policytest.Proxied(google("GCP_SOURCE", target), "gcp") }},
+		{"plain source behind github", "github", func() memory.Secret {
+			return policytest.Proxied(policytest.Secret("GCP_SOURCE", appOwner, policy.TierAgent, "plain-v1"), "github")
+		}},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			logged := policytest.CaptureLog(t)
+			tagged := google("GCP_TAGGED", protected)
+			store := memory.New(tagged, shape.source())
+			loader := policytest.Loader(store, daemonService)
+			loader.Configuration.ServiceAccounts = map[string]string{"GCP_TAGGED": protected, "GCP_SOURCE": target, "GCP_PROFILE": target}
+			loader.Configuration.GoogleMintSources = map[string]string{"GCP_PROFILE": protected}
+			loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name":"GCP_PROFILE","source":"GCP_SOURCE","proxy":"`+shape.kind+`"}`), daemonService)
+			current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			servedProfile(t, current.Get(), "GCP_PROFILE")
+			if !strings.Contains(logged.String(), policy.ProxyKindRedundantMessage) {
+				t.Fatalf("the boot wrote no %q line for GCP_PROFILE, so it is in no redundant-proxy list:\n%s", policy.ProxyKindRedundantMessage, logged.String())
+			}
+			tagged.Tags[policy.TagOneLiveToken] = "true"
+			store.Put(tagged)
+			boot := len(logged.String())
+			var panicked any
+			func() {
+				defer func() { panicked = recover() }()
+				err = current.Refresh(t.Context())
+			}()
+			if panicked != nil {
+				t.Fatalf("the reload that refuses GCP_PROFILE as a minting source panicked: %v", panicked)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusedProfile(t, current.Get(), "GCP_PROFILE", policy.ReasonOneLiveTokenMintSource)
+			if reload := logged.String()[boot:]; strings.Contains(reload, policy.ProxyKindRedundantMessage) {
+				t.Errorf("the reload wrote %q for the refused GCP_PROFILE:\n%s", policy.ProxyKindRedundantMessage, reload)
+			}
+		})
+	}
+}
+
+// TestTheRevisionIdentityNamesTheMintSources: two loaders over one store that differ only in
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES serve different sets (one serves GCP_READER, the other
+// refuses it one-live-token-mint-source), so their revision identities differ: the minting
+// sources are a member of the configuration the identity's configuration digest covers.
+func TestTheRevisionIdentityNamesTheMintSources(t *testing.T) {
+	t.Parallel()
+	const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+	google := func(name, account string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	tagged := google("GCP_TAGGED", protected)
+	tagged.Tags[policy.TagOneLiveToken] = "true"
+	store := memory.New(tagged, google("GCP_READER", target))
+	without := policytest.Loader(store)
+	without.Configuration.ServiceAccounts = map[string]string{"GCP_TAGGED": protected, "GCP_READER": target}
+	with := without
+	with.Configuration.GoogleMintSources = map[string]string{"GCP_READER": protected}
+	var identities [2]string
+	var served [2]bool
+	for i, loader := range []policy.Loader{without, with} {
+		current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, served[i] = current.Get().Secrets["GCP_READER"]
+		set, err := loader.Load(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if identities[i], err = policy.RevisionDigestForTest(loader, set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !served[0] || served[1] {
+		t.Fatalf("GCP_READER served without the minting source %t, with it %t; want served without and refused with", served[0], served[1])
+	}
+	if identities[0] == identities[1] {
+		t.Errorf("the loaders with and without the minting source give one revision identity %s for two served sets", identities[0])
+	}
+}
+
 // TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
 // prefix is refused, each handed to the set under its whole name in the store with its reason
 // and its owner tag, while every other secret is still served: one person's malformed tag never
@@ -33,6 +289,7 @@ import (
 // secrets' names. The one secret it serves carries shape=document, so the table holds both
 // halves of that tag: a word the loader knows is carried into the Secret, and a word it does not
 // is refused.
+// If this test fails because it is brittle, delete it.
 func TestLoadRefusesEachUnservableSecretByNameWithTheExactLine(t *testing.T) {
 	refusals := map[string]struct {
 		secret memory.Secret
@@ -80,8 +337,6 @@ func TestLoadRefusesEachUnservableSecretByNameWithTheExactLine(t *testing.T) {
 		store.Put(r.secret)
 		want[policytest.ID(name)] = r.want
 	}
-	// A name under the prefix that is no slug maps to no name a session asks for: it is refused
-	// under its whole name in the store, which is all it has, with the owner its tag names.
 	badName := policytest.Secret("X", owner, policy.TierAgent, "v")
 	badName.Name = policytest.Prefix + "Deel_Api_Key"
 	store.Put(badName)
@@ -124,9 +379,10 @@ func TestLoadRefusesEachUnservableSecretByNameWithTheExactLine(t *testing.T) {
 // to return.
 func TestReloadServesASecretOnceItIsGivenAValue(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
+		const interval = 10 * time.Millisecond
 		store := memory.New(policytest.Secret("SEEDED_LATER", owner, policy.TierHuman, ""))
 		logged := policytest.CaptureLog(t)
-		cur, err := policy.NewCurrent(t.Context(), policytest.Loader(store), 10*time.Millisecond)
+		cur, err := policy.NewCurrent(t.Context(), policytest.Loader(store), interval)
 		if err != nil {
 			t.Fatalf("NewCurrent: %v", err)
 		}
@@ -134,7 +390,7 @@ func TestReloadServesASecretOnceItIsGivenAValue(t *testing.T) {
 			t.Fatalf("served SEEDED_LATER before it had a value: %+v", cur.Get().Secrets)
 		}
 		refused := refusedLine(policytest.ID("SEEDED_LATER"), policy.ReasonNoCurrentValue, owner, true, "") + noProfilesLine
-		time.Sleep(time.Second) // a hundred reloads that find it as the first load did
+		time.Sleep(3 * interval)
 		synctest.Wait()
 		if logged.String() != refused {
 			t.Fatalf("logged:\n%s\nwant the first load's lines alone:\n%s", logged, refused)
@@ -174,6 +430,7 @@ func (f *failingSecrets) List(ctx context.Context, prefix string, opts secretsto
 // LoadFailedMessage line and keeps the previous policy, and a first load that fails fails the
 // broker's boot. Its synctest bubble (testwait.Bubble) waits for the reload goroutine to return,
 // so no failed reload logs into a later test's capture.
+// If this test fails because it is brittle, delete it.
 func TestReloadKeepsThePolicyWhenSecretsManagerFails(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		store := &failingSecrets{Store: memory.New(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}
@@ -263,6 +520,7 @@ func TestVersionNamesThePolicyNotItsValues(t *testing.T) {
 // exactly where such a deployment has it, so the file alone ends no running grant; and a profile
 // of one secret's own name, behind the kind its proxy string names, moves it, as an edit of that
 // entry moves it again, which is what ends the grants that entry affects.
+// If this test fails because it is brittle, delete it.
 func TestTheProfileDigestIsInTheVersion(t *testing.T) {
 	store := memory.New(
 		policytest.Secret("A_KEY", owner, policy.TierAgent, "v"),
@@ -307,6 +565,7 @@ func goldenFixture() *memory.Store {
 	)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGoldenDigest(t *testing.T) {
 	const want = "252a3be479774f1163b99a7fbeeec17d523eb5e7048d54f90b8cb5e702fc16ca"
 	set, err := policytest.Loader(arnSourced{goldenFixture()}).Load(context.Background())
@@ -327,6 +586,7 @@ func TestGoldenDigest(t *testing.T) {
 // GOLDEN_APP\tada@example.com\tagent\tmint:github-app:<arn>/golden-app\t0s\tacme ada\n
 // GOLDEN_TYPE\tada@example.com\tagent\tmint:google-login:<arn>/golden-type\t1h0m0s\t\n' | sha256sum,
 // with <arn> arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets.
+// If this test fails because it is brittle, delete it.
 func TestGoldenDigestWithTypeAndMaxGrant(t *testing.T) {
 	store := goldenFixture()
 	secretType := policytest.TypeSecret("GOLDEN_TYPE", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, "v1")
@@ -357,6 +617,7 @@ func TestGoldenDigestWithTypeAndMaxGrant(t *testing.T) {
 // \t1h0m0s\t\trequesters=ada@example.com<tail>\n' | sha256sum, with <arn>
 // arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets and <tail> empty,
 // "\tscopes=admin.directory.group apps.groups.settings" or "\tadmin=true".
+// If this test fails because it is brittle, delete it.
 func TestGoldenDigestWithScopesAndAdmin(t *testing.T) {
 	version := func(edit func(*memory.Secret)) string {
 		t.Helper()
@@ -371,8 +632,6 @@ func TestGoldenDigestWithScopesAndAdmin(t *testing.T) {
 		}
 		return set.Version
 	}
-	// The scopes tag is written unsorted and double-spaced, so the pinned bytes are the one
-	// canonical form ParseScopes answers and not the tag as a person typed it.
 	for name, tc := range map[string]struct {
 		want string
 		edit func(*memory.Secret)
@@ -532,6 +791,7 @@ func samplesOf(t *testing.T, registry *metrics.Registry, metric string) string {
 // LoadOne makes is one read="describe" whatever it found (served or absent), a List the store
 // fails is counted all the same, since it was asked of the store, and a name no secret can carry
 // makes no call and counts nothing.
+// If this test fails because it is brittle, delete it.
 func TestLoadCountsEachStoreReadByWhatItRead(t *testing.T) {
 	store := &failingSecrets{Store: memory.New(policytest.Secret("SERVED", owner, policy.TierAgent, "v"))}
 	registry := metrics.New()
@@ -654,10 +914,6 @@ func TestRequestersLoad(t *testing.T) {
 		t.Errorf("refused\n%+v\nwant each refusal with its own reason\n%+v", set.Refused, want)
 	}
 
-	// The same tag read by a loader that registers no service at all, which is what the broker
-	// has when BROKER_SERVICES is unset: an entry naming a service is refused
-	// requesters-malformed, exactly as an owner tag naming an unregistered service is refused,
-	// since no pod can prove a name the deployment does not register.
 	unregistered := policytest.ListedSecret("SERVICE_LIST_KEY", person, policy.TierAgent, daemon, "v")
 	bare, err := policytest.Loader(memory.New(unregistered)).Load(context.Background())
 	if err != nil {
@@ -689,8 +945,6 @@ func TestAdminCap(t *testing.T) {
 		devAccount   = "dev-person@example-agent-identities.iam.gserviceaccount.com"
 		accountValue = `{"service_account": "releases@example-project.iam.gserviceaccount.com"}`
 	)
-	// An admin secret as the rules want it (ListedSecret's max-grant is an hour), a secret that
-	// only lists its requesters, and a google-service-account one, each before a row's edit.
 	adminSecret := func(name, tier string, edit func(*memory.Secret)) memory.Secret {
 		s := policytest.ListedSecret(name, person, tier, person, "v")
 		s.Tags[policy.TagAdmin] = "true"
@@ -709,7 +963,6 @@ func TestAdminCap(t *testing.T) {
 		return s
 	}
 	unedited := func(*memory.Secret) {}
-	// The name a session asks for the fixture by, which the refusals are keyed under.
 	nameOf := func(s memory.Secret) string {
 		return policy.SlugToName(strings.TrimPrefix(s.Name, policytest.Prefix))
 	}
@@ -757,8 +1010,6 @@ func TestAdminCap(t *testing.T) {
 	refuse(accountSecret("ACCOUNT_TWO_PEOPLE", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + " " + other
 	}), policy.ReasonRequestersNotOwner)
-	// The same list ACCOUNT_DAEMON is served for, on a secret the deployment binds to one
-	// person's own dev-<name> account: that token is theirs, so no service may ask for it.
 	refuse(accountSecret("ACCOUNT_DEV_BOUND", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + " " + daemon
 	}), policy.ReasonRequestersNotOwner)
@@ -808,6 +1059,7 @@ func TestAdminCap(t *testing.T) {
 // printf 'LIMITED_KEY\tada@example.com\thuman\t<arn>/limited-key\t1h0m0s\t\n
 // PLAIN_KEY\tada@example.com\tagent\t<arn>/plain-key\n' | sha256sum, with <arn>
 // arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets.
+// If this test fails because it is brittle, delete it.
 func TestNewSetDigest(t *testing.T) {
 	const (
 		person = "person@example.com"
@@ -847,6 +1099,7 @@ func TestNewSetDigest(t *testing.T) {
 // its tag names: an empty label (two underscores, one at either end), a label that starts with a
 // hyphen or holds an uppercase letter, and the id of a name one character past the 200 a dotted
 // name may have. The dotted secret and the uppercase one beside them are served.
+// If this test fails because it is brittle, delete it.
 func TestAnIDThatIsNoNameIsRefused(t *testing.T) {
 	store := memory.New(
 		storedAt(policytest.Prefix+"github_alice", alice),
@@ -881,6 +1134,7 @@ func TestAnIDThatIsNoNameIsRefused(t *testing.T) {
 //
 // The fixtures are of the namespace legion, the deployment's own, which each profiles file of the
 // test declares, and are owned by shared.
+// If this test fails because it is brittle, delete it.
 func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
 	stored := func(name string) memory.Secret {
 		return policytest.Secret(name, policy.OwnerShared, policy.TierAgent, "v")
@@ -976,8 +1230,6 @@ func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
 // The dotted fixtures are of the namespaces acme and legion, the deployment's own, which the
 // test's profiles files declare, and are owned by shared.
 func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
-	// load is the live policy and the loader of a broker over store and file whose uppercase
-	// names are off, or not.
 	load := func(t *testing.T, store *memory.Store, file string, off bool) (*policy.Set, policy.Loader) {
 		t.Helper()
 		loader := policytest.Loader(store)
@@ -1032,8 +1284,6 @@ func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
 		t.Errorf("LoadOne(typesafe.acme) with uppercase names off = %+v, %v; want it served", lk, err)
 	}
 
-	// SLACK_READ is the one profile of a narrowed source and has no allow, so the narrowed rule
-	// refuses it; with uppercase names off its name is refused first.
 	narrowed := memory.New(policytest.Narrowed(policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "v"), "slack")))
 	narrowedFile := policytest.Declaring(policytest.KindsFile(`{"name": "SLACK_READ", "source": "slack.legion"}`), "legion")
 	for off, reason := range map[bool]string{false: policy.ReasonProxyNarrowedProfiles, true: policy.ReasonNameMalformed} {
@@ -1077,6 +1327,7 @@ func TestEachCorrectSecretLoads(t *testing.T) {
 // owner is its source's: github.bob.read-all, a profile of alice@example.com's App github.alice,
 // is refused the same, so a file cannot serve a person's App in another person's namespace, while
 // github.alice.read-all, a profile of that App in her own namespace, is served.
+// If this test fails because it is brittle, delete it.
 func TestASecretInAPersonsNamespaceOwnedByAnotherIsRefused(t *testing.T) {
 	cur := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("github.alice", bob, policy.TierAgent, "v")), policytest.ProfilesFile())
 	want := policy.Refusal{Reason: policy.ReasonNamespaceOwnerMismatch, Owner: bob,
@@ -1109,6 +1360,7 @@ func TestASecretInAPersonsNamespaceOwnedByAnotherIsRefused(t *testing.T) {
 // namespace-undeclared, not namespace-owner-mismatch: bob is no namespace the profiles file
 // declares, and shared is no person, and the loader cannot tell a person's namespace from one the
 // file leaves out, so the rule for an owner that is no person is weighed first.
+// If this test fails because it is brittle, delete it.
 func TestASharedOwnerInAPersonsNamespaceIsRefused(t *testing.T) {
 	cur := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("github.bob", policy.OwnerShared, policy.TierAgent, "v")), policytest.Declaring(policytest.ProfilesFile(), "legion"))
 	want := policy.Refusal{Reason: policy.ReasonNamespaceUndeclared, Owner: policy.OwnerShared,

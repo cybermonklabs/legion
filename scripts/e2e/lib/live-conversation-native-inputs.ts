@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
 import { AGENT_STREAM_LIMITS } from "../../../packages/contracts/src/agent-stream";
 
-export const nativeClaudePin = "2.1.311";
+export const nativeClaudePin = readFileSync(
+  new URL("../../../.claude-code-pin", import.meta.url),
+  "utf8"
+).trim();
 export type NativeAttachmentProfile = "plan" | "normal" | "mentions";
 
 export const nativeStartupPrompt = "Reply CONVERSATION-CLAUDE-READY and call no tools.";
@@ -37,7 +41,6 @@ export const normalNativeTurns = [
 export const planNativeTurns = [
   "begin",
   "write-todo",
-  // Claude does not remind the model until it has taken ten steps without another TodoWrite.
   ...Array.from({ length: 12 }, (_, index) => `todo-step-${index + 1}`),
   "end",
 ];
@@ -71,7 +74,6 @@ function mentionWords(first: string, tail: string, chars: number): string {
   return start + fill.repeat(Math.ceil(remaining / fill.length)).slice(0, remaining) + end;
 }
 
-// No trailing newline: the authored words, not a renderer wrapper, meet the public boundary.
 export const nativeMentionWords = {
   fit: mentionWords(
     nativeMentionMarkers.fitFirst,

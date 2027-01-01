@@ -8,11 +8,14 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DatadogRum } from "@datadog/browser-rum-slim";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
+  createAsk,
   createBroadcast,
   createComment,
   createIssue,
@@ -22,34 +25,49 @@ import {
   createProject,
   createProjectDocument,
   dashboardOrigin,
+  e2eAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
   uploadIssueFile,
+  userHeaders,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { setModelRules } from "./fake-model-helpers";
+import { controlRow } from "./filters";
 import {
   binaryB,
   type DispatchProcess,
-  dispatchProcesses,
   pinnedTo,
   processPinCookie,
   processPinHeader,
+  responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
+import { commentField, refPicker } from "./ref-picker";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import { recordTabReloads, tabReloads } from "./shell";
+import { answerAgentStream } from "./stack-bus";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
+import { PNG_RED } from "./tiny-pictures";
 import {
   type Dist,
   distCommit,
@@ -60,61 +78,24 @@ import {
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
+import { testTone } from "./wav-fixture";
 
-/**
- * A rolling release of Dispatch runs two builds at once behind one load balancer: a page one
- * build's process served names chunks only that build emitted, and the other process may be the
- * one asked for them. Here Dispatch A serves this tree's web dist, and Dispatch B serves the web
- * dist of a release: CI's previous release, or the deployed release a tester names, as
- * packages/envoy/scripts/build-dispatch-build.sh builds either (`DISPATCH_E2E_WEB_DIST_B`, or the
- * `web/` beside `DISPATCH_E2E_BINARY_B`). B is never a second build of this tree. Before any row
- * the pair is read file by file (e2e/two-builds-pair.ts) and said: one build, where B's dist
- * equals A's, or two builds, with the lazily loaded files only the outgoing build of a roll holds
- * in each direction (its witnesses). The file runs only in a run that names that B
- * (`twoBuildsSpecs`, e2e/playwright.config.ts): without one, B serves A's dist and there is no
- * pair to read.
- *
- * The walk rows open every route of the app with its page from one process and every `/assets/`
- * request pinned to the other. Each must render, ask for no asset that fails, and between the
- * routes ask for every script and stylesheet its build emitted. Where the run serves browser RUM
- * (`startsRum`), the Inbox also checks that Dispatch forwards the real SDK's view to the loopback
- * intake. The focus rows read the new-version notice while both builds are live and once only
- * A's is. The roll rows open a tab of one build, stop every process of that build
- * (e2e/process-control.ts), and have that tab fetch each of its lazy files from the process left
- * and walk every route in the same document. Where the pair lacks a witness in either direction,
- * the retention rows run the roll again with B serving the newest earlier release that holds
- * witnesses both ways (e2e/tools/retention-pair.ts). A missing asset answers 404 with a JSON body
- * from each process.
- */
-
-/** Each process's web dist, as e2e/run-server.sh serves it: from e2e/harness-processes.ts, so this
- *  spec and e2e/cross-build.multiprocess.e2e.ts read one answer rather than two. */
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
-/** The pair this run was given, as the `beforeAll` below read it. */
 interface GivenPair {
   readonly dists: Record<DispatchProcess, Dist>;
   readonly verdict: PairVerdict;
-  /** The verdict in one line, which the run's log and every row's annotation carry and the
-   *  retention rows skip with. */
   readonly line: string;
 }
 
 let given: GivenPair;
 
-/** A direction's witnesses as a verdict line counts them: how many, and the first. */
 function witnessCount(direction: string, witnesses: readonly string[]): string {
   return `${direction} witnesses ${witnesses.length} (${witnesses[0] ?? "none"})`;
 }
 
-/** Scripts and stylesheets of a build that no route can load, each with the reason and the
- *  source that makes it so. None today: every chunk either build emits is loaded by a route or
- *  a lazy piece the walk opens. */
 const unreachable: readonly { readonly file: RegExp; readonly reason: string }[] = [];
 
-// The pair decides what the rows below can show, so it is read once, before any row, and said in
-// the log and in an annotation every row carries. Equal dists fail nothing here: the walk and the
-// focus rows run them as one build, and the retention rows below show what one build cannot.
 test.beforeAll(() => {
   const dists: Record<DispatchProcess, Dist> = {
     a: readDist(webDists.a),
@@ -132,23 +113,19 @@ test.beforeAll(() => {
   console.log(line);
 });
 
-// The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log
-// is not in the database, so it is cleared here for the rows that read which process answered.
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
 
-/** The machine the seeded session reports. It reports it as `machine_id` and no `host`, which
- *  the fake Envoy answers as the session's host (e2e/fake-envoy.ts), so this is the machine
- *  `/machines` lists and `/machines/:machine` draws. */
+let stopAgentStream: (() => Promise<void>) | undefined;
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
+});
+
 const machine = "two-builds-host";
 
-/** The window `/machines/:machine` draws: a three-pane window as tmux 3.5a writes it, `%0` over
- *  `%1` beside `%2`. The seeded session sits in `%0`, so the page draws a real window rather
- *  than saying it has none, and the drawing runs the layout parser. Its narrowest pane is 39 of
- *  80 columns and 11 of 24 rows, which the walk's window is wide enough to draw rather than list
- *  (a pane under 96 px wide or 42 px tall makes the window a list, WindowDrawing.tsx): panes of
- *  this window hold those at any drawing wider than 192 px. */
 const windowLayout = "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]";
 
 const session: FakeSession = {
@@ -156,7 +133,6 @@ const session: FakeSession = {
   dir: "/workspaces/two-builds",
   machine_id: machine,
   roles: ["planner"],
-  // The live view's stream hook takes a session uuid only, as a real session id is.
   session_id: "019a2b3c-0559-7000-8000-000000000559",
   title: "Two builds planner",
   tmux_place: {
@@ -173,44 +149,32 @@ const session: FakeSession = {
   },
 };
 
-/** The text each seeded thing shows, which its route's landmark finds. */
 const shown = {
   agentReply: "The release notes are read.",
+  answer: "Both builds serve the rollout.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
   issue: "Roll out two builds",
   issueArtifact: "These notes track the rollout.",
+  picture: "The rollout page as I see it.",
   spec: "Both builds serve every page.",
+  treeIssue: "Draw both builds in one outline",
+  treePost: "Each build draws the outline the other build wrote.",
+  treeRequirement: "Every row of the outline loads from either build.",
 };
 
-/** The list the issue message carries under its diagram and its code, drawn from the tree the
- *  server read the message into: a stored text is parsed nowhere, however long it is
- *  (features/refs/markdown-engine.ts), and the walk's point here is that the whole of it is drawn
- *  from a build's own chunks. It rides the message rather than the comment because the
- *  Conversation draws a message's body whole, where a comment card shows a preview until its
- *  thread is opened. */
 const longListItems = 300;
 const longList = "- a rollout step\n".repeat(longListItems);
 
-/** The notes the agent's turn carries under its first line, long enough that the page parses the
- *  turn in the Markdown parse worker rather than on its own thread (`markdownWorkerThreshold`,
- *  features/refs/markdown-worker-threshold.ts). They ride the live agent turn because it is one
- *  of the three texts Dispatch does not store, and so one of the three the worker still parses:
- *  every stored text arrives with the tree the server read it into. The walk asks for every chunk
- *  a build emits, the parse worker's among them, and a reader on a rolling deploy meets exactly
- *  this: a turn whose formatting arrives from a worker whose code one build served and whose page
- *  another did. Derived from the threshold with a margin, so the turn stays the worker's wherever
- *  that value is set. */
 const agentReplyNote = "- a release note\n";
 const agentReplyNotes = Math.ceil(markdownWorkerThreshold / agentReplyNote.length) + 50;
 const agentReply = `${shown.agentReply}\n\n${agentReplyNote.repeat(agentReplyNotes)}`;
 
-/** The issue message's flowchart, from one node to the other, which draws only once the Mermaid
- *  renderer's worker has run. */
 const diagram = { from: "Canary", to: "Rollout" };
 
-/** Who posts the issue message: an agent, as messages are. */
+const askedInBar = "two builds";
+
 const messageAuthor = {
   actor: { id: "e2e-two-builds-agent", kind: "session" as const },
   as: "agent" as const,
@@ -220,19 +184,63 @@ interface Seeded {
   readonly agentArtifact: string;
   readonly broadcast: string;
   readonly document: string;
+  readonly inheritedAsk: string;
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly issueTone: string;
   readonly priority: string;
+  readonly treeIssue: string;
+  readonly treePost: string;
+  readonly treeRequirement: string;
 }
 
-/** What every route needs to show its own content rather than an empty or missing state: a
- *  project with an architecture source, an issue with a spec, a child, a comment, a message
- *  holding a Mermaid diagram and a block of code in each language Dispatch highlights, a document
- *  artifact, a project document, a live session with a broadcast, a replayed conversation and a
- *  picture, a priority with a description and an issue in flight that advances it, and the
- *  delivery timeline's runs. */
-async function seedEveryRoute(): Promise<Seeded> {
+async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "treeRequirement">> {
+  const issue = (await createIssue({ project: "CORE", title: shown.treeIssue })).key;
+  const posted = await fetch(new URL(`/api/v2/issues/${issue}/comments`, baseUrl), {
+    body: JSON.stringify({ body: shown.treePost, under: `dispatch://${issue}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `the post in the tree: ${await posted.clone().text()}`).toBe(true);
+  const post = ((await posted.json()) as { readonly id: string }).id;
+  const proposed = await fetch(new URL(`/api/v2/issues/${issue}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: messageAuthor.actor,
+      ops: [
+        {
+          kind: "requirement",
+          op: "create",
+          text: shown.treeRequirement,
+          under: `dispatch://${issue}/comment/${post}`,
+        },
+      ],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(proposed.status, `the requirement in the tree: ${await proposed.clone().text()}`).toBe(
+    200
+  );
+  const answer: { readonly nodes: readonly { readonly address: string }[] } = await proposed.json();
+  const [requirement] = answer.nodes;
+  if (requirement === undefined) throw new Error("the proposal wrote no requirement");
+  return {
+    treeIssue: issue,
+    treePost: post,
+    treeRequirement: requirement.address.replace(/^dispatch:\/\//, ""),
+  };
+}
+
+async function seedEveryRoute(dist: Dist): Promise<Seeded> {
+  expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
+  expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: { text: JSON.stringify({ answer: shown.answer, block: { kind: "none" } }) },
+    },
+  ]);
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
   await seedFakeGithub({
@@ -246,10 +254,19 @@ async function seedEveryRoute(): Promise<Seeded> {
   expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
   const issue = await createIssue({
     project: "CORE",
+    priority: 1,
     spec: `# Rollout\n\n${shown.spec}`,
     title: shown.issue,
   });
-  await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
+  const child = await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
+  const inheritedAsk = await createAsk(
+    child.key,
+    {
+      options: [{ label: "Proceed" }, { label: "Wait" }],
+      question: "Can the rollout proceed?",
+    },
+    messageAuthor
+  );
   await createComment(issue.key, { body: shown.comment });
   await createMessage(
     issue.key,
@@ -271,13 +288,15 @@ async function seedEveryRoute(): Promise<Seeded> {
     contentType: "text/plain",
     name: "rollout.txt",
   });
+  const issueTone = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(testTone()),
+    contentType: "audio/wav",
+    name: "rollout.wav",
+  });
   const document = await createProjectDocument("CORE", {
-    content: `# Handbook\n\n${shown.document}\n`,
+    content: `# Handbook\n\n${shown.document}\n\ndispatch://issues?project=CORE\n`,
     name: "handbook.md",
   });
-  // The priorities page draws its table only where a priority is written, and a priority's own
-  // page draws the work advancing it, so one priority is written with an issue in flight under
-  // it; the page's tabs for its two fault lists are drawn whatever those hold.
   const priority = await createPriority({
     description: "Every page is served from either build while a release overlaps the two.",
     owner: "alice",
@@ -290,9 +309,17 @@ async function seedEveryRoute(): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
-  await publishAgentStreamFrame(
-    session.session_id,
-    {
+  stopAgentStream = await answerAgentStream(session.session_id, {
+    history: {
+      "picture-1": {
+        frames: [],
+        image: { data: PNG_RED },
+        kind: "history",
+        session_id: session.session_id,
+        v: 1,
+      },
+    },
+    replay: {
       frames: [
         {
           kind: "message",
@@ -318,95 +345,229 @@ async function seedEveryRoute(): Promise<Seeded> {
           seq: 2,
           v: 1,
         },
+        {
+          kind: "message",
+          message: {
+            at: 3_000,
+            id: "u3000",
+            images: [
+              {
+                bytes: Buffer.byteLength(PNG_RED, "base64"),
+                cursor: "picture-1",
+                mimeType: "image/png",
+              },
+            ],
+            parts: [
+              { text: shown.picture, type: "text" },
+              { text: "[image]", type: "text" },
+            ],
+            role: "user",
+            streaming: false,
+          },
+          seq: 3,
+          v: 1,
+        },
       ],
       session_id: session.session_id,
       v: 1,
     },
-    "replay"
-  );
+  });
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
-  await seedDeliveryFixture();
+  await seedDeliverySettings();
+  if (hasChunk(dist, "DeliveryPage")) {
+    await sql(
+      `INSERT INTO delivery_pull_requests (
+         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+       ) VALUES
+         ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
+          '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, null, ARRAY[]::text[], false),
+         ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
+          '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`
+    );
+  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
     document: document.artifact.slug,
+    inheritedAsk: inheritedAsk.id,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    issueTone: issueTone.artifact.slug,
     priority: priority.id,
+    ...(await seedTree()),
   };
 }
 
-/** One page load of the walk: the route of `walkRoutes` it opens, the address, what on the page
- *  shows the route rendered its own content, and the lazy pieces that content needed. */
 interface Visit {
   readonly route: WalkRoutePath;
   readonly url: string;
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
-  /** Opens with the new issue page turned on for alice, which stays on for every visit after it:
-   *  so it is the walk's last visit (`walkOf`). */
+  readonly press?: (page: Page) => Locator;
+  readonly asks?: string;
+  readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
+  readonly addsNoAsset?: true;
+}
+
+const walkParts = ["the visits that load every asset", "the visits that add no asset"] as const;
+
+type WalkPart = (typeof walkParts)[number];
+
+function partOf(visit: Visit): WalkPart {
+  return visit.addsNoAsset ? "the visits that add no asset" : "the visits that load every asset";
 }
 
 function heading(page: Page, name: string): Locator {
   return page.getByRole("heading", { exact: true, level: 1, name });
 }
 
-/** An issue's own title. The title is not the only `h1` an issue page can hold: the shell shows a
- *  loading skeleton `h1` before the issue arrives, and a document whose text opens on a top-level
- *  heading - as this fixture's spec does - puts that heading on the page too. The header holds the
- *  one heading the issue is identified by. */
 function issueHeading(page: Page, name: string): Locator {
   return page.getByTestId("issue-header").getByRole("heading", { exact: true, level: 1, name });
 }
 
-/** A document open in the editor and connected: the editor chunk ran and the Yjs stack synced. */
 function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
 
-/** The timeline fixture's day (`seedDeliveryFixture`). */
+function searchBar(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: "Search" });
+}
+
+async function pressFor(page: Page, visit: Visit): Promise<void> {
+  if (visit.press !== undefined) await visit.press(page).click();
+  if (visit.asks !== undefined) {
+    await searchBar(page).getByRole("combobox", { name: "Search" }).fill(visit.asks);
+  }
+}
+
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-/** The highlighter's Web Worker, as a build's dist names it. */
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
-/** Whether a page of `dist` colours a fenced block of a known language: whether that build holds
- *  the highlighter's worker. A build without the highlighter draws every block plain, and the
- *  walk opens pages of both builds: `walk` those of the process it pins pages to, B in one
- *  direction, which in CI is the previous release, and `roll` a tab of the outgoing build, which
- *  can be B or the retention build R. So what shows a block drawn is chosen by the build that
- *  served the page. */
 function highlightsCode(dist: Dist): boolean {
   return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
 }
 
-/** The issue map's own chunk, as a build's dist names it: `IssueMap`, which the Children tab loads
- *  lazily (features/issue/ChildrenTab.tsx). A build from before the map draws the tab's list
- *  alone, and like the highlighter (`highlightsCode`) the walk meets pages of both builds, so
- *  whether the tab shows the map is chosen by the build that served the page. */
 const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
 
-/** The page of the edits a browser keeps and cannot send, as a build's dist names it:
- *  `KeptEditsPage`, which the router loads lazily (route-data.ts). A build from before the kept
- *  edits holds no such page, and like the issue map (`issueMapChunk`) whether the walk meets it
- *  is chosen by the build that served the page. */
 const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
+
+const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
+
+const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
+
+const accountActionsChunk = /^\/assets\/AccountActions-[A-Za-z0-9_-]+\.js$/;
+
+function hasChunk(dist: Dist, name: string): boolean {
+  return [...dist.files.keys()].some(
+    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
+  );
+}
+
+const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
+
+const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
+
+const threadsTabChunk = /^\/assets\/ThreadsTab-[A-Za-z0-9_-]+\.js$/;
+
+const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js$/;
+
+const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
+
+const datePickerChunk = /^\/assets\/DateMentionPicker-[A-Za-z0-9_-]+\.js$/;
+const issueQueryTableChunk = /^\/assets\/IssueQueryTable-[A-Za-z0-9_-]+\.js$/;
+
+function treeRow(page: Page, row: string): Locator {
+  return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
+}
+
+const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
+
+const membersChunk = /^\/assets\/MembersSection-[A-Za-z0-9_-]+\.js$/;
+
+async function asAdministrator(context: BrowserContext): Promise<void> {
+  await context.route("**/api/v2/me", (route) =>
+    route.fulfill({
+      json: {
+        admin: true,
+        cut: null,
+        kind: "user",
+        member_kind: "full",
+        person: "alice",
+        project: null,
+        project_scope: null,
+        scopes: [],
+        service: null,
+        session: null,
+        sign_in_required: false,
+      },
+    })
+  );
+  await context.route("**/api/v2/members?*", (route) =>
+    route.fulfill({ json: { items: [], limit: 100, offset: 0, total: 0 } })
+  );
+}
 
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
+  const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
+  const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
+  const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const deliveryPage = hasChunk(dist, "DeliveryPage");
+  const machinesPage = hasChunk(dist, "MachinesPage");
+  const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
+  const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
+  const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
+  const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
+  const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
+  const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
+  const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
+  const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
+  const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
+  const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
   return [
-    { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
-      // The Answered by you page's address. This build sends its reader on to Done (`/?show=done`),
-      // whose control stands pressed only there; the previous release still draws the Answered by
-      // you page at it, so a tab of that build shows that page's heading. Either is the page the
-      // tab's own build renders at the address, which is what the walk proves.
+      after: async (page) => {
+        if (accountActions) {
+          const trigger = page.getByRole("button", { exact: true, name: "Dispatch" });
+          await trigger.focus();
+          await page.keyboard.press("Enter");
+          const menu = page.getByRole("menu", { name: "Account" });
+          await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(menu).toBeHidden();
+          await expect(trigger).toBeFocused();
+        }
+        if (!tooltipPopup) return;
+        const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
+        const words = `P1, from ${seed.issue}`;
+        await expect(tag).toHaveAccessibleName(words);
+        await tag.hover();
+        await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();
+      },
+      route: "/",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/",
+    },
+    {
+      addsNoAsset: true,
+      press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
+      route: "/",
+      shows: (page) => [
+        page
+          .getByRole("dialog", { exact: true, name: "New message" })
+          .getByRole("button", { name: /^Recipients/ }),
+      ],
+      url: "/",
+    },
+    {
+      addsNoAsset: true,
       route: "/answers",
       shows: (page) => [
         page
@@ -416,8 +577,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/answers",
     },
     {
-      // The edits this browser keeps and cannot send, of which the walk's browser keeps none. A
-      // build from before the kept edits has no such page, and draws its not-found page there.
       route: "/unsent-edits",
       shows: (page) =>
         keepsEdits
@@ -429,7 +588,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/unsent-edits",
     },
     {
-      // One document's kept edits, under the list's link back; the walk's browser keeps none.
+      addsNoAsset: true,
       route: "/unsent-edits/:artifactId",
       shows: (page) =>
         keepsEdits
@@ -441,19 +600,19 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/unsent-edits/00000000-0000-4000-8000-000000000000",
     },
     {
-      // The Replies page's address sends its reader on to the Inbox's Reply rows.
+      addsNoAsset: true,
       route: "/replies",
       shows: (page) => [heading(page, "Inbox")],
       url: "/replies",
     },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
+      addsNoAsset: true,
       route: "/agents/workspace",
       shows: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
       url: "/agents/workspace",
     },
     {
-      // The preview is the headless renderer's: without it the bold is literal asterisks.
       loads: ["headless-markdown"],
       route: "/agents/broadcasts",
       shows: (page) => [
@@ -473,12 +632,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `/agents/broadcasts/${seed.broadcast}`,
     },
     {
-      // The turn's notes are the parse worker's: the turn is longer than the worker's threshold
-      // and, as a live agent turn, one of the texts Dispatch does not store, so the page parses
-      // it rather than drawing a tree the server read it into (`agentReply`). The card holds the
-      // turn's own text at once and the notes as a list once the worker answers, which is why the
-      // landmark waits for the last of them: that worker's code comes from the build that did not
-      // serve this page, which is the walk's whole point.
       loads: ["markdown-worker"],
       route: "/agents/:sessionId/live",
       shows: (page) => [
@@ -487,6 +640,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .getByTestId("agent-message-assistant")
           .locator("li")
           .nth(agentReplyNotes - 1),
+        drawsPictures
+          ? page.getByRole("img", { name: /^PNG from the conversation/ })
+          : page.getByTestId("agent-message-user").filter({ hasText: shown.picture }),
       ],
       url: `${agent}/live`,
     },
@@ -500,17 +656,21 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/machines",
-      shows: (page) => [
-        heading(page, "Machines"),
-        page.locator(`[data-testid="machine-row"][data-machine="${machine}"]`),
-      ],
+      shows: (page) =>
+        machinesPage
+          ? [
+              heading(page, "Machines"),
+              page.locator(`[data-testid="machine-row"][data-machine="${machine}"]`),
+            ]
+          : [
+              heading(page, "Agents"),
+              page
+                .getByTestId("agents-machine-heading")
+                .getByRole("link", { exact: true, name: machine }),
+            ],
       url: "/machines",
     },
     {
-      // The drawing is the point: a machine whose sessions are in no pane says so and draws
-      // nothing, which never runs the layout parser or the window drawing. The seeded session's
-      // place names a window of three panes, so the page draws that window and the pane box
-      // below is the session's own.
       route: "/machines/:machine",
       shows: (page) => [
         heading(page, machine),
@@ -520,9 +680,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `/machines/${machine}`,
     },
-    { route: "/issues/:key/*", shows: (page) => [issueHeading(page, shown.issue)], url: issue },
     {
-      // The panel is already in IssuePage; the region inside it needs the DashboardTab chunk.
+      addsNoAsset: true,
+      route: "/issues/:key/*",
+      shows: (page) => [issueHeading(page, shown.issue)],
+      url: issue,
+    },
+    {
+      addsNoAsset: true,
       loads: ["dashboard"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -534,21 +699,34 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/dashboard`,
     },
     {
+      addsNoAsset: true,
       loads: ["editor"],
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.spec),
       url: `${issue}/spec`,
     },
     {
-      // The message's diagram is the Mermaid worker's: without it the body shows its source. Its
-      // code is the highlighter's: a block is coloured only once the highlighter's worker, its
-      // engine, its themes and that block's grammar have run, and every language's grammar comes
-      // from the build that did not serve this page. A build without the highlighter draws the
-      // block plain (`highlightsCode`), so on its page the block itself is the landmark. Its list
-      // is no worker's: a stored message arrives with the tree the server read it into and is
-      // parsed nowhere (`longList`), so what the list proves here is that the whole of a long
-      // stored body is drawn from the chunks of the build that did not serve this page, which is
-      // the walk's whole point.
+      after: async (page) => {
+        const composer = page.getByRole("form", { name: "Comment composer" });
+        const draft = composer.getByRole("textbox", { exact: true, name: "Comment" });
+        await draft.fill(`[@${session.title}](dispatch://agent/${session.session_id})`);
+        try {
+          await expect(composer.getByRole("list", { name: "Mention targets" })).toHaveText(
+            `session:${session.session_id}`
+          );
+        } finally {
+          await draft.clear();
+        }
+        if (!drawsDatePicker) return;
+        const field = commentField(page);
+        await field.pressSequentially("@date");
+        await refPicker(page).getByRole("option", { exact: true, name: "Date" }).click();
+        const dialog = page.getByRole("dialog", { exact: true, name: "Pick a date" });
+        await expect(dialog).toBeVisible();
+        await dialog.getByLabel("Date", { exact: true }).press("Escape");
+        await expect(dialog).toBeHidden();
+        await field.clear();
+      },
       loads: ["code-highlighting", "mermaid"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -567,10 +745,42 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/conversation`,
     },
     {
-      // The child's row of the list, and the child's card on the map above it, which the map's own
-      // chunk draws: the list is read alone, since the card carries the child's title too. A build
-      // without the map (`issueMapChunk`) draws the list alone, so on its page the row is the
-      // landmark.
+      loads: ["issue-threads"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        threadsTab
+          ? [page.getByRole("list", { name: "Threads" }).getByText(shown.comment)]
+          : [heading(page, "Page not found")],
+      url: `${issue}/threads?threads=1`,
+    },
+    {
+      loads: ["conversation-tree"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsTree
+          ? [
+              treeRow(page, `comment/${seed.treePost}`).getByText(shown.treePost),
+              treeRow(page, seed.treeRequirement).getByText(shown.treeRequirement),
+            ]
+          : [issueHeading(page, shown.treeIssue), page.locator("#issue-conversation-panel")],
+      url: `/issues/${seed.treeIssue}/conversation?conversation=tree`,
+    },
+    {
+      loads: ["conversation-tree-views"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsTreeViews
+          ? [
+              page
+                .locator(
+                  `[data-tree-view="spec"] [data-view-requirement="${seed.treeRequirement}"]`
+                )
+                .getByText(shown.treeRequirement),
+            ]
+          : [issueHeading(page, shown.treeIssue)],
+      url: `/issues/${seed.treeIssue}/spec?conversation=tree`,
+    },
+    {
       loads: ["issue-map"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -588,11 +798,13 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/children`,
     },
     {
+      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByTestId(`artifact-${seed.issueArtifact}`)],
       url: `${issue}/artifacts`,
     },
     {
+      addsNoAsset: true,
       loads: ["editor"],
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.issueArtifact),
@@ -608,6 +820,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
+    ...(drawsMedia
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
+      : []),
     {
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
@@ -624,10 +848,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/priorities",
     },
     {
-      // Three reads, each its own request: the priority itself, whose title is the header's
-      // heading and whose owner the chip under it, each a control that opens where it is read
-      // (alice is a person, and every priority write is the deployment's), the issues advancing
-      // it under them, and the history in the margin.
       route: "/priorities/:id",
       shows: (page) => [
         page.getByTestId("priority-header").getByRole("heading", { level: 1 }),
@@ -639,7 +859,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `/priorities/${seed.priority}`,
     },
     {
-      // A project with an architecture source opens on its Architecture tab.
       route: "/projects/:key",
       shows: (page) => [
         heading(page, "Core"),
@@ -648,6 +867,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/architecture",
       shows: (page) => [
         page.getByTestId("architecture-source").filter({ hasText: "acme/architecture/main" }),
@@ -655,6 +875,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/architecture",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/issues",
       shows: (page) => [
         page.locator("#project-issues-panel").getByText(shown.issue, { exact: true }).first(),
@@ -662,6 +883,25 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      route: "/projects/:key/access",
+      shows: (page) => [
+        page
+          .getByRole("heading", { exact: true, name: "People on the access list" })
+          .or(heading(page, "Page not found")),
+      ],
+      url: "/projects/CORE/access",
+    },
+    {
+      addsNoAsset: true,
+      route: "/projects/:key/finished",
+      shows: (page) => {
+        const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
+        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+      },
+      url: "/projects/CORE/finished",
+    },
+    {
+      addsNoAsset: true,
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),
@@ -669,38 +909,113 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
-      loads: ["editor"],
+      addsNoAsset: true,
+      route: "/projects/:key/delivery",
+      shows: (page) =>
+        pipelinePage
+          ? [heading(page, "Page not found")]
+          : [
+              page
+                .getByRole("region", { name: "Project delivery" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
+      url: "/projects/CORE/delivery",
+    },
+    {
+      addsNoAsset: true,
+      route: "/projects/:key/pipeline",
+      shows: (page) =>
+        pipelinePage
+          ? [heading(page, "Page not found")]
+          : [
+              page
+                .getByRole("region", { name: "Project pipeline" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
+      url: "/projects/CORE/pipeline",
+    },
+    {
+      loads: ["editor", "issue-query-table"],
       route: "/projects/:key/documents/:slug",
-      shows: (page) => openDocument(page, shown.document),
+      shows: (page) => {
+        const content = openDocument(page, shown.document);
+        if (!drawsIssueQueries) return content;
+        return [
+          ...content,
+          page
+            .getByRole("table", { name: "Issues: Project CORE table" })
+            .getByText(shown.issue, { exact: true }),
+        ];
+      },
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
+      addsNoAsset: true,
       route: "/credentials/*",
       shows: (page) => [heading(page, "Inbox")],
       url: "/credentials/record-old-broker",
     },
     {
       route: "/credentials/machine",
-      shows: (page) => [heading(page, "Enter machine login code")],
+      shows: (page) => [
+        heading(page, "Machine logins").or(heading(page, "Enter machine login code")),
+      ],
       url: "/credentials/machine",
     },
-    { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
-      // ECharts draws the timeline on a canvas it creates inside the chart's host.
-      loads: ["echarts"],
-      route: "/delivery",
+      route: "/settings",
       shows: (page) => [
-        heading(page, "Delivery timeline"),
-        page.getByTestId("delivery-chart").locator("canvas").first(),
+        heading(page, "Settings"),
+        ...(members ? [page.getByRole("heading", { exact: true, level: 2, name: "Members" })] : []),
       ],
-      url: `/delivery?${deliveryWindow}`,
+      url: "/settings",
     },
-    { route: "/pipeline", shows: (page) => [heading(page, "Pipeline")], url: "/pipeline" },
     {
-      // The walk is signed in as alice (`signIn` below), and alice is who `seedEveryRoute`
-      // writes the issue's comment as (e2e/api.ts's default author), so her page lists that
-      // comment. Its words are what says the page drew the store's answer rather than its
-      // loading skeleton or its empty state.
+      after: async (page) => {
+        if (!deliveryPage) await expect(page).toHaveURL((url) => url.pathname === "/");
+        if (prList || deliveryPage) {
+          await page.getByRole("button", { exact: true, name: "List" }).click();
+        }
+        if (prList) {
+          await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+        }
+        if (!deliveryPage) return;
+        await expect(page).toHaveURL(
+          (url) =>
+            url.pathname === "/delivery" &&
+            url.searchParams.get("from") === "2024-06-01T00:00:00Z" &&
+            url.searchParams.get("to") === "2024-06-02T00:00:00Z" &&
+            url.searchParams.get("mode") === "list"
+        );
+        await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
+        await expect(
+          page
+            .locator('tbody tr[data-pr-row="acme/widgets#1"]')
+            .getByText("feat: a shipped widget", { exact: true })
+        ).toBeVisible();
+        await expect(
+          page
+            .locator('tbody tr[data-pr-row="acme/widgets#2"]')
+            .getByText("fix: a waiting widget", { exact: true })
+        ).toBeVisible();
+      },
+      loads: ["delivery-timeline", "delivery-list"],
+      route: "/delivery",
+      shows: (page) =>
+        deliveryPage
+          ? [
+              heading(page, "Delivery timeline"),
+              page.getByTestId("delivery-chart").locator("canvas").first(),
+            ]
+          : [heading(page, "Inbox")],
+      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
+    },
+    {
+      route: "*",
+      shows: (page) => [heading(page, pipelinePage ? "Pipeline" : "Page not found")],
+      url: "/pipeline",
+    },
+    {
       route: "/people/:login",
       shows: (page) => [
         heading(page, "alice"),
@@ -708,11 +1023,35 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: "/people/alice",
     },
-    { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {
-      // Only a reader with the new issue page turned on loads its chunk (`IssueOutlinePage`), so
-      // no visit above loads it. This visit is last because the choice stays on for the rest of
-      // the walk: an issue visit after it would draw the new page rather than today's.
+      addsNoAsset: true,
+      route: "*",
+      shows: (page) => [heading(page, "Page not found")],
+      url: "/no-such-page",
+    },
+    {
+      after: async (page) => {
+        const search = searchBar(page);
+        if (answersInBar) {
+          await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
+        }
+        await search.getByRole("combobox", { name: "Search" }).press("Escape");
+        await expect(search).toBeHidden();
+      },
+      asks: askedInBar,
+      loads: ["answer-card"],
+      press: (page) => page.getByRole("button", { name: /^Search/ }),
+      route: "/settings",
+      shows: (page) =>
+        answersInBar
+          ? [
+              searchBar(page).getByTestId("going-answer").and(page.locator('[data-state="ended"]')),
+              searchBar(page).getByTestId("going-answer-text").filter({ hasText: shown.answer }),
+            ]
+          : [searchBar(page).locator(`[id^="search-option-issue-${seed.issue}"]`)],
+      url: "/settings",
+    },
+    {
       outline: true,
       route: "/issues/:key/*",
       shows: (page) => [
@@ -729,15 +1068,123 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
+interface VisitReads {
+  readonly ended: { readonly route: string; readonly said: string }[];
+  readonly refused: string[];
+  readonly unanswered: Set<Request>;
+}
+
+const endedCodes = [
+  ["API_V1_ENDED", "/api/v1/"],
+  ["API_ROUTE_ENDED", "/api/v2/"],
+] as const;
+
+function watchReads(page: Page, dist: Dist) {
+  const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
+  const visitOf = new WeakMap<Request, VisitReads>();
+  const nextVisit = (): VisitReads => ({ ended: [], refused: [], unanswered: new Set() });
+  let visit = nextVisit();
+  let leaving = false;
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame() || !leaving) return;
+    leaving = false;
+    visit = nextVisit();
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== dashboardOrigin || !url.pathname.startsWith("/api/")) return;
+    visitOf.set(request, visit);
+    visit.unanswered.add(request);
+  });
+  page.on("requestfailed", (request) => {
+    const reads = visitOf.get(request);
+    const failure = request.failure()?.errorText;
+    if (failure !== "net::ERR_ABORTED") {
+      reads?.refused.push(
+        `${request.method()} ${new URL(request.url()).pathname} failed: ${failure}`
+      );
+    }
+    reads?.unanswered.delete(request);
+  });
+  page.on("response", async (response) => {
+    const request = response.request();
+    const reads = visitOf.get(request);
+    if (reads === undefined) return;
+    if (response.status() >= 400) {
+      const { pathname } = new URL(request.url());
+      const route = `${request.method()} ${pathname}`;
+      const body: { readonly code?: string; readonly error?: string } | null = await response
+        .json()
+        .catch(() => null);
+      if (
+        releasePage &&
+        response.status() === 410 &&
+        endedCodes.some(([code, prefix]) => body?.code === code && pathname.startsWith(prefix))
+      ) {
+        reads.ended.push({ route, said: body?.error ?? "" });
+      } else {
+        reads.refused.push(
+          `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
+        );
+      }
+    }
+    reads.unanswered.delete(request);
+  });
+  return {
+    leave: () => {
+      leaving = true;
+    },
+    visit: () => visit,
+  };
+}
+
+async function unlessEnded(
+  { ended }: VisitReads,
+  step: () => Promise<void> | undefined
+): Promise<void> {
+  try {
+    if (ended.length === 0) await step();
+  } catch (error) {
+    if (ended.length === 0) throw error;
+  }
+}
+
+function uncaughtBeside({ ended }: VisitReads, uncaught: readonly Error[]): string[] {
+  return uncaught
+    .filter((error) => !ended.some(({ said }) => said === error.message))
+    .map((error) => `uncaught ${error.name}: ${error.message}`);
+}
+
+async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly string[]> {
+  if (reads.ended.length === 0) return [];
+  await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
+  await expect(page.locator("#root")).not.toBeEmpty();
+  await expect(page.getByTestId("error-boundary")).toHaveCount(0);
+  return reads.refused;
+}
+
+interface ExcusedVisit {
+  readonly url: string;
+  readonly routes: readonly string[];
+}
+
+function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
+  return { routes: [...new Set(ended.map(({ route }) => route))], url };
+}
+
+function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
+  const said = [
+    `${where}: ${excused.length} visits excused for a route that answered 410 ${endedCodes.map(([code]) => code).join(" or ")}`,
+    ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
+  ].join("\n");
+  test.info().annotations.push({ description: said, type: "excused visits" });
+  console.log(said);
+}
+
 const rumForwardPath = "/api/v2/rum/forward";
 
-/** The RUM SDK's own chunk in a build's assets (`rumSDK` in web/vite.config.ts names it). */
 const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
 
-/** Whether a page of `target` starts the real RUM SDK in this run. The harness hands both servers
- *  the fixture RUM settings only while B runs this tree's server (`rumInputs`,
- *  e2e/harness-listeners.ts). A's page is this tree's build, which always loads the SDK; B's is a
- *  release's, which loads it only once that release holds the SDK's chunk. */
 function startsRum(target: DispatchProcess): boolean {
   if (binaryB !== undefined) return false;
   return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
@@ -763,7 +1210,6 @@ async function expectInboxRum(
     return response.status;
   });
   expect(direct, "a browser cannot post directly to the fixture intake").toBe(403);
-  // Trigger the SDK's own page-exit flush, keeping the page alive to read the forward's answer.
   await page.evaluate(() => {
     window.dispatchEvent(new PageTransitionEvent("pagehide"));
   });
@@ -784,8 +1230,6 @@ async function expectInboxRum(
   ).toBe(true);
 }
 
-/** Every visit of a walk on pages of `dist`, held to e2e/two-builds-routes.ts: a visit for each
- *  route and for each lazy piece, and the visit that turns the new issue page on last of all. */
 function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   const planned = visits(seed, dist);
   expect(
@@ -805,7 +1249,6 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   return planned;
 }
 
-/** First served document and entry bytes for a tested page, with the page and asset pins separate. */
 function measuredLoad<T>(
   page: Page,
   dist: Dist,
@@ -830,22 +1273,27 @@ function measuredLoad<T>(
   );
 }
 
-/** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
- *  cookie) and every `/assets/` request on `assetProcess` (the pin header, which wins over the
- *  cookie), and then asks that every script and stylesheet of `pageProcess`'s build was answered
- *  200: the page names only its own build's chunks. */
+const assetTrailKept = 6;
+
+const missedReported = 20;
+
 async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
-  assetProcess: DispatchProcess
+  assetProcess: DispatchProcess,
+  part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist);
+  const planned = walkOf(await seedEveryRoute(dist), dist).filter(
+    (visit) => partOf(visit) === part
+  );
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -860,23 +1308,23 @@ async function walk(
     route.continue({ headers: { ...route.request().headers(), [processPinHeader]: assetProcess } })
   );
   const page = await context.newPage();
+  const watched = watchReads(page, dist);
 
-  /** Every status each asset path was answered with, across the walk. */
   const answers = new Map<string, number[]>();
+  const trails = new Map<string, { requests: number; readonly events: string[] }>();
+  let visitAt = "no visit";
+  const trace = (path: string, event: string) => {
+    const trail = trails.get(path) ?? { events: [], requests: 0 };
+    trails.set(path, trail);
+    if (trail.events.length < assetTrailKept) trail.events.push(`${event} during ${visitAt}`);
+    return trail;
+  };
   const rumReplies = new Map<string, number>();
-  /** Asset requests not yet finished: a visit ends only once none is, so the next navigation
-   *  never cancels one and reads as a failed request. Each is keyed to the document that made it
-   *  (`documents`, counted at the main-frame commit each `goto` makes): a page being left can
-   *  still start a lazy import between the wait and the next `goto`, and Chromium then cancels it
-   *  with neither `requestfinished` nor `requestfailed`, so a request of a document already
-   *  replaced is dropped at the commit rather than waited for. Its response, when one arrives, is
-   *  still read below. Only the first commit after a `goto` starts counts: the app's own history
-   *  navigations commit the main frame too, and its requests stay its document's. */
   const pending = new Map<Request, number>();
   let documents = 0;
   let awaitingCommit = false;
-  /** What went wrong on the current visit. */
   let problems: string[] = [];
+  let uncaught: Error[] = [];
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame() || !awaitingCommit) return;
     awaitingCommit = false;
@@ -884,15 +1332,19 @@ async function walk(
     for (const [request, document] of pending) if (document < documents) pending.delete(request);
   });
   page.on("request", (request) => {
-    if (isAsset(new URL(request.url()))) pending.set(request, documents);
+    const url = new URL(request.url());
+    if (!isAsset(url)) return;
+    pending.set(request, documents);
+    trace(url.pathname, "requested").requests += 1;
   });
   page.on("requestfinished", (request) => pending.delete(request));
   page.on("requestfailed", (request) => {
     const document = pending.get(request);
     pending.delete(request);
     const url = new URL(request.url());
-    // A request of a document already replaced was cancelled by the navigation, not refused.
-    if (isAsset(url) && document === documents) {
+    if (!isAsset(url)) return;
+    trace(url.pathname, `failed: ${request.failure()?.errorText}`);
+    if (document === documents) {
       problems.push(`${url.pathname} from ${assetsFrom} failed: ${request.failure()?.errorText}`);
     }
   });
@@ -907,20 +1359,34 @@ async function walk(
     }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
+    const proxy = response.headers()[responseAttributionHeader.toLowerCase()];
+    trace(url.pathname, `answered ${response.status()}, proxy ${proxy ?? "attribution absent"}`);
     if (response.status() >= 400) {
       problems.push(`${url.pathname} from ${assetsFrom} answered ${response.status()}`);
     }
   });
-  page.on("pageerror", (error) => problems.push(`uncaught ${error.name}: ${error.message}`));
+  page.on("pageerror", (error) => uncaught.push(error));
 
+  const unloaded = () =>
+    [...dist.files.keys()].filter(
+      (file) =>
+        /\.(js|css)$/.test(file) &&
+        !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
+        !answers.get(file)?.includes(200)
+    );
   const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+  const excused: ExcusedVisit[] = [];
   try {
-    for (const visit of planned) {
+    for (const [index, visit] of planned.entries()) {
+      visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
+      uncaught = [];
+      let reads = watched.visit();
       const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
+        watched.leave();
         if (visit === planned[0]) {
           await measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
             page.goto(visit.url)
@@ -928,17 +1394,26 @@ async function walk(
         } else {
           await page.goto(visit.url);
         }
-        // A failed asset ends the visit at once: the landmark it keeps from rendering would
-        // only add a timeout.
-        await expect
-          .poll(async () => {
-            if (problems.length > 0) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
-          .toBe(true);
-        if (problems.length === 0) {
+        reads = watched.visit();
+        const { ended } = reads;
+        await unlessEnded(reads, async () => {
+          await pressFor(page, visit);
+          await expect
+            .poll(
+              async () => {
+                if (problems.length + ended.length > 0) return true;
+                if (uncaught.length > 0) return reads.unanswered.size === 0;
+                for (const locator of shows) if (!(await locator.isVisible())) return false;
+                return true;
+              },
+              { intervals: [20, 50, 100] }
+            )
+            .toBe(true);
+        });
+        if (problems.length + uncaughtBeside(reads, uncaught).length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          await unlessEnded(reads, () => visit.after?.(page));
+          problems.push(...(await refusedBeside(page, reads)));
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
@@ -946,74 +1421,155 @@ async function walk(
         }
       } catch (error) {
         for (const locator of shows) {
-          // The visit has already failed, so this reads once which landmarks are missing at the
-          // failure, for its message: a wait here would only add a timeout to a failed visit.
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
+      problems.push(...uncaughtBeside(reads, uncaught));
       if (problems.length > 0) failures.push({ problems, url: visit.url });
+      else if (reads.ended.length > 0) excused.push(excusedVisit(visit.url, reads));
+    }
+    if (excused.length > 0 && part === "the visits that load every asset") {
+      const files = unloaded();
+      visitAt = "the fetch of the files that no visit loaded";
+      await page.evaluate(async (paths) => {
+        for (const path of paths) await fetch(path, { cache: "no-store" });
+      }, files);
+      console.log(
+        `${files.length} files that no visit loaded, fetched from ${assetsFrom}: ` +
+          (files.join(", ") || "none")
+      );
     }
   } finally {
     await context.close();
   }
 
+  sayExcused(`${part}, page from Dispatch ${pageProcess.toUpperCase()}`, excused);
   expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
   expect
     .soft(
       failures,
-      `every route renders with its page from Dispatch ${pageProcess.toUpperCase()} and its ` +
-        `assets from ${assetsFrom}`
+      `${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset ` +
+        `from ${assetsFrom}`
     )
     .toEqual([]);
-  const missed = [...dist.files.keys()].filter(
-    (file) =>
-      /\.(js|css)$/.test(file) &&
-      !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
-      !answers.get(file)?.includes(200)
-  );
+  if (part === "the visits that add no asset") return;
+  const missed = unloaded();
+  if (missed.length > 0) {
+    const forwarded = await proxied();
+    const lines = missed.slice(0, missedReported).map((file) => {
+      const trail = trails.get(file);
+      const seen =
+        trail === undefined
+          ? "the page never requested it"
+          : `the page requested it ${trail.requests} times: ${trail.events.join("; ")}`;
+      const proxy = forwarded.filter((request) => request.path === file);
+      const ids = proxy
+        .slice(0, assetTrailKept)
+        .map(({ id, upstream }) => `${id} to Dispatch ${upstream.toUpperCase()}`);
+      return `${file}: ${seen}; the proxy forwarded ${proxy.length} (${ids.join(", ") || "none"})`;
+    });
+    if (missed.length > missedReported) lines.push(`${missed.length - missedReported} more`);
+    const said =
+      `${missed.length} scripts and stylesheets of ${dist.dir}/assets had no 200 from ` +
+      `${assetsFrom}:\n${lines.join("\n")}`;
+    test.info().annotations.push({ description: said, type: "assets not answered 200" });
+    console.log(said);
+  }
   expect(
     missed,
-    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}`
+    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}, in the ` +
+      "visits without addsNoAsset"
   ).toEqual([]);
 }
 
-// A walk opens about twenty-five pages, each waiting on its own content, so it outlasts the
-// suite's 60 s test timeout (e2e/playwright.config.ts) by design.
 const walkTimeout = 300_000;
 
-// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  await walk(browser, "a", "b");
+for (const [pageProcess, assetProcess] of [
+  ["a", "b"],
+  ["b", "a"],
+] as const) {
+  for (const part of walkParts) {
+    // SLOW(>=2s): a walk of about half the visits, one page load each, waiting on its own content.
+    test(`${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset from Dispatch ${assetProcess.toUpperCase()}`, async ({
+      browser,
+    }) => {
+      test.setTimeout(walkTimeout);
+      await walk(browser, pageProcess, assetProcess, part);
+    });
+  }
+}
+
+test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
+  await createProject({ key: "CLOSED", name: "Closed work" });
+  const issue = await createIssue({
+    project: "CLOSED",
+    title: "An issue from the shared database",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    const plans = (url: URL) => url.pathname === "/api/v2/projects/CLOSED/plans";
+    const attribution = responseAttributionHeader.toLowerCase();
+    for (const process of ["a", "b"] as const) {
+      await page.route(plans, (route) =>
+        route.continue({ headers: { ...route.request().headers(), ...pinnedTo(process) } })
+      );
+      const answered = page.waitForResponse((response) => plans(new URL(response.url())));
+      const document = await page.goto("/projects/CLOSED/finished");
+      expect(JSON.parse(document?.headers()[attribution] ?? "{}")).toMatchObject({ process: "a" });
+      const response = await answered;
+      expect(response.status()).toBe(200);
+      expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
+      const payload = (await response.json()) as { items: Record<string, unknown>[] };
+      expect(payload.items).toHaveLength(1);
+      const record = payload.items[0];
+      expect(record).toMatchObject({ issue: issue.key, title: issue.title, failed_steps: 0 });
+      if (process === "a" || record?.attempts !== undefined) {
+        expect(record).toMatchObject({ attempts: 0, failures: 0, plans: [] });
+        console.log(`Finished plans from ${process}: current fields`);
+      } else {
+        expect(record).not.toHaveProperty("attempts");
+        expect(record).not.toHaveProperty("failures");
+        expect(record).not.toHaveProperty("plans");
+        console.log(`Finished plans from ${process}: legacy fields`);
+      }
+      const table = page.getByRole("table", { exact: true, name: "Finished issues" });
+      const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
+      await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
+      await page.unroute(plans);
+    }
+  } finally {
+    await context.close();
+  }
 });
 
-// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  await walk(browser, "b", "a");
-});
+function buildsAnswer(path: string, serving: string, live: readonly string[]): unknown {
+  if (path === "/api/v1/dashboard/builds") return { live, serving };
+  return {
+    items: live.map((entry) => ({ entry, serving: entry === serving })),
+    limit: 50,
+    offset: 0,
+    total: live.length,
+  } satisfies PageOfDashboardBuildV2;
+}
 
-/** Opens the inbox in a signed-in tab whose page, API calls and sockets are all `process`'s (the
- *  pin cookie), so the tab runs that process's build, and focuses it, which makes it ask
- *  GET /api/v1/dashboard/builds (`deploymentChanged`). Returns the tab and that answer once the page
- *  has read it and had three frames to show what it decided. The wait for the answer starts before
- *  the page loads: a browser that focuses the new page itself has the check run then, and the
- *  focus sent here, within the minute, asks nothing more. */
 async function focusedTab(
   browser: Browser,
-  process: DispatchProcess
-): Promise<{ readonly page: Page; readonly builds: unknown }> {
+  process: DispatchProcess,
+  live: readonly string[]
+): Promise<Page> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, "alice");
   const page = await context.newPage();
-  const answered = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/v1/dashboard/builds"
+  const answered = page.waitForResponse((response) =>
+    ["/api/v1/dashboard/builds", "/api/v2/dashboard-builds"].includes(
+      new URL(response.url()).pathname
+    )
   );
   await measuredLoad(page, given.dists[process], process, process, "focused tab", () =>
     page.goto("/")
@@ -1022,7 +1578,9 @@ async function focusedTab(
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const response = await answered;
   expect(response.status()).toBe(200);
-  const builds: unknown = await response.json();
+  expect(await response.json(), "the builds that the page itself was told of").toEqual(
+    buildsAnswer(new URL(response.url()).pathname, given.dists[process].entry, live)
+  );
   await response.finished();
   await page.evaluate(async () => {
     for (let frame = 0; frame < 3; frame++) {
@@ -1031,37 +1589,22 @@ async function focusedTab(
       await promise;
     }
   });
-  return { builds, page };
+  return page;
 }
 
-// While a release overlaps two builds, a reload could land on either, so no tab is told to reload:
-// the route names both builds, from whichever process answers, and the notice stays away. Under
-// one build both processes serve one entry chunk, which the route names once.
 test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
   browser,
 }) => {
-  const { builds: answer, page } = await focusedTab(browser, "a");
+  const { a, b } = given.dists;
+  const page = await focusedTab(browser, "a", [...new Set([a.entry, b.entry])].sort());
   try {
-    expect(answer).toEqual({
-      live: [...new Set([given.dists.a.entry, given.dists.b.entry])].sort(),
-      serving: given.dists.a.entry,
-    });
-    // The absence is read once the signed-in page has drawn, not off the shell's loading
-    // skeleton, and after the page has read the builds answer (`focusedTab`).
     await expect(heading(page, "Inbox")).toBeVisible();
-    // The waits above settled the content this reads, so one read is enough.
     expect(await page.getByRole("status", { name: "A new version is available" }).count()).toBe(0);
   } finally {
     await page.context().close();
   }
 });
 
-// The counterpart, so the row above cannot pass on a notice that never shows: once A's build is
-// the one every live process serves, a tab of build B is offered the reload. B's registry row is
-// made to name A's build for the length of the row (its heartbeat stamps only heartbeat_at), which
-// is what the registry reads once B has been replaced by a process of build A. Under one build
-// B's page is A's, which is live, so the tab is offered nothing: the notice is absent there, and
-// the retention rows below are what show two builds.
 test("a tab of build B focused once only build A is live shows the new-version notice", async ({
   browser,
 }) => {
@@ -1082,14 +1625,10 @@ test("a tab of build B focused once only build A is live shows the new-version n
   let page: Page | undefined;
   try {
     expect(moved, "B's registry row").not.toEqual([]);
-    const tab = await focusedTab(browser, "b");
-    page = tab.page;
-    expect(tab.builds).toEqual({ live: [a.entry], serving: b.entry });
+    page = await focusedTab(browser, "b", [a.entry]);
     const notice = page.getByRole("status", { name: "A new version is available" });
     if (given.verdict.verdict === "one build") {
-      // The absence is read once the signed-in page has drawn and has read the builds answer.
       await expect(heading(page, "Inbox")).toBeVisible();
-      // The waits above settled the content this reads, so one read is enough.
       expect(await notice.count()).toBe(0);
     } else {
       await expect(notice).toBeVisible();
@@ -1105,28 +1644,21 @@ test("a tab of build B focused once only build A is live shows the new-version n
   }
 });
 
-/** A build one process serves in a roll: what the row's messages call it, and its web dist. */
 interface Served {
   readonly name: string;
   readonly dist: Dist;
 }
 
-/** Every HTTP request the round-robin proxy forwarded since the row's reset (`beforeEach`), with
- *  the process that answered it. */
 async function proxied(): Promise<ProxiedRequest[]> {
   return (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[];
 }
 
-/** The page `GET /` answers from `target`, pinned to it with `X-Dispatch-E2E-Process`. */
 async function pageFrom(target: DispatchProcess): Promise<string> {
   const response = await fetch(new URL("/", baseUrl), { headers: pinnedTo(target) });
   expect(response.status, `GET / from Dispatch ${target.toUpperCase()}`).toBe(200);
   return response.text();
 }
 
-/** The live server processes, each by the entry chunk of the build it registered, sorted: the
- *  registry's rows whose heartbeat is inside the live window. It counts processes, not builds, so
- *  two processes of one build are that entry twice. */
 async function liveEntries(): Promise<string[]> {
   const read = await sql(
     `select coalesce(b.entry, 'no dashboard build') from server_processes p
@@ -1136,8 +1668,6 @@ async function liveEntries(): Promise<string[]> {
   return read === "" ? [] : read.split("\n").sort();
 }
 
-/** What a lazy file answered a fetch from inside the tab: its status, its type and its bytes'
- *  sha256. */
 interface Fetched {
   readonly file: string;
   readonly status: number;
@@ -1145,18 +1675,6 @@ interface Fetched {
   readonly sha256: string;
 }
 
-/**
- * One roll: a tab of the build `outgoing` serves, pinned whole to it, is open when every process
- * of that build stops and the other is the only one live, as a tab open across a deploy is. The
- * tab then needs each of its own lazy files (`lazyFiles`) from the process left, which answers a
- * file its own dist lacks from the asset store the outgoing build published to. The tab fetches
- * every one from inside its document, uncached, and each must be the outgoing build's own file:
- * the witnesses, the lazy files the survivor's own dist does not hold with those bytes, are the
- * ones only that store can answer. Then the same document walks every visit by in-app navigation,
- * as a reader clicking on does, loading chunks on the way, and never reloads: a reload would load
- * the survivor's page and show nothing of the outgoing one. The caller starts the stopped process
- * again.
- */
 async function roll(
   browser: Browser,
   served: Record<DispatchProcess, Served>,
@@ -1174,40 +1692,73 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const seed = await seedEveryRoute(from.dist);
+  const planned = walkOf(seed, from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const page = await context.newPage();
+  const watched = watchReads(page, from.dist);
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
+  const inboxRow = page.locator(`[data-inbox-row="${seed.inheritedAsk}"]`);
+  const releaseInboxList = Promise.withResolvers<void>();
+  const heldInboxLists = new Set<Request>();
+  let firstHeldInboxListAt: number | undefined;
+  let heldInboxListAnswered = false;
 
-  /** Set as the outgoing process is told to stop: every asset request from then on is the
-   *  survivor's to answer. */
+  const assetQuietMs = 200;
+  const inboxListHoldMs = 2 * assetQuietMs;
+  let lastAssetFinishedAt = performance.now();
+
+  const stale = from.name === "A" ? await context.newPage() : undefined;
+  const tips = stale ? [await context.newPage(), await context.newPage()] : [];
+  let accountRequests = 0;
+  const gone = { status: 404, contentType: "text/plain", body: "not found" };
+  for (const tab of tips) {
+    await tab.route(
+      (url) => tooltipPopupChunk.test(url.pathname),
+      (route) => route.fulfill(gone)
+    );
+  }
+  await stale?.route(
+    (url) => accountActionsChunk.test(url.pathname),
+    async (route) => {
+      accountRequests++;
+      await route.fulfill(gone);
+    }
+  );
+
   let stopped = false;
   let walking = false;
-  /** The asset files the tab loaded before the stop, and in its walk after it. */
   const loaded = { beforeTheStop: new Set<string>(), inTheWalk: new Set<string>() };
-  /** Asset requests not yet finished, so that the stop cuts none of the first load's. */
   const pending = new Set<Request>();
-  /** Every asset request after the stop that failed or answered 400 or more. */
+  const assetsQuietSince = (since: number) =>
+    pending.size === 0 && performance.now() - Math.max(since, lastAssetFinishedAt) >= assetQuietMs;
+  const assetFinished = (request: Request) => {
+    if (pending.delete(request)) lastAssetFinishedAt = performance.now();
+  };
   const refused: string[] = [];
-  const uncaught: string[] = [];
-  /** Document requests of the tab's own frame: the first load alone, unless something reloads it. */
+  const uncaught: Error[] = [];
   let documents = 0;
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
     if (isAsset(new URL(request.url()))) pending.add(request);
   });
-  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfinished", assetFinished);
   page.on("requestfailed", (request) => {
-    pending.delete(request);
+    assetFinished(request);
     const url = new URL(request.url());
     if (stopped && isAsset(url)) {
       refused.push(`${url.pathname} failed: ${request.failure()?.errorText}`);
     }
   });
   page.on("response", (response) => {
+    if (heldInboxLists.has(response.request()) && response.status() === 200) {
+      heldInboxListAnswered = true;
+    }
     const url = new URL(response.url());
     if (!isAsset(url)) return;
     if (!stopped) loaded.beforeTheStop.add(url.pathname);
@@ -1216,27 +1767,78 @@ async function roll(
       refused.push(`${url.pathname} answered ${response.status()}`);
     }
   });
-  page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
+  page.on("pageerror", (error) => uncaught.push(error));
 
   try {
+    if (outgoing === "a") {
+      await page.route(new URL("/api/v2/me/inbox", baseUrl).href, async (route) => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          firstHeldInboxListAt ??= performance.now();
+          heldInboxLists.add(request);
+          await releaseInboxList.promise;
+        }
+        await route.fallback();
+      });
+    }
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
       page.goto("/")
     );
     await expect(heading(page, "Inbox")).toBeVisible();
     const entry = await entryScript.getAttribute("src");
     expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
-    await expect.poll(() => pending.size, "the first load's assets have all arrived").toBe(0);
+    if (outgoing === "a") {
+      await expect
+        .poll(
+          () =>
+            firstHeldInboxListAt !== undefined &&
+            performance.now() - firstHeldInboxListAt >= inboxListHoldMs &&
+            assetsQuietSince(firstHeldInboxListAt),
+          { message: "the Inbox shell is asset-quiet while its initial list request is held" }
+        )
+        .toBe(true);
+      await expect(inboxRow, "the seeded Inbox row is absent while the list is held").toHaveCount(
+        0
+      );
+      releaseInboxList.resolve();
+    }
+    await expect(inboxRow, "the outgoing tab draws its seeded Inbox row").toBeVisible();
+    if (outgoing === "a") {
+      expect(
+        heldInboxListAnswered,
+        "the held Inbox list answered 200 before asset quiescence"
+      ).toBe(true);
+    }
+    const inboxReadyAt = performance.now();
+    await expect
+      .poll(() => assetsQuietSince(inboxReadyAt), {
+        message: "the first load's assets have all arrived after the Inbox row drew",
+      })
+      .toBe(true);
 
-    // A process that drains deletes its registry row as it exits, and one killed at the end of
-    // the stop's grace keeps it until its last heartbeat leaves the live window, so each read of
-    // the registry may outlast that window once.
+    if (stale) {
+      for (const tab of tips) {
+        await tab.goto("/");
+        await expect(heading(tab, "Inbox")).toBeVisible();
+        await expect(tab.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
+          "src",
+          from.dist.entry
+        );
+      }
+      await stale.goto("/");
+      await expect(heading(stale, "Inbox")).toBeVisible();
+      await expect(stale.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
+        "src",
+        from.dist.entry
+      );
+    }
     const registry = { timeout: 2 * liveWindowSeconds * 1000 };
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
-    const mark = (await proxied()).length;
     stopped = true;
     await stopProcess(outgoing);
+    const mark = (await proxied()).length;
     await expect
       .poll(liveEntries, { ...registry, message: `only ${survivorName} is live after the stop` })
       .toEqual([to.dist.entry]);
@@ -1244,8 +1846,6 @@ async function roll(
       `src="${to.dist.entry}"`
     );
 
-    // A fresh browser instance measures the survivor's own document and entry after the stop.
-    // The outgoing tab stays in its original document for every lazy-file and route assertion.
     const survivorContext = await browser.newContext();
     try {
       await survivorContext.addCookies([{ name: processPinCookie, url: baseUrl, value: survivor }]);
@@ -1267,10 +1867,6 @@ async function roll(
       `${survivorName} answers /healthz`
     ).toBe(200);
 
-    // Every lazy file of the outgoing build, from inside the tab that needs them. `no-store` keeps
-    // the browser's cache out of it, so each answer is the survivor's, now. One file at a time,
-    // so each answer is the survivor's verdict on that file rather than its memory cap's on a
-    // burst (`serveRetainedAsset`, packages/envoy/internal/dispatch/routes/router.go).
     const fetched = await page.evaluate(async (files) => {
       const answers: Fetched[] = [];
       for (const file of files) {
@@ -1316,42 +1912,59 @@ async function roll(
 
     walking = true;
     const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+    const excused: ExcusedVisit[] = [];
     for (const visit of planned) {
       const before = { refused: refused.length, uncaught: uncaught.length };
       const shows = visit.shows(page);
       const problems: string[] = [];
+      let reads = watched.visit();
       try {
-        // What `withIssuePage`'s init script sets for a new document, set in this one.
         if (visit.outline) {
           await page.evaluate(() =>
             window.localStorage.setItem("dispatch.issue.page:alice", "outline")
           );
         }
+        watched.leave();
         await navigateInApp(page, visit.url);
-        // A refused asset ends the visit at once: the landmark it keeps from rendering would
-        // only add a timeout.
-        await expect
-          .poll(async () => {
-            if (refused.length > before.refused) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
-          .toBe(true);
+        reads = watched.visit();
+        const { ended } = reads;
+        await unlessEnded(reads, async () => {
+          await pressFor(page, visit);
+          await expect
+            .poll(
+              async () => {
+                if (refused.length > before.refused || ended.length > 0) return true;
+                for (const locator of shows) if (!(await locator.isVisible())) return false;
+                return true;
+              },
+              { intervals: [20, 50, 100] }
+            )
+            .toBe(true);
+          if (refused.length === before.refused) await visit.after?.(page);
+        });
+        problems.push(...(await refusedBeside(page, reads)));
       } catch (error) {
         for (const locator of shows) {
-          // The visit has already failed, so this reads once which landmarks are missing at the
-          // failure, for its message: a wait here would only add a timeout to a failed visit.
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
-      if (problems.length > 0) {
-        failures.push({
-          problems: [...problems, ...uncaught.slice(before.uncaught)],
-          url: visit.url,
-        });
-      }
+      const thrown = uncaughtBeside(reads, uncaught.slice(before.uncaught));
+      if (problems.length > 0 || (reads.ended.length > 0 && thrown.length > 0)) {
+        failures.push({ problems: [...problems, ...thrown], url: visit.url });
+      } else if (reads.ended.length > 0) excused.push(excusedVisit(visit.url, reads));
+    }
+    sayExcused(`${direction}, page of ${from.name}`, excused);
+    if (excused[0] !== undefined) {
+      await navigateInApp(page, excused[0].url);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect
+        .soft(
+          page.getByRole("status", { name: "A new version is available" }),
+          "a page whose route has ended offers the newer build"
+        )
+        .toBeVisible();
     }
     expect
       .soft(failures, `every visit renders in the tab of ${from.name} after the roll to ${to.name}`)
@@ -1369,17 +1982,67 @@ async function roll(
       `${lazy.filter((file) => loaded.inTheWalk.has(file)).length} of them lazy files of ${from.name}`;
     test.info().annotations.push({ description: walked, type: `${direction} walk` });
     console.log(walked);
+    if (stale) {
+      const outcomes = await Promise.allSettled(
+        tips.map(async (tab, index) => {
+          const input = index === 0 ? "keyboard" : "pointer";
+          const reloads = await recordTabReloads(tab, [3, 2, 1]);
+          const failed = tab.waitForResponse((res) =>
+            tooltipPopupChunk.test(new URL(res.url()).pathname)
+          );
+          const search = tab.getByRole("button", { name: "Search", exact: true });
+          if (input === "keyboard") {
+            await tab.getByRole("button", { name: "Dispatch", exact: true }).press("Tab");
+          } else {
+            await search.hover();
+          }
+          const response = await failed;
+          expect(response.status()).toBe(404);
+          await tab.evaluate(async (url) => {
+            await import(url).catch(() => undefined);
+            await new Promise<void>((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => done()))
+            );
+          }, response.url());
+          await expect.soft(search, `${input} keeps Search available`).toBeVisible();
+          if (!(await search.isVisible())) return;
+          if (input === "keyboard") await expect.soft(search).toBeFocused();
+          await expect(tab.getByRole("tooltip")).toHaveCount(0);
+          expect(await search.getAttribute("aria-describedby")).toBeNull();
+          await tab.keyboard.press("Escape");
+          await expect(heading(tab, "Inbox")).toBeVisible();
+          expect(await tabReloads(tab)).toEqual(reloads);
+          await tab
+            .getByRole("navigation", { name: "Navigation" })
+            .getByRole("link", { name: /^Agents/ })
+            .click();
+          await expect(tab).toHaveURL(/\/agents$/);
+        })
+      );
+      expect.soft(outcomes.filter((result) => result.status === "rejected")).toEqual([]);
+      const spent = await recordTabReloads(stale, [3, 2, 1]);
+      expect(accountRequests, "the menu's code asked for before its first press").toBe(0);
+      const missing = stale.waitForResponse((response) =>
+        accountActionsChunk.test(new URL(response.url()).pathname)
+      );
+      await stale.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
+      expect((await missing).status()).toBe(404);
+      const signOut = stale.getByRole("button", { name: "Sign out", exact: true });
+      await expect(signOut).toBeVisible();
+      await expect(stale.getByRole("link", { name: "alice", exact: true })).toBeFocused();
+      await expect(heading(stale, "Inbox")).toBeVisible();
+      expect(await tabReloads(stale)).toEqual(spent);
+      expect(accountRequests).toBe(1);
+      await signOut.press("Enter");
+      await expect(stale.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+    }
   } finally {
+    releaseInboxList.resolve();
     await context.close();
   }
 }
 
-// The deploy's own moment: every process of a tab's build has stopped, the other build's process
-// is the only one live, and the tab, still on its own build's page, needs its own lazy files.
-// Under one build these rolls run as they are and name no witness, and the retention rows below
-// show both directions.
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-// a walk of every route in one tab.
 test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
   browser,
 }) => {
@@ -1397,7 +2060,6 @@ test("a tab of build A loads each of its lazy files from build B after a roll th
 });
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-// a walk of every route in one tab.
 test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
   browser,
 }) => {
@@ -1414,15 +2076,11 @@ test("a tab of build B loads each of its lazy files from build A after a roll th
   }
 });
 
-// A tab whose build has gone asks for its chunks by name, and a chunk no build holds must fail as
-// a missing file, which the page's loader reports as one: the app's page answered in its place
-// would be run as a script and fail on its first `<`. Each request here is a navigation, which
-// asks for HTML first, so a server that answers a missing asset with its page fails the row.
 test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
   page,
 }) => {
   const missing = "/assets/index-missing.js";
-  for (const target of dispatchProcesses) {
+  for (const target of ["a", "b"] as const) {
     const from = `GET ${missing} from Dispatch ${target.toUpperCase()}`;
     await page.setExtraHTTPHeaders(pinnedTo(target));
     const response = await page.goto(missing);
@@ -1438,38 +2096,24 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
       .filter((request) => request.path === missing)
       .map((request) => request.upstream),
     "each process answered the request pinned to it"
-  ).toEqual(dispatchProcesses);
+  ).toEqual(["a", "b"]);
 });
 
-/** The variable that names the retention build `<R>`: a directory build-dispatch-build.sh wrote,
- *  its `web/` beside its `COMMIT`. CI sets it from its own run of e2e/tools/retention-pair.ts, so
- *  its browser step builds nothing; where it is unset or empty, the retention rows run that tool. */
 const retentionBuildVariable = "DISPATCH_E2E_RETENTION_BUILD";
 
-/** This package, where the retention tool runs, in the repository whose release tags it reads. */
 const packageDirectory = fileURLToPath(new URL("..", import.meta.url));
 
-// The tool builds the candidate releases one after another, newest first, and counts none of them
-// (e2e/tools/retention-pair.ts): its bound is the wall clock of whoever runs it, here an hour, a
-// dozen builds of a release at a few minutes each.
 const retentionToolTimeout = 60 * 60_000;
 
-/** How much of the tool's stderr, which relays each build's own output, an UNKNOWN repeats. */
 const toolStderrKept = 20_000;
 
-/** A run of e2e/tools/retention-pair.ts: what it printed, and the build it took or why it took
- *  none. */
 type ToolRun = { readonly stdout: string; readonly stderr: string } & (
   | { readonly dir: string }
   | { readonly failure: string }
 );
 
-/** Runs e2e/tools/retention-pair.ts over the given pair, building into `out`, under a deadline of
- *  its own. Its stderr, which relays each build as it runs, is relayed here too, so a run of
- *  minutes shows where it is. */
 async function runRetentionTool(out: string): Promise<ToolRun> {
   const command = "bun e2e/tools/retention-pair.ts";
-  // A process group of its own, so the deadline stops the builds the tool started with it.
   const tool = spawn(
     "bun",
     ["e2e/tools/retention-pair.ts", "--a", webDists.a, "--b", webDists.b, "--out", out],
@@ -1487,16 +2131,13 @@ async function runRetentionTool(out: string): Promise<ToolRun> {
   const stopTool = () => {
     try {
       if (tool.pid !== undefined) process.kill(-tool.pid, "SIGKILL");
-    } catch {
-      // The group has already gone.
-    }
+    } catch {}
   };
   let timedOut = false;
   const deadline = setTimeout(() => {
     timedOut = true;
     stopTool();
   }, retentionToolTimeout);
-  // A worker that leaves before the tool ends stops it, rather than leave its builds running.
   process.once("exit", stopTool);
   let failure: string | undefined;
   try {
@@ -1513,8 +2154,6 @@ async function runRetentionTool(out: string): Promise<ToolRun> {
     process.off("exit", stopTool);
   }
   if (failure !== undefined) return { failure, stderr, stdout };
-  // The last line is the tool's contract: the retention build's directory, or empty where the
-  // pair needs none.
   const last = stdout.replace(/\n$/, "").split("\n").at(-1) ?? "";
   if (!isAbsolute(last)) {
     return {
@@ -1526,28 +2165,18 @@ async function runRetentionTool(out: string): Promise<ToolRun> {
   return { dir: last, stderr, stdout };
 }
 
-/** The retention build the retention rows roll over: its directory, its web dist, and its pair
- *  with A, which holds witnesses both ways. */
 interface RetentionPair {
   readonly dir: string;
   readonly dist: Dist;
   readonly verdict: PairVerdict;
 }
 
-// Where the given pair lacks a witness in either direction, its own roll rows cannot show that
-// direction, and these rows run the roll over A and the retention build R instead: the newest
-// earlier release that holds witnesses both ways with A. They are declared in every run, run
-// where the given pair needs them, and skip elsewhere with the verdict as their reason.
 test.describe(() => {
-  /** The retention pair, or the UNKNOWN each row fails with, read once in `beforeAll`. */
   let retention: RetentionPair | { readonly unknown: string } | undefined;
-  /** The directory this run built the candidates in, its own, made in `beforeAll`. */
   let out: string | undefined;
 
   test.beforeAll(async () => {
     if (!given.verdict.needsRetention) return;
-    // The tool's own deadline ends it first, so the rows fail as UNKNOWN rather than the hook
-    // as a timeout.
     test.setTimeout(retentionToolTimeout + 60_000);
     let dir = process.env[retentionBuildVariable] ?? "";
     let output = `${retentionBuildVariable} names ${dir}`;
@@ -1591,13 +2220,10 @@ test.describe(() => {
     console.log(line);
   });
 
-  // The candidates' builds are large, and nothing after these rows reads them: each row's
-  // `finally` has put back the build the run gave B.
   test.afterAll(() => {
     if (out !== undefined) rmSync(out, { force: true, recursive: true });
   });
 
-  /** A retention row: B serves R for the row, and the roll of the rows above runs over A and R. */
   async function rollBesideRetention(browser: Browser, outgoing: DispatchProcess): Promise<void> {
     test.skip(
       !given.verdict.needsRetention,
@@ -1609,8 +2235,6 @@ test.describe(() => {
     }
     const pair = retention;
     try {
-      // The row's own reset put back the build the run gave each process (e2e/reset.ts), so R is
-      // started here, in the row.
       await startProcess("b", { webDist: join(pair.dir, "web") });
       expect(await pageFrom("b"), "Dispatch B serves R's page").toContain(
         `src="${pair.dist.entry}"`
@@ -1627,7 +2251,6 @@ test.describe(() => {
   }
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  // lazy file of a build fetched, and a walk of every route in one tab.
   test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", async ({
     browser,
   }) => {
@@ -1635,7 +2258,6 @@ test.describe(() => {
   });
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  // lazy file of a build fetched, and a walk of every route in one tab.
   test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", async ({
     browser,
   }) => {

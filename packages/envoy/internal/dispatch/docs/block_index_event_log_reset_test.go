@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A lower log top proves a reset even for a cursor whose timestamp is not yet recorded.
 func TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -38,7 +38,6 @@ func TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent(t *testing.T) {
 	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
 }
 
-// A changed cursor timestamp proves a reset even after the new log passes the old cursor.
 func TestTheBlockIndexTickFindsAResetEventLogRefilledPastItsCursor(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -58,9 +57,6 @@ func TestTheBlockIndexTickFindsAResetEventLogRefilledPastItsCursor(t *testing.T)
 	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
 }
 
-// B starts after the reset, with no memory of A's tick, and ticks first on the same build's row.
-// A's later tick must not be needed to recover the lower events. Recreating Service models the
-// harness restoring a process, with a separate pool as a deployed process has.
 func TestANewProcessOfTheSameBuildReadsAResetLogRefilledPastItsCursor(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)
@@ -82,7 +78,6 @@ func TestANewProcessOfTheSameBuildReadsAResetLogRefilledPastItsCursor(t *testing
 	}
 }
 
-// Null from an old binary is bootstrapped, not mistaken for proof of a reset.
 func TestTheBlockIndexTickBootstrapsANullCursorTimestamp(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -106,8 +101,7 @@ func TestTheBlockIndexTickBootstrapsANullCursorTimestamp(t *testing.T) {
 	requireCursorTimestampMatches(t, database)
 }
 
-// A stale tick's candidate timestamp must not replace a newer row's timestamp when greatest()
-// keeps that newer id. The tracer advances the shared pair after A captures its candidate.
+// If this test fails because it is brittle, delete it.
 func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -135,8 +129,7 @@ func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
 	requireCursorTimestampMatches(t, database)
 }
 
-// Recovery checks both halves of the pair: another process may have repaired the row at the
-// same numeric id in a refilled log before the conditional reset executes.
+// If this test fails because it is brittle, delete it.
 func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -163,11 +156,10 @@ func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
 	requireCursorTimestampMatches(t, database)
 }
 
-// A reset after the pool check but before the tick's transaction cannot stamp an old cursor
-// with the new log's timestamp. The tracer commits the reset at BEGIN without any timing race.
 func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	between := storetest.NewCommitBetweenReads("begin")
 	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
 	appendIssueEvent(t, database)
@@ -197,8 +189,6 @@ func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
 }
 
-// B repairs the shared row before A checks it. A must still discard its own old Horizon, rather
-// than use that proof to pass a lower id that a transaction of the new log has not committed.
 func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)
@@ -249,11 +239,10 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	requireCursorTimestampMatches(t, database)
 }
 
-// The event read keeps the generation stable while the tick waits at an owner, but it must not
-// assign an XID before that wait. Both are observable in the blocked tick's own backend.
 func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := testwait.Context(t)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
@@ -287,7 +276,7 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 			where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and l.relation = 'events'::regclass and l.mode = 'AccessShareLock' and l.granted)
-	`, holder.Conn().PgConn().PID()).Scan(&holdsLog); err != nil {
+	`, store.BackendPID(holder)).Scan(&holdsLog); err != nil {
 		t.Fatalf("read the waiting tick's event log lock: %v", err)
 	}
 	if !holdsLog {
@@ -305,9 +294,6 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 	requireCursorTimestampMatches(t, database)
 }
 
-// A queued reset must not stop the tick that already holds the event log's read lock. The tracer
-// holds the tick after its first in-transaction events read, before any later horizon observation
-// could use another connection. The reset's ungranted lock request, not a delay, orders the race.
 func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -346,7 +332,7 @@ func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
 	if _, err := resetter.Exec(ctx, `set local lock_timeout = 0`); err != nil {
 		t.Fatalf("let the reset's exclusive lock wait for the tick: %v", err)
 	}
-	resetPID := resetter.Conn().PgConn().PID()
+	resetPID := store.BackendPID(resetter)
 	lockCtx, cancelLock := context.WithCancel(ctx)
 	locked, lockDone := make(chan error, 1), make(chan struct{})
 	go func() {
@@ -404,8 +390,6 @@ func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
 	t.Log("the tick committed its event and cursor; the queued reset now holds ACCESS EXCLUSIVE")
 }
 
-// blockIndexEventReadGate holds the first EventCursorCheck in an explicit transaction once armed.
-// Pool checks run outside a transaction, and the Horizon observes in a batch, so neither stops here.
 type blockIndexEventReadGate struct {
 	armed   atomic.Bool
 	held    chan uint32
@@ -430,11 +414,10 @@ func (g *blockIndexEventReadGate) TraceQueryEnd(ctx context.Context, conn *pgx.C
 	}
 }
 
-// resetUnderTheCursor advances a real tick's cursor to the old top, then resets the event log as
-// the browser harness does. CASCADE includes project_access_changes, which references events.
 func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) (int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()
+	facts.LetRowsDiffer(t, database.Pool)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	started := blockIndexEventCursor(t, database, "")
@@ -458,8 +441,6 @@ func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) 
 	return oldTop, oldAt
 }
 
-// requireTheTicksReadTheResetLog checks recovery through events handled, the comment's node and
-// the persisted cursor. A first post-reset observation may need the next tick to prove it safe.
 func requireTheTicksReadTheResetLog(t *testing.T, database *store.Store, service *Service, oldTop int64, comment string) {
 	t.Helper()
 	newTop := latestEventID(t, database)

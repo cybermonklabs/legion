@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// OMPFrame is the part of an Oh My Pi RPC frame a real-binary test reads: the answer to a
-// `get_state` request names the session's model under `data`, and an assistant message names the
-// model that answered it under `message`. Every other member of a frame is one encoding/json
-// drops.
 type OMPFrame struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
@@ -28,11 +27,12 @@ type OMPFrame struct {
 		Provider string `json:"provider"`
 		Model    string `json:"model"`
 	} `json:"message"`
+	Rules []struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	} `json:"rules"`
 }
 
-// WriteOMPProfile writes the `legion` profile a real-binary test runs Oh My Pi under — models.yml
-// and config.yml, the two files the operator's ConfigMap holds in a pod
-// (deploy/kubernetes/operator-route) — and returns that profile's agent directory.
 func WriteOMPProfile(t *testing.T, home, models, config string) string {
 	t.Helper()
 	agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")
@@ -47,14 +47,38 @@ func WriteOMPProfile(t *testing.T, home, models, config string) string {
 	return agent
 }
 
-// OMPEnviron is the whole environment a real-binary test's Oh My Pi runs under: the test's own
-// home and profile and nothing of the machine's, so neither a PI_CONFIG_FILES an operator's pod
-// exports nor any credential it carries reaches the measurement.
+// OMPFakeModel is the model of the profile that WriteOMPFakeModel writes.
+const OMPFakeModel = "fake/m1"
+
+// WriteOMPFakeModel writes a profile whose one model is served over chat completions at baseURL.
+func WriteOMPFakeModel(t *testing.T, home, baseURL, config string) {
+	t.Helper()
+	WriteOMPProfile(t, home, "providers:\n  fake:\n    baseUrl: "+baseURL+"\n    api: openai-completions\n    apiKey: a-key\n"+
+		"    models:\n      - id: m1\n        reasoning: false\n        contextWindow: 200000\n        maxTokens: 4096\n", config)
+}
+
 func OMPEnviron(home string) []string {
 	return []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
 }
 
-// StateModel is the model the answer to one `get_state` request names, as `<provider>/<id>`.
+// OMPSetting is the value of the setting name that Oh My Pi reads in dir under env.
+func OMPSetting[T any](t *testing.T, omp, dir string, env []string, name string) T {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", name, "--json")
+	cmd.Dir, cmd.Env = dir, env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("omp config get %s in %s: %v\n%s%s", name, dir, err, raw, stderr.String())
+	}
+	var setting struct{ Value *T }
+	if err := json.Unmarshal(raw, &setting); err != nil || setting.Value == nil {
+		t.Fatalf("omp config get %s printed %q (%v), want a value of type %T", name, raw, err, setting.Value)
+	}
+	return *setting.Value
+}
+
 func StateModel(t *testing.T, stdout string) string {
 	t.Helper()
 	for _, line := range strings.Split(stdout, "\n") {
@@ -68,12 +92,6 @@ func StateModel(t *testing.T, stdout string) string {
 	return ""
 }
 
-// SessionFiles are the session files under a profile's sessions directory, which Oh My Pi keeps
-// in a directory named for the working directory the session ran in: the regular files whose name
-// ends in `.jsonl`. On Linux the pinned build also keeps, beside each session file it has written,
-// a lock sidecar `.<session file>.lock.os` that it never removes (`#osGatePath` in
-// packages/coding-agent/src/session/session-storage.ts at the pinned tag: the lock is held on the
-// file's inode, so the file stays), and no other file of the directory is a session.
 func SessionFiles(t *testing.T, sessions string) []string {
 	t.Helper()
 	var files []string
@@ -92,8 +110,6 @@ func SessionFiles(t *testing.T, sessions string) []string {
 	return files
 }
 
-// ModelChanges are the models a session file's model-change records name, in the order the
-// session wrote them.
 func ModelChanges(t *testing.T, sessionFile string) []string {
 	t.Helper()
 	contents, err := os.ReadFile(sessionFile)

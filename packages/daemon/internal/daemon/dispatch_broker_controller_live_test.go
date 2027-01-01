@@ -13,10 +13,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -24,18 +24,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The real workflow publishes the registered controller through its outbox. Only a current
-// registration published with controller_p0 enabled grants P0 to the proven session.
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
-	r := newDispatchBrokerRig(t, 15*time.Minute)
+	r := prepareDaemonTemplateAlongside(t, func() *dispatchBrokerRig {
+		return newDispatchBrokerRigWith(t, 15*time.Minute, func(r *dispatchBrokerRig) {
+			r.createProject(rigP, "The controller's project")
+			r.createProject(rigQ, "The other project")
+			r.pIssue = r.createIssue(rigP, "Initial controller can set P0", "")
+			r.pDaemon = r.createIssue(rigP, "Replacement controller can set P0", "")
+		})
+	})
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	project, err := claim.ProjectToken(rigP)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v1/projects/" + rigP + "/controller"
+	path := "/api/v2/projects/" + rigP + "/controller"
 	subject, _ := r.daemonSubject()
 	client, brokerTransport := r.daemonClient(subject)
 	cfg := config.Config{
@@ -51,7 +56,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 		w, err := openWorkflow(ctx, cfg, st, stateTestRun, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil, func() {})
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)
 		}
@@ -103,15 +108,15 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("%s returned %q, want %q (empty means null)", source, *got, want)
 		}
 	}
-	requireBindings := func(p0, status string) dispatch.ProjectControllerRecord {
+	requireBindings := func(p0, status string) legion.ProjectControllerRecord {
 		t.Helper()
-		var got dispatch.ProjectControllerRecord
+		var got legion.ProjectControllerRecord
 		r.call(http.MethodGet, path, true, nil, http.StatusOK, &got)
 		checkSession("GET controller session", got.Session, p0)
 		checkSession("GET controller status_session", got.StatusSession, status)
 		return got
 	}
-	requireSession := func(want string) dispatch.ProjectControllerRecord {
+	requireSession := func(want string) legion.ProjectControllerRecord {
 		t.Helper()
 		return requireBindings(want, want)
 	}
@@ -128,7 +133,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Helper()
 		write := r.commandWrite(role, r.environment(role, ""), "set P0", "issue-update", "--issue", issue, "--priority", "0")
 		mutations := write.mutations()
-		if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v1/issues/"+issue || mutations[0].Scheme != "DPoP" {
+		if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v2/issues/"+issue || mutations[0].Scheme != "DPoP" {
 			t.Fatalf("set P0 as %s: %s, requests %+v, want one broker-authenticated PATCH", role.session, write.outcome, mutations)
 		}
 		request := mutations[0]
@@ -146,7 +151,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		var got struct {
 			Priority *int `json:"priority"`
 		}
-		r.call(http.MethodGet, "/api/v1/issues/"+issue, true, nil, http.StatusOK, &got)
+		r.call(http.MethodGet, "/api/v2/issues/"+issue, true, nil, http.StatusOK, &got)
 		if (allowed && (got.Priority == nil || *got.Priority != 0)) || (!allowed && got.Priority != nil) {
 			t.Fatalf("issue %s has priority %v after PATCH (allowed=%t), want P0 on success and no change on refusal", issue, got.Priority, allowed)
 		}
@@ -231,8 +236,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		}
 	}
 
-	// Hold the read of the old session inside a leased attempt. A second runner must not send
-	// the new value ahead of that attempt, and completing it must not delete the pending change.
 	requeueDuringPublish := func(oldSession string, change func()) dispatch.ProjectControllerPublication {
 		t.Helper()
 		register(st, generation, oldSession, true)
@@ -241,13 +244,13 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		held.now, held.clock, other.now = clock.Now, clock, clock.Now
 		entered := make(chan dispatch.ProjectControllerPublication, 1)
 		release := make(chan struct{})
-		held.putProjectController = func(ctx context.Context, project string, sent dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+		held.putProjectController = func(ctx context.Context, project string, sent dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
 			entered <- sent
 			select {
 			case <-release:
 				return w.putProjectController(ctx, project, sent)
 			case <-ctx.Done():
-				return dispatch.ProjectControllerRecord{}, ctx.Err()
+				return legion.ProjectControllerRecord{}, ctx.Err()
 			}
 		}
 		holdCtx, cancel := context.WithCancel(ctx)
@@ -260,7 +263,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		}()
 		t.Cleanup(func() {
 			cancel()
-			<-done
+			testwait.Receive(t, "the held outbox run to return", done)
 		})
 		old := testwait.Receive(t, "the old controller publication to hold its lease", entered)
 		if old.Session == nil || *old.Session != oldSession || old.StatusSession == nil || *old.StatusSession != oldSession || old.Revision <= 0 {
@@ -286,15 +289,13 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	tryP0(first, r.pDaemon, false)
 	tryP0(replacement, r.pDaemon, true)
 
-	// Simulate a valid older binding arriving after a newer publication whose session did not
-	// change in Dispatch. The board lane must send the revision even for that same session.
 	replacedAt := requireSession(replacement.session).WrittenAt
 	register(st, generation, first.session, true)
 	delayed := outboxOf(w)
 	var pending dispatch.ProjectControllerPublication
-	delayed.putProjectController = func(_ context.Context, _ string, sent dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+	delayed.putProjectController = func(_ context.Context, _ string, sent dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
 		pending = sent
-		return dispatch.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
+		return legion.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
 	}
 	runOnce(delayed)
 	queued(0)
@@ -333,8 +334,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	beforeRollback := requireSession(replacement.session)
 	requireRevision(beforeRollback.Revision, *beforeReboot.Revision+1)
 
-	// An older daemon can register a different session without changing the revision.
-	// Use its registration write on the scratch database with the broker workflow stopped.
 	w.stop()
 	rollback := r.registeredRole("rollback-controller")
 	var rollbackRevision int64
@@ -354,8 +353,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	queued(0)
 	requireRevision(requireSession(rollback.session).Revision, rollbackRevision+1)
 
-	// With controller_p0 off, the boot's publication sends null for the session that stays
-	// registered, so Dispatch refuses that controller a P0 write as it refuses every other role.
 	off := cfg
 	off.ControllerP0 = false
 	w.stop()
@@ -367,14 +364,8 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Fatalf("the controller_p0 boot left registration %q, read error=%v, want %s still registered", got.Session, err, rollback.session)
 	}
 	requireBindings("", rollback.session)
-	// The title shares no word with "Retired controller cannot set P0" above: Dispatch refuses a
-	// create whose words another open issue of the project holds as a near copy (409
-	// POSSIBLE_DUPLICATE).
 	tryP0(rollback, r.createIssue(rigP, "Flag off: the binding stays cleared", ""), false)
 
-	// The workflow of a daemon on the shared file: readBoot refuses such a boot now, so its
-	// transport is the bearer itself, and openWorkflow (boot) still reads no broker row without the
-	// setting.
 	sharedCfg := cfg
 	sharedCfg.DispatchTokenBroker = false
 	sharedCfg.DispatchTokenFile = r.file("controller-shared-token", r.dispatch.token)
@@ -386,7 +377,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	queued(0)
 	runOnce(outboxOf(sharedWorkflow))
 	queued(0)
-	// A pending broker row can survive a restart onto the file setting. Do not lease or send it.
 	mint(st)
 	queued(1)
 	runOnce(outboxOf(sharedWorkflow))
@@ -397,12 +387,10 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		string(record.OutboxKindProjectControllerPublish), rigP).Scan(&attempts, &lease); err != nil || attempts != 0 || lease != "" {
 		t.Fatalf("shared-file daemon touched the broker row: attempts=%d, lease=%q, read error=%v", attempts, lease, err)
 	}
-	for _, request := range r.proxy.since(mark) {
+	for _, request := range r.proxy.since(t, mark) {
 		if request.Method == http.MethodPut && request.Route == path {
 			t.Fatalf("shared-file daemon sent a controller publication: %+v", request)
 		}
 	}
-	// The shared-file daemon registered first.session and published nothing, so Dispatch still
-	// holds the status binding without P0 from the last broker-enabled boot.
 	requireBindings("", rollback.session)
 }

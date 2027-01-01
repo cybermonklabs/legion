@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Reading a batch writes no row: one process publishes at a time (the publisher hold), so nothing
-// is claimed, and a second read finds the same events, each with its retry state untouched.
 func TestReadingABatchWritesNoRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -23,8 +21,10 @@ func TestReadingABatchWritesNoRow(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	seeded := seedUnpublishedEvents(t, database, broker, 3)
 
+	deps := Deps{Store: database}
+	holder := holding(t, deps).instance
 	for read := range 2 {
-		pending, stopped, _, err := readBatch(ctx, Deps{Store: database})
+		pending, stopped, _, err := readBatch(ctx, deps, holder)
 		if err != nil || stopped {
 			t.Fatalf("read %d: stopped=%v err=%v", read, stopped, err)
 		}
@@ -42,9 +42,6 @@ func TestReadingABatchWritesNoRow(t *testing.T) {
 	}
 }
 
-// A subscription removal is written pending until the listener removal succeeds, and the outbox
-// must not publish it before then (subscriptionRemovedPayload). No read of a batch reaches it: it
-// is in none of the indexes the read goes through, and holds back none of its issue's events.
 func TestAPendingEventIsNeverRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -55,16 +52,17 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "subscription.remove_requested",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "session-removed",
-			"by":         model.Actor{Kind: "user", ID: "alice"},
-			"topics":     []string{"notifications.dispatch.issue.T-1"},
-			"pending":    true,
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "session-removed",
+			By:        model.Actor{Kind: "user", ID: "alice"},
+			Topics:    []string{"notifications.dispatch.issue.T-1"},
+			Pending:   true,
 		},
 	})
 	ready := seedUnpublishedEvents(t, database, broker, 1)
 
-	pending, stopped, _, err := readBatch(ctx, Deps{Store: database})
+	deps := Deps{Store: database}
+	pending, stopped, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil || stopped {
 		t.Fatalf("read past the pending command: stopped=%v err=%v", stopped, err)
 	}
@@ -73,9 +71,6 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 	}
 }
 
-// An owner's event that is not due is read beside its owner's due events, and only as a blocker:
-// it is not sent, and the later event is held back from the destinations it has not reached while
-// still sent to the rest. An owner with no due event is not read at all.
 func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -92,12 +87,11 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	message := func(issue, body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body}},
 		})
 	}
 	waiting := message("T-1", "waiting")
 	otherWaiting := message("T-2", "other waiting")
-	// The first event reached both issue subjects and still owes the reviewer's.
 	if _, err := database.Pool.Exec(ctx, `
 		update events set next_attempt_at = now() + interval '1 hour', attempt_count = 1,
 		       published_destinations = array['notifications.dispatch.issue.T-1.message.created', 'notifications.dispatch.issue.TT.T-1.message.created']
@@ -111,7 +105,8 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	}
 	fresh := message("T-1", "fresh")
 
-	pending, _, _, err := readBatch(ctx, Deps{Store: database})
+	deps := Deps{Store: database}
+	pending, _, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil {
 		t.Fatalf("read the batch: %v", err)
 	}
@@ -144,9 +139,6 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	}
 }
 
-// An owner whose first batchSize unpublished events all wait out a back-off cannot send the due
-// event behind them, which the batch never reads: that event waits on the earliest of their
-// back-offs, rather than leave the owner chosen, and read again, at every wake.
 func TestADueEventPastItsOwnersWindowWaitsOnTheWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -191,9 +183,6 @@ func pendingIDs(pending []pendingEvent) []int64 {
 	return ids
 }
 
-// seedUnpublishedEvents appends count unpublished message events on T-1, lowest id first. Each
-// has only its issue subjects as destinations: the issue carries no route, and a message with no
-// reply reaches no author.
 func seedUnpublishedEvents(t *testing.T, database *store.Store, broker *events.Broker, count int) []int64 {
 	t.Helper()
 	ids := make([]int64, 0, count)
@@ -202,9 +191,9 @@ func seedUnpublishedEvents(t *testing.T, database *store.Store, broker *events.B
 			IssueKey: new("T-1"),
 			Type:     "message.created",
 			Actor:    model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{
+			Payload: model.MessageEventPayload{Message: model.Message{
 				ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "read me",
-			},
+			}},
 		})
 		ids = append(ids, event.ID)
 	}

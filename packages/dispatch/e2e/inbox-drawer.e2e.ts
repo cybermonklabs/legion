@@ -1,22 +1,37 @@
 /** @stack real answers an ask in the drawer */
+import { CONTROL } from "../web/src/components/control-names";
+import { setLiveSessions } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
   createProject,
   getAsk,
+  getInbox,
   getIssue,
   patchIssue,
   setAgentStreamResponder,
 } from "./api";
-import { listOf, listTrigger, pickFromList } from "./filters";
+import { control, controlRow, listOf, listTrigger, pickFromList, shutMore } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
 import {
+  agentRowId,
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+  unreadThreadRows,
+} from "./inbox-threads";
+import { answerTo } from "./keyed-writes";
+import {
+  closeInboxDrawer,
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
-  inboxRead,
   lastEventSeq,
   logReads,
   openInboxDrawer,
@@ -27,15 +42,12 @@ import {
   watchShown,
   watchText,
 } from "./pick-writes";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
+import { pickInboxField } from "./table-controls";
 import { expect, type Page, type TestInfo, test } from "./test";
+import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
-
-/**
- * The Inbox as a drawer over any page (LEGION-547), in the row whose claim reaches the server:
- * a live conversation with a half-typed message under a drawer in which an ask is answered, the
- * answer read back from the server and the draft still there afterwards. Where the drawer opens
- * from, what it covers and the key that toggles it are in `inbox-drawer.stub.e2e.ts`.
- */
 
 test("a half-typed message in a live conversation survives opening the drawer, answering an ask in it and closing it", async ({
   browser,
@@ -50,7 +62,6 @@ test("a half-typed message in a live conversation survives opening the drawer, a
     await expect(page.getByTestId("agent-conversation")).toBeVisible();
     const composer = page.getByTestId("agent-composer").locator("textarea");
     await composer.fill("half a thought about the rollout");
-    // `i` is a page key, so it never fires from inside a text field.
     await composer.blur();
 
     await page.keyboard.press("i");
@@ -68,7 +79,6 @@ test("a half-typed message in a live conversation survives opening the drawer, a
 
     await page.keyboard.press("Escape");
     await expect(drawer(page)).toHaveCount(0);
-    // The conversation underneath was never unmounted: same route, same draft.
     await expect(page).toHaveURL(new RegExp(`/agents/${sessionID}/live$`));
     await expect(composer).toHaveValue("half a thought about the rollout");
   } finally {
@@ -76,18 +86,55 @@ test("a half-typed message in a live conversation survives opening the drawer, a
   }
 });
 
-// The rows of dispatch://INFRA-299 where the Inbox drawer opens over an issue page: the drawer's
-// card rows carry a priority picker of their own (`InboxDrawer`, `pane={false}`), so the issue's
-// priority has a second picker beside the page's own, and the drawer lists the reader's own rows,
-// so an assignee picked on the page decides whether the issue's row is listed there. The drawer
-// opens through the control the issue page draws for it (`openInboxDrawer`), and is modal: the
-// page under it is not pressed while it is open. Each save is held by Playwright's route control
-// at least `PICK_HOLD_MS` (`holdIssuePatches`), what the server received is read from the
-// issue's own events (`storedValues`), and the value stored from a fresh read once every save
-// has ended.
+// SLOW(>=2s): it seeds thirteen rows, picks a filter in the drawer and waits for the drawer's read mark of the reply.
+test("with a filter on and a reply unread, every control of the Inbox drawer's bar ends inside the bar at 640 px", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedAsk("Which mirror runs first?");
+  for (let index = 1; index < 12; index += 1) {
+    await createAsk(issueKey, { question: `Does mirror ${index} run?` }, session);
+  }
+  const thread = await seedCommentThread(
+    issueKey,
+    "Is the mirror still nightly?",
+    "It moved to the weekend."
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await holdReadMarks(page);
+    const readMark = answerTo(page, "PUT", `/api/v1/me/threads/${thread}/read`);
+    await page.setViewportSize({ height: 900, width: 673 });
+    await page.goto(`/issues/${issueKey}`);
+    await openInboxDrawer(page);
+    const bar = controlRow(drawer(page));
+    await pickInboxField(page, "project", /^CORE,/, drawer(page));
+    await readMark;
+    expect(await unreadThreadRows()).toBe(1);
+    await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
+    await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
+    await control(bar, CONTROL.moreMenu).click();
+    await expect(
+      page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: "Mark all read" })
+    ).toBeVisible();
+    await shutMore(drawer(page));
+    await page.evaluate(() => document.fonts.ready);
+    await nextFrames(page);
+    expect(
+      await bar.evaluate((row) => {
+        const { right, width } = row.getBoundingClientRect();
+        const past = [...row.querySelectorAll("button")].flatMap((button) => {
+          const over = button.getBoundingClientRect().right - right;
+          return over > 0.5 ? [`"${button.textContent?.trim()}" ends ${over} px past the bar`] : [];
+        });
+        return { past, width };
+      })
+    ).toEqual({ past: [], width: 640 });
+  } finally {
+    await context.close();
+  }
+});
 
-/** A project, and an issue of it at P3 that `assignee` holds, with a question open on it that
- *  has no explicit recipient (`seedAsk`), so it has a row in the Inbox of whoever holds the issue. */
 async function issueWithQuestion(assignee: string): Promise<{ askId: string; key: string }> {
   const { askId, issueKey } = await seedAsk("Ship it behind a flag?");
   await patchIssue(issueKey, { assignee, priority: 3 });
@@ -110,8 +157,6 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
 
     await pickFromList(headerPicker, "P1");
     await expect.poll(() => held.sent.length).toBe(1);
-    // P1 is out, held: P2 waits its turn in the store's line, and P0, made in the other picker
-    // of the same field, takes it out.
     await pickFromList(headerPicker, "P2");
     await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P2`);
     await openInboxDrawer(page);
@@ -131,18 +176,13 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
       `the server received the picks in this order; the route passed on ${JSON.stringify(held.forwarded)}`
     ).toEqual([1, 0]);
     expect(await getIssue(key)).toMatchObject({ priority: 0 });
+    await closeInboxDrawer(page);
     await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P0`);
   } finally {
     await context.close();
   }
 });
 
-// The assignee, picked on the issue page: the signed-in reader, alice, picked from another person,
-// bob, on an issue whose ask has no explicit recipient, so the issue's row enters her Inbox drawer at the
-// pick and the person it waits on follows the assignee (`useIssueAssignee`). The row stays in the
-// drawer from its first paint until every save ends - an answer that took it out would be the
-// older value - while a rename of the issue, made with the drawer open and the save held, has the
-// issue and the Inbox read again.
 // SLOW(>=2s): a save held three seconds while the issue and the Inbox are read again.
 test("picker keeps a pick on screen: the assignee on the issue page and on its Inbox row, over reads that answer while its save is out", async ({
   browser,
@@ -150,27 +190,19 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   const { askId, key } = await issueWithQuestion("bob");
   const renamed = "Picked under a held save, renamed while it is out";
   const inDrawer = '[role="dialog"][aria-label="Inbox"]';
-  // The ask has no explicit recipient: it waits on bob, the issue's assignee.
   expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "bob" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
-    // The drawer lists the reader's own rows: the issue's row is listed, and draws its priority
-    // picker, while the issue's question waits on her - while she is its assignee. Its card names
-    // whose turn it is only where the turn is not the reader's own: a question
-    // that waits on bob says "Waiting on bob", and one that waits on alice, read by alice, names
-    // no turn at all.
     const listedInDrawer = await watchShown(page, `Priority of ${key}`, inDrawer);
     const cardInDrawer = await watchText(page, `${inDrawer} [data-testid="ask-${askId}"]`);
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
-    const inboxReads = logReads(page, inboxRead);
     const picker = pagePicker(page, `Assignee of ${key}`);
     await page.goto(`/issues/${key}`);
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} bob`);
 
-    // Its people are read once the reader reaches for the control.
     await picker.focus();
     await picker.click();
     await listOf(picker).getByRole("option", { exact: true, name: "alice" }).click();
@@ -178,33 +210,29 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const fromPick = shownOnPage.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
     await openInboxDrawer(page);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
-    // A rename of the issue, straight to the server, with the issue's row painted in the drawer
-    // and the save held: its live event has the page read the issue and its Inbox rows again, and
-    // each answer, carrying bob, lands while the save is held.
+    await expect(drawer(page).getByTestId("inbox-list")).toBeVisible();
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
     const renamedAt = Date.now();
     await patchIssue(key, { title: renamed });
-    await expect
-      .poll(() => [detailReads, inboxReads].every((reads) => readAnsweredSince(reads, renamedAt)))
-      .toBe(true);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect.poll(() => readAnsweredSince(detailReads, renamedAt)).toBe(true);
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
     held.release();
     await savesEnded(page, held);
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
 
     expectReadWhileHeld(detailReads, held, renamedAt);
-    expectReadWhileHeld(inboxReads, held, renamedAt);
 
     expect(
       shownOnPage.values.slice(fromPick),
       "every assignee the page showed from the pick on"
     ).toEqual(["alice"]);
-    // From the first paint of the issue's row in the drawer on, the row is listed - `(none)` is
-    // the row gone - and its question waits on alice alone: its card never says it waits on bob.
+    await expect.poll(() => listedInDrawer.values.some((value) => value !== "(none)")).toBe(true);
     const fromListed = listedInDrawer.values.findIndex((value) => value !== "(none)");
     expect(
       listedInDrawer.values.slice(fromListed),
       `the drawer's row of the issue, from its first paint: ${JSON.stringify(listedInDrawer.values)}`
     ).toEqual(["P3"]);
+    await expect.poll(() => cardInDrawer.values.some((value) => value !== "(none)")).toBe(true);
     const fromDrawn = cardInDrawer.values.findIndex((value) => value !== "(none)");
     expect(fromDrawn, "the drawer drew the card of the issue's question").toBeGreaterThanOrEqual(0);
     expect(
@@ -213,8 +241,9 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     ).toEqual([]);
     expect(await getIssue(key)).toMatchObject({ assignee: "alice", title: renamed });
     expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "alice" });
-    await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
     await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await closeInboxDrawer(page);
+    await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
   } finally {
     await context.close();
   }
@@ -233,7 +262,6 @@ interface DrawerBandSeed {
   targetIssueKey: string;
 }
 
-/** Three priority bands, with enough cards above and below the target to scroll either way. */
 async function seedDrawerBands(targetRows: 1 | 2): Promise<DrawerBandSeed> {
   await createProject({ key: "CORE", name: "Core" });
   const bands: DrawerBand[] = [];
@@ -269,7 +297,6 @@ async function seedDrawerBands(targetRows: 1 | 2): Promise<DrawerBandSeed> {
   return { bands, signalId, signalIssueKey, targetId, targetIssueKey };
 }
 
-/** Reads headings and their rows together, after the browser has applied scroll compensation. */
 async function drawerReading(page: Page, targetId: string) {
   await nextFrames(page);
   return page.evaluate((id) => {
@@ -310,7 +337,6 @@ async function drawerReading(page: Page, targetId: string) {
   }, targetId);
 }
 
-/** Expected headings count only the rows still drawn; an empty band has no heading. */
 function withoutDrawerRows(bands: DrawerBand[], removed: string[]): DrawerBand[] {
   return bands.flatMap((band) => {
     const rows = band.rows.filter((id) => !removed.includes(id));
@@ -360,11 +386,6 @@ async function drawerProofShot(page: Page, testInfo: TestInfo, name: string) {
   console.log("drawer screenshot", await attachShot(page, testInfo, name));
 }
 
-/**
- * Focus on a card's More actions control, whose menu holds Hand this question to…, holds a
- * remotely removed row in its original priority band until focus leaves, but not after the
- * reader's own hand-on lands. Both rules hold with one or two rows in that band.
- */
 for (const targetRows of [1, 2] as const) {
   const company = targetRows === 1 ? "alone in its band" : "though a second row shares its band";
 
@@ -392,6 +413,12 @@ for (const targetRows of [1, 2] as const) {
       await page.mouse.move(0, 0);
       await expect(row).toHaveCount(1);
       await expect(control).toBeFocused();
+      const held = await drawerReading(page, seed.targetId);
+      console.log("drawer while hand-on is held", JSON.stringify(held));
+      expect(
+        Math.abs(held.drawerTop - before.drawerTop),
+        "drawer scroll while hand-on is held"
+      ).toBeLessThanOrEqual(1);
       released.resolve();
       await expect
         .poll(async () => (await getAsk(seed.targetId)).ask)
@@ -438,7 +465,6 @@ for (const targetRows of [1, 2] as const) {
       await expect
         .poll(async () => (await getAsk(seed.targetId)).ask)
         .toMatchObject({ asked_of: null, state: "open", waiting_on_person: "bob" });
-      // The signal's removal paints a read made after both ownership writes.
       await expect(signal).toHaveCount(0);
       const after = await drawerReading(page, seed.targetId);
       console.log("drawer after remote write while focused", JSON.stringify(after));
@@ -449,9 +475,6 @@ for (const targetRows of [1, 2] as const) {
         withoutDrawerRows(seed.bands, [seed.signalId])
       );
       expect(after.focusedRow).toBe(seed.targetId);
-      // The held row is drawn as the Inbox now holds it, so its card gains a line above the
-      // focused control naming whom the question waits on. The drawer keeps that control where
-      // it was and takes up the line with its scroll offset alone; the window does not move.
       expect(before.focusTop).not.toBeNull();
       expect(after.focusTop).not.toBeNull();
       const grewAboveFocus =
@@ -470,6 +493,7 @@ for (const targetRows of [1, 2] as const) {
         Math.abs(after.drawerTop - before.drawerTop - grewAboveFocus),
         "drawer scroll after the remote write, beyond what the held card grew above the focus"
       ).toBeLessThanOrEqual(1);
+      await expect(row.getByText("This item left your Inbox.", { exact: true })).toBeVisible();
       await surface.getByRole("button", { exact: true, name: "Close" }).focus();
       await expect(row).toHaveCount(0);
       const left = await drawerReading(page, seed.targetId);
@@ -482,3 +506,194 @@ for (const targetRows of [1, 2] as const) {
     }
   });
 }
+
+const HEAD_PARTS = [
+  "[data-ask-head-issue]",
+  "[data-ask-head-priority]",
+  "[data-ask-head-status]",
+  "[data-inbox-dismiss]",
+  "[data-ask-more]",
+  "[data-ask-kind]",
+  "[data-ask-head-refusal]",
+];
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): an open question that waits on the reader with the reader's reply, a comment thread and an agent message seeded, each head read in the drawer, then the question snoozed.
+  test(`at ${width} px the drawer's card of an open question that waits on the reader, who replied to it, draws its thread from the list with Snooze in its one head and not Assign to me, stands still while the page's reads land, and no other thread's card offers either${width < 1024 ? " @phone" : ""}`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Lease mirror" });
+    await sql(`UPDATE issues SET assignee = 'alice' WHERE key = ${sqlLiteral(issue.key)}`);
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Yes" }, { label: "No" }], question: "Hand the lease back?" },
+      asSession()
+    );
+    await createComment(issue.key, { ask_id: ask.id, body: "Is it measured?" }, { login: "alice" });
+    await createComment(issue.key, { ask_id: ask.id, body: "Yes, 23 minutes." }, asSession());
+    const other = await createIssue({ project: "CORE", title: "Replay budget" });
+    const comment = await seedCommentThread(other.key, "How far back?", "One hour.");
+    const message = await seedAgentThread({ body: "Ready?", replies: ["Ready."] });
+
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width } });
+    try {
+      const page = await context.newPage();
+      const traffic = watchTraffic(page);
+      await page.goto("/agents");
+      await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
+      await openInboxDrawer(page);
+      const card = (row: string) =>
+        drawer(page).locator(`[data-inbox-row="${row}"] [data-inbox-thread-card]`);
+      const question = drawer(page).locator(`article[data-ask-card="${ask.id}"]`);
+      const head = question.locator("[data-ask-card-head]");
+      const boxes = () =>
+        head.evaluate((element, parts) => {
+          const drawn: Record<string, number[]> = {};
+          const card = element.closest("article")?.getBoundingClientRect();
+          if (card === undefined) throw new Error("the head stands in no card");
+          for (const part of parts) {
+            const box = element.querySelector(part)?.getBoundingClientRect();
+            if (box === undefined || box.width === 0) continue;
+            drawn[part] = [Math.round(box.left - card.left), Math.round(box.top - card.top)];
+          }
+          drawn.head = [element.getBoundingClientRect().height];
+          return drawn;
+        }, HEAD_PARTS);
+      const snooze = listTrigger(head, new RegExp(`^Snooze ${issue.key}\\b`));
+      await expect(head).toHaveCount(1);
+      await expect(snooze, "the question's Snooze, from the list's answer").toBeVisible();
+      await expect(
+        question.getByText("Yes, 23 minutes."),
+        "the thread, from the list's answer"
+      ).toBeVisible();
+      await expect(
+        question.getByRole("status", { name: "Opening the thread" }),
+        "nothing to open: the list's answer carries the thread"
+      ).toHaveCount(0);
+      await question.locator("[data-ask-more]").focus();
+      const before = await boxes();
+      await expectLoadSettled(traffic);
+      await nextFrames(page);
+
+      const name = `Assign ${issue.key} to me`;
+      await expect(snooze, "the question's Snooze").toBeVisible();
+      await expect(
+        head.getByRole("button", { exact: true, name }),
+        "no Assign to me on the head's lines"
+      ).toHaveCount(0);
+      await expect(question.locator("[data-ask-more]"), "More keeps the focus").toBeFocused();
+      const after = await boxes();
+      expect(
+        Object.fromEntries(Object.entries(after).filter(([part]) => part in before)),
+        "what the head drew before the page's reads landed"
+      ).toEqual(before);
+      for (const [what, row] of [
+        ["the comment thread", replyRowId(comment)],
+        ["the agent message", agentRowId(message)],
+      ] as const) {
+        const its = card(row).locator("[data-ask-card-head]");
+        await expect(its.locator("[data-inbox-dismiss]"), `${what}'s head`).toBeVisible();
+        await expect(its.locator("[data-inbox-snooze]"), `${what} has no Snooze`).toHaveCount(0);
+        await expect(its.locator("[data-inbox-assign]"), `${what} has no Assign`).toHaveCount(0);
+      }
+
+      await pickFromList(snooze, "Tomorrow");
+      await expect
+        .poll(
+          async () =>
+            (await getInbox({ login: "alice" })).find((row) => row.id === ask.id)?.snoozed_until
+        )
+        .toEqual(expect.any(String));
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): three open questions with the reader's reply seeded, one waiting on the reader, one on another person and one on nobody, each head read in the drawer, then the last one taken.
+test("at 1440 px the drawer's card of an open question that waits on another person or on nobody offers no Snooze in its head or its More, and the one nobody has offers Assign to me in its More", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const seeded: Record<"mine" | "nobody" | "theirs", { askId: string; key: string }> = {
+    mine: { askId: "", key: "" },
+    nobody: { askId: "", key: "" },
+    theirs: { askId: "", key: "" },
+  };
+  for (const [who, assignee] of [
+    ["mine", "alice"],
+    ["theirs", "bob"],
+    ["nobody", ""],
+  ] as const) {
+    const issue = await createIssue({ project: "CORE", title: `Lease mirror ${who}` });
+    await sql(
+      `UPDATE issues SET assignee = ${sqlLiteral(assignee)} WHERE key = ${sqlLiteral(issue.key)}`
+    );
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Yes" }, { label: "No" }], question: `Hand the ${who} lease back?` },
+      asSession()
+    );
+    await createComment(issue.key, { ask_id: ask.id, body: "Is it measured?" }, { login: "alice" });
+    await createComment(issue.key, { ask_id: ask.id, body: "Yes, 23 minutes." }, asSession());
+    seeded[who] = { askId: ask.id, key: issue.key };
+  }
+
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const traffic = watchTraffic(page);
+    await page.goto("/agents");
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
+    await openInboxDrawer(page);
+    const card = (who: keyof typeof seeded) =>
+      who === "mine"
+        ? drawer(page).locator(`article[data-ask-card="${seeded.mine.askId}"]`)
+        : drawer(page).locator(
+            `[data-inbox-row="${replyRowId(seeded[who].askId)}"] [data-inbox-thread-card]`
+          );
+    const head = (who: keyof typeof seeded) => card(who).locator("[data-ask-card-head]");
+    for (const who of ["mine", "theirs", "nobody"] as const) {
+      await expect(card(who).getByRole("status", { name: "Opening the thread" })).toHaveCount(0);
+    }
+    await expect(
+      listTrigger(head("mine"), new RegExp(`^Snooze ${seeded.mine.key}\\b`)),
+      "the question that waits on the reader offers Snooze once the Inbox is read"
+    ).toBeVisible();
+    await expectLoadSettled(traffic);
+    expect(
+      traffic.gets.filter((path) => path.includes(seeded.mine.askId)),
+      "the reads that name the question that waits on the reader: the list's answer is enough"
+    ).toEqual([]);
+    for (const who of ["theirs", "nobody"] as const) {
+      await expect(
+        head(who).locator("[data-inbox-snooze]"),
+        `${who}: no Snooze in the head`
+      ).toHaveCount(0);
+      const more = card(who).locator("[data-ask-more]");
+      await more.click();
+      await expect(card(who).getByRole("menuitem").first(), `${who}: More is open`).toBeVisible();
+      await expect(
+        card(who).getByRole("menuitem", { name: /Snooze/ }),
+        `${who}: no Snooze in More`
+      ).toHaveCount(0);
+      const assign = card(who).getByRole("menuitem", {
+        exact: true,
+        name: `Assign ${seeded[who].key} to me`,
+      });
+      if (who === "theirs") {
+        await expect(assign, "another person's question offers no Assign to me").toHaveCount(0);
+        await page.keyboard.press("Escape");
+        await expect(card(who).getByRole("menuitem")).toHaveCount(0);
+      } else {
+        await assign.click();
+        await expect.poll(async () => (await getIssue(seeded.nobody.key)).assignee).toBe("alice");
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});

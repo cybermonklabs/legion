@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -21,18 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// typedVersion is one version of a document as the typed-node pass and the block index read it:
-// its markdown, the tree it was rendered from, its blocks, the mentions in it and its pointers.
 type typedVersion struct {
 	markdown string
 	tree     *pmdoc.Node
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 	located  []text.Located
 	pointers []Pointer
 }
 
-// renderTypedVersion renders markdown as a version write renders it, every block holding an id
-// (pmdoc.EnsureBlockIDs, renderTypedTree).
 func renderTypedVersion(t *testing.T, markdown string) typedVersion {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -43,8 +38,6 @@ func renderTypedVersion(t *testing.T, markdown string) typedVersion {
 	return renderTypedTree(t, tree)
 }
 
-// renderTypedTree renders tree as a version write renders it (pmdoc.RenderWithBlockOffsets), and
-// reads its pointers off the tree, as docs.blockPointers does.
 func renderTypedTree(t *testing.T, tree *pmdoc.Node) typedVersion {
 	t.Helper()
 	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
@@ -53,7 +46,7 @@ func renderTypedTree(t *testing.T, tree *pmdoc.Node) typedVersion {
 	}
 	version := typedVersion{markdown: rendered, tree: tree, located: text.ExtractAt(rendered, testOrigins)}
 	for _, offset := range offsets {
-		version.blocks = append(version.blocks, model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
+		version.blocks = append(version.blocks, pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
 	}
 	for _, pointer := range pmdoc.BlockPointers(tree) {
 		version.pointers = append(version.pointers, Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets})
@@ -61,8 +54,6 @@ func renderTypedTree(t *testing.T, tree *pmdoc.Node) typedVersion {
 	return version
 }
 
-// versionFacts is what DecisionFacts reads of version number of the document artifact, as a
-// version write reads it: against what the version's own row says of it (ReadIndexedVersion).
 func versionFacts(ctx context.Context, tx pgx.Tx, artifact string, number int, version typedVersion, sources TypedSources) (TypedFacts, error) {
 	record, err := ReadIndexedVersion(ctx, tx, artifact, number)
 	if err != nil {
@@ -71,11 +62,8 @@ func versionFacts(ctx context.Context, tx pgx.Tx, artifact string, number int, v
 	return DecisionFacts(ctx, tx, artifact, record, version.blocks, version.tree, version.pointers, sources)
 }
 
-// indexTypedAlone runs the typed-node pass on its own over version number of the document
-// artifact, as a write above the deferral bound runs it: planned against the document's block
-// index (PlanDecisionNodes) and written as a batch of its own. It answers what the pass stated.
 func indexTypedAlone(ctx context.Context, tx pgx.Tx, artifact string, number int, at time.Time, facts TypedFacts) (graphstore.Uncaused, error) {
-	index, err := ReadBlockIndex(ctx, tx, artifact)
+	index, err := ReadTypedIndex(ctx, tx, artifact)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
@@ -89,12 +77,10 @@ func indexTypedAlone(ctx context.Context, tx pgx.Tx, artifact string, number int
 	return plan.Stated(), nil
 }
 
-// typedRow is one block_refs row of a typed kind, with the transaction that last wrote it.
 type typedRow struct {
 	block, kind, toKind, toID, node, xmin string
 }
 
-// typedRows is every block_refs row of the document of a kind the typed-node pass states.
 func typedRows(t *testing.T, q store.Queryer, artifactID string) []typedRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -120,7 +106,6 @@ func typedRows(t *testing.T, q store.Queryer, artifactID string) []typedRow {
 	return found
 }
 
-// mentionRows counts the document's block_refs rows of kind mentions.
 func mentionRows(t *testing.T, q store.Queryer, artifactID string) int {
 	t.Helper()
 	var count int
@@ -130,39 +115,19 @@ func mentionRows(t *testing.T, q store.Queryer, artifactID string) int {
 	return count
 }
 
-// answeredAsk stores an ask whose row names its node and whose node holds an answer, held by
-// block blockID of the document, as asks.Settle leaves one a person answered.
 func answeredAsk(t *testing.T, d parentDocument, blockID string, at time.Time) string {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := d.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the ask fixture: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	const id = "7c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"
-	person := model.Actor{Kind: "user", ID: "bob"}
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.AskNode(id, parentProject("REC"), nil, person, at)}, []graphstore.Tuple{{
-		FromKind: graphstore.KindAsk, FromID: id, Kind: graphstore.TupleAnswerState,
-		ToKind: graphstore.KindValue, ToID: asks.StateAnswered, At: at, Who: person, Asserted: true,
-	}}); err != nil {
-		t.Fatalf("write the ask's node: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into asks (id, issue_key, author, question, block_artifact_id, block_id, node_kind, node_address)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Which transport?', $3, $4, $5, $6)
-	`, id, d.issue, d.artifact, blockID, graphstore.KindAsk, id); err != nil {
-		t.Fatalf("insert the ask's row: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the ask fixture: %v", err)
+	if _, err := d.database.Pool.Exec(context.Background(), `
+		insert into asks (id, issue_key, author, question, block_artifact_id, block_id, created_at, state, answer)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Which transport?', $3, $4, $5, 'answered',
+		        jsonb_build_object('user', 'bob', 'selected', '[]'::jsonb, 'at', $5::timestamptz))
+	`, id, d.issue, d.artifact, blockID, at); err != nil {
+		t.Fatalf("insert the answered ask: %v", err)
 	}
 	return id
 }
 
-// writerSources are the sources of a version one writer wrote whole, as a write that seeds a
-// document or adds every block it holds gives them (docs' typedSources): every block is author's,
-// and an ask block shows its own row's ask, answered where its node's newest answer_state is.
 func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSources {
 	ctx := context.Background()
 	return TypedSources{
@@ -180,7 +145,7 @@ func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSource
 				                 where t.from_kind = $4 and t.from_id = k.id::text and t.kind = $5
 				                 order by t.seq desc limit 1), false)
 				from asks k where k.block_artifact_id = $1 and k.block_id = any($2)
-			`, artifactID, ids, asks.StateAnswered, graphstore.KindAsk, graphstore.TupleAnswerState)
+			`, artifactID, ids, "answered", graphstore.KindAsk, graphstore.TupleAnswerState)
 			if err != nil {
 				return nil, err
 			}
@@ -199,8 +164,6 @@ func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSource
 	}
 }
 
-// pairKeys is pairs as comparable keys, sorted, so two lists are equal exactly when they write the
-// same rows from the same nodes.
 func pairKeys(pairs []blockPair) []string {
 	keys := make([]string, 0, len(pairs))
 	for _, pair := range pairs {
@@ -210,13 +173,6 @@ func pairKeys(pairs []blockPair) []string {
 	return keys
 }
 
-// Above the deferral bound a write runs the typed-node pass alone, which writes the block_refs
-// rows of its own ties - each decision's shaped, from_ask and decided_by and each ask block's
-// shaped, on the ask's node - and deletes no other row of the document. The block-index
-// reconciliation then indexes the same version with every block's pairs, and the typed ties among
-// them are the very pairs the typed pass handed its scoped reconcile: the reconciler moves no row
-// the typed pass wrote and states no tie of those kinds again, while it does delete the mention
-// the version dropped, which the typed pass left standing.
 func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 	t.Parallel()
 	database := parentDatabase(t)
@@ -224,7 +180,6 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 	document := newParentDocument(t, database, "REC", "decisions-md")
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
-	// Version 1, indexed whole: a mention the next version drops.
 	first := renderTypedVersion(t, ":::requirement{#r1}\nA requirement.\n:::\n\nSee dispatch://"+document.issue+".\n")
 	firstRecord := document.writeVersion(t, 1, first.markdown, alice)
 	commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
@@ -250,7 +205,6 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		":::reading{#g1}\nThe agent reads the answer as REST.\n:::\n::::\n")
 	secondRecord := document.writeVersion(t, 2, second.markdown, alice)
 
-	// The typed pass alone, as a write above the deferral bound runs it.
 	before := document.highestTuple(t)
 	commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
 		facts, err := versionFacts(ctx, tx, document.artifact, 2, second, writerSources(tx, document.artifact, alice))
@@ -291,19 +245,16 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		t.Fatalf("the typed pass stated %d tuples of its kinds, want one for each of its %d rows", typedStated, len(want))
 	}
 
-	// The reconciler over the same version, as the block-index tick runs it.
 	before = document.highestTuple(t)
 	commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
 		facts, err := versionFacts(ctx, tx, document.artifact, 2, second, writerSources(tx, document.artifact, alice))
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		// The two branches' pairs: the typed pass's own, and the typed ones among the pairs the
-		// block index reconciles for every block (PlanBlocks).
 		nodes, _, _ := uniqueBlocks(second.blocks)
 		scope := facts.typedScope()
 		var full []blockPair
-		for _, pair := range facts.pairs(blockPairs(nodes, second.located, facts.withTies(second.pointers))) {
+		for _, pair := range facts.pairs(blockPairs(everyBlock(nodes), second.located, facts.withTies(second.pointers))) {
 			if slices.Contains(scope.kinds, pair.kind) && slices.Contains(scope.blocks, pair.blockID) {
 				full = append(full, pair)
 			}
@@ -311,8 +262,6 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		if own, all := pairKeys(facts.typedPairs()), pairKeys(full); !reflect.DeepEqual(own, all) {
 			t.Fatalf("the typed pass's pairs\n\t%v\ndiffer from the reconciler's typed pairs\n\t%v", own, all)
 		}
-		// The block index plans the typed-node pass's own facts of the version into its one
-		// write (TypedFacts.indexedFacts), as the reconciler indexes it.
 		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 2, secondRecord.at, second.markdown, second.blocks, second.located, second.pointers, text.Origins{}, facts)
 		if err == nil && !won {
 			err = fmt.Errorf("the reconciler lost the revision fence over version 2")
@@ -335,13 +284,6 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 	}
 }
 
-// A version that moves one word of one decision, in a document of several decisions each holding
-// a reading, writes the nodes of the blocks whose text it moved and no other: the block index
-// writes that decision's node and its paragraph's, and the typed-node pass it plans beside them
-// (TypedFacts.indexedFacts) writes no node of its own, since every other decision and reading the
-// store holds already stands as the version leaves it - live, under its type's supertag. A pass
-// that wrote every typed node of every version would lock each of their rows on every one-word
-// edit.
 func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	t.Parallel()
 	database := parentDatabase(t)
@@ -358,8 +300,6 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 			if err != nil {
 				return graphstore.Uncaused{}, err
 			}
-			// The typed-node pass's own nodes, as the block index plans them beside its own, and
-			// every node the one write of the index writes.
 			own, _ := facts.indexedFacts(record.at, nil)
 			_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 			if err == nil && !won {
@@ -380,8 +320,6 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	}
 	index(first, 1, firstRecord)
 
-	// One word of d2's own paragraph, edited in the tree the first version was rendered from, so
-	// every block keeps its id.
 	var paragraph string
 	pmdoc.Walk(first.tree, func(node *pmdoc.Node) bool {
 		if node.Type == "decision" && node.ID() == "d2" {
@@ -403,14 +341,11 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	t.Logf("the one-word edit wrote the block nodes %v and no typed node of its own", blocks)
 }
 
-// sorted is ids in order.
 func sorted(ids []string) []string {
 	slices.Sort(ids)
 	return ids
 }
 
-// commitIndex runs one index pass in a transaction of its own, appends what it stated under
-// event, and commits.
 func commitIndex(t *testing.T, pool interface {
 	Begin(context.Context) (pgx.Tx, error)
 }, pass func(pgx.Tx) (graphstore.Uncaused, error), event int64) {
@@ -433,9 +368,6 @@ func commitIndex(t *testing.T, pool interface {
 	}
 }
 
-// indexWhole runs the block index over version number of the document, which the test wrote at
-// record, with the typed-node pass's facts read as a version write reads them, and appends what
-// it stated under the version's event.
 func indexWhole(t *testing.T, database *store.Store, document parentDocument, number int, version typedVersion, record versionRecord) {
 	t.Helper()
 	ctx := context.Background()
@@ -452,8 +384,6 @@ func indexWhole(t *testing.T, database *store.Store, document parentDocument, nu
 	}, record.event)
 }
 
-// typedRowsOf is the document's block_refs rows of the typed kinds as the tests compare them:
-// block, kind, far end and the node the row names.
 func typedRowsOf(t *testing.T, q store.Queryer, artifactID string) []string {
 	t.Helper()
 	var rows []string
@@ -463,7 +393,6 @@ func typedRowsOf(t *testing.T, q store.Queryer, artifactID string) []string {
 	return rows
 }
 
-// currentTies is each tie of kinds node kind/id states now, as its kind and its far end.
 func currentTies(t *testing.T, q store.Queryer, kind, id string, kinds ...string) []string {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), q, kind, id, kinds)
@@ -477,18 +406,10 @@ func currentTies(t *testing.T, q store.Queryer, kind, id string, kinds ...string
 	return ties
 }
 
-// A block retyped between an ask and a decision that keeps its id and its shaped keeps the one
-// block_refs row of that tie, which hangs on another node now: an ask block's shaped on the ask's
-// node, and a decision's on its block's own (TypedFacts.pairs). The index moves the row and its
-// tuple together (rehome), so graph_edges answers the tie out of the node it hangs on and not out
-// of the one it left, and the row and the tuples agree as the census holds them (graphcensus'
-// tieProjection): the node the row names states the tie, and the node it left states none. Each
-// direction is the first retype of one case, and the retype back is the other direction again.
 func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// asked is whether the first version holds the ask block, and the second the decision.
+		name  string
 		asked bool
 	}{
 		{"an ask block retyped into a decision, and back", true},
@@ -508,8 +429,6 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 			if !test.asked {
 				versions = []typedVersion{decided, asked, decided}
 			}
-			// The ask a1's row names its node from the start: the block of a decision is no ask
-			// block, and only an ask block's shaped hangs on it.
 			first := document.writeVersion(t, 1, versions[0].markdown, alice)
 			ask := answeredAsk(t, document, "a1", first.at)
 			for index, version := range versions {
@@ -561,18 +480,9 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 	}
 }
 
-// A decision of a document whose ref_key fits the store's bound, but whose blocks' addresses
-// (ref_key#id) do not, has no node, and its shaped row is written naming none, with no tuple
-// (queueBlockRefs). A person retypes it to an ask block that keeps its id and its shaped, which
-// now hangs on the ask's node (TypedFacts.pairs), whose address fits: the index names the row with
-// that node and states the tie out of it, as an insert of the same pair would (rehome), so the
-// ask's node states the shaped tie the Decisions read takes, in the version of the retype and not
-// only once a pass that names surviving rows runs. The tie's far end is a block of a short-named
-// document of the same issue, inside the bound: a tie naming another issue is no pair.
 func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *testing.T) {
 	t.Parallel()
 	database := parentDatabase(t)
-	// The ref_key is the issue's key, '/' and the slug, one byte short of the bound.
 	const name = "PAST"
 	issue := parentProject(name) + "-1"
 	document := newParentDocument(t, database, name, strings.Repeat("l", MaxBlockNodeBytes-1-len(issue+"/")))
@@ -617,18 +527,10 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	}
 }
 
-// Above the deferral bound the typed-node pass runs alone (PlanDecisionNodes), and a version that
-// removes a decision and an ask block drops the rows of their ties in that pass, each tuple
-// retracted out of the node its row names: the ask block's shaped out of the ask's node, and the
-// decision's shaped and decided_by out of its block's. A version that holds no typed block at all
-// reads bare facts, and drops them as one that keeps another decision does. The release before
-// would otherwise delete the ask's row when it indexes the document, and retract out of the
-// block's own node, which leaves the ask's tuple standing with no row.
 func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// keeps is whether the version keeps a decision of its own, d2.
+		name  string
 		keeps bool
 	}{
 		{name: "a version that holds no typed block"},
@@ -684,5 +586,278 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 				t.Errorf("the removed decision's node states %v, want no tie of the typed kinds", ties)
 			}
 		})
+	}
+}
+
+func TestATypedIndexPlansAndCompletesAsTheWholeIndexDoes(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	document := newParentDocument(t, database, "WHOLE", "notes")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	spec := "dispatch://" + document.issue + "/artifact/notes#b-r1"
+	decision := func(id string) string {
+		return ":::decision{#" + id + " shaped=\"" + spec + "\"}\nWe chose " + id + ".\n:::\n\n"
+	}
+	rest := ":::requirement{#r1}\nA requirement.\n:::\n\nSee dispatch://" + document.issue + ".\n\n"
+	before := renderTypedVersion(t, rest+decision("d1")+decision("d2"))
+	first := document.writeVersion(t, 1, before.markdown, alice)
+	indexWhole(t, database, document, 1, before, first)
+	after := renderTypedVersion(t, rest+decision("d1")+decision("d3"))
+	second := document.writeVersion(t, 2, after.markdown, alice)
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plans: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	facts, err := versionFacts(ctx, tx, document.artifact, 2, after, writerSources(tx, document.artifact, alice))
+	if err != nil {
+		t.Fatalf("read the facts of version 2: %v", err)
+	}
+	plan := func(index BlockIndex, err error) DecisionIndexing {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("read the index: %v", err)
+		}
+		planned, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 2, second.at, facts, graphstore.Uncaused{})
+		if err != nil {
+			t.Fatalf("plan the typed blocks of version 2: %v", err)
+		}
+		return planned
+	}
+	stated := func(planned DecisionIndexing) []graphstore.UncausedTuple {
+		tuples := slices.Clone(planned.Stated().Tuples)
+		slices.SortFunc(tuples, func(a, b graphstore.UncausedTuple) int {
+			return cmp.Or(cmp.Compare(a.FromID, b.FromID), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ToID, b.ToID))
+		})
+		return tuples
+	}
+	typed := plan(ReadTypedIndex(ctx, tx, document.artifact))
+	whole := plan(ReadBlockIndex(ctx, tx, document.artifact))
+
+	if got, want := stated(typed), stated(whole); !reflect.DeepEqual(got, want) {
+		t.Errorf("a plan over the typed index states\n%+v\nwant what a plan over the whole index states\n%+v", got, want)
+	}
+	if got, want := typed.Stated().Nodes, whole.Stated().Nodes; !reflect.DeepEqual(got, want) {
+		t.Errorf("a plan over the typed index writes the nodes\n%+v\nwant those of a plan over the whole index\n%+v", got, want)
+	}
+	if !slices.ContainsFunc(typed.Stated().Nodes, func(node graphstore.Node) bool {
+		return node.ID == document.address("d2") && node.State == graphstore.StateGone
+	}) {
+		t.Errorf("the plan states the nodes %+v, want the removed decision gone", typed.Stated().Nodes)
+	}
+	completed, err := typed.Held().Whole(ctx, tx, document.artifact)
+	if err != nil {
+		t.Fatalf("complete the typed index: %v", err)
+	}
+	if want := whole.Held(); !reflect.DeepEqual(completed, want) {
+		t.Errorf("the completed index holds\n%+v\nwant what the plan over the whole index holds\n%+v", completed, want)
+	}
+}
+
+func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	document := newParentDocument(t, database, "HOLD", "notes")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	decisions := []struct {
+		id                 string
+		row, link, current bool
+		unlinked           bool
+	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, unlinked: true}}
+	var markdown strings.Builder
+	for _, decision := range decisions[:4] {
+		fmt.Fprintf(&markdown, ":::decision{#%s}\nWe chose %s.\n:::\n\n", decision.id, decision.id)
+	}
+	markdown.WriteString("::::decision{#d5}\nWe chose d5.\n\n:::reading{#g5}\nThe agent reads it as d5.\n:::\n::::\n\n")
+	placed := renderTypedVersion(t, markdown.String())
+	first := document.writeVersion(t, 1, placed.markdown, alice)
+	indexWhole(t, database, document, 1, placed, first)
+	document.inTransaction(t, "take the facts that place the decisions", func(ctx context.Context, tx pgx.Tx) error {
+		for _, decision := range decisions {
+			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link || decision.unlinked} {
+				if keeps {
+					continue
+				}
+				taken, err := tx.Exec(ctx, `delete from `+table+` where artifact_id = $1::uuid and block_id = $2`, document.artifact, decision.id)
+				if err != nil {
+					return err
+				}
+				if taken.RowsAffected() == 0 {
+					return fmt.Errorf("%s held no row of %s", table, decision.id)
+				}
+			}
+			if decision.current {
+				continue
+			}
+			retraction := parentTuple(document.address(decision.id), "artifact", document.refKey, first.at, alice, false).Tuple
+			if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{retraction}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n"
+	second := document.writeVersion(t, 2, paragraphs, alice)
+	retyped, err := pmdoc.Parse(paragraphs)
+	if err != nil {
+		t.Fatalf("parse the paragraphs: %v", err)
+	}
+	for position, decision := range decisions {
+		retyped.Children[position].SetID(decision.id)
+	}
+	for _, test := range []struct {
+		name    string
+		version typedVersion
+		want    func(supertag string) string
+	}{
+		{name: "a version without them", version: renderTypedVersion(t, paragraphs), want: func(supertag string) string { return graphstore.StateGone + " " + supertag }},
+		{name: "a version that holds them as paragraphs", version: renderTypedTree(t, retyped), want: func(string) string { return graphstore.StateLive + " " + BlockSupertag }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the plan: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			facts, err := versionFacts(ctx, tx, document.artifact, 2, test.version, writerSources(tx, document.artifact, alice))
+			if err != nil {
+				t.Fatalf("read the facts: %v", err)
+			}
+			index, err := ReadTypedIndex(ctx, tx, document.artifact)
+			if err != nil {
+				t.Fatalf("read the index: %v", err)
+			}
+			plan, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 2, second.at, facts, graphstore.Uncaused{})
+			if err != nil {
+				t.Fatalf("plan the typed blocks: %v", err)
+			}
+			got := map[string]string{}
+			for _, node := range plan.Stated().Nodes {
+				if node.Kind == BlockNodeKind {
+					got[node.ID] = node.State + " " + node.Supertag
+				}
+			}
+			want := map[string]string{document.address("g5"): test.want(ReadingSupertag)}
+			for _, id := range []string{"d1", "d3", "d4", "d5"} {
+				want[document.address(id)] = test.want(DecisionSupertag)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, the decision d5 alone places g5, and one fact places each of the others", got, want)
+			}
+		})
+	}
+}
+
+func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	facts := func(tx pgx.Tx, document parentDocument, number int, version typedVersion) (TypedFacts, error) {
+		return versionFacts(ctx, tx, document.artifact, number, version, writerSources(tx, document.artifact, alice))
+	}
+	left := func(name string, index func(document parentDocument, deferred, whole typedVersion, second, third versionRecord)) []string {
+		t.Helper()
+		document := newParentDocument(t, database, name, "notes")
+		spec := "dispatch://" + document.issue + "/artifact/notes#b-r1"
+		version := func(rest string, decisions ...string) typedVersion {
+			var markdown strings.Builder
+			markdown.WriteString(":::requirement{#r1}\nA requirement.\n:::\n\n" + rest + "\n\n")
+			for _, id := range decisions {
+				fmt.Fprintf(&markdown, ":::decision{#%s shaped=%q}\nWe chose %s.\n:::\n\n", id, spec, id)
+			}
+			return renderTypedVersion(t, markdown.String())
+		}
+		before, deferred, whole := version("Before.", "d1", "d2"), version("Deferred.", "d1", "d3"), version("Whole.", "d1", "d3")
+		indexWhole(t, database, document, 1, before, document.writeVersion(t, 1, before.markdown, alice))
+		second := document.writeVersion(t, 2, deferred.markdown, alice)
+		third := document.writeVersion(t, 3, whole.markdown, alice)
+		index(document, deferred, whole, second, third)
+
+		document.requireParentsProjected(t, "version 3")
+		if rows := len(document.projectedParents(t)); rows != len(whole.blocks) {
+			t.Errorf("%s: the index holds %d blocks, want the %d of version 3", name, rows, len(whole.blocks))
+		}
+		found := typedRowsOf(t, database.Pool, document.artifact)
+		for _, tuple := range document.tuplesAfter(t, database.Pool, 0) {
+			for _, id := range []string{"d1", "d2", "d3"} {
+				if tuple.FromKind == BlockNodeKind && tuple.FromID == document.address(id) && slices.Contains(append([]string{graphstore.TuplePartOf}, typedKinds...), tuple.Kind) {
+					found = append(found, fmt.Sprintf("%s %s %s %s: %t", tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted))
+				}
+			}
+		}
+		for position := range found {
+			found[position] = strings.ReplaceAll(found[position], document.refKey, "notes")
+		}
+		slices.Sort(found)
+		return found
+	}
+
+	apart := left("APART", func(document parentDocument, deferred, whole typedVersion, second, third versionRecord) {
+		commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
+			read, err := facts(tx, document, 2, deferred)
+			if err != nil {
+				return graphstore.Uncaused{}, err
+			}
+			return indexTypedAlone(ctx, tx, document.artifact, 2, second.at, read)
+		}, second.event)
+		indexWhole(t, database, document, 3, whole, third)
+	})
+	together := left("ONCE", func(document parentDocument, deferred, whole typedVersion, second, third versionRecord) {
+		document.inTransaction(t, "index both versions", func(ctx context.Context, tx pgx.Tx) error {
+			read, err := facts(tx, document, 2, deferred)
+			if err != nil {
+				return err
+			}
+			index, err := ReadTypedIndex(ctx, tx, document.artifact)
+			if err != nil {
+				return err
+			}
+			typed, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 2, second.at, read, graphstore.Uncaused{})
+			if err != nil {
+				return err
+			}
+			if index, err = typed.Held().Whole(ctx, tx, document.artifact); err != nil {
+				return err
+			}
+			if read, err = facts(tx, document, 3, whole); err != nil {
+				return err
+			}
+			record, err := ReadIndexedVersion(ctx, tx, document.artifact, 3)
+			if err != nil {
+				return err
+			}
+			var now time.Time
+			if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+				return err
+			}
+			indexing, err := PlanBlocks(ctx, tx, versions.HeadForm, index, BlockIndexMarkingRule, now, VersionBlocks{
+				ArtifactID: document.artifact, Record: record, Number: 3, At: third.at,
+				Markdown: whole.markdown, Blocks: whole.blocks, Located: whole.located, Pointers: whole.pointers, Typed: read,
+			})
+			if err != nil {
+				return err
+			}
+			if !indexing.Won() {
+				return fmt.Errorf("version 3 lost the revision fence")
+			}
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				if err := typed.Queue(b); err != nil {
+					return err
+				}
+				graphstore.QueueCaused(b, typed.Stated(), second.event)
+				indexing.Queue(b)
+				graphstore.QueueCaused(b, indexing.Stated(), third.event)
+				return nil
+			})
+		})
+	})
+	if !slices.Equal(together, apart) {
+		t.Errorf("a typed plan and a whole index in one transaction leave the typed rows and statements\n%s\nwant what they leave in two\n%s",
+			strings.Join(together, "\n"), strings.Join(apart, "\n"))
 	}
 }

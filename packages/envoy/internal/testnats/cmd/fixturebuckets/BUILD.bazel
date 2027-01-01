@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/rolestore/rolestoretest",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -32,14 +33,17 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
 go_test(
     name = "fixturebuckets_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":fixturebuckets_lib"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",

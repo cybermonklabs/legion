@@ -1,41 +1,28 @@
-/**
- * An answered ask opened from Done (dispatch://INFRA-8121/spec, R1 and R4): the reading column's
- * frame and head, the Inbox's own ask card read from the ask itself - or, while the reader has
- * the ask's thread dismissed, that thread as the thread column draws it (`AskThreadPane`) - and
- * the record of the reader's answers and replies on it, every field the Answered by you page
- * drew of them. The drawer's card draws the same, with the controls a thread's card offers.
- */
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
-import { askThreadQuery } from "../../api/queries";
-import type { AskRead, MyAnswerRow } from "../../api/types";
+import { askThreadQuery, issueQuery } from "../../api/queries";
+import type { AskRead, MyAnswerRow, OpenAskOwner } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill, Pill } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+import { borderDefault, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
-import { CopyRefButton } from "../refs/CopyRefButton";
+import { issuePriority } from "../issue/issue-priority";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
-import type { DocumentOwner } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { AskCard } from "./AskCard";
-import { AskOwnerLink } from "./AskOwnerLink";
-import { DismissControl } from "./DismissControl";
+import { ThreadHead, type ThreadHeadProps } from "../threads/ThreadHead";
+import { AskCard, type AskCardHead } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import {
   DoneActLine,
   type DoneView,
@@ -45,93 +32,117 @@ import {
 } from "./DoneControls";
 import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { type AnsweredAsk, answeredReferenceRoute } from "./list-row";
+import { type AnsweredAsk, answeredReferenceRoute, rowType } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
-import { PaneHead } from "./reading-view-slots";
-import { ThreadBody } from "./ThreadBody";
-import { AskThreadPane } from "./ThreadPane";
-import { CardOpenLink, ThreadCardControls } from "./ThreadRowCard";
+import { PANE_FILL, usePaneScroll } from "./pane-scroll";
+import { AskThreadPane, PaneCard } from "./ThreadPane";
+import { ThreadRowCard } from "./ThreadRowCard";
 
 const WORDS = DONE_WORDS.record;
 
-/** What the reading column of an answered ask is of. */
 const PANE_LABEL = "Selected answered ask";
 
-/** The reading column's head for an answered ask: the issue or document it belongs to, whose
- *  link opens that issue or document itself, as the Answered by you page's did; **Open page** -
- *  the ask's own page, which `o` follows; **Copy ref**; Move to Inbox while its thread is
- *  dismissed; and the row's own act line without Change answer - Agree, and why the answer
- *  cannot change where it cannot - since the ask's card under the head draws its own Change
- *  answer. On a phone the head stands in the reading view's More (`PaneHead`). */
-function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
+type DoneMark = NonNullable<ThreadHeadProps["mark"]>;
+
+function answeredHead(answered: AnsweredAsk, mark: DoneMark | undefined): AskCardHead {
   const [newest] = answered.entries;
-  const reference = answeredReferenceRoute(answered);
-  return (
-    <PaneHead>
-      <AskOwnerLink className="min-w-0" elementTiming="inbox-content" owner={newest.owner} />
-      <WorkspaceLink
-        className={`text-sm ${linkText} ${linkHoverText}`}
-        data-inbox-owner=""
-        to={newest.ref}
-      >
-        Open page
-      </WorkspaceLink>
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
-      {answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />}
-      <DoneActLine answered={answered} change={false} className="" />
-    </PaneHead>
-  );
+  return {
+    actions: {
+      dismissThread: answered.thread,
+      oneQuestion: true,
+      openPage: newest.ref,
+    },
+    issue: { ...newest.owner.issue, elementTiming: "inbox-content" },
+    mark: mark === undefined ? undefined : { kind: "thread", ...mark },
+  };
 }
 
-/**
- * The ask's own card, as the Inbox draws an ask (`AskCard`), read from the ask itself
- * (`askThreadQuery`, the key the card's own thread read shares). Change answer opens it in its
- * change form, seeded with the current answer (`mode="change"`), a fresh form for each press,
- * which takes the focus once unless the reader has moved it elsewhere meanwhile; the Answered by
- * you page opened the same form under its row. A save closes the form, and the answers read puts
- * the new answer first.
- */
-function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
+function DoneAskCard({
+  answered,
+  children,
+  mark,
+}: {
+  answered: AnsweredAsk;
+  children?: ReactNode;
+  mark?: DoneMark;
+}): ReactNode {
+  const pane = usePaneScroll();
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
+  const issueKey = answered.entries[0].owner.issue?.key;
+  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
-  if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;
-  if (thread.isError) {
+  if (thread.isPending || (issueKey !== undefined && !issue.isFetched)) {
+    return <LoadingSkeleton label={WORDS.loadingAsk} />;
+  }
+  if (thread.isLoadingError) {
+    const [newest] = answered.entries;
+    const kindKnown = answered.thread !== undefined || newest.ask_kind === "approval";
     return (
-      <p className={`text-sm ${dangerText}`}>
-        {WORDS.askFailed} {thread.error.message}
-      </p>
+      <div className={pane === null ? undefined : PANE_FILL} data-answer-card={answered.id}>
+        <PaneCard>
+          <ThreadHead
+            dismissThread={answered.thread}
+            issueStatus={issue.data?.status}
+            kind={kindKnown ? rowType({ answered, kind: "answered" }) : undefined}
+            mark={mark}
+            openPage={newest.ref}
+            owner={newest.owner}
+            priority={issue.data === undefined ? undefined : issuePriority(issue.data)}
+            reference={answeredReferenceRoute(answered)}
+          />
+          <div className="px-4 pt-3 pb-4 max-md:px-3">
+            <div className="mb-3">
+              <MarkdownBody
+                markdown={newest.question}
+                source={textSourceOf("ask", answered.id, issueKey, newest.question_document)}
+                surface="answers-subject"
+                taskComments={WHOLE_TEXT}
+                tree={newest.question_tree}
+                wholeText
+              />
+            </div>
+            <QueryError
+              message={`${WORDS.askFailed} ${thread.error.message}`}
+              onRetry={() => void thread.refetch()}
+              retrying={thread.isFetching}
+            />
+            {children}
+          </div>
+        </PaneCard>
+      </div>
     );
   }
   const owner = answered.entries[0].owner.document;
   return (
-    <div data-answer-card={answered.id}>
+    <div className={pane === null ? undefined : PANE_FILL} data-answer-card={answered.id}>
       <PressedCard
         ask={thread.data}
         changing={changing}
+        head={answeredHead(answered, mark)}
         key={`${answered.id}:${changing?.press ?? 0}`}
-        owner={owner === undefined ? undefined : { project: owner.project, slug: owner.slug }}
-      />
+        owner={owner}
+      >
+        {children}
+      </PressedCard>
     </div>
   );
 }
 
-/** The card for one press of Change answer, or for none: the press opens the change form once,
- *  when the card is first drawn for it. A card drawn again for the same press - the reader went
- *  to another row and came back after saving or cancelling - opens no form, since the press it
- *  stands for is spent (`DoneView.changeOwed`). The change it opened is on until its form closes
- *  or the card goes (`DoneView.changeEnded`). */
 function PressedCard({
   ask,
   changing,
+  children,
+  head,
   owner,
 }: {
   ask: AskRead;
   changing: DoneView["changing"];
-  owner: DocumentOwner | undefined;
+  children: ReactNode;
+  head: AskCardHead;
+  owner: OpenAskOwner["document"];
 }): ReactNode {
   const view = useContext(DoneViewContext);
-  // Read once, as the card is first drawn: whether its press still owes a form.
   const [opens] = useState(
     () => changing !== undefined && view?.changeOwed(changing.press) === true
   );
@@ -145,30 +156,27 @@ function PressedCard({
   }, [changeEnded, changeOpened, press]);
   return (
     <AskCard
-      ask={ask.ask}
+      ask={{ ...ask.ask, document: owner }}
+      headFrame={AskCardHeadFrame}
+      head={head}
       initialThread={ask}
       mode={opens ? "change" : "answer"}
       onChangeEnd={press === undefined ? undefined : () => changeEnded?.(press)}
-      owner={owner}
+      owner={owner === undefined ? undefined : { project: owner.project, slug: owner.slug }}
       takeInitialChangeFocus={opens ? changing?.takeFocus : undefined}
       variant="full"
-    />
+    >
+      {children}
+    </AskCard>
   );
 }
 
-/** What an answer of the record is now: the ask's current one, or "Changed since" for one
- *  replaced since - a later answer of the reader's on the ask stands above it in the record
- *  (`replaced`), whatever became of the ask after it, or the ask is answered and holds another
- *  answer. The reader's newest answer of an ask closed or open again is neither: the row's
- *  reason says what became of it. */
 function answerState(entry: MyAnswerRow, replaced: boolean): string | undefined {
   if (entry.current) return WORDS.current;
   if (replaced || entry.ask_state === "answered") return DONE_WORDS.unchangeable.changed;
   return undefined;
 }
 
-/** Who made an answer of the record, in its line: the reader, or the agent that made it through
- *  an approve-scoped token of theirs (`TokenAgent`). */
 function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
   const token = entry.through_token;
   if (token !== undefined && answeredThroughApproveToken(entry)) {
@@ -182,16 +190,9 @@ function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
   return (entry.answer?.selected ?? []).includes(REQUEST_CHANGES) ? WORDS.changes : WORDS.approved;
 }
 
-/**
- * One answer or reply of the record, in the fields the Answered by you page's row drew: an
- * answer's picked options in the answer's own labels and the text written with it, or a reply
- * with its edited or deleted mark; then who made it and when, what the answer is now ("current",
- * or "Changed since" for one replaced since, `answerState`), and "Agreed" on the answer the
- * reader's mark endorses.
- */
 function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolean }): ReactNode {
   const view = useContext(DoneViewContext);
-  const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key);
+  const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key, entry.question_document);
   const meta = `flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`;
   if (entry.kind === "reply" && entry.reply !== undefined) {
     const reply = entry.reply;
@@ -239,7 +240,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
       {answer === undefined ? null : (
         <div className={`text-sm ${textPrimaryOnCanvas}`}>
           {(answer.selected ?? []).length === 0 ? null : (
-            <CappedGroup className="flex flex-wrap gap-1.5" label="options" name="options">
+            <CappedGroup className="flex flex-wrap gap-2" label="options" name="options">
               {(answer.selected ?? []).map((label, index) => (
                 <Pill className="max-w-full" key={label} tone="selected-label">
                   <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
@@ -281,10 +282,10 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
           <LabelPill>{state}</LabelPill>
         )}
         {agreed ? (
-          <span data-done-entry-agreed="">
-            <span aria-hidden="true" className={linkText}>
-              ✓
-            </span>{" "}
+          <span className="flex items-center gap-1" data-done-entry-agreed="">
+            <span className={linkText}>
+              <Icon name="check" />
+            </span>
             {WORDS.agreed}
           </span>
         ) : null}
@@ -293,9 +294,6 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   );
 }
 
-/** **Your answers and replies**: every entry of the answers read for this ask, newest first,
- *  whatever the ask's state now. An answer under a later answer of the reader's is one they
- *  replaced. */
 function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
   return (
     <section aria-label={WORDS.label} className="mt-4" data-done-record={answered.id}>
@@ -319,10 +317,6 @@ function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
   );
 }
 
-/** What a click inside Done's column or card of `answered` does on its way to the ask's card: a
- *  press of the card's own Change answer keeps the row at its place (`DoneView.keepPlace`), as
- *  the row's Change answer does, so the list keeps its place after a save (R4). The card is the
- *  Inbox's own and knows nothing of Done, so the press is heard as it passes. */
 function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => void {
   const view = useContext(DoneViewContext);
   return (event) => {
@@ -333,75 +327,72 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
   };
 }
 
-/**
- * The reading column of an answered ask: its head, then the ask, then the record under it. The
- * ask is its own card (`DoneAskCard`); while the reader has its thread dismissed it is that
- * thread as the thread column draws an ask's thread (`AskThreadPane`) - the card with its thread
- * and its read mark, or a decision block's ask inside its document - save while a press of
- * Change answer is on for it, when the card stands in its change form there instead. The card's
- * own Change answer is the column's one, and keeps the row's place (`useKeepPlaceOnChange`).
- */
+function DoneTail({ answered }: { answered: AnsweredAsk }): ReactNode {
+  return (
+    <>
+      <DoneActLine answered={answered} change={false} className="mt-3" />
+      <DoneRecord answered={answered} />
+    </>
+  );
+}
+
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
-  const head = <AnsweredPaneHead answered={answered} />;
-  const record = <DoneRecord answered={answered} />;
+  const after = (
+    <div className="px-4 pb-4 max-md:px-3">
+      <DoneTail answered={answered} />
+    </div>
+  );
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
-  // `contents`: the column's frame lays out as if the element that hears the press were not here.
   if (thread?.kind === "ask" && !changeOn) {
     return (
       <div className="contents" onClickCapture={keepPlace}>
-        <AskThreadPane frame={{ after: record, head, label: PANE_LABEL }} thread={thread} />
+        <AskThreadPane frame={{ after, label: PANE_LABEL }} thread={thread} />
       </div>
     );
   }
   return (
     <div className="contents" onClickCapture={keepPlace}>
-      <PaneFrame head={head} label={PANE_LABEL}>
-        <div data-inbox-pane-body="answered">
+      <PaneFrame after={after} label={PANE_LABEL}>
+        <div className={PANE_FILL} data-inbox-pane-body="answered">
           <DoneAskCard answered={answered} />
-          {record}
         </div>
       </PaneFrame>
     </div>
   );
 }
 
-/**
- * The drawer's card of an answered ask, which reads no column: the act line, Agree or why the
- * answer cannot change; the ask's card in place, with its own Change answer, the card's one,
- * which `r` presses and which keeps the row's place (`useKeepPlaceOnChange`) - or, while the
- * reader has its thread dismissed and no press of Change answer is on for it, that thread as a
- * thread's card draws it (`ThreadBody`), the ask's card in it; the record; and the card's
- * controls: **Open**, the ask's own page, and with a dismissed thread the thread card's own
- * three, Open, Mark read and Move to Inbox (`ThreadCardControls`).
- */
-export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode {
+export function AnsweredCard({
+  answered,
+  children,
+  mark,
+}: {
+  answered: AnsweredAsk;
+  children?: ReactNode;
+  mark?: DoneMark;
+}): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
   const thread = answered.thread;
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
+  const record = (
+    <>
+      <DoneTail answered={answered} />
+      {children}
+    </>
+  );
   return (
-    <div
-      className="flex flex-col gap-2"
-      data-done-card=""
-      data-inbox-pane-body="answered"
-      onClickCapture={keepPlace}
-    >
-      <DoneActLine answered={answered} change={false} className="" />
+    <div data-done-card="" data-inbox-pane-body="answered" onClickCapture={keepPlace}>
       {thread === undefined || changeOn ? (
-        <DoneAskCard answered={answered} />
+        <DoneAskCard answered={answered} mark={mark}>
+          {record}
+        </DoneAskCard>
       ) : (
-        <ThreadBody quote thread={thread} />
-      )}
-      <DoneRecord answered={answered} />
-      {thread === undefined ? (
-        <div className="flex flex-wrap items-center gap-4 text-sm">
-          <CardOpenLink to={answered.entries[0].ref} />
-        </div>
-      ) : (
-        <ThreadCardControls thread={thread} />
+        <ThreadRowCard mark={mark} thread={thread}>
+          {record}
+        </ThreadRowCard>
       )}
     </div>
   );

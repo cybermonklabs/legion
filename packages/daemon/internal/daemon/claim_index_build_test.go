@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -28,24 +29,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The extra retired claims make a scan last long enough to observe real work.
-// Serving must still begin within 30 s and an unheld build must take at least one
-// second, so waiting behind a transaction cannot satisfy the size bound.
 const claimBuildBulk = 1_000_000
 
-// Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
-// another rig's bulk writes and heap scans cannot evict the boot's working set.
-// Small-seed CI rigs need no such restriction.
+const claimBuildOwn = 250_000
+
 var claimBuildMeasured sync.Mutex
 
-// Pinned from git show 0aa49c56:packages/daemon/internal/record/launches.go.
-const claimBuildBaseStepAgents = `select token from claims where issue = $1 and state <> 'retired'
-	union
-	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
+const claimBuildArchitects = `select token from claims where tree = (select tree from issues where key = $1) and role = 'architect' and not over
+	order by token`
+
+const claimBuildArchitectsWithoutTheIndex = `select token from claims where tree = (select tree from issues where key = $1) and role || '' = 'architect' and not over
 	order by token`
 
 const claimBuildInsert = `insert into claims (` + claimseed.ClaimColumns + `)
-	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, 0, 0, '')`
+	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, 0, 0)`
 
 type claimBuildRig struct {
 	t        *testing.T
@@ -86,19 +83,20 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	if _, err := st.Pool().Exec(r.ctx, claimseed.Visible); err != nil {
 		t.Fatalf("seed INFRA's claims: %v", err)
 	}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.measured {
-		if _, err := st.Pool().Exec(r.ctx, claimseed.Retired(claimBuildBulk)); err != nil {
-			t.Fatalf("seed %d retired claims of bulk: %v", claimBuildBulk, err)
+		if _, err := st.Pool().Exec(r.ctx, claimseed.Over(claimBuildBulk, claimBuildOwn, project)); err != nil {
+			t.Fatalf("seed %d over claims, %d of them of the daemon's project: %v", claimBuildBulk, claimBuildOwn, err)
 		}
 		var bytes int64
 		if err := st.Pool().QueryRow(r.ctx, "select pg_relation_size('claims')").Scan(&bytes); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("the large seed adds %d bulk claims; claims heap: %d bytes (%d pages)", claimBuildBulk, bytes, bytes/8192)
-	}
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
+		t.Logf("the large seed adds %d over claims, %d of them of the daemon's project %s, each on a done issue of project BULK; claims heap: %d bytes (%d pages)",
+			claimBuildBulk, claimBuildOwn, project, bytes, bytes/8192)
 	}
 	for i := 1; i <= 5; i++ {
 		issue := fmt.Sprintf("%s-%d", cfg.Project, i)
@@ -107,10 +105,10 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 			t.Fatal(err)
 		}
 		c := supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-			Generation: 1, ServingGeneration: 1, TreeEpoch: 1, State: supervise.StateIdle,
+			Generation: 1, ServingGeneration: 1, State: supervise.StateIdle,
 			Session: fmt.Sprintf("ses-build-%d", i), SessionFile: fmt.Sprintf("/sessions/build-%d.jsonl", i),
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(token)}
-		if err := st.PutClaim(r.ctx, c); err != nil {
+		if _, err := st.PutClaim(r.ctx, c); err != nil {
 			t.Fatalf("seed the daemon's idle claim: %v", err)
 		}
 		r.idle = append(r.idle, c)
@@ -235,51 +233,40 @@ func (r *claimBuildRig) writes(row int, builder int32) bool {
 	return true
 }
 
-func (r *claimBuildRig) agents(valid bool) {
+func (r *claimBuildRig) architects(valid bool) {
 	r.t.Helper()
-	trace := &claimsTrace{}
-	config := r.observer.Config().Copy()
-	config.Tracer = trace
-	conn, err := pgx.ConnectConfig(r.ctx, config)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer conn.Close(r.ctx)
-	tx, err := conn.BeginTx(r.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := r.observer.BeginTx(r.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	defer tx.Rollback(r.ctx)
-	mark := trace.mark()
-	got, err := record.NewStore().StepAgentClaims(r.ctx, tx, "INFRA-7")
-	if err != nil {
-		r.t.Fatal(err)
+	read := func(statement string) (tokens []string, uses bool, raw []byte) {
+		r.t.Helper()
+		rows, err := tx.Query(r.ctx, statement, "INFRA-7")
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if tokens, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := tx.QueryRow(r.ctx, "explain (format json) "+statement, "INFRA-7").Scan(&raw); err != nil {
+			r.t.Fatal(err)
+		}
+		for _, node := range pgplan.IndexScans(r.t, pgplan.OnePlan(r.t, raw), "claims") {
+			uses = uses || node.Index == "claims_architect"
+		}
+		return tokens, uses, raw
 	}
-	sent := trace.since(mark)
-	if len(sent) != 1 {
-		r.t.Fatalf("StepAgentClaims sent %d statements, want its one read", len(sent))
+	got, uses, raw := read(claimBuildArchitects)
+	want, control, controlRaw := read(claimBuildArchitectsWithoutTheIndex)
+	if control {
+		r.t.Fatalf("the control read of INFRA-7's architects uses claims_architect, so it proves nothing of the index; plan: %s", controlRaw)
 	}
-	rows, err := tx.Query(r.ctx, claimBuildBaseStepAgents, "INFRA-7")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	want, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if !slices.EqualFunc(got, want, func(a claim.Token, b string) bool { return string(a) == b }) || len(want) == 0 {
-		r.t.Fatalf("StepAgentClaims = %v, want 0aa49c56's tokens on the same rows: %v", got, want)
-	}
-	var raw []byte
-	if err := tx.QueryRow(r.ctx, "explain (format json) "+sent[0].SQL, sent[0].Args...).Scan(&raw); err != nil {
-		r.t.Fatal(err)
-	}
-	uses := false
-	for _, node := range pgplan.IndexScans(r.t, pgplan.OnePlan(r.t, raw), "claims") {
-		uses = uses || node.Index == "claims_architect"
+	if !slices.Equal(got, want) || len(want) == 0 {
+		r.t.Fatalf("the live architects of INFRA-7's tree = %v, want the tokens a read without claims_architect gives: %v", got, want)
 	}
 	if uses != valid {
-		r.t.Fatalf("StepAgentClaims plan uses claims_architect = %v, want %v while valid = %v; plan: %s", uses, valid, valid, raw)
+		r.t.Fatalf("the plan of a tree's live architects uses claims_architect = %v, want %v while valid = %v; plan: %s", uses, valid, valid, raw)
 	}
 }
 
@@ -290,35 +277,43 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 		r.t.Fatalf("row %d: GET /readyz = %d %s, want 200", row, status, body)
 	}
 	c := r.idle[row-1]
-	if got := d.claim(c.Token).State; got != "idle" {
-		r.t.Fatalf("row %d: seeded claim %s is %s, want idle before its suspension", row, c.Token, got)
+	stored := func() supervise.ClaimState {
+		var state supervise.ClaimState
+		if err := r.observer.QueryRow(r.ctx, "select state from claims where token = $1", string(c.Token)).Scan(&state); err != nil {
+			r.t.Fatal(err)
+		}
+		return state
 	}
-	status, body := d.request(http.MethodPost, "/legion/v1/agents/suspend", api.ClaimRequest{
+	if got := d.claim(c.Token); !claimHeldIn(got, supervise.StateIdle, stored) {
+		r.t.Fatalf("row %d: seeded claim %s is served %s (inTurn %t), want idle before its stop", row, c.Token, got.State, got.InTurn)
+	}
+	status, body := d.request(http.MethodPost, "/legion/v1/agents/stop", api.ClaimRequest{
 		GrantID: grant, Issue: c.Issue, Role: string(c.Role),
 	}, false)
 	if status != http.StatusOK {
-		r.t.Fatalf("row %d: POST /legion/v1/agents/suspend = %d %s, want 200", row, status, body)
+		r.t.Fatalf("row %d: POST /legion/v1/agents/stop = %d %s, want 200", row, status, body)
 	}
-	var state, by string
-	if err := r.observer.QueryRow(r.ctx, "select state, suspended_by from claims where token = $1", string(c.Token)).Scan(&state, &by); err != nil {
+	var state, session string
+	if err := r.observer.QueryRow(r.ctx, "select state, session from claims where token = $1", string(c.Token)).Scan(&state, &session); err != nil {
 		r.t.Fatal(err)
 	}
-	if state != "suspended" || by != "controller" {
-		r.t.Fatalf("row %d: the daemon's committed suspension reads %s by %s", row, state, by)
+	if state != "queued" || session == "" {
+		r.t.Fatalf("row %d: the daemon's committed stop reads %s on session %q, want queued with its session kept", row, state, session)
 	}
 	if row != 1 && !r.writes(row, builder) {
 		r.t.FailNow()
 	}
-	r.agents(valid)
+	r.architects(valid)
 	r.requireIndex(valid)
-	r.t.Logf("state-table row %d: /readyz 200; daemon suspension, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
+	r.t.Logf("state-table row %d: /readyz 200; daemon stop, second-connection insert and ready-to-working committed; the tree's live architects match a read without the index; claims_architect valid=%v", row, valid)
 }
 
-func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
+func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bool {
 	r.t.Helper()
-	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
-	defer cancel()
-	return testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
+	if r.measured {
+		defer r.stages(began, logged)
+	}
+	answers := func(ctx context.Context) bool {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/readyz", nil)
 		if err != nil {
 			r.t.Fatal(err)
@@ -329,7 +324,62 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
 		}
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK && ctx.Err() == nil
+	}
+	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
+	defer cancel()
+	served := testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
+		return answers(ctx)
 	})
+	if served {
+		r.t.Logf("GET /readyz answered 200 %s after the boot began (measured %t)", time.Since(began), r.measured)
+		return true
+	}
+	if r.measured {
+		if testwait.Holds(testwait.Bounded(r.t, 2*time.Minute, 10*time.Second), 20*time.Millisecond, func() bool { return answers(r.ctx) }) {
+			r.t.Logf("GET /readyz first answered 200 %s after the boot began, past its 30 s budget (measured)", time.Since(began))
+		} else {
+			r.t.Logf("GET /readyz gave no 200 within %s of the boot's start (measured)", time.Since(began))
+		}
+	}
+	return false
+}
+
+func (r *claimBuildRig) stages(began time.Time, logged *syncBuffer) {
+	r.t.Helper()
+	at := map[string]time.Duration{}
+	var names []string
+	for _, message := range []string{"legion workflow boot stage", "fleet alert: lines open at boot", "admission: pass"} {
+		for _, line := range loggedMessages(r.t, logged.String(), message) {
+			name := message
+			if stage, ok := line["stage"].(string); ok {
+				name = stage
+			}
+			if _, seen := at[name]; seen {
+				continue
+			}
+			stamp, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["time"]))
+			if err != nil {
+				r.t.Fatalf("read the time of the daemon's line %v: %v", line, err)
+			}
+			at[name] = stamp.Sub(began)
+			names = append(names, name)
+		}
+	}
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(at[a], at[b]) })
+	stamps := make([]string, 0, len(names))
+	for _, name := range names {
+		stamps = append(stamps, fmt.Sprintf("%s %.1fs", name, at[name].Seconds()))
+	}
+	span := func(from, to string) string {
+		start, started := at[from]
+		end, ended := at[to]
+		if !started || !ended {
+			return "not logged"
+		}
+		return fmt.Sprintf("%.1fs", (end - start).Seconds())
+	}
+	r.t.Logf("boot stages from the boot's start (measured): %s; intake to the first admission pass %s, that pass to the API %s",
+		strings.Join(stamps, ", "), span("intake", "admission: pass"), span("admission: pass", "api"))
 }
 
 func (r *claimBuildRig) duration(logged *syncBuffer) {
@@ -356,8 +406,6 @@ func (r *claimBuildRig) duration(logged *syncBuffer) {
 	}
 }
 
-// An index built before serving makes the held writer stop the boot; a plain build
-// in a migration also queues the independent insert. Neither can pass the first row.
 func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
@@ -390,10 +438,13 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 		return true
 	})
 	if !waiting {
+		if r.measured {
+			r.ready(d, began, logged)
+		}
 		t.Fatalf("the boot did not reach its claim index build within 30 s; daemon log:\n%s", logged.String())
 	}
 	writes := r.writes(1, builder)
-	ready := r.ready(d, began)
+	ready := r.ready(d, began, logged)
 	if !ready {
 		t.Errorf("GET /readyz gave no 200 within the boot's 30 s budget while the first writer's hold stood")
 	}
@@ -437,8 +488,6 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	}
 }
 
-// A cancelled build leaves an INVALID index, whose name alone must not make a
-// later boot skip it. The long retry pause keeps the first boot from repairing it.
 func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	for _, cancelled := range []bool{true, false} {
@@ -455,7 +504,7 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			o.claimIndexRetry = func(int) time.Duration { return 24 * time.Hour }
 			began := time.Now()
 			d := startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
-			if !r.ready(d, began) {
+			if !r.ready(d, began, logged) {
 				t.Fatal("GET /readyz gave no 200 within the boot's 30 s budget")
 			}
 			builder := r.phase("waiting for old snapshots", holder)
@@ -485,14 +534,14 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			logged = &syncBuffer{}
 			began = time.Now()
 			d = startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
-			if !r.ready(d, began) {
+			if !r.ready(d, began, logged) {
 				t.Fatal("the next boot's GET /readyz gave no 200 within its 30 s budget")
 			}
 			r.duration(logged)
 			if rebuilt := r.requireIndex(true); rebuilt == leftover {
 				t.Fatalf("the next boot kept the INVALID index's oid %d, want it dropped and built again", leftover)
 			}
-			r.agents(true)
+			r.architects(true)
 			d.stop()
 		})
 	}

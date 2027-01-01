@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"testing"
@@ -14,7 +15,6 @@ import (
 //go:embed testdata/*
 var fixtures embed.FS
 
-// ReadFixture reads a file from the shared testdata directory, independent of the test's working directory.
 func ReadFixture(t testing.TB, name string) []byte {
 	t.Helper()
 	data, err := fixtures.ReadFile("testdata/" + name)
@@ -24,7 +24,6 @@ func ReadFixture(t testing.TB, name string) []byte {
 	return data
 }
 
-// ReadHTTPFixture reads an HTTP answer, ignoring its optional leading comment.
 func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 	t.Helper()
 	wire := ReadFixture(t, name)
@@ -43,18 +42,28 @@ func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 	return answer.StatusCode, answer.Header, body
 }
 
-// NameCase gives a repository name and the verdict expected of the shared rule.
+// ServeHTTPFixture answers each request with the captured answer name, in whose body planted stands
+// in place of words.
+func ServeHTTPFixture(t testing.TB, name, words, planted string) http.HandlerFunc {
+	t.Helper()
+	status, header, body := ReadHTTPFixture(t, name)
+	if !bytes.Contains(body, []byte(words)) {
+		t.Fatalf("GitHub fixture %q does not hold %q: %s", name, words, body)
+	}
+	body = bytes.Replace(body, []byte(words), []byte(planted), 1)
+	header.Del("Content-Length")
+	return func(w http.ResponseWriter, _ *http.Request) {
+		maps.Copy(w.Header(), header)
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}
+}
+
 type NameCase struct {
 	Raw     string `json:"raw"`
 	Refused bool   `json:"refused"`
 }
 
-// NameCases reads the repository names used to test the shared rule and the proxy, the rows of
-// testdata/github-names.json. Each accepted Raw there is written as the rule stores it, in lower
-// case and with no ".git", because refs' test compares the owner and name the rule answers with Raw.
-// Three accepted rows of that file are each the only accepted name of their kind in it or in refs'
-// repository name table, so a rule that drops the kind fails on them: an "_" in a repository's own
-// name, an owner that starts with a digit and a repository's own name that starts with a digit.
 func NameCases(t testing.TB) []NameCase {
 	t.Helper()
 	const name = "github-names.json"
@@ -65,10 +74,6 @@ func NameCases(t testing.TB) []NameCase {
 	return cases
 }
 
-// RepositoryName is one row of the repository name table that @legion/contracts'
-// GITHUB_REPOSITORY_NAMES generates (refs/testdata/github-repository-names.json): a value as a
-// person writes it, and the owner and name refs.ParseGitHubRepo answers for it as Dispatch stores
-// them, nil where it refuses the value.
 type RepositoryName struct {
 	Value      string `json:"value"`
 	Repository *struct {
@@ -77,10 +82,6 @@ type RepositoryName struct {
 	} `json:"repository"`
 }
 
-// RepositoryNames decodes the repository name table at path, which the calling test names
-// relative to its own package directory. It fails t where the file cannot be read or does not
-// decode, where a row holds a column RepositoryName does not name, and where the table holds no
-// accepted or no refused row, which proves nothing about one side of the rule.
 func RepositoryNames(t testing.TB, path string) []RepositoryName {
 	t.Helper()
 	raw, err := os.ReadFile(path)

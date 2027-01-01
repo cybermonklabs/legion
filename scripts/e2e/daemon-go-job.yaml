@@ -1,5 +1,4 @@
-# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:5a0c3c1f4b0cf218c23452217aa26adb45e48e039d1c6244c42688a34591ff6c
-# Worker image release: 30.35.0
+# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -37,6 +36,7 @@ spec:
         ${LABEL_DOMAIN}/cpu-qos: guaranteed
       annotations:
         ${LABEL_DOMAIN}/omp-session-title: ${SESSION_TITLE}
+        # Worker cluster
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -53,30 +53,27 @@ spec:
         - name: scratch
           emptyDir:
             sizeLimit: ${SCRATCH}
-        # CI's Postgres service runs with --shm-size=1g: Postgres keeps its dynamic shared memory in
-        # /dev/shm, and a container's own is 64 MiB (.github/scripts/postgres-service-settings.sh).
         - name: shm
           emptyDir: {medium: Memory, sizeLimit: 1Gi}
-        - name: shm-pg-stat
-          emptyDir: {medium: Memory, sizeLimit: 1Gi}
-        # The worker image's /var/run/legion/private is a root-owned, empty mount point that an
-        # issue pod binds each role's own private directory over (packages/daemon/docker's
-        # worker.Dockerfile). The leak guard of `legion gh`, of the relay and of the push step makes
-        # its copy of the check there whenever the directory is there, and refuses where it cannot
-        # (internal/leakguard's copyBase), so the Job mounts a directory of its own there as a pod
-        # does, which this container's user can write (fsGroup).
         - name: role-private
           emptyDir: {sizeLimit: 1Gi}
       initContainers:
-        # CI's Postgres service (.github/workflows/ci.yaml's services.postgres), beside the tests as
-        # a sidecar: the image that service pins (.github/ci-images.yaml's pgvector-textsearch row),
-        # whose entrypoint makes an en_US.utf8 database as CI's does; its password; and the command
-        # line every CI service runs, which the client reads from
-        # .github/scripts/postgres-service-settings.sh --command. The test container starts once
-        # the server answers on 127.0.0.1:5432, and the runner reads each setting back.
         - name: postgres
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
           restartPolicy: Always
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              export LANG=en_US.utf8
+              bin=/usr/lib/postgresql/18/bin
+              if [ ! -s "$PGDATA/PG_VERSION" ]; then
+                install -d -m 0700 "$PGDATA"
+                "$bin/initdb" -D "$PGDATA" -U postgres --pwfile=<(printf '%s\n' "$POSTGRES_PASSWORD") $POSTGRES_INITDB_ARGS
+                printf 'host all all all scram-sha-256\n' >>"$PGDATA/pg_hba.conf"
+              fi
+              exec "$bin/postgres" -D "$PGDATA" -c listen_addresses='*' -c unix_socket_directories= "$@"
           args: ${PG_ARGS}
           securityContext:
             allowPrivilegeEscalation: false
@@ -86,9 +83,7 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
-            # The password verifier at one SCRAM iteration, as //bazel/postgres:server's initdb
-            # stores it (bazel/postgres/defs.bzl, scram_iterations).
-            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256"}
             - {name: PGDATA, value: /scratch/postgres}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
@@ -98,8 +93,6 @@ spec:
               command: [pg_isready, -h, 127.0.0.1, -U, postgres]
             periodSeconds: 1
             failureThreshold: 600
-          # CPUs and memory of its own, beside the test container's; the 8 GiB hold the 1 GiB
-          # /dev/shm.
           resources:
             requests:
               cpu: "4"
@@ -107,39 +100,6 @@ spec:
             limits:
               cpu: "4"
               memory: 8Gi
-        # CI's pg_stat server (//bazel/postgres:server_pg_stat), the one the tests that read
-        # pg_stat_statements run on: the same image and settings, then the arguments that target
-        # adds, which the client reads from bazel/postgres/BUILD.bazel, on port 5433. The client
-        # runs a step on it where its package's BUILD.bazel runs the step's tests there.
-        - name: postgres-pg-stat
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-          restartPolicy: Always
-          args: ${PG_STAT_ARGS}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            seccompProfile:
-              type: RuntimeDefault
-          env:
-            - {name: POSTGRES_PASSWORD, value: ci}
-            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
-            - {name: PGDATA, value: /scratch/postgres-pg-stat}
-          volumeMounts:
-            - {name: scratch, mountPath: /scratch}
-            - {name: shm-pg-stat, mountPath: /dev/shm}
-          startupProbe:
-            exec:
-              command: [pg_isready, -h, 127.0.0.1, -p, "5433", -U, postgres]
-            periodSeconds: 1
-            failureThreshold: 600
-          resources:
-            requests:
-              cpu: "2"
-              memory: 4Gi
-            limits:
-              cpu: "2"
-              memory: 4Gi
       containers:
         - name: test
           image: ${IMAGE}
@@ -190,9 +150,10 @@ spec:
               value: ${CONFIG_GENERATION}
             - name: CONFIG_SHA256
               value: ${CONFIG_SHA256}
-            # Caller-provided environment
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
             - {name: role-private, mountPath: /var/run/legion/private}
@@ -200,32 +161,100 @@ spec:
           args:
             - |
               set -euo pipefail
-              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out /scratch/bin
               exec 3>&1
               exec > >(tee /scratch/out/bootstrap.log) 2>&1
-              log_pid=$!
-              trap 'exec 1>&3 2>&3; wait "$log_pid" || true; gcloud storage cp /scratch/out/bootstrap.log "$OUTPUT/bootstrap.log" >&3 || true' EXIT
-              gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
-              echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
-              tar -xf /scratch/tools.tar -C /scratch/tools
-              bash /scratch/tools/daemon-go-job-shared.sh "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
-              gcloud storage cp "$INPUT/legion.pack#$SOURCE_GENERATION" /scratch/legion.pack
-              echo "$SOURCE_SHA256  /scratch/legion.pack" | sha256sum --check
-              bash /scratch/tools/daemon-go-job-checkout.sh /scratch/src "$REF" "$MAIN" /scratch/snapshot.pack /scratch/legion.pack
-              rm -f /scratch/snapshot.pack /scratch/legion.pack
-              bash /scratch/tools/daemon-go-job-shared.sh "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
-              mkdir -p "$GOMODCACHE/cache"
-              tar --no-same-owner -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
-              rm -f /scratch/gomodcache.tar
+              log_pid=$! shell_pid=$BASHPID job='' stage=bootstrap stopped='' final='' copy_pid=''
+              # The kubelet signals PID 1 only, and bash runs a trap only once its foreground command has ended. So the
+              # bootstrap, and then the runner, runs as a background job that this shell waits for, and a stop signal
+              # interrupts the wait at once. set -m starts each job in a process group of its own and with SIGINT and
+              # SIGQUIT at their defaults, which a background job of a shell without job control would ignore. During
+              # the bootstrap, stop_job ends the bootstrap's process group and exits; once the runner has started, it
+              # sends the runner SIGTERM, and the runner stops its step and uploads the step's logs. At the same time,
+              # copy_log uploads a copy of bootstrap.log as it stands, so that the bucket holds it even if the
+              # kubelet's SIGKILL comes before the end; it uploads a copy, in a directory of its own, because the log
+              # grows during the upload. The copy runs in the background, so the upload of the whole log does not wait
+              # for it, and it never replaces an object, so it cannot replace the whole log, whichever upload ends
+              # first. A signal that comes before a job's PID is known only sets stopped, which the code after the
+              # start acts on. The EXIT trap sets final first, and a signal after that changes nothing. After a stop,
+              # it ends what is left of the job's process group, such as a script step whose runner has exited, so
+              # that nothing holds bootstrap.log's pipe open, and then uploads the whole bootstrap.log. A job that a
+              # signal reaches before the job has reset this shell's traps exits at once and copies nothing.
+              trap '[ "$BASHPID" = "$shell_pid" ] || exit; final=1; [ -z "$stopped" ] || [ -z "$job" ] || kill -TERM -- "-$job" 2>/dev/null || true; exec 1>&3 2>&3; wait "$log_pid" || true; gcloud storage cp /scratch/out/bootstrap.log "$OUTPUT/bootstrap.log" >&3 || true' EXIT
+              stop_job() {
+                [ "$BASHPID" = "$shell_pid" ] || exit "$1"
+                [ -z "$final" ] || return 0
+                stopped=$1
+                [ -n "$job" ] || return 0
+                if [ "$stage" = runner ]; then
+                  kill -TERM "$job" 2>/dev/null || true
+                  [ -n "$copy_pid" ] || copy_log
+                  return 0
+                fi
+                kill -TERM -- "-$job" 2>/dev/null || true
+                exit "$stopped"
+              }
+              copy_log() {
+                (
+                  copy=''
+                  read -r copy < <(mktemp -d --tmpdir bootstrap-copy.XXXXXX) || exit 0
+                  { cp /scratch/out/bootstrap.log "$copy/bootstrap.log" &&
+                    gcloud storage cp --if-generation-match=0 "$copy/bootstrap.log" "$OUTPUT/bootstrap.log"; } || true
+                  rm -rf -- "$copy"
+                ) >&3 2>&3 &
+                copy_pid=$!
+              }
+              # A wait that a trap interrupts returns while the job runs on; once the job has ended, bash keeps its
+              # status for the last wait.
+              wait_job() { while kill -0 "$job" 2>/dev/null; do wait "$job" || true; done; wait "$job"; }
+              trap 'stop_job 143' TERM
+              trap 'stop_job 130' INT
+              trap 'stop_job 129' HUP
+              set -m
+              {
+                gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
+                echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
+                tar -xf /scratch/tools.tar -C /scratch/tools
+                read_cache() {
+                  local status=0
+                  bash /scratch/tools/daemon-go-job-shared.sh "$@" refresh || status=$?
+                  if [ "$status" = 75 ]; then
+                    printf '%s %s\n' "$JOB_NAME" "$POD_NAME" > /scratch/shared-cache-miss
+                    gcloud storage cp --if-generation-match=0 /scratch/shared-cache-miss "$OUTPUT/shared-cache-miss-$POD_NAME" || true
+                  fi
+                  return "$status"
+                }
+                read_cache "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
+                gcloud storage cp "$INPUT/legion.pack#$SOURCE_GENERATION" /scratch/legion.pack
+                echo "$SOURCE_SHA256  /scratch/legion.pack" | sha256sum --check
+                bash /scratch/tools/daemon-go-job-checkout.sh /scratch/src "$REF" "$MAIN" /scratch/snapshot.pack /scratch/legion.pack
+                rm -f /scratch/snapshot.pack /scratch/legion.pack
+                read_cache "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
+                mkdir -p "$GOMODCACHE/cache"
+                tar --no-same-owner -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
+                rm -f /scratch/gomodcache.tar
+                cd /scratch/src
+                if [ "$PATCH_GENERATION" != none ]; then
+                  gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
+                  echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
+                  git apply --index /scratch/change.patch
+                fi
+                gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
+                echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
+                go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
+              } &
+              job=$!
+              set +m
+              [ -z "$stopped" ] || stop_job "$stopped"
+              wait_job
               cd /scratch/src
-              if [ "$PATCH_GENERATION" != none ]; then
-                gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
-                echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
-                git apply /scratch/change.patch
-              fi
-              gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
-              echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
-              bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
+              stage=runner job=''
+              set -m
+              PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT" &
+              job=$!
+              set +m
+              [ -z "$stopped" ] || stop_job "$stopped"
+              wait_job
           resources:
             requests:
               cpu: ${CPU}

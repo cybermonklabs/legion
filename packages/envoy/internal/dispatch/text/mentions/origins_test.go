@@ -7,12 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// twoOrigins is a Dispatch that answers at a canonical origin and at a second served address.
 var twoOrigins = text.NewOrigins("https://a.example.test", "https://b.example.test")
 
-// A dashboard URL of either origin a Dispatch answers at is the reference its `dispatch://` form
-// is: an issue page names the issue, and a spec page's block fragment names the block, whichever
-// origin wrote the link. Every reader takes the same origins: text.Extract, text.ParseRef and Mentions.
 func TestADashboardURLOfEitherOriginIsAReference(t *testing.T) {
 	for _, tc := range []struct {
 		dispatch string
@@ -40,10 +36,6 @@ func TestADashboardURLOfEitherOriginIsAReference(t *testing.T) {
 	}
 }
 
-// A head cut (HeadRefs: an Inbox subject, a candidate's first line, an excerpt) reads the server's
-// list too: a cut that falls inside a link at the canonical, a served or a former address moves
-// back before the link, as one inside any reference does, and a cut inside a link at another
-// address is a cut by length, since that link names nothing Dispatch holds.
 func TestAHeadCutKeepsALinkAtAServedOrFormerAddressWhole(t *testing.T) {
 	origins := text.ServerOrigins("https://a.example.test", []string{"https://b.example.test"}, []string{"https://old.example.test"})
 	const limit = 30

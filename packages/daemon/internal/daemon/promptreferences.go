@@ -13,14 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// promptKind is a refusal's words for a name, of one promptrefs.Kind, that Oh My Pi cannot find.
 type promptKind struct {
 	noun, namedBy, consequence, remedy, discoveryName string
 }
 
-// promptKinds are the words for each promptrefs.Kind. A worker whose call or read names one Oh My
-// Pi cannot find gets an error listing what it has, and carries on without it, so the load probe
-// resolves every name.
 var promptKinds = [len(promptrefs.Kinds)]promptKind{
 	promptrefs.TaskAgents: {
 		noun:          "task agent",
@@ -39,13 +35,6 @@ var promptKinds = [len(promptrefs.Kinds)]promptKind{
 	},
 }
 
-// promptReferences are the task agents and skills the Legion plugin's own files name: every
-// reference in a Markdown file under its skills directories (the manifest's `legion.skills`, read with
-// its contract, readPluginManifest) and its `agents/` directory, the agent definitions Oh My Pi
-// discovers there, each named relative to the plugin. The Envoy plugin's skills are every
-// session's, not the prompts a Legion pane is handed, so only pi-legion's files are read, and the
-// probe resolves what they name over both plugins, as a pane's use does.
-// The role prompts' references are added to them (prompts.RoleReferences, Merge).
 func promptReferences(manifest string, skills []string) (promptrefs.Names, error) {
 	names := promptrefs.New()
 	root := filepath.Dir(manifest)
@@ -54,22 +43,17 @@ func promptReferences(manifest string, skills []string) (promptrefs.Names, error
 			return names, fmt.Errorf("pi-legion at %s ships skills in %s, which the gate cannot read: %w", manifest, dir, err)
 		}
 	}
-	// A plugin without agents/ ships no agent definition, so none names anything.
 	if err := names.Collect(root, filepath.Join(root, "agents")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return names, fmt.Errorf("pi-legion at %s ships agents in agents/, which the gate cannot read: %w", manifest, err)
 	}
 	return names, nil
 }
 
-// promptCheck is what the load probe must also find: names, the task agents and skills Legion's
-// prompts name; and, unless skipAgentModels, that each of those agents runs on its own model (the
-// probe's agentModels). The zero value asks for nothing.
 type promptCheck struct {
 	names           promptrefs.Names
 	skipAgentModels bool
 }
 
-// The load probe's answers on the task agents' models (probe.mjs agentModels).
 const (
 	agentModelsResolved     = "LEGION_AGENT_MODELS=resolved"
 	agentModelUnresolved    = "LEGION_AGENT_MODEL_UNRESOLVED="
@@ -77,8 +61,6 @@ const (
 	skipAgentModels         = "LEGION_SKIP_AGENT_MODELS"
 )
 
-// assignments are the shell variable assignments handing the load probe each kind's names; none
-// when the check asks for nothing. Names are the references' alphabet, so single quotes hold them.
 func (c promptCheck) assignments() []string {
 	var assignments []string
 	for _, kind := range promptrefs.Kinds {
@@ -92,9 +74,6 @@ func (c promptCheck) assignments() []string {
 	return assignments
 }
 
-// refusal judges the load probe's answers: nil when Oh My Pi found every name, else, for each kind
-// with a name it could not find, the refusal naming each one, the prompt files that name it, and
-// lane, how the probed Oh My Pi loaded the plugin.
 func (c promptCheck) refusal(output, lane string) error {
 	var refusals []error
 	for _, kind := range promptrefs.Kinds {
@@ -106,12 +85,6 @@ func (c promptCheck) refusal(output, lane string) error {
 	return errors.Join(refusals...)
 }
 
-// agentModelRefusal judges the load probe's answer on the models of agents, the task agents
-// Legion's prompts name: nil when there are none or each runs on its own model, else the refusal
-// naming each that does not, the files that dispatch it, its model, and why. An agent the probe did
-// not find is refused by name already (the task agents' kind), and has no model to judge; and a
-// probe that could not discover the task agents at all is refused by that kind too, and never asked
-// about their models, so it gives no answer here to judge.
 func agentModelRefusal(output string, agents map[string][]string, lane string) error {
 	if len(agents) == 0 {
 		return nil
@@ -136,9 +109,6 @@ func agentModelRefusal(output string, agents map[string][]string, lane string) e
 		}
 	}
 	if len(unresolved) == 0 {
-		// The probe answers from Oh My Pi's session_shutdown handler, which Oh My Pi gives 2 s at
-		// the pinned release (SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS, extensibility/extensions/runner.ts); at
-		// that pin the process outlives the handler, so the answer still arrives.
 		return fmt.Errorf("the load probe gave no answer on the models of the task agents Legion's prompts name (%s): "+
 			"it answers from Oh My Pi's session_shutdown handler, which Oh My Pi abandons after 2 s, so a key command or token refresh slower than that, "+
 			"under an Oh My Pi that ends when it abandons the handler, is the likely cause",
@@ -148,11 +118,8 @@ func agentModelRefusal(output string, agents map[string][]string, lane string) e
 		lane, strings.Join(unresolved, "; "))
 }
 
-// unresolvable begins the load probe's answer that it could not discover a kind's names at all.
 func unresolvable(kind promptrefs.Kind) string { return kind.Variable() + "_UNRESOLVABLE=" }
 
-// kindRefusal judges the load probe's answer on named, kind's names, in kind's words
-// (promptKinds): nil when there are none or Oh My Pi found every one.
 func kindRefusal(kind promptrefs.Kind, output string, named map[string][]string, lane string) error {
 	if len(named) == 0 {
 		return nil

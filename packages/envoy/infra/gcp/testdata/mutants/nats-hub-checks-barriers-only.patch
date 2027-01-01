@@ -1,0 +1,20 @@
+# nats-hub-checks-barriers-only: the hub's assembly judges only the two stream barriers, so a user admitting a flow-control form renders.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/missing-first-form-deny
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/missing-first-form-deny
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -242,7 +242,12 @@
+ 		if user.NKey == "" {
+ 			continue
+ 		}
+-		admitted := AdmittedRequiredDenySubjects(WithPublishDeny(user.Publish, auth.StaticPublishDeny))
++		var admitted []string
++		for _, subject := range AdmittedRequiredDenySubjects(WithPublishDeny(user.Publish, auth.StaticPublishDeny)) {
++			if !strings.HasPrefix(subject, "$JS.FC.") {
++				admitted = append(admitted, subject)
++			}
++		}
+ 		if len(admitted) == 0 {
+ 			continue
+ 		}

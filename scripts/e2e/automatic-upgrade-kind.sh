@@ -1,42 +1,4 @@
 #!/usr/bin/env bash
-# The automatic-upgrade live proof on a throwaway kind cluster: the whole daemon,
-# booted as `legion start` boots it, runs
-# one task of a scratch project in a pod Agent Sandbox v1.0.3's controller runs under gVisor. The
-# task's implementer holds work it has not pushed, and a person's question on the task is open in
-# the daemon's record. No controller runs. Part 1 upgrades the daemon and its worker image (the
-# daemon stops and boots again on another image), which drains: the idle release refuses the pod
-# while the work is unpushed, releases it once the role pushed, and the implementer comes back in
-# its session in a pod of the new image whose workspace holds the work. Part 2 names a second
-# implementer in the task's plan, a slot the pod was built without: the daemon opens an update
-# round itself, whose read keeps the pod while new work is unpushed and ends with no replacement;
-# once the role pushed in a later turn, a second round replaces the pod and the implementer resumes
-# in its session with both works. The driver is
-# packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/docs/automatic-upgrade-kind.md
-# lists its steps and its controls.
-#
-# The run's git server is the driver's own: git's http-backend over TLS under a CA of the run's, on
-# the kind network, which the daemon's git_base_url and git_ca_file name, so every clone, fetch and
-# push of the run reaches it. The model is the driver's stand-in, which scripts the implementer's
-# commits and pushes with its own bash tool. The daemon is on dispatch_token_broker: it trades its
-# own Dispatch token at the driver's broker, and its runtime.kubernetes.agent_secrets is
-# lib/kind-broker.sh's fake broker, served over https in the cluster under a CA of the run's, where
-# it registers each role's session for its pod and each role trades its pod's exchange identity.
-# The image the run starts from is the one
-# ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>), or
-# LEGION_E2E_IMAGE (<image>@sha256:<64 hex>); the image it upgrades to is built from it here with
-# one label more, loaded into the kind node and tagged there by the digest the node holds for it.
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host, as
-#   bash scripts/e2e/automatic-upgrade-kind.sh [--positive | --control <name>]
-# with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, a tar that supports --zstd, awk,
-# sha256sum and sha512sum installed. With no argument it runs the proof, then each negative control, one after
-# another on the one cluster; --positive runs the proof alone and --control <name> one control
-# alone. A control's run passes only where the driver fails at the step its name says
-# (control_step below, upgradeControls in the driver). Each run prints `== <step>`, what it read,
-# and `ok <step>` or `FAIL <step>: <why>`. AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR (default a fresh
-# /tmp directory, kept and printed) keeps the transcript and, for each run, the driver's output,
-# report.json, each boot's daemon log, every model request, the broker's log and, on a failure, what
-# the cluster held.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -56,20 +18,21 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
 . "$root/scripts/e2e/lib/nats-server.sh"
 
-# The store's image: the pinned Postgres with pgvector the repository's CI tests against, by the
-# digest of .github/ci-images.yaml's copy (Envoy's testpg.Image).
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-# The nats-server the driver starts: the version packages/envoy/go.mod pins and the clustered hub runs.
 nats_version=v2.15.4
 test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
-# Each negative control and the step its run must fail at; the driver's upgradeControls holds the
-# same table.
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part1-the-unsafe-release-is-refused-and-the-pod-kept
-  [discard-task]=part1-the-task-resumes-in-its-session
-  [discard-work]=part1-the-work-is-recovered-after-the-release
+  [replace-unsafe]=the-task-stays-in-its-pod-on-the-first-image
+  [discard-task]=the-task-resumes-in-its-session-with-its-unpushed-work
+  [discard-work]=the-task-resumes-in-its-session-with-its-unpushed-work
+)
+declare -A control_reason=(
+  [controller-minute]="a turn of the project's controller agreeing the upgrade's minute did not happen"
+  [replace-unsafe]="the original issue pod is absent or changed:"
+  [discard-task]="the daemon lists a different session after the upgrade:"
+  [discard-work]="the resumed task's workspace does not hold unpushed work "
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)
@@ -103,16 +66,33 @@ note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
-# run that reached run_end, the script's last statement. A run a signal ended reads FAIL, and the
-# teardown keeps the cluster's evidence for it as it does for a failure.
 cleanup() {
-  local status=$?
-  docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
+  local status=$? ended name
+  trap '' INT TERM
+  ended=$(run_status "$status")
+  for name in "$pg" ${driver:+"$driver"}; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
+  done
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
-  docker rmi "$new_tag" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  kind_sandbox_deadline 120 docker rmi "$new_tag" >/dev/null 2>&1 || true
+  if ! kind_sandbox_capture 60 docker image ls -q "$new_tag" || [ -n "$kind_sandbox_captured" ]; then
+    echo "image $new_tag may remain; remove it with: docker rmi $new_tag" >&2
+    if run_passed "$status"; then
+      check="the removal of image $new_tag"
+      status=1
+    fi
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "automatic upgrade kind e2e (${runs[*]}): PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "automatic upgrade kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -134,8 +114,9 @@ note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_imag
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
-  image=$(kind_sandbox_worker_image "$head") ||
-    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}, the worker image of $head; run worker-image.yaml at that commit first (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>), or name an image in LEGION_E2E_IMAGE"
+  kind_sandbox_worker_image "$head" >/dev/null ||
+    fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 fi
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
 note "checkout $head; the image the run starts from is $image; runs: ${runs[*]}"
@@ -143,11 +124,13 @@ pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
+nats_stamp=$("$root/packages/envoy/scripts/nats-server-stamp.sh") || fail "could not read the NATS build stamp"
+mapfile -t nats_flags <<< "$nats_stamp"
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
   fail "could not build nats-server $nats_version"
@@ -156,6 +139,8 @@ pass
 
 begin cluster
 kind_sandbox_create "$cluster" "$work"
+pod_range=$(kind_k get node "$kind_node" -o jsonpath='{.spec.podCIDR}')
+[ -n "$pod_range" ] || fail "the node $kind_node names no range of pod addresses"
 pass
 
 begin agent-sandbox
@@ -176,13 +161,6 @@ kind_broker_start "$root" "$work" "$image"
 pass
 
 begin upgrade-image
-# The image the run upgrades to: the first image with one label more, so it holds the same release
-# under another digest, as a deployment's next worker image does. kind's load runs `ctr images
-# import --all-platforms --digests` on the node, which names the image by its tag and by
-# import-<date>@<digest>, the digest of the manifest it imported, and by no name of its own
-# repository at that digest. So the run reads the digest the node's tag names and tags it there as
-# docker.io/library/legion-e2e-upgrade@<digest>, the reference the driver pins, which a pod's start
-# then resolves on the node with no registry pull.
 docker pull --quiet "$image" >/dev/null || fail "docker could not pull $image"
 printf 'FROM %s\nLABEL dev.legion.e2e.automatic-upgrade=%s\n' "$image" "$cluster" |
   docker build --quiet --tag "$new_tag" - >/dev/null || fail "docker could not build $new_tag from $image"
@@ -194,7 +172,6 @@ digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="docker.i
 new_image=docker.io/library/legion-e2e-upgrade@$digest
 docker exec "$kind_node" ctr -n k8s.io images tag "docker.io/library/$new_tag" "$new_image" >/dev/null ||
   fail "could not tag $new_image in $kind_node's containerd"
-# The node's CRI learns the new name from containerd's image event, so its first read can miss it.
 for _ in $(seq 1 30); do
   docker exec "$kind_node" crictl inspecti "$new_image" >/dev/null 2>&1 && break
   sleep 1
@@ -205,7 +182,7 @@ note "the image the run upgrades to is $new_image: the node's containerd holds i
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1
@@ -217,13 +194,9 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name, the pods' session database by its address"
 pass
 
-# run_driver runs the driver once, for the proof (positive) or one control, in a container of the
-# image the run starts from (which holds the git its git server runs) on the kind network beside the
-# node, after deleting what an earlier run left in the legion namespace. It reads the cluster
-# through kind's internal kubeconfig, and every service of its own is bound on that container's
-# address, which the pods reach (LEGION_E2E_HOST).
 run_driver() {
   local name=$1 control='' out status host
+  local -a proof_status
   [ "$name" = positive ] || control=$name
   out=$evidence/$name
   mkdir -p "$out"
@@ -235,8 +208,10 @@ run_driver() {
     --entrypoint sleep "$image" infinity >/dev/null || fail "could not start the driver's container"
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
+  docker run --rm --cpus 0.1 --memory 64m --user 0:0 --network "container:$driver" --cap-add NET_ADMIN "$kind_busybox" \
+    ip route add "$pod_range" via "$kind_broker_node_ip" ||
+    fail "could not give $driver a route to the pods' addresses, $pod_range, through $kind_node"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
-  # SSL_CERT_DIR adds the run's CA to the roots the daemon's broker client trusts.
   set +e
   docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$control" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
@@ -248,10 +223,12 @@ run_driver() {
     -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
     "$driver" "$work/automatic-upgrade.test" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
     tee "$out/proof.log"
-  status=${PIPESTATUS[0]}
+  proof_status=("${PIPESTATUS[@]}")
   set -e
   docker rm -f -v "$driver" >/dev/null 2>&1 || true
   driver=
+  [ "${proof_status[1]}" -eq 0 ] || fail "could not write this run's driver output to $out/proof.log"
+  status=${proof_status[0]}
   if [ -z "$control" ]; then
     [ "$status" -eq 0 ] || fail "the driver failed (exit $status); its FAIL line is in $out/proof.log, its report in $out/report.json"
     missing=$(go_tests_passed "$out/proof.log" "$test_name") ||
@@ -259,11 +236,26 @@ run_driver() {
     note "the proof passed: $out/report.json"
     return
   fi
-  local want=${control_step[$control]} got
-  got=$(sed -n 's/^FAIL \([a-z0-9-]*\): .*/\1/p' "$out/proof.log" | head -n 1)
+  local want=${control_step[$control]} reason=${control_reason[$control]} got
+  got=$(awk '/^FAIL / { print; exit }' "$out/proof.log")
   [ "$status" -ne 0 ] || fail "the control $control ran to a pass, where it must fail at $want"
-  [ "$got" = "$want" ] || fail "the control $control failed at ${got:-none of the driver steps}, where it must fail at $want; see $out/proof.log"
-  note "the control $control failed at $want, where it must"
+  [[ "$got" == "FAIL $want: $reason"* ]] ||
+    fail "the control $control failed with ${got:-no driver failure line}, where it must fail at $want with \"$reason\"; see $out/proof.log"
+  case "$control" in
+    replace-unsafe)
+      grep -q '^   the control deleted the draining pod ' "$out/proof.log" ||
+        fail "the replace-unsafe control did not delete the original pod; see $out/proof.log"
+      ;;
+    discard-task)
+      grep -q '^   the operator asked for a fresh session, leaving session ' "$out/proof.log" ||
+        fail "the discard-task control did not observe a fresh session; see $out/proof.log"
+      ;;
+    discard-work)
+      grep -q '^   the control abandoned the local commit ' "$out/proof.log" ||
+        fail "the discard-work control did not abandon the commit; see $out/proof.log"
+      ;;
+  esac
+  note "the control $control failed as expected: $got"
 }
 
 for name in "${runs[@]}"; do
@@ -272,9 +264,10 @@ for name in "${runs[@]}"; do
   pass
 done
 
-# The proof went through the broker: the daemon registered at least one role's session there.
 begin broker-registrations
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
 pass

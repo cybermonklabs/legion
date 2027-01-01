@@ -54,8 +54,6 @@
 # establish a permanent refusal, before any budget probe. Failed multi-request traces need
 # Python 3.9 or later and the SDK's validated body framing (_gh_read_json_pages).
 # Only a captured empty intermediate redirect is followed. Unsupported framing stays unknown.
-# gh release calls remain untraced: their concurrent requests can contain a draft's body before
-# release-push.sh's leak guard. Standalone non-api gh_wait_reset keeps its existing unread path.
 # When an unread command fails with gh's status 1, GET /rate_limit reports the budget it spends:
 # graphql for `gh api graphql`, core for other api routes and gh run/cache, and either for
 # commands that can use both. An unclassified refusal while that budget is at 0 can still wait.
@@ -63,10 +61,8 @@
 #
 # Where the limit comes from. GitHub enforces a job's timeout-minutes from the job's start, and
 # a step's from the step's, and the runner exposes neither the limit nor the start to a step.
-# So both limits are passed in: the job's env sets JOB_TIMEOUT_MINUTES, and a step that carries a
-# timeout-minutes of its own sets STEP_TIMEOUT_MINUTES, each the number it stands for, which
-# .github/scripts/check-workflow-files.sh holds equal (and it refuses a step with a limit of its
-# own that reaches this file and passes none):
+# Pass both limits explicitly: JOB_TIMEOUT_MINUTES from the job and, for a step with a
+# separate timeout, STEP_TIMEOUT_MINUTES from the step:
 #   JOB_TIMEOUT_MINUTES   the job's timeout-minutes, measured from the job's start;
 #   STEP_TIMEOUT_MINUTES  optional: the step's own timeout-minutes, measured from the step's.
 # and both starts are read off the process tree: GitHub's runner starts one Runner.Worker process

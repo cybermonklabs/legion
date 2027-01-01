@@ -10,8 +10,6 @@ function ordered(entries: [string, string][]): [string, string][] {
   return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-// Matches internal/dispatch/openapifiles. Keep raw entry values: JSON.stringify would move
-// numeric response codes before the emitter's default response, changing its bytes.
 export function openAPISource(path: string, onRead?: (file: string) => void): string {
   const directory = path.replace(/\.json$/, "");
   const metadataFile = join(directory, "metadata.json");
@@ -30,7 +28,6 @@ export function openAPISource(path: string, onRead?: (file: string) => void): st
     const key = decodeURIComponent(entry.name.slice(0, -5));
     const raw = readFileSync(file, "utf8").trimEnd();
     onRead?.(file);
-    // Refuse malformed entries before an aggregate replaces a previously usable file.
     JSON.parse(raw);
     if (relative.length === 2 && relative[0] === "paths") {
       paths.push([key, raw]);
@@ -43,7 +40,7 @@ export function openAPISource(path: string, onRead?: (file: string) => void): st
       throw new Error(`unexpected OpenAPI entry ${file}`);
     }
   }
-  const source = object([
+  const members: [string, string][] = [
     ["openapi", JSON.stringify(metadata.openapi)],
     ["info", JSON.stringify(metadata.info, null, 2)],
     ["paths", object(ordered(paths))],
@@ -53,8 +50,11 @@ export function openAPISource(path: string, onRead?: (file: string) => void): st
         ordered(Object.entries(components).map(([key, entries]) => [key, object(ordered(entries))]))
       ),
     ],
-  ]);
-  // Go's json.Encoder escapes HTML and JavaScript line separators.
+  ];
+  if ("x-dispatch-invocations" in metadata) {
+    members.push(["x-dispatch-invocations", JSON.stringify(metadata["x-dispatch-invocations"])]);
+  }
+  const source = object(members);
   return `${source.replace(/[<>&\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`)}\n`;
 }
 
@@ -62,7 +62,7 @@ export async function assembleOpenAPI(
   path: string,
   onRead?: (file: string) => void,
   outputPath = path
-): Promise<Record<string, unknown>> {
+): Promise<unknown> {
   const rendered = openAPISource(path, onRead);
   const output = Bun.file(outputPath);
   if (!(await output.exists()) || (await output.text()) !== rendered)

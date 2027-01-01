@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/requests/airlock.go
-// airlock.go is the placeholder side of the airlock: the strings a release hands a session in
-// place of a secret the rules file names, the table those strings live in
-// (airlock_placeholders, migration 0029), the shape each type of secret is released in once its
-// values are taken out of it, and the two reads the broker's proxy port makes — one per
-// connection (AirlockConnection) and one per grant per pod (AirlockValues). The proxy itself,
-// which decides and rewrites each request, is internal/cipher/proxyrules.
 package requests
 
 import (
@@ -46,6 +39,41 @@ func (m *Machine) AirlockRules() proxyrules.Rules {
 // is withheld from the session. The proxy answers it 407, as it answers an unknown placeholder,
 // since a connection that may carry nothing is no connection.
 var ErrAirlockNoNames = errors.New("this grant holds no airlock name the session may still have")
+
+// EndedGrantError is AirlockConnection's refusal of a placeholder whose own row it found, of a
+// grant that has ended: revoked, expired, of an enrollment revoked or whose lease lapsed, or ended
+// for good by the read itself. GrantID is that row's grant, so a refusal names a grant only once
+// the placeholder resolved: a placeholder no row holds is the bare ErrGrantNotLive and names none.
+// Reason is the refusal the caller is answered in: ErrGrantNotLive, the *EndedGrant of a grant the
+// read found not live, or an error that wraps ErrGrantNotLive; nil is ErrGrantNotLive itself.
+// Error, errors.Is and errors.As follow Reason, so a caller that answers ErrGrantNotLive answers
+// this error as it answers Reason, and no grant id reaches that answer. The broker's proxy reads
+// GrantID to take that grant's values out of what its pod holds.
+type EndedGrantError struct {
+	GrantID string
+	Reason  error
+}
+
+// Unwrap is Reason, and ErrGrantNotLive where Reason is nil.
+func (e *EndedGrantError) Unwrap() error {
+	if e.Reason == nil {
+		return ErrGrantNotLive
+	}
+	return e.Reason
+}
+
+// Error is Reason's own text, which names no grant.
+func (e *EndedGrantError) Error() string { return e.Unwrap().Error() }
+
+// asEndedGrant is err, a refusal of a connection of grantID, as an EndedGrantError where err is
+// an ErrGrantNotLive, and as it is otherwise: a read that failed says nothing of whether the grant
+// ended.
+func asEndedGrant(grantID string, err error) error {
+	if !errors.Is(err, ErrGrantNotLive) {
+		return err
+	}
+	return &EndedGrantError{GrantID: grantID, Reason: err}
+}
 
 // ErrAirlockValueShape is airlockSplitOf's refusal of a value that does not hold what its type
 // releases: no JSON object, a missing or non-string token, two installations of one owner, an
@@ -175,7 +203,6 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 // (deleteSpentPlaceholders), and AirlockConnection answers it among the name's slots.
 func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
 	if _, _, minted := m.mintedKindOfGrant(grantID); minted {
-		// A minted grant holds its kind's one slot, and no exchange is ever made for it.
 		return "", ErrGrantNotLive
 	}
 	if !strings.HasPrefix(slot, SlotAzureAccessPrefix) {
@@ -254,7 +281,9 @@ type AirlockName struct {
 // holds no value behind is a request the proxy cannot carry.
 type airlockSplit struct {
 	// values is the real value behind each slot. The proxy answers AirlockValues from it and
-	// nothing else holds it: a release discards it with the rest of the real value.
+	// nothing else holds it: a release discards it with the rest of the real value. A split a
+	// session's release took from the name's metadata alone (metadataSplit) holds an empty string
+	// behind each slot: it names the slots the proxy's own mint fills, and no value.
 	values map[string]string
 	// fill answers what the session holds for this name, taking each slot's placeholder from
 	// bySlot.
@@ -264,10 +293,28 @@ type airlockSplit struct {
 	// the session's release reads nothing of it: the session's document carries both ids as
 	// they were minted.
 	azure secrets.AzureLoginValue
+	// installations is, for a GitHub profile of installation tokens, the installation each slot's
+	// token is of, by slot: each installation of an installations document by its own
+	// installation_id (githubAppSplit), and a value-token release's one slot by the installation
+	// its minter answered (identify). nil for every other kind. The proxy answers it beside
+	// values, as AirlockSecret.Installations.
+	installations map[string]secrets.Installation
 }
 
 // slots are the name's slots, sorted so the release can choose its proxy password.
 func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values)) }
+
+// identify sets the installation of a value-token release's one slot, which the bare token does
+// not name, from the installations its minter answered (secrets.Minted.Installations). A split of
+// any other form, and one whose minter named no single installation, is left as it is.
+func (s *airlockSplit) identify(gitHubValue string, installations []secrets.Installation) {
+	if gitHubValue != githubname.ValueToken || len(installations) != 1 {
+		return
+	}
+	if _, held := s.values[SlotValue]; held {
+		s.installations = map[string]secrets.Installation{SlotValue: installations[0]}
+	}
+}
 
 // airlockSplitOf reads value, the real value a release of an airlock name read or minted, and
 // answers which slots that value fills, what each of them holds, and the shape the session gets
@@ -307,8 +354,6 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 		return valueSplit(value), nil
 	}
 	if err != nil {
-		// One wrap for every shape the helpers below refuse, so each keeps its own words and
-		// none of them can be the one that forgets the sentinel.
 		return airlockSplit{}, fmt.Errorf("%w: %w", ErrAirlockValueShape, err)
 	}
 	return split, nil
@@ -337,8 +382,8 @@ func objectSplit(value string, required, optional map[string]string) (airlockSpl
 // fieldsSplit is objectSplit of a document already read, for a kind that reads more of the same
 // document than its secret fields (azureLoginSplit) and so must not read it twice.
 func fieldsSplit(doc map[string]json.RawMessage, required, optional map[string]string) (airlockSplit, error) {
-	holes := map[string]string{}  // field -> slot
-	values := map[string]string{} // slot -> the field's own string
+	holes := map[string]string{}
+	values := map[string]string{}
 	for field, slot := range required {
 		held, ok := jsonString(doc[field])
 		if !ok {
@@ -399,7 +444,9 @@ func azureIDOf(doc map[string]json.RawMessage, field string) (string, error) {
 // installation, holding that installation's own token, and a shape with each token replaced by
 // the placeholder of its owner's slot, every other field of the document and of
 // each installation as the minter wrote it. The slot lower-cases the owner (GitHubSlot), where the
-// document keeps the key GitHub answered with.
+// document keeps the key GitHub answered with. Each installation's installation_id, where it is a
+// positive integer, is the installation of its slot (airlockSplit.installations); one with none
+// names no installation, and is split all the same.
 func githubAppSplit(value string) (airlockSplit, error) {
 	doc, err := jsonObject(value)
 	if err != nil {
@@ -409,8 +456,9 @@ func githubAppSplit(value string) (airlockSplit, error) {
 	if json.Unmarshal(doc["installations"], &installations) != nil {
 		return airlockSplit{}, errors.New("its minted value holds no installations object, which the airlock stands a placeholder in for")
 	}
-	slotOf := map[string]string{} // slot -> installation key
-	values := map[string]string{} // slot -> that installation's own token
+	slotOf := map[string]string{}
+	values := map[string]string{}
+	identities := map[string]secrets.Installation{}
 	for owner, installation := range installations {
 		token, ok := jsonString(installation["token"])
 		if !ok {
@@ -421,8 +469,12 @@ func githubAppSplit(value string) (airlockSplit, error) {
 			return airlockSplit{}, fmt.Errorf("its minted installations %q and %q are the same owner, so one placeholder would stand for both", other, owner)
 		}
 		slotOf[slot], values[slot] = owner, token
+		var id int64
+		if json.Unmarshal(installation["installation_id"], &id) == nil && id > 0 {
+			identities[slot] = secrets.Installation{Account: owner, ID: id}
+		}
 	}
-	return airlockSplit{values: values, fill: func(bySlot map[string]string) (string, error) {
+	return airlockSplit{values: values, installations: identities, fill: func(bySlot map[string]string) (string, error) {
 		filled := maps.Clone(installations)
 		for slot, owner := range slotOf {
 			installation := maps.Clone(filled[owner])
@@ -515,9 +567,6 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		released.Names[name] = entry
 	}
 	released.ProxyPassword = proxyPassword(released.Names)
-	// Which names went out as a placeholder rather than as their value, recorded where the
-	// request's own decision for each name is. Nothing reads it; it is the audit trail's answer
-	// to "what did this grant actually hand over".
 	if _, err := m.Store.Pool.Exec(ctx, `update request_secrets set delivery='proxy'
 		where request_id = (select request_id from grants where id=$1) and name = any($2)`,
 		grantID, slices.Sorted(maps.Keys(splits))); err != nil {
@@ -561,6 +610,13 @@ type AirlockConnection struct {
 	Minted  bool
 	Expires *time.Time
 	Names   map[string]AirlockGrantName
+	// Paused is set on a grant ProxyGrantsOfEnrollment answers whose requesters name a group the
+	// broker has not read in the last two hours (RequesterGroupUnread): the grant is paused, not
+	// ended, so it stays among the enrollment's grants, and the proxy refuses a request handled
+	// for it 503 with this refusal while the enrollment's other grants go on. AirlockConnection
+	// refuses a paused grant's connection with the same refusal, and answers the grant beside it
+	// with Paused set, which only the proxy's watch of the grant's carried calls reads on from.
+	Paused *RequesterGroupUnread
 	// Operator is the enrollment's operator, the person its session acts for, whose hold the
 	// proxy asks about (proxy's holdRefusal), and "" for an enrollment that names none: a
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
@@ -590,10 +646,11 @@ const (
 )
 
 // EndedGrant is AirlockConnection's refusal of a placeholder whose grant the broker still holds a
-// row of but which is not live. It is ErrGrantNotLive to errors.Is and in ErrGrantNotLive's own
-// words, so the proxy answers it as it answers every ended grant, 407 GRANT_NOT_LIVE with nothing
-// forwarded, and the command reads the same answer. Beside the words it carries what the grant's
-// row says, which the proxy's refusal line names and its answer does not: a command that keeps
+// row of but which is not live, as the Reason of the EndedGrantError that names that grant. It is
+// ErrGrantNotLive to errors.Is and in ErrGrantNotLive's own words, so the proxy answers it as it
+// answers every ended grant, 407 GRANT_NOT_LIVE with nothing forwarded, and the command reads the
+// same answer. Beside the words it carries what the grant's row says, which the proxy's refusal
+// line names and its answer does not: a command that keeps
 // sending an ended grant's placeholder comes in through whatever front door carries it, so the
 // line's client address can name the front door and not the command, and the grant's session is
 // what names the command. It holds names and times alone, never a placeholder.
@@ -659,12 +716,14 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 }
 
 // AirlockConnection answers what the placeholder a proxy connection authenticated with proves. It
-// refuses with ErrGrantNotLive when no row holds that placeholder, and with an *EndedGrant, which
-// is ErrGrantNotLive too, when a row holds it but its grant is revoked or expired, or its
-// enrollment is revoked or its lease lapsed; it drops, from a grant whose request nobody decided,
-// every name the enrollment's operator withheld, read as policy.Set.Withholds reads them, so every
-// other name served from a withheld name's source is dropped too, and refuses with
-// ErrAirlockNoNames when that leaves none, which the proxy answers 407.
+// refuses with ErrGrantNotLive when no row holds that placeholder, and with an EndedGrantError
+// when a row holds it but its grant is revoked or expired, or its enrollment is revoked or its
+// lease lapsed. That error names the row's grant for cache eviction and wraps the *EndedGrant
+// saying how the grant ended (endedGrantOf). Both match ErrGrantNotLive and use its text.
+// It drops, from a grant whose request nobody decided, every name the enrollment's operator
+// withheld, read as policy.Set.Withholds reads them, so every other name served from a withheld
+// name's source is dropped too, and refuses with ErrAirlockNoNames when that leaves none, which
+// the proxy answers 407.
 //
 // A grant someone decided keeps its withheld names, as Values releases them: stillAllowed judges a
 // withheld name by the login that decided the request, so only an automatic grant, which no one
@@ -679,19 +738,21 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // restricted member (restrictedOperator), because the proxy serves a grant's values from what it
 // read once for as long as its pod holds them (AirlockValues), and this is the one read every
 // call makes. A restricted member's grant ends for good here (errRestrictedMember), answered
-// ErrGrantNotLive, which the proxy answers 407 and which cuts the calls it carries for the grant;
-// an answer that cannot be had is the *projectaccess.MemberKindUncheckable restrictedOperator
-// returns, which the proxy answers 503, so nothing is carried for the person while it cannot be
-// told. The answer is projectaccess's, cached CacheTTL, so most connections ask Dispatch nothing.
+// ErrGrantNotLive as an EndedGrantError, which the proxy answers 407 and which cuts the calls it
+// carries for the grant; an answer that cannot be had is the *projectaccess.MemberKindUncheckable
+// restrictedOperator returns, which the proxy answers 503, so nothing is carried for the person
+// while it cannot be told. The answer is projectaccess's, kept for CacheTTL while no loss of access
+// concerns it, so most connections ask Dispatch nothing.
 //
 // It applies the project rule as well (projectFacts, policy.Set.Evaluate's project block): when
 // a held name is tagged with a private project the session no longer names, or with one Dispatch
 // does not hold, the grant ends for good (endGrant, errProjectNotNamed) and the connection is
-// refused ErrGrantNotLive. That is read only for a grant holding a tagged name, from the K3
-// client's cache (at most one call to Dispatch per project per projectaccess.CacheTTL), so an
-// untagged grant's connection asks Dispatch nothing.
+// refused ErrGrantNotLive, as an EndedGrantError too. That is read only for a grant holding a
+// tagged name, from the K3 client's cache (at most one call to Dispatch per project per
+// projectaccess.CacheTTL and loss of access), so an untagged grant's connection asks Dispatch nothing.
 //
-// Besides those two questions it is indexed reads alone: the row by its primary key with its
+// Besides those two questions it is indexed reads alone: the counts of the losses of its person and
+// projects, before the first answer and at the verdict (projectaccess.Settle), the row by its primary key with its
 // grant, its enrollment and its request, which says who decided it, joined in, the grant's other
 // placeholders by grant_id, and the enrollment's withheld names by enrollment_id. Each name's type
 // comes from the policy snapshot already in memory, which costs no query. The ends of a grant
@@ -699,7 +760,15 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
-// Its two ends, the restricted member's and the project rule's, are written only under the policy
+// A name of a requester role whose requesters name a group not read in the last two hours pauses the
+// grant (proxyNamesOf): the connection is refused with the RequesterGroupUnread, which the proxy
+// answers 503 for every request on it, and the grant comes with that refusal, its names read and
+// Paused set. The proxy's watch of a call it already carries for the grant reads on from it to the
+// grant's values read, as it does from a live grant, so a real end of another name of the grant,
+// which only the release checks find (a name with no requester role), still ends that call.
+//
+// A restricted member, a project rule refusal, or the loss of a role reader's placement or group
+// membership ends the grant only under the policy
 // set the connection captured at its start, in a fenced transaction of their own (endFenced),
 // which reads the head for share and compares it with that set before it writes: a process behind
 // the committed head takes its one catch-up load and checks the connection again under the set
@@ -713,7 +782,9 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return m.mintedConnection(ctx, kind, presented, "")
 	}
 	return fenced(ctx, m, func(ctx context.Context) (AirlockConnection, error) {
-		return m.airlockConnection(ctx, m.Policy.Get(), presented)
+		return settled(ctx, func(ctx context.Context) (AirlockConnection, error) {
+			return m.airlockConnection(ctx, m.Policy.Get(), presented)
+		})
 	})
 }
 
@@ -745,18 +816,21 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, err
 	}
 	if !live {
-		return AirlockConnection{}, endedGrantOf(conn, ends)
+		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
 	}
 	enr.ID = conn.EnrollmentID
-	// The one roster reading this connection rests on: its stale refusal, its refusal of a pod
-	// that acts for nobody and the project rule over its names (proxyNamesOf) all read it.
 	enr.roster = m.rosterRead(enr)
+	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
+	if err != nil {
+		return AirlockConnection{}, err
+	}
+	ctx = m.expectCredential(ctx, enr, slices.Collect(maps.Keys(held)), set)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return AirlockConnection{}, err
 	}
 	if restricted {
-		return AirlockConnection{}, m.endFenced(ctx, set, projectFacts{}, conn.GrantID, restrictedMember())
+		return AirlockConnection{}, asEndedGrant(conn.GrantID, m.endFenced(ctx, set, projectFacts{}, conn.GrantID, restrictedMember()))
 	}
 	if m.rolePodRosterStale(enr) {
 		return AirlockConnection{}, rolePodRosterUnavailable()
@@ -765,15 +839,20 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, personPodActsForNobody()
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
-	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
-	if err != nil {
-		return AirlockConnection{}, err
-	}
 	withheld, err := m.withheldOf(ctx, conn.EnrollmentID)
 	if err != nil {
 		return AirlockConnection{}, err
 	}
-	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
+	conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr)
+	var paused RequesterGroupUnread
+	switch {
+	case errors.As(err, &paused):
+		// Paused, not ended: the refusal comes with the grant and its names, Paused set, so the
+		// proxy's watch of a call it already carries for the grant reads on to the grant's values
+		// read, which a real end of another of its names reaches (proxy's readCarried).
+		conn.Paused = &paused
+		return conn, err
+	case err != nil:
 		return AirlockConnection{}, err
 	}
 	if len(conn.Names) == 0 {
@@ -794,8 +873,16 @@ func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string
 // proxyNamesOf is the names a connection of grant grantID may carry under set, from held, its
 // placeholders by name and slot: each of them, less the names the enrollment's operator withheld
 // when nobody decided the grant (decidedBy empty), read as policy.Set.Withholds reads them, and
-// each with the type set gives it. It applies the project rule to what is left
-// (airlockProjectRule), which ends the grant for good when a name breaks it.
+// each with the type set gives it. A name of a requester role whose requesters no longer list the
+// session's person ends the grant for good (an EndedGrantError); one whose requesters name a group
+// not read in the last two hours pauses it (RequesterGroupUnread). It applies the project rule to
+// what is left (airlockProjectRule), which ends the grant for good when a name breaks it.
+//
+// A pause is the last answer: the names are checked in name order, every one of them and the
+// project rule after them, and an end or a failed read found anywhere is answered first. A fresh
+// read that no longer lists the person for one name is a real end, and a group of another name
+// that has no fresh read must not hide it. Only when nothing ends the grant is the pause answered,
+// for the first paused name, with the names, which ProxyGrantsOfEnrollment keeps (Paused).
 func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
@@ -809,8 +896,36 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 		}
 		names[name] = AirlockGrantName{Slots: slots, Type: set.Secrets[name].Type()}
 	}
-	if err := m.airlockProjectRule(ctx, grantID, enr, slices.Collect(maps.Keys(names)), set); err != nil {
-		return nil, err
+	visible := slices.Sorted(maps.Keys(names))
+	var paused *RequesterGroupUnread
+	if namesNeedPlacement(set, visible) {
+		requester.Operator = deref(m.operatorOf(enr))
+		role, err := m.placementRole(ctx, m.Store.Pool, enr, requester.Operator)
+		if err != nil {
+			return nil, err
+		}
+		requester.PlacementRole = role
+		for _, name := range visible {
+			if set.Secrets[name].RequesterRole == "" {
+				continue
+			}
+			switch reason, unread := set.RequesterRestriction(name, requester); reason {
+			case policy.ReasonRequesterNotListed:
+				return nil, asEndedGrant(grantID, m.endFenced(ctx, set, projectFacts{}, grantID, requesterNotListed(name)))
+			case policy.ReasonRequesterGroupUnread:
+				if paused == nil {
+					// The groups the one look that decided the pause found unread: a read landing
+					// after it must not leave a pause that names no group.
+					paused = &RequesterGroupUnread{Name: name, Groups: strings.Join(unread, ", ")}
+				}
+			}
+		}
+	}
+	if err := m.airlockProjectRule(ctx, grantID, enr, visible, set); err != nil {
+		return nil, asEndedGrant(grantID, err)
+	}
+	if paused != nil {
+		return names, *paused
 	}
 	return names, nil
 }
@@ -853,7 +968,10 @@ var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.r
 // a connection of its own would be opened for: the grant and its enrollment live, the enrollment's
 // person no restricted member, the names the operator withheld dropped from a grant nobody
 // decided, and the project rule over every name of the grant. A grant with no name left, or one
-// the project rule ends, is left out rather than refused, since no connection names it; a
+// the project rule ends, is left out rather than refused, since no connection names it. A grant
+// whose requesters name a group with no read in the last two hours, and that no check ends, is
+// answered with its names and Paused set (RequesterGroupUnread): it is paused, not ended, so a
+// request that carries its placeholder is refused 503 for it, and the other grants are not. A
 // restricted member's person ends every grant listed, as a connection of each would, and is
 // refused with ErrGrantNotLive. An enrollment that is not live has no live grant. Besides those
 // two questions it is two indexed reads: the enrollment's live grants by enrollment_id and expiry
@@ -863,9 +981,10 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	if len(names) == 0 {
 		return nil, nil
 	}
-	// Its ends are AirlockConnection's, fenced as those are (endFenced, fenced).
 	return fenced(ctx, m, func(ctx context.Context) ([]AirlockConnection, error) {
-		return m.proxyGrantsOfEnrollment(ctx, m.Policy.Get(), enrollmentID, exceptGrantID, names)
+		return settled(ctx, func(ctx context.Context) ([]AirlockConnection, error) {
+			return m.proxyGrantsOfEnrollment(ctx, m.Policy.Get(), enrollmentID, exceptGrantID, names)
+		})
 	})
 }
 
@@ -876,7 +995,6 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		return nil, err
 	}
 	defer rows.Close()
-	// One row per placeholder, a grant's rows together since they are in grant id order.
 	type liveGrant struct {
 		conn              AirlockConnection
 		reason, decidedBy string
@@ -906,9 +1024,10 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	if err := rows.Err(); err != nil || len(grants) == 0 {
 		return nil, err
 	}
-	// The row the checks below read is complete once every placeholder row has been scanned, so
-	// the one roster reading this read rests on is taken here (rosterRead).
 	enr.roster = m.rosterRead(enr)
+	for _, g := range grants {
+		ctx = m.expectCredential(ctx, enr, slices.Collect(maps.Keys(g.held)), set)
+	}
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return nil, err
@@ -940,10 +1059,13 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	for _, g := range grants {
 		g.conn.Issue = record.IssueKeyInReason(g.reason)
 		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
-		if errors.Is(err, ErrGrantNotLive) {
+		var paused RequesterGroupUnread
+		switch {
+		case errors.Is(err, ErrGrantNotLive):
 			continue
-		}
-		if err != nil {
+		case errors.As(err, &paused):
+			g.conn.Paused = &paused
+		case err != nil:
 			return nil, err
 		}
 		if len(g.conn.Names) > 0 {
@@ -982,6 +1104,44 @@ func rolePodRosterUnavailable() error {
 	return fmt.Errorf("%w: this grant's session is a person's pod whose roster group has no read two hours old or newer", podperson.ErrRosterUnavailable)
 }
 
+// RequesterGroupUnread is the refusal of a grant holding Name, a name whose requesters tag names a
+// group the broker has not read in the last two hours (policy.ReasonRequesterGroupUnread), on every
+// path that checks the grant again: a proxy connection (AirlockConnection, proxyNamesOf), a release
+// and the proxy's read of the values (stillAllowed, through Values and AirlockValues), and a reuse.
+// The list may still name the session's person, so the grant is paused and not ended: the refusal
+// is podperson.ErrRosterUnavailable to errors.Is, as rolePodRosterUnavailable's is. The API answers
+// it 503 ROSTER_UNAVAILABLE, and the proxy answers it 503 ROSTER_UNAVAILABLE in its own words; both
+// name Name and the groups, so that the caller knows which group's read to wait for and makes the
+// call again. A 503 ends none of the calls the proxy carries for the grant. It is never
+// ErrGrantNotLive, which the proxy answers 407 and which ends those calls. A pause is the last
+// answer of every check that makes it: an end of the same grant found by any other check is
+// answered instead. A read of an enrollment's other grants (proxyGrantsOfEnrollment) keeps such a
+// grant, marked Paused, rather than refusing the whole enrollment for it, and a connection read
+// answers the grant, marked Paused, beside the refusal (AirlockConnection).
+type RequesterGroupUnread struct {
+	// Name is the secret whose requesters tag names the groups.
+	Name string
+	// Groups is the address of each group Name's requesters tag names that had no read in the
+	// last two hours, joined with ", ", as the one look that decided the pause found them
+	// (policy.Set.RequesterRestriction, policy.Decision.UnreadGroups): a read landing after that
+	// look cannot leave it empty. It is a string so that the refusal stays comparable.
+	Groups string
+}
+
+func (e RequesterGroupUnread) Error() string {
+	groups := "a group"
+	switch {
+	case strings.Contains(e.Groups, ", "):
+		groups = "the groups " + e.Groups + ","
+	case e.Groups != "":
+		groups = "the group " + e.Groups + ","
+	}
+	return e.Name + "'s requesters name " + groups + " whose members the broker has not read in the last two hours; the grant is paused, not ended, until a fresh read of that group"
+}
+
+// Is makes the refusal podperson.ErrRosterUnavailable to errors.Is.
+func (RequesterGroupUnread) Is(target error) bool { return target == podperson.ErrRosterUnavailable }
+
 // ProxyPlaceholderGrant is the grant the broker minted the placeholder presented for, and "" when
 // it knows none. The proxy reads it to name, in the refusal of a request that still carries a
 // placeholder after the swap, which grant that placeholder was minted for.
@@ -1019,9 +1179,6 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 	if err != nil || facts.states == nil {
 		return err
 	}
-	// policy.ProjectRule is the rule Evaluate applies at the release, so the proxy's check and the
-	// release's cannot drift. projectFacts resolves a state for every tagged project of names, so
-	// ErrNoProjectState here is a broken caller, and fails the connection rather than keeping it.
 	requester := facts.requester(policy.Requester{})
 	slices.Sort(names)
 	for _, name := range names {
@@ -1041,8 +1198,11 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 // slots, when the broker must read or mint it again, the policy type that says what the slots
 // are, and for an azure-login name the application and tenant its document names.
 type AirlockSecret struct {
-	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
-	Expires time.Time         // zero for a stored value, which no clock ends
+	Slots map[string]string // slot -> the real value that slot's placeholder stands for
+	// Expires is when the broker must read or mint the value again, and zero for a value with no
+	// expiry of its own, such as a stored value: the proxy holds such a value ten minutes from
+	// its read, and a minted capability's until its grant ends.
+	Expires time.Time
 	Type    string
 	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
 	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
@@ -1055,6 +1215,11 @@ type AirlockSecret struct {
 	// Channels, under Limited, are the Slack channel ids every private project the credential
 	// names allows: the intersection of their owners' lists, sorted, never nil.
 	Channels []string
+	// ChannelsOnly says the secret serves the Legion Slack bot token
+	// (policy.Secret.ServesLegionSlackBotToken), whoever's grant it is: Legion posts only in Slack
+	// channels, so the proxy carries only a short list of reads, a post to a channel and a file's
+	// download of it (proxy's slackChannelsOnly).
+	ChannelsOnly bool
 	// Azure is the tenant and the application an azure-login name's own document names, which
 	// the proxy holds every exchange of its federated token to, and zero for every other type.
 	// The two travel as fields of their own rather than as slots or as the document whole. Not
@@ -1065,6 +1230,12 @@ type AirlockSecret struct {
 	// the federated token out (azureLoginSplit). Neither is a secret: the session is handed both
 	// in the clear.
 	Azure secrets.AzureLoginValue
+	// Installations is, for a GitHub profile of installation tokens, the installation each slot's
+	// token is of, by slot, as the release that minted or served the tokens selected them
+	// (airlockSplit.installations): the proxy reads the installation of the slot it selects for a
+	// call there, never from the call's own text. nil for every other type, and for a slot whose
+	// value names none.
+	Installations map[string]secrets.Installation
 	// GitHubScopes is, by slot, the installation each slot's GitHub token is of: for a GitHub
 	// name of the installations form, GitHubSlot(account) for each account; for a value-token
 	// name, SlotValue for its one account. nil for every other name.
@@ -1077,14 +1248,15 @@ type AirlockSecret struct {
 // for one slot, not for a name's whole released value, so a github-app name answers one token
 // per installation and an AWS pair one string per field. The split is the one the release makes
 // (readRelease, release.go, the one loop both releases of a grant run), so no slot the session
-// holds a placeholder for is a slot this answers nothing for. A GitHub profile is minted here
-// exactly as the session's release mints it (release): its permissions, for the target its
-// request recorded, else for the profile's own accounts and repositories (gitHubScope), so the
-// token the proxy swaps in is the profile's for that target and its slots are the target's. A
-// value-token profile's is its scope's token, which every release of that scope, of this grant or
-// another, is served once one of them has minted it (scope_tokens.go), after its own checks have
-// passed. The proxy calls this on a grant's first connection on its own pod, and again whenever
-// what it holds stops standing (proxy's valuesFor).
+// holds a placeholder for is a slot this answers nothing for. A GitHub profile is minted here for
+// the target its request recorded, else for the profile's own accounts and repositories
+// (gitHubScope), with the scope and the rules the session's release read its metadata under
+// (airlockSlots), so the token the proxy swaps in is the profile's for that target and its slots
+// are the ones the session holds placeholders for. A value-token profile's is its scope's token,
+// which every release of that scope, of this grant or another, is served once one of them has
+// minted it (scope_tokens.go), after its own checks have passed. The proxy calls this for the
+// first value generation of a grant on its own pod, and for each generation after it (proxy's
+// valuesFor).
 //
 // It answers beside the values the policy version those checks ran under. The proxy holds the
 // two together and asks PolicyVersion whether that version still stands, which is what makes a
@@ -1096,7 +1268,10 @@ type AirlockSecret struct {
 // AirlockConnection has already checked that the grant and its enrollment are live. A grant the
 // checks refuse is ended exactly as Values ends it, since they are the same checks, and a grant
 // whose chain fails is logged as Values logs it, under at=airlock (GrantChainInvalidMessage),
-// since the proxy refuses it GRANT_CHAIN_INVALID as the session's release does.
+// since the proxy refuses it GRANT_CHAIN_INVALID as the session's release does. The last of its
+// checks is the transaction that writes its grant.used row (auditGrantUsed): a grant that ended
+// while its values were minted writes no row, answers ErrGrantNotLive, and gives back what the
+// read minted, so nothing minted for an ended grant stays live with nobody holding it.
 //
 // It is fenced as Values is (Values, preflight, auditGrantUsed): every check and end runs under
 // the one set it captured and only while that set is the committed head's, with the head's shared
@@ -1113,14 +1288,46 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		version string
 	}
 	got, err := fenced(ctx, m, func(ctx context.Context) (held, error) {
-		values, version, err := m.airlockValues(ctx, m.Policy.Get(), grantID)
+		values, version, err := m.airlockValuesUnder(ctx, m.Policy.Get(), grantID)
 		return held{values, version}, err
 	})
 	return got.values, got.version, err
 }
 
-// airlockValues is one run of AirlockValues under set, the set it captured.
-func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID string) (map[string]AirlockSecret, string, error) {
+// AirlockCheck runs AirlockValues' release checks of grantID and reads no value: the record chain,
+// the policy re-check, the max-grant, the profile fingerprint, the kind and the one-live-token tag
+// (checkRelease), fenced as AirlockValues is (preflight), with the same grant ends and the same
+// refusals. It reads and mints nothing and writes no grant.used row, since it releases nothing, and
+// answers the policy version the checks ran under. checkRelease passes or refuses the whole grant,
+// so that version and the error are the whole of its answer. The airlock proxy's watch of the calls
+// it carries runs it where the values it holds for the grant are spent by their time alone (proxy's
+// carriedValues): the watch sees each end of the grant those checks see, and GitHub is sent no
+// request for a token no request has asked for.
+//
+// A minted kind's grant is checked as mintedValues checks it before it mints: a kind this broker
+// serves, on a pod that can mint its token, a grant that is live and of the kind's entry. No token
+// is minted, and the version answered is the one mintedValues answers.
+func (m *Machine) AirlockCheck(ctx context.Context, grantID string) (string, error) {
+	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
+		if kind == nil || kind.Grants == nil || m.MintedTokens == nil || m.MintedKey == "" {
+			return "", ErrGrantNotLive
+		}
+		if _, err := kind.liveMinted(kind.Grants.MintedByID(ctx, id)); err != nil {
+			return "", err
+		}
+		return m.PolicyVersion(), nil
+	}
+	return fenced(ctx, m, func(ctx context.Context) (string, error) {
+		checked, err := m.preflight(ctx, m.Policy.Get(), grantID, "", "airlock")
+		if err != nil {
+			return "", err
+		}
+		return checked.set.Version, nil
+	})
+}
+
+// airlockValuesUnder is one run of AirlockValues under set, the set it captured.
+func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grantID string) (map[string]AirlockSecret, string, error) {
 	checked, err := m.preflight(ctx, set, grantID, "", "airlock")
 	if err != nil {
 		return nil, "", err
@@ -1129,23 +1336,10 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 	if err != nil {
 		return nil, "", err
 	}
-	// A grant holding a project-tagged name is read again by the proxy within
-	// airlockProjectRecheck: whether the project is private, and whether the session's person may
-	// still see it, are Dispatch's and move no policy version, so nothing else would make a pod
-	// holding these values run the release checks again once access is lost.
 	var recheck time.Time
 	if anyProjectTagged(checked.set, checked.granted) {
 		recheck = time.Now().Add(airlockProjectRecheck)
 	}
-	// The channels the grant's credential may post to, for a project-channels secret released to
-	// a credential that names a private project (channelLimit). Such a secret is bounded to
-	// airlockProjectRecheck itself whenever its credential names any project, Limited or not:
-	// whether a named project is private, and the channels its owner allows, are Dispatch's and
-	// move no policy version, and the Slack bot token carries no dispatch-project tag, so the
-	// bound above would never reach it. Without it, a project the credential names turning
-	// private, or an owner's change to its list, would never reach a running proxy. Its reads of
-	// Dispatch end channelReadReserve before ctx's deadline, so the grant.used row below has its
-	// time while Dispatch does not answer.
 	channels, limited := m.channelLimit(ctx, checked)
 	readAt := time.Now()
 	values := map[string]AirlockSecret{}
@@ -1156,8 +1350,9 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 		}
 		value := AirlockSecret{
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
-			GitHubValue: released.gitHubValue, Azure: released.split.azure,
+			GitHubValue: released.gitHubValue, Azure: released.split.azure, Installations: released.split.installations,
 			GitHubScopes: gitHubScopesBySlot(released.gitHubValue, released.scopes),
+			ChannelsOnly: checked.set.Secrets[released.name].ServesLegionSlackBotToken(),
 		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
@@ -1169,9 +1364,7 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 		}
 		values[released.name] = value
 	}
-	// The same grant.used row and line a session's own release writes, marked as the proxy's: the
-	// values did leave the broker, and an operator reading the trail must see that they did.
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
+	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}

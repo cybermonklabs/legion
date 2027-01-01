@@ -3,41 +3,114 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// LateCountLine is the message the daemon logs when it writes onto a step's record the calls it
-// counted from a launch's final totals kept after that step's end (CountLateFinal).
+func (e *Engine) keepLateStart(ctx context.Context, tx pgx.Tx, ref record.StepRef, id string, key record.LaunchKey, read *record.LaunchRead) (bool, error) {
+	count, ok, err := e.store.LateCountOfRun(ctx, tx, e.cfg.Project, ref, id, key.Claim)
+	if err != nil || !ok || count.StartGeneration != key.Generation {
+		return false, err
+	}
+	if read == nil {
+		return e.dropLiveCount(ctx, tx, count, "no start sample covers the step boundary")
+	}
+	if !applyLateStart(&count, read) {
+		return e.dropLiveCount(ctx, tx, count, "the end sample does not follow the start sample")
+	}
+	return true, e.store.KeepLateCount(ctx, tx, count)
+}
+
+func applyLateStart(count *record.LateCount, read *record.LaunchRead) bool {
+	span := &count.Spans[0]
+	if read == nil || (count.EndReadAt != nil && !readFollows(*read, record.LaunchRead{Totals: *span.End, At: *count.EndReadAt})) {
+		return false
+	}
+	count.StartGeneration = 0
+	count.StartRead = nil
+	count.StartReadAt = read.At
+	span.Start = &read.Totals
+	if span.SetModel == "" {
+		span.SetModel = read.Totals.SetModel
+	}
+	return true
+}
+
+func applyCommittedStart(count *record.LateCount) {
+	if count.StartRead != nil && !applyLateStart(count, count.StartRead) {
+		count.Spans[0].Start = &shimwire.Totals{Unavailable: true}
+	}
+}
+
+func (e *Engine) keepLateEnd(ctx context.Context, tx pgx.Tx, ref record.StepRef, id string, key record.LaunchKey, read *record.LaunchRead) (bool, error) {
+	count, ok, err := e.store.LateCountOfRun(ctx, tx, e.cfg.Project, ref, id, key.Claim)
+	if err != nil || !ok || count.AwaitRead == nil || count.AwaitRead.Generation != key.Generation {
+		return false, err
+	}
+	awaited := *count.AwaitRead
+	if read == nil && awaited.LiveReadOnly {
+		return e.dropLiveCount(ctx, tx, count, "no live end sample covers the step boundary")
+	}
+	if read == nil {
+		count.AwaitRead, count.EndRead = nil, nil
+		count.Awaits = append(count.Awaits, awaited)
+		return true, e.store.KeepLateCount(ctx, tx, count)
+	}
+	span := &count.Spans[awaited.Span]
+	if span.Start != nil && !readFollows(record.LaunchRead{Totals: *span.Start, At: count.StartReadAt}, *read) {
+		return e.dropLiveCount(ctx, tx, count, "the end sample does not follow the start sample")
+	}
+	count.AwaitRead, count.EndRead = nil, nil
+	if count.StartGeneration == key.Generation {
+		count.EndReadAt = &read.At
+	}
+	span.End = &read.Totals
+	if read.Totals.SetModel != "" {
+		span.SetModel = read.Totals.SetModel
+	}
+	count.SetModelWritten = false
+	e.logUsedRead(ctx, stepRead{step: id, issue: ref.Issue(), place: ref.Place(),
+		startedAt: count.StartedAt, side: "end", key: key, read: *read, endedBy: count.EndedBy})
+	return true, e.store.KeepLateCount(ctx, tx, count)
+}
+
+func (e *Engine) dropLiveCount(ctx context.Context, tx pgx.Tx, count record.LateCount, reason string) (bool, error) {
+	ends := count.Awaits
+	if count.AwaitRead != nil {
+		ends = slices.Concat(ends, []record.AwaitedEnd{*count.AwaitRead})
+	}
+	e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountUncountableLine, ends, reason)
+	return false, e.store.DropLateCount(ctx, tx, count.Record.ID)
+}
+
 const LateCountLine = "workflow: a step's record counts the final totals of a launch kept after its end"
 
-// LateCountDroppedLine is the warning for a stale count still missing final totals at its drop.
 const LateCountDroppedLine = "workflow: a step's late count is dropped, the final totals it awaited are still missing, so its record does not know its calls"
 
-// LateCountUncountableLine is the warning for a stale count whose kept totals cannot be counted.
 const LateCountUncountableLine = "workflow: a step's late count is dropped, its kept totals cannot be counted, so its record does not know its calls"
 
-// dropStaleLateCounts resolves each late count kept more than record.LateCountKept ago from the
-// final totals the store now holds (applyCommittedFinals): a count whose awaited launches all have
-// their final totals kept — those totals kept by each launch's own final write (writeFinal), after
-// the count's transaction gave up without writing the record — is written onto its record
-// (writeLateAnswers), not dropped, so the drop's
-// words stay true. A count still lacking a launch's final totals is dropped, with one
-// LateCountDroppedLine naming only the launches whose final totals are still missing, the step,
-// the agent and the bound; its record keeps saying it does not know its calls.
+const lateCountUnavailableLine = "workflow: a step's late count is dropped after its launch reported that model totals are unavailable"
+
 func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
-	dropped, err := e.store.DropStaleLateCounts(ctx, tx, e.cfg.Project)
+	dropped, err := e.store.DropStaleLateCounts(ctx, tx, e.cfg.Project, e.recoveringDeliveredEnds())
 	if err != nil {
 		return err
 	}
 	for _, count := range dropped {
-		spans, missing, err := e.applyCommittedFinals(ctx, tx, count)
+		applyCommittedStart(&count)
+		spans, missing, err := e.applyCommittedEnds(ctx, tx, &count)
 		if err != nil {
 			return err
+		}
+		if count.AwaitRead != nil {
+			missing = append(missing, *count.AwaitRead)
 		}
 		if len(missing) == 0 {
 			written, reason, err := e.writeLateAnswers(ctx, tx, count, spans)
@@ -45,78 +118,128 @@ func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 			if !written {
-				e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, reason)
+				e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountUncountableLine, count.Awaits, reason)
 			}
 			continue
 		}
-		e.logDroppedCount(ctx, count, LateCountDroppedLine, missing, "final totals missing")
+		var unavailable []record.AwaitedEnd
+		unexplained := missing[:0]
+		for _, awaited := range missing {
+			if spans[awaited.Span].liveTotalsUnavailable {
+				unavailable = append(unavailable, awaited)
+			} else {
+				unexplained = append(unexplained, awaited)
+			}
+		}
+		if len(unavailable) != 0 {
+			e.logDroppedCount(ctx, count, slog.LevelInfo, lateCountUnavailableLine, unavailable, "model totals unavailable")
+		}
+		if len(unexplained) != 0 {
+			e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountDroppedLine, unexplained, "final totals missing")
+		}
 	}
 	return nil
 }
 
-// logDroppedCount names the record, agent, awaited generations, bound and reason after the drop.
-func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, message string, ends []record.AwaitedEnd, reason string) {
+func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, level slog.Level, message string, ends []record.AwaitedEnd, reason string) {
 	awaited := make([]uint64, 0, len(ends))
 	for _, end := range ends {
 		awaited = append(awaited, end.Generation)
 	}
 	pg.OnCommit(ctx, func() {
-		e.log.Warn(message, "issue", count.Issue, "step", count.Record.ID, "agent", count.Record.Agent,
+		e.log.Log(ctx, level, message, "issue", count.Issue, "step", count.Record.ID, "agent", count.Record.Agent,
 			"awaited", awaited, "bound", record.LateCountKept, "reason", reason)
 	})
 }
 
-// applyCommittedFinals is count's launches with the final totals the store now holds ended onto
-// their spans, and each launch whose final totals the store still lacks. It reads the agent's
-// launch rows from the earliest generation count awaits (record.Store.AgentLaunches).
-func (e *Engine) applyCommittedFinals(ctx context.Context, tx pgx.Tx, count record.LateCount) ([]launchSpan, []record.AwaitedEnd, error) {
+func (e *Engine) applyCommittedEnds(ctx context.Context, tx pgx.Tx, count *record.LateCount) ([]launchSpan, []record.AwaitedEnd, error) {
 	spans := make([]launchSpan, len(count.Spans))
 	for i, span := range count.Spans {
 		spans[i] = launchSpan{setModel: span.SetModel, start: span.Start, end: span.End}
 	}
-	if len(count.Awaits) == 0 {
+	awaits := count.Awaits
+	if count.AwaitRead != nil {
+		awaits = slices.Concat(awaits, []record.AwaitedEnd{*count.AwaitRead})
+	}
+	if len(awaits) == 0 {
 		return spans, nil, nil
 	}
-	earliest := count.Awaits[0].Generation
-	for _, awaited := range count.Awaits {
+	earliest := awaits[0].Generation
+	for _, awaited := range awaits {
+		if awaited.Span < 0 || awaited.Span >= len(spans) {
+			return nil, nil, fmt.Errorf("resolve the stale late count of %s: it awaits span %d of %d",
+				count.Record.ID, awaited.Span, len(spans))
+		}
 		earliest = min(earliest, awaited.Generation)
 	}
 	launches, err := e.store.AgentLaunches(ctx, tx, claim.Token(count.Record.Agent), earliest)
 	if err != nil {
 		return nil, nil, err
 	}
-	var missing []record.AwaitedEnd
-	for _, awaited := range count.Awaits {
-		if awaited.Span < 0 || awaited.Span >= len(spans) {
-			return nil, nil, fmt.Errorf("resolve the stale late count of %s: it awaits span %d of %d",
-				count.Record.ID, awaited.Span, len(spans))
+	if count.NeedsLegacyStepEnd() {
+		end, retained, err := record.LegacyLateCountEnd(ctx, tx, *count)
+		if err != nil {
+			return nil, nil, err
 		}
+		if !retained && e.recoveringDeliveredEnds() {
+			return spans, awaits, nil
+		}
+		count.EndBoundary = end
+	}
+	var missing []record.AwaitedEnd
+	for _, awaited := range awaits {
 		launch := launches.At(awaited.Generation)
-		if launch == nil || launch.Final == nil {
-			missing = append(missing, awaited)
+		readPending := count.AwaitRead != nil && *count.AwaitRead == awaited
+		span := &spans[awaited.Span]
+		var read *record.LaunchRead
+		final := true
+		if launch != nil {
+			read = launch.Final
+			span.liveTotalsUnavailable = launch.Newest != nil && launch.Newest.Totals.Unavailable
+		}
+		if readPending && count.EndRead != nil {
+			read, final = count.EndRead, false
+		}
+		if read == nil {
+			if !readPending {
+				missing = append(missing, awaited)
+			}
 			continue
 		}
-		span := &spans[awaited.Span]
-		final := launch.Final.Totals
-		span.end = &final
-		// The final's set model is what the launch was set to when it ended, as an end in time
-		// takes it (stepSpans). It takes precedence over the start's, which an earlier launch's.
-		if final.SetModel != "" {
-			span.setModel = final.SetModel
+		covers := !count.EndBoundary.IsZero() && read.FinalCovers(count.EndBoundary)
+		if readPending {
+			if final && (awaited.LiveReadOnly || !covers) {
+				continue
+			}
+			if span.start != nil && !readFollows(record.LaunchRead{Totals: *span.start, At: count.StartReadAt}, *read) {
+				if !final {
+					span.end = &shimwire.Totals{Unavailable: true}
+				}
+				continue
+			}
+			count.AwaitRead, count.EndRead = nil, nil
+			count.SetModelWritten = false
+			if count.StartGeneration == awaited.Generation {
+				count.EndReadAt = &read.At
+			}
+		} else if !covers {
+			span.end = &shimwire.Totals{Unavailable: true}
+			continue
+		}
+		span.end = &read.Totals
+		if read.Totals.SetModel != "" {
+			span.setModel = read.Totals.SetModel
 		}
 		e.logUsedRead(ctx, stepRead{
 			step: count.Record.ID, issue: count.Issue,
 			place:     record.StepPlace{Task: count.Record.Task, Kind: count.Record.Kind, Place: count.Record.Step},
 			startedAt: count.StartedAt, side: "end", key: record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: awaited.Generation},
-			read: *launch.Final, final: true, endedBy: count.EndedBy,
+			read: *read, final: final, endedBy: count.EndedBy,
 		})
 	}
 	return spans, missing, nil
 }
 
-// writeLateAnswers writes count's answers where they can be counted and reports whether it wrote,
-// and, where it did not, the reason countStep gives (what the dropped-count warning logs).
-// The caller has already dropped the late count in the same transaction.
 func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.LateCount, spans []launchSpan) (bool, string, error) {
 	setModel, answers, reason := countStep(spans)
 	if answers == nil {
@@ -130,26 +253,22 @@ func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.L
 	if err := e.enqueue(ctx, tx, count.Issue, write); err != nil {
 		return false, "", err
 	}
-	e.logOnCommit(ctx, LateCountLine, "issue", count.Issue, "step", write.ID, "agent", count.Record.Agent)
+	if len(count.Awaits) != 0 {
+		e.logOnCommit(ctx, LateCountLine, "issue", count.Issue, "step", write.ID, "agent", count.Record.Agent)
+	}
 	return true, "", nil
 }
 
-// lateCountOf is the late count of the end of a run whose record is write and whose launches are
-// spans, where awaits are the launches whose final totals are not kept at the end (stepSpans): a
-// launch that ended with no end, or one still live whose final totals are on the way. The end does
-// not know the run's answers only because those launches' final totals are not kept yet. ok is
-// false where the end knows the answers, no launch awaits its final totals, a launch with no start or one
-// still starting leaves the answers unknown whatever final totals come, or a launch the end does
-// know already makes the count uncountable (keepingPointless), so no final totals would complete
-// it.
-func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awaits []record.AwaitedEnd) (record.LateCount, bool) {
-	if write.Answers != nil || len(awaits) == 0 {
+func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awaits []record.AwaitedEnd,
+	startGeneration uint64, awaitRead *record.AwaitedEnd,
+) (record.LateCount, bool) {
+	if write.Answers != nil || (len(awaits) == 0 && awaitRead == nil && startGeneration == 0) {
 		return record.LateCount{}, false
 	}
 	open := 0
 	counted := make([]record.CountSpan, len(spans))
 	for i, span := range spans {
-		if span.start == nil {
+		if span.start == nil && (i != 0 || startGeneration == 0) {
 			return record.LateCount{}, false
 		}
 		if span.end == nil {
@@ -157,31 +276,36 @@ func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awai
 		}
 		counted[i] = record.CountSpan{SetModel: span.setModel, Start: span.start, End: span.end}
 	}
-	if open != len(awaits) {
-		return record.LateCount{}, false
+	if awaitRead != nil {
+		open--
 	}
-	if keepingPointless(spans) {
+	if open != len(awaits) || countsUnavailable(spans) || keepingPointless(spans) {
 		return record.LateCount{}, false
 	}
 	return record.LateCount{
-		Issue: issue,
-		Record: record.StepRecord{ID: write.ID, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
-			Type: write.Type, Agent: write.Agent, Generation: write.Generation},
+		Issue:           issue,
+		Record:          modelAmendment(write),
 		Spans:           counted,
 		Awaits:          awaits,
 		SetModelWritten: write.SetModel != nil,
+		StartGeneration: startGeneration,
+		AwaitRead:       awaitRead,
 	}, true
 }
 
-// keepingPointless is whether the launches a run already knows the ends of make its answers
-// unknown whatever final totals its awaited launches bring: a count whose final totals would never
-// complete it. It ends each awaited launch at its own start, which adds no call and no model, and
-// asks whether that still gives no answers (countStep). An awaited launch that adds nothing cannot
-// turn an uncountable run countable, so a nil there is the known launches' own doing.
+func modelAmendment(write record.StepRecord) record.StepRecord {
+	return record.StepRecord{ID: write.ID, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
+		Type: write.Type, Agent: write.Agent, Generation: write.Generation}
+}
+
 func keepingPointless(spans []launchSpan) bool {
 	probe := make([]launchSpan, len(spans))
 	for i, span := range spans {
 		probe[i] = span
+		if probe[i].start == nil {
+			zero := &shimwire.Totals{}
+			probe[i].start, probe[i].end = zero, zero
+		}
 		if probe[i].end == nil {
 			probe[i].end = span.start
 		}
@@ -190,9 +314,6 @@ func keepingPointless(spans []launchSpan) bool {
 	return answers == nil
 }
 
-// CountLateFinal settles this project's pending counts from final totals the store holds, after a
-// launch's final was kept. Each pass also recovers counts whose earlier transaction failed
-// (CountStoredFinals), and first resolves stale counts (dropStaleLateCounts).
 func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx) error {
 	if err := e.dropStaleLateCounts(ctx, tx); err != nil {
 		return err
@@ -200,33 +321,31 @@ func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx) error {
 	return e.CountStoredFinals(ctx, tx)
 }
 
-// CountStoredFinals settles each of the project's pending late counts that has at least one final
-// already in the store (settleCount): a count whose awaited launches all have their final totals
-// kept is written, and one partly resolved keeps those ends. It runs at boot and on each count pass.
 func (e *Engine) CountStoredFinals(ctx context.Context, tx pgx.Tx) error {
 	counts, err := e.store.PendingLateCounts(ctx, tx, e.cfg.Project)
 	if err != nil {
 		return err
 	}
 	for _, count := range counts {
-		if err := e.settleCount(ctx, tx, count); err != nil {
+		if err := e.SettleLateCount(ctx, tx, count); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// settleCount applies the final totals the store now holds to count (applyCommittedFinals): a
-// count still awaiting a launch's final totals keeps the ends it has; a count awaiting none is
-// dropped and its answers written onto its record where they can be counted, else the drop says
-// its kept totals cannot be counted (LateCountUncountableLine).
-func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCount) error {
-	spans, missing, err := e.applyCommittedFinals(ctx, tx, count)
+// SettleLateCount counts the stored finals for an already locked pending row.
+func (e *Engine) SettleLateCount(ctx context.Context, tx pgx.Tx, count record.LateCount) error {
+	awaitedRead := count.AwaitRead != nil
+	recoveredStart := count.StartRead != nil
+	applyCommittedStart(&count)
+	spans, missing, err := e.applyCommittedEnds(ctx, tx, &count)
 	if err != nil {
 		return err
 	}
-	if len(missing) > 0 {
-		if len(missing) == len(count.Awaits) {
+	waiting := count.StartGeneration != 0 || count.AwaitRead != nil || len(missing) > 0
+	if waiting && !countsUnavailable(spans) {
+		if !recoveredStart && len(missing) == len(count.Awaits) && awaitedRead == (count.AwaitRead != nil) {
 			return nil
 		}
 		for i, span := range spans {
@@ -244,7 +363,16 @@ func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCo
 		return err
 	}
 	if !written {
-		e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, reason)
+		e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountUncountableLine, count.Awaits, reason)
 	}
 	return nil
+}
+
+func (e *Engine) recoveringDeliveredEnds() bool {
+	return e.cfg.RecoverDeliveredEnds && !e.deliveredEndsRead.Load()
+}
+
+// FinishDeliveredEndRecovery resumes ordinary expiry after bounded legacy readback.
+func (e *Engine) FinishDeliveredEndRecovery() {
+	e.deliveredEndsRead.Store(true)
 }

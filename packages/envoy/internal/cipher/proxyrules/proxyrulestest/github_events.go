@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_events.go
-// The GitHub stand-in's Event Streams (https://docs.github.com/en/integrations/how-tos/using-github-event-streams):
-// POST /event-subscriptions makes a subscription to a pull request its resource_url names, under the
-// installation whose token made it; GET /event-subscriptions lists that installation's own; and GET
-// and DELETE /event-subscriptions/{id} and GET /event-subscriptions/{id}/events answer a
-// subscription to the installation that made it alone, and 404 to every other, as GitHub ties a
-// subscription to the token identity that made it.
 package proxyrulestest
 
 import (
@@ -38,31 +31,7 @@ func (g *GitHubStand) EventSubscriptions() []GitHubEventSubscription {
 // githubEventSubscriptionsPath is the Event Streams collection on the API host.
 const githubEventSubscriptionsPath = "/event-subscriptions"
 
-// eventSubscriptionsRoute is the route of an Event Streams call: "event-subscriptions" for the
-// collection (POST makes one, GET lists them), "event-subscription" for one subscription's GET and
-// DELETE, and "event-stream" for its events' GET, the subscription's id as the route's id; false for
-// every other request.
-func eventSubscriptionsRoute(seen Request) (githubRoute, bool) {
-	rest, under := strings.CutPrefix(seen.Path, githubEventSubscriptionsPath)
-	switch {
-	case !under:
-		return githubRoute{}, false
-	case rest == "" && (seen.Method == http.MethodPost || seen.Method == http.MethodGet):
-		return githubRoute{name: "event-subscriptions"}, true
-	}
-	id, events, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
-	switch {
-	case id == "" || !strings.HasPrefix(rest, "/"):
-		return githubRoute{}, false
-	case events == "" && (seen.Method == http.MethodGet || seen.Method == http.MethodDelete):
-		return githubRoute{name: "event-subscription", id: id}, true
-	case events == "events" && seen.Method == http.MethodGet:
-		return githubRoute{name: "event-stream", id: id}, true
-	}
-	return githubRoute{}, false
-}
-
-// answerEventSubscriptions answers an Event Streams call (eventSubscriptionsRoute) for a live token
+// answerEventSubscriptions answers an Event Streams call (githubRoutes) for a live token
 // of an installation the stand minted: the create of a subscription to a pull request of a
 // repository the token reaches, 201 with GitHub's fields; the list of the token's installation's own
 // subscriptions; and one subscription, its delete and its events, to the installation that made it,

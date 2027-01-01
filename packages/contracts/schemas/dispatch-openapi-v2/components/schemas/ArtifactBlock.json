@@ -7,6 +7,9 @@
       },
       "type": "array"
     },
+    "block_id": {
+      "type": "string"
+    },
     "embedding": {
       "type": "string"
     },
@@ -33,12 +36,9 @@
     }
   },
   "required": [
-    "id",
     "type",
     "from",
-    "to",
-    "token",
-    "references"
+    "to"
   ],
   "type": "object"
 }

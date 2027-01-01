@@ -1,13 +1,14 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import type { UserEvent } from "@testing-library/user-event";
+import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -16,10 +17,11 @@ import type {
   DisplayTree,
   GraphReferences,
   IssueCollaborators,
-  SearchResponse,
   SearchResult,
+  SearchResultsV2,
 } from "../../api/types";
 import * as readersPlace from "../doc/readers-place";
+import * as readersScroll from "../doc/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -30,12 +32,17 @@ import {
   REF_PICKER_KINDS,
   REF_PICKER_PARTS_WORDS,
   REF_PICKER_PARTY_WORDS,
+  REF_PICKER_SEARCH_LIMIT,
   REF_PICKER_WORDS,
   type RefPickerInsertion,
   type RefPickerKind,
   type RefPickerRow,
 } from "./ref-picker";
-import { pickerTestKind, settleRefPickerSearch, refPickerTest as test } from "./ref-picker-fixture";
+import {
+  pickerTestKind,
+  settleRefPickerSearch,
+  refPickerFakeClockTest as test,
+} from "./ref-picker-fixture";
 import { buildDispatchReference, nodeRouteFromHref } from "./routes";
 import { COMMENT, formTree } from "./task-form-drawing-fixture";
 import { useRefPicker } from "./useRefPicker";
@@ -46,8 +53,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** `[` opens a key descriptor in user-event's keyboard syntax, so each one is doubled to type
- *  the character: this is the `[[` door typed out. */
 const BRACKETS = "[[[[";
 
 const planner = plannerAgent({ capabilities: ["btw"] });
@@ -61,8 +66,6 @@ const worker: Agent = {
   title: "Worker",
 };
 
-/** The issue's collaborators: a person, and a reviewer whose session has stopped, so that the
- *  reviewer role has no holder the registry lists. */
 const collaborators: IssueCollaborators = {
   agents: [
     {
@@ -88,6 +91,7 @@ const collaborators: IssueCollaborators = {
 const architecture = {
   components: [
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: false,
@@ -117,13 +121,12 @@ const architecture = {
   unassigned: [],
 } satisfies ArchitectureTree;
 
-/** What the search answers for a query the fixture's words hold: an issue and a comment of it. */
 const hitRows: SearchResult[] = [
   {
     href: "/issues/CORE-2",
     id: "CORE-2",
     kind: "issue",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1,
     snippet: "The relay drops a reply",
   },
@@ -131,7 +134,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2/comments/comment-1",
     id: "comment-1",
     kind: "comment",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.09,
     snippet: "I saw the <mark>relay</mark> drop one",
   },
@@ -151,8 +154,6 @@ const blocks: GraphReferences = {
   node: graphNode({ id: "comment-1", kind: "comment" }),
 };
 
-/** The one file the planner's conversation holds, as `GET /api/v1/agents/{session_id}/artifacts`
- *  lists it. */
 const shot: ArtifactWithTrees = {
   created_at: "2026-11-01T00:00:00Z",
   created_by: { id: "alice@example.com", kind: "user" },
@@ -189,22 +190,18 @@ afterEach(() => {
   pane = undefined;
 });
 
-/**
- * A plain `<textarea>` host for the picker: it owns the text and the caret, hands the picker
- * each key, and applies the insertion the picker answers with. The three real hosts do the same
- * with their own documents, which is what this interface is for. `onRows` is handed the rows the
- * picker answers on each render, for a row that reads what the list does not draw: a row's
- * `label`, where the list draws its tree's words in its place.
- */
 function Host({
+  extraRows,
   issueKey,
   onRows,
 }: {
+  extraRows?: readonly RefPickerRow[];
   issueKey?: string;
   onRows?: (rows: readonly RefPickerRow[]) => void;
 }): ReactNode {
   const [draft, setDraft] = useState({ caret: 0, text: "" });
-  const picker = useRefPicker({ caret: draft.caret, issueKey, text: draft.text });
+  const box = useRef<HTMLTextAreaElement>(null);
+  const picker = useRefPicker({ caret: draft.caret, extraRows, issueKey, text: draft.text });
   onRows?.(picker.rows);
   const write = (insertion: RefPickerInsertion) => {
     const next = applyInsertion(draft.text, insertion);
@@ -223,15 +220,15 @@ function Host({
           event.preventDefault();
           if (result.action === "took") write(result.insertion);
         }}
+        ref={box}
         value={draft.text}
       />
-      <RefPickerList onTake={write} picker={picker} />
+      <RefPickerList field={box} onTake={write} picker={picker} />
     </>
   );
 }
 
-/** The search answers the fixture's hits for a query its words hold, as the route would. */
-const answerSearch = async (query: string): Promise<SearchResponse> =>
+const answerSearch = async (query: string): Promise<SearchResultsV2> =>
   searchResponse(
     hitRows.filter((hit) => hit.snippet.toLowerCase().includes(query.toLowerCase())),
     { took_ms: 2 }
@@ -239,17 +236,16 @@ const answerSearch = async (query: string): Promise<SearchResponse> =>
 
 function renderHost({
   agents = [planner, worker],
+  extraRows,
   noIssue = false,
   noTooltips = false,
   onRows,
   searchAnswer = answerSearch,
 }: {
   agents?: Agent[];
-  /** The box belongs to no issue: it offers everyone who has signed in. */
+  extraRows?: readonly RefPickerRow[];
   noIssue?: boolean;
-  /** The issue page draws directory details whole, so a refresh can change row heights. */
   noTooltips?: boolean;
-  /** Handed the rows of every render of the host (`Host`). */
   onRows?: (rows: readonly RefPickerRow[]) => void;
   searchAnswer?: typeof api.search;
 } = {}): Pane {
@@ -263,7 +259,9 @@ function renderHost({
   const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
   const search = spyOn(api, "search").mockImplementation(searchAnswer);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const host = <Host issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />;
+  const host = (
+    <Host extraRows={extraRows} issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />
+  );
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -304,7 +302,6 @@ function drawnRows(): string[] {
     });
 }
 
-/** The one drawn row of `kind`. */
 function drawnRow(kind: RefPickerKind): HTMLElement {
   const list = screen.getByRole("listbox", { name: "References" });
   const option = list.querySelector<HTMLElement>(`[data-ref-kind="${kind}"]`);
@@ -312,8 +309,6 @@ function drawnRow(kind: RefPickerKind): HTMLElement {
   return option;
 }
 
-/** The line a drawn row draws under its words (`RefRowDetail`): the element after the row's
- *  words, which `drawnRows` reads as the first `span` inside its text column. */
 function drawnDetail(kind: RefPickerKind): string {
   return drawnRow(kind).querySelector("span span")?.nextElementSibling?.textContent ?? "";
 }
@@ -323,7 +318,7 @@ async function field(): Promise<HTMLTextAreaElement> {
 }
 
 test("the mention trigger reads parties only, including people outside the issue", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -344,11 +339,8 @@ test("the mention trigger reads parties only, including people outside the issue
   expect(page.search).not.toHaveBeenCalled();
 });
 
-// The roles a picker offers are the known ones (`role-holders.ts`): a role a session the
-// registry lists holds, live or unresponsive, and a role the issue's collaborators record whose
-// session has stopped, which is offered as not running.
 test("the picker offers a role a listed session holds, unresponsive or not, and the issue's stopped roles", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost({ agents: [planner, { ...worker, roles: ["tester"], state: "unresponsive" }] });
 
   const comment = await field();
@@ -368,12 +360,8 @@ test("the picker offers a role a listed session holds, unresponsive or not, and 
   );
 });
 
-// A role the issue's collaborators record is known while no session holds it, whatever the
-// registry says of the session that last did: here that session is live and claims no role, so
-// the role is offered as not running - the one rule the renderer links it by
-// (`reference-naming.test.tsx`, "a role whose recorded session runs on without it").
 test("the picker offers a recorded role whose session is live and claims no role", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const reviewer = {
     ...worker,
     last_seen: now - 2_000,
@@ -401,7 +389,7 @@ test("the picker offers a recorded role whose session is live and claims no role
 });
 
 test("the issue picker shows keyword results without waiting for whole search", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -421,7 +409,7 @@ test("the issue picker shows keyword results without waiting for whole search", 
 });
 
 test("whole search keeps the keyword highlight on the same item when the order changes", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost({
     searchAnswer: async (_query, request) =>
       searchResponse(request?.keywords_only ? hitRows : [...hitRows].reverse()),
@@ -445,34 +433,27 @@ test("whole search keeps the keyword highlight on the same item when the order c
   );
 });
 
-/** A document hit for `notes` as the keyword half answers it: the document alone, with no
- *  `block_id`. A search of the present finds a document by its words alone, and its whole answer
- *  names the block its nearest window covers (`block_id`, and the `#b-` fragment its `href`
- *  carries) only for a document among the first matches whose windows fit in the search's window
- *  budget; an earlier serving build can still answer a past-time document hit with the block of
- *  the window its meaning arm matched, so clients keep reading that response. */
 const notesDocumentHit: SearchResult = {
   artifact: { name: "notes.md", slug: "notes-md" },
   href: "/issues/CORE-2/artifacts/notes-md?q=notes",
   id: "document-1",
   kind: "document",
-  owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+  owner: RELAY_OWNER,
   rank: 0.08,
   snippet: "The <mark>notes</mark> say warm the cache",
 };
 
-/** An issue whose title is the query, which the keyword half ranks above the document. */
 const notesIssueHit: SearchResult = {
   href: "/issues/CORE-3",
   id: "CORE-3",
   kind: "issue",
-  owner: { key: "CORE-3", kind: "issue", status: "open", title: "Notes" },
+  owner: { key: "CORE-3", kind: "issue", status: "todo", title: "Notes" },
   rank: 0.1,
   snippet: "<mark>Notes</mark>",
 };
 
 test("a whole answer naming a document's block, as a present search's does within its window budget, keeps the document's row and highlight, and adds the block's own row", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const whole = Promise.withResolvers<void>();
   renderHost({
     searchAnswer: async (_query, request) => {
@@ -495,8 +476,6 @@ test("a whole answer naming a document's block, as a present search's does withi
   );
 
   whole.resolve();
-  // The document is still the document - named, ranked and highlighted as it was - and the
-  // block the meaning search matched is a row of its own kind beside it.
   await waitFor(() =>
     expect(drawnRows()).toEqual([
       "Documents: notes.md",
@@ -504,7 +483,6 @@ test("a whole answer naming a document's block, as a present search's does withi
       "Document blocks: The notes say warm the cache",
     ])
   );
-  // The block's line names the document that holds it, then where the block is.
   expect(drawnDetail("document-block")).toBe("notes.md · CORE-2 notes-md block");
   expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
   await user.keyboard("{Enter}");
@@ -520,7 +498,7 @@ test("a whole answer naming a document's block, as a present search's does withi
 });
 
 test("a whole answer that names no document block, as a present search's does past its window budget, keeps the document's row and adds no block row", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const whole = Promise.withResolvers<void>();
   renderHost({
     searchAnswer: async (_query, request) => {
@@ -540,8 +518,6 @@ test("a whole answer that names no document block, as a present search's does pa
   );
 
   whole.resolve();
-  // The whole answer's order is drawn, so the list is the whole answer's, and it holds the
-  // document's row alone: no block row, since the hit names no block.
   await waitFor(() => expect(drawnRows()).toEqual(["Documents: notes.md", "Issues: Notes"]));
   expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
   await user.keyboard("{Enter}");
@@ -549,12 +525,12 @@ test("a whole answer that names no document block, as a present search's does pa
 });
 
 test("the matched part of a document-backed ask links to the part, not the document anchor", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const hit: SearchResult = {
     href: "/issues/CORE-2/artifacts/notes-md#b-question",
     id: "ask-1",
     kind: "ask",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 1,
     snippet: "Retry after the relay returns",
   };
@@ -566,8 +542,6 @@ test("the matched part of a document-backed ask links to the part, not the docum
   await user.click(comment);
   await user.keyboard(`${BRACKETS}retry`);
   await waitFor(() => expect(drawnRows()).toContain("Ask parts: Retry after the relay returns"));
-  // An ask is worded by the words that matched, which the part's own row already draws: the
-  // part's line names the ask by its address alone, and never draws those words twice.
   expect(drawnDetail("ask-part")).toBe("CORE-2 ask block");
   await user.keyboard("{ArrowDown}{Enter}");
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/ask/ask-1#b-answer"));
@@ -584,7 +558,7 @@ for (const [code, message] of [
   ],
 ] as const) {
   test(`a whole search that returns ${code} reports the failure without hiding keyword results`, async () => {
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     renderHost({
       searchAnswer: async (_query, request) => {
         if (!request?.keywords_only) {
@@ -603,7 +577,7 @@ for (const [code, message] of [
 }
 
 test("the graph trigger mixes indexed and local matches in one list", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -622,8 +596,6 @@ test("the graph trigger mixes indexed and local matches in one list", async () =
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
 });
 
-/** A hit of each kind the search route ranks, each holding the word the query is: the issue and
- *  the comment of `hitRows`, and a document, an ask and a message of the same issue. */
 const everyKindHits: SearchResult[] = [
   ...hitRows,
   {
@@ -631,7 +603,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/artifacts/notes-md",
     id: "document-1",
     kind: "document",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.08,
     snippet: "Notes on the <mark>relay</mark>",
   },
@@ -639,7 +611,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/asks/ask-1",
     id: "ask-1",
     kind: "ask",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.07,
     snippet: "Should the <mark>relay</mark> retry?",
   },
@@ -647,13 +619,12 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.06,
     snippet: "The <mark>relay</mark> is back",
   },
 ];
 
-/** Each kind that holds blocks, and the kind its blocks are listed under. */
 const BLOCK_HOLDERS = [
   ["document", "document-block"],
   ["ask", "ask-part"],
@@ -661,21 +632,14 @@ const BLOCK_HOLDERS = [
   ["message", "message-block"],
 ] as const satisfies readonly (readonly [RefPickerKind, RefPickerKind])[];
 
-/** The four block kinds, which share one glyph by design, each under its own name
- *  (`kind-icons.tsx`): a block is a part of the node above it. */
 const BLOCK_KINDS: readonly RefPickerKind[] = BLOCK_HOLDERS.map(([, block]) => block);
 
-/** One drawn row: its kind (`data-ref-kind`), and the icon it wears - the label the icon carries
- *  for a reader who cannot see it (its `<title>`), and its glyph, written as the tag and the
- *  attributes of each shape it draws. */
 interface DrawnIcon {
   readonly glyph: string;
   readonly kind: RefPickerKind;
   readonly label: string;
 }
 
-/** The icon each row of the open list wears, in the order the rows are drawn. A row with no icon
- *  reads as an empty label and an empty glyph. */
 function drawnIcons(): DrawnIcon[] {
   const list = screen.getByRole("listbox", { name: "References" });
   return within(list)
@@ -701,7 +665,6 @@ function drawnIcons(): DrawnIcon[] {
     });
 }
 
-/** Clicks the control that lists the blocks of a holder. */
 async function openBlocks(user: UserEvent, kind: RefPickerKind) {
   const option = drawnRow(kind);
   await user.click(
@@ -709,9 +672,26 @@ async function openBlocks(user: UserEvent, kind: RefPickerKind) {
   );
 }
 
+const TREE_ROWS: readonly RefPickerRow[] = [
+  {
+    detail: "Requirement",
+    id: "tree-row-rule",
+    kind: "requirement",
+    label: "Each reader reads its own lease",
+    reference: "dispatch://requirement/lease-rule",
+  },
+  {
+    detail: "Check",
+    id: "tree-row-check",
+    kind: "check",
+    label: "A reader without a lease is refused",
+    reference: "dispatch://check/lease-check",
+  },
+];
+
 test("each row has its own kind's icon in the flat list", async () => {
-  const user = userEvent.setup();
-  renderHost({ searchAnswer: async () => searchResponse(everyKindHits) });
+  const user = userOnFakeClock();
+  renderHost({ extraRows: TREE_ROWS, searchAnswer: async () => searchResponse(everyKindHits) });
   const seen: DrawnIcon[] = [];
 
   const comment = await field();
@@ -741,6 +721,14 @@ test("each row has its own kind's icon in the flat list", async () => {
     seen.push(...drawnIcons());
   }
 
+  await user.clear(comment);
+  await user.keyboard(`${BRACKETS}lease`);
+  await waitFor(() =>
+    expect(drawnRows()).toContain("Requirements: Each reader reads its own lease")
+  );
+  expect(drawnRows()).toContain("Checks: A reader without a lease is refused");
+  seen.push(...drawnIcons());
+
   const worn = new Map<RefPickerKind, { glyphs: Set<string>; labels: Set<string> }>();
   for (const { glyph, kind, label } of seen) {
     const icons = worn.get(kind) ?? { glyphs: new Set<string>(), labels: new Set<string>() };
@@ -748,11 +736,9 @@ test("each row has its own kind's icon in the flat list", async () => {
     icons.labels.add(label);
     worn.set(kind, icons);
   }
-  // Every kind the picker reaches was drawn.
   expect([...worn.keys()].sort()).toEqual([...REF_PICKER_KINDS].sort());
   const glyphOf = new Map<RefPickerKind, string>();
   for (const [kind, icons] of worn) {
-    // Every row of a kind wears one icon, which carries that kind's own name.
     expect([...icons.labels], `the label ${kind}'s icon carries`).toEqual([
       REF_PICKER_KIND_NAMES[kind],
     ]);
@@ -761,7 +747,6 @@ test("each row has its own kind's icon in the flat list", async () => {
     expect(glyphs[0], `${kind}'s rows draw no glyph`).not.toBe("");
     glyphOf.set(kind, glyphs[0] ?? "");
   }
-  // And the glyph is the kind's own: no two kinds draw the same one, but the four block kinds.
   const shared = [...glyphOf].flatMap(([kind, glyph]) =>
     [...glyphOf]
       .filter(
@@ -776,7 +761,7 @@ test("each row has its own kind's icon in the flat list", async () => {
 });
 
 test("the picker filters as the reader types, moves with the arrows and takes the row on Enter", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -791,7 +776,6 @@ test("the picker filters as the reader types, moves with the arrows and takes th
 
   await user.keyboard("{Backspace}".repeat("worker".length));
   await waitFor(() => expect(drawnRows()).toHaveLength(6));
-  // The first row is highlighted until the reader moves; one step down takes the second.
   const options = screen.getAllByRole("option");
   expect(options[0]?.getAttribute("aria-selected")).toBe("true");
   await user.keyboard("{ArrowDown}");
@@ -810,7 +794,7 @@ test("the picker filters as the reader types, moves with the arrows and takes th
 });
 
 test("typing that keeps the active option's id and position does not scroll it again", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
   try {
     renderHost();
@@ -823,7 +807,6 @@ test("typing that keeps the active option's id and position does not scroll it a
     expect(placed).toHaveBeenLastCalledWith(first, { block: "nearest" });
     placed.mockClear();
 
-    // Filtering redraws the list, but Planner remains the active option.
     await user.keyboard("plann");
     expect(screen.getByRole("option", { selected: true })).toBe(first);
     expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]);
@@ -835,7 +818,6 @@ test("typing that keeps the active option's id and position does not scroll it a
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(second, { block: "nearest" });
 
-    // Returning to an earlier id is a new selection too.
     await user.keyboard("{ArrowUp}");
     expect(placed).toHaveBeenCalledTimes(2);
     expect(placed).toHaveBeenLastCalledWith(first, { block: "nearest" });
@@ -845,7 +827,7 @@ test("typing that keeps the active option's id and position does not scroll it a
 });
 
 test("a kept active option scrolls again when a refreshed party list moves its position", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
   try {
     const page = renderHost();
@@ -860,7 +842,6 @@ test("a kept active option scrolls again when a refreshed party list moves its p
     expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
     placed.mockClear();
 
-    // A newly seen agent sorts ahead of both existing sessions; the selected session stays.
     page.listAgents.mockResolvedValue([
       planner,
       worker,
@@ -892,7 +873,7 @@ test("a kept active option scrolls again when a refreshed party list moves its p
 });
 
 test("a kept active option scrolls when a preceding directory grows at the same id and index", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
   try {
     const page = renderHost({ noTooltips: true });
@@ -921,14 +902,12 @@ test("a kept active option scrolls when a preceding directory grows at the same 
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
 
-    // A new answer with the same prefix content needs no second placement.
     placed.mockClear();
     await act(async () => {
       await page.client.refetchQueries({ queryKey: ["agents"] });
     });
     expect(placed).not.toHaveBeenCalled();
 
-    // The active row's own wrapped detail can grow without changing its place, too.
     page.listAgents.mockResolvedValue([
       { ...planner, dir: directory },
       { ...worker, dir: directory },
@@ -946,8 +925,108 @@ test("a kept active option scrolls when a preceding directory grows at the same 
   }
 });
 
+test("the first row of a search does not scroll the page once the reader has scrolled away from the empty list", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  const answer = Promise.withResolvers<void>();
+  try {
+    renderHost({
+      searchAnswer: async (query) => {
+        await answer.promise;
+        return answerSearch(query);
+      },
+    });
+    await user.click(await field());
+    await user.keyboard("#relay");
+    await screen.findByRole("listbox", { name: "References" });
+    expect(drawnRows()).toEqual([]);
+
+    scrolling.mockReturnValue(true);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+    expect(placed).not.toHaveBeenCalled();
+  } finally {
+    scrolling.mockRestore();
+    placed.mockRestore();
+  }
+});
+
+test("a row that comes above the highlighted one does not scroll the page once the reader has scrolled away, and an arrow key does", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  try {
+    const page = renderHost();
+    await user.click(await field());
+    await user.keyboard("@");
+    await waitFor(() => expect(drawnRows()).toHaveLength(6));
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Worker");
+    placed.mockClear();
+
+    scrolling.mockReturnValue(true);
+    const observer = {
+      ...worker,
+      last_seen: planner.last_seen + 1_000,
+      session_id: "observer-session",
+      title: "Observer",
+    };
+    page.listAgents.mockResolvedValue([planner, worker, observer]);
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["agents"] });
+    });
+    await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Observer"));
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Worker");
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowUp}");
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(screen.getByRole("option", { selected: true }), {
+      block: "nearest",
+    });
+  } finally {
+    scrolling.mockRestore();
+    placed.mockRestore();
+  }
+});
+
+test("an answer that comes late and takes the highlight to another row does not scroll the page once the reader has scrolled away", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  const answer = Promise.withResolvers<void>();
+  try {
+    renderHost({
+      searchAnswer: async (query) => {
+        if (query === "relay") await answer.promise;
+        return answerSearch(query);
+      },
+    });
+    await user.click(await field());
+    await user.keyboard(`${BRACKETS}rela`);
+    await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
+    await user.keyboard("y");
+    const chosen = () => screen.getByRole("option", { selected: true });
+    expect(chosen()).toHaveTextContent("The relay");
+    placed.mockClear();
+
+    scrolling.mockReturnValue(true);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(chosen()).toHaveTextContent("Relay drops a reply"));
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(chosen(), { block: "nearest" });
+  } finally {
+    scrolling.mockRestore();
+    placed.mockRestore();
+  }
+});
+
 test("Tab takes the highlighted row, and a party is written as the mention naming the party", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -961,7 +1040,7 @@ test("Tab takes the highlighted row, and a party is written as the mention namin
 });
 
 test("a pick keeps the text after the caret", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -978,7 +1057,7 @@ test("a pick keeps the text after the caret", async () => {
 });
 
 test("Escape closes the picker and leaves the character the reader typed", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -990,14 +1069,13 @@ test("Escape closes the picker and leaves the character the reader typed", async
 
   expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
   expect(comment.value).toBe("@pl");
-  // It stays shut while the reader writes on after the character it left.
   await user.keyboard("anner");
   expect(comment.value).toBe("@planner");
   expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
 });
 
 test("a space typed before a row is taken closes the picker, leaving a heading a heading", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -1011,10 +1089,8 @@ test("a space typed before a row is taken closes the picker, leaving a heading a
   expect(comment.value).toBe("# Heading");
 });
 
-// The rows an earlier answer drew stand in while a query typed on from it waits for its own
-// answer, which is what keeps the list painted between the words of one trigger.
 test("a query typed on past a space keeps its first word's rows until its own answer comes", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -1028,7 +1104,7 @@ test("a query typed on past a space keeps its first word's rows until its own an
 });
 
 test("Enter cannot insert a held first-word result over the rest of the sentence", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const later = Promise.withResolvers<void>();
   renderHost({
     searchAnswer: async (query) => {
@@ -1051,7 +1127,7 @@ test("Enter cannot insert a held first-word result over the rest of the sentence
 });
 
 test("Enter cannot take the old issue while a longer key is still in flight", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const later = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   renderHost({
@@ -1079,7 +1155,7 @@ test("Enter cannot take the old issue while a longer key is still in flight", as
 });
 
 test("a current local component can be picked while the server answer is held", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const answer = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   renderHost({
@@ -1106,10 +1182,8 @@ test("a current local component can be picked while the server answer is held", 
   }
 });
 
-// An answer of the trigger the reader already picked from is no row of the next one: shown
-// while the next query's answer is out, it would be what Tab takes.
 test("a new trigger shows no row of the trigger before it while its own answer is out", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -1127,7 +1201,7 @@ test("a new trigger shows no row of the trigger before it while its own answer i
 });
 
 test("a trigger that is not at a word boundary opens nothing", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -1138,7 +1212,7 @@ test("a trigger that is not at a word boundary opens nothing", async () => {
 });
 
 test("a node's row lists its blocks from its part_of backlinks, and a block pick is the bare address", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -1156,8 +1230,6 @@ test("a node's row lists its blocks from its part_of backlinks, and a block pick
   await waitFor(() =>
     expect(drawnRows()).toContain("Comment blocks: The first words of the block")
   );
-  // The comment is worded by the words its search matched, which change with the query: the
-  // block's line names the comment by its address alone.
   expect(drawnDetail("comment-block")).toBe("CORE-2 comment block");
 
   await user.click(screen.getByRole("option", { name: /The first words/ }));
@@ -1165,24 +1237,25 @@ test("a node's row lists its blocks from its part_of backlinks, and a block pick
 });
 
 test("an agent's row lists its conversation's documents, and a document pick is its address", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
   await user.click(comment);
   await user.keyboard("@plann");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  // A role holds no documents of its own: only the session's row opens any.
-  expect(screen.getAllByRole("button", { name: "Documents" })).toHaveLength(1);
+  const documents = screen.getByRole("button", { name: "Documents" });
+  expect(within(documents).getByTitle("Documents")).toContainElement(
+    documents.querySelector("svg")
+  );
   expect(page.listAgentArtifacts).not.toHaveBeenCalled();
 
-  await user.click(screen.getByRole("button", { name: "Documents" }));
+  await user.click(documents);
 
   await waitFor(() => expect(page.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
   await waitFor(() =>
     expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
   );
-  // A file holds no blocks, so its row opens nothing.
   expect(screen.getAllByRole("button", { name: "Documents" })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Blocks" })).not.toBeInTheDocument();
 
@@ -1193,7 +1266,7 @@ test("an agent's row lists its conversation's documents, and a document pick is 
 });
 
 test("ArrowRight on an agent's row lists its documents, and Enter takes one", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -1213,11 +1286,8 @@ test("ArrowRight on an agent's row lists its documents, and Enter takes one", as
   );
 });
 
-// An agent's row offers its documents before any read says whether it holds one, so an opened
-// row that lists none says so, rather than reading as a control that did nothing. ArrowLeft
-// closes the opened row, and the note with it.
 test("an agent whose conversation holds no file says so when its documents are opened", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   page.listAgentArtifacts.mockResolvedValue([]);
 
@@ -1242,7 +1312,7 @@ test("an agent whose conversation holds no file says so when its documents are o
 });
 
 test("a box with no issue offers everyone who has signed in", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost({ noIssue: true });
 
   const comment = await field();
@@ -1255,8 +1325,8 @@ test("a box with no issue offers everyone who has signed in", async () => {
 });
 
 test("the list says it is loading, that nothing matches, and that Dispatch is unreachable", async () => {
-  const user = userEvent.setup();
-  const slow = Promise.withResolvers<SearchResponse>();
+  const user = userOnFakeClock();
+  const slow = Promise.withResolvers<SearchResultsV2>();
   const page = renderHost({ agents: [], searchAnswer: () => slow.promise });
   page.getIssueCollaborators.mockResolvedValue({ ...collaborators, agents: [], people: [] });
   page.getArchitecture.mockRejectedValue(new ApiError(404, { code: "SOURCE_NOT_FOUND" }));
@@ -1265,7 +1335,6 @@ test("the list says it is loading, that nothing matches, and that Dispatch is un
   await user.click(comment);
   await user.keyboard(`${BRACKETS}relay`);
 
-  // Nothing of its own to list, and the search is still out: the list says it is loading.
   await waitFor(() =>
     expect(screen.getByTestId("ref-picker-loading").textContent).toBe(REF_PICKER_WORDS.loading)
   );
@@ -1275,7 +1344,6 @@ test("the list says it is loading, that nothing matches, and that Dispatch is un
     expect(screen.getByTestId("ref-picker-empty").textContent).toBe(REF_PICKER_WORDS.empty)
   );
 
-  // A read that failed is not an empty list: it says the read failed.
   page.search.mockRejectedValue(new Error("network error"));
   await user.keyboard("x");
   await waitFor(() =>
@@ -1285,11 +1353,8 @@ test("the list says it is loading, that nothing matches, and that Dispatch is un
   );
 });
 
-// The case the roles nobody runs are offered for: every agent of the issue has stopped, so the
-// live list answers with no agent and the picker holds those roles alone, as not running. It must
-// not say that nothing matches under the rows it is showing.
 test("a picker holding only stopped roles does not say no agent matches", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost({ agents: [] });
   page.getIssueCollaborators.mockResolvedValue({ ...collaborators, people: [] });
   page.listUsers.mockResolvedValue([]);
@@ -1307,12 +1372,8 @@ test("a picker holding only stopped roles does not say no agent matches", async 
   expect(screen.queryByTestId("agent-list-unreachable")).not.toBeInTheDocument();
 });
 
-// A role is offered as not running only where a live list that answered names nobody holding
-// it: a list whose read failed says nothing of who is absent. So while it has failed, the picker
-// offers none of the roles the issue records, and says the list could not load where the agent
-// and role rows would be.
 test("the picker adds no stopped option while the live agents list failed", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   page.listAgents.mockRejectedValue(new Error("listener down"));
 
@@ -1331,13 +1392,8 @@ test("the picker adds no stopped option while the live agents list failed", asyn
   );
 });
 
-// The agent list is Envoy's, and its failure is said by its own line alone: with every Dispatch
-// read answering, a query no row matches says neither that Dispatch is unreachable nor that
-// nothing matches, since which agent and role rows match is not known, as the mention
-// suggestions it replaced drew the listener's line alone. A Dispatch read that fails beside it
-// still says so.
 test("an agent list that failed is said by its own line alone, never as Dispatch unreachable", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   page.listAgents.mockRejectedValue(new Error("listener down"));
 
@@ -1369,11 +1425,8 @@ test("an agent list that failed is said by its own line alone, never as Dispatch
   );
 });
 
-// A refilling agent list keeps the rows an earlier read gave and never says that nothing
-// matches: it says the list is refilling instead, where the agent and role rows are read from,
-// under a query that matches no row as under none.
 test("mention suggestions say the agent list is refilling instead of that no agent matches", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   const comment = await field();
   await user.click(comment);
@@ -1390,8 +1443,6 @@ test("mention suggestions say the agent list is refilling instead of that no age
   );
   expect(drawnRows()).toContain("Agents: Planner");
   expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
-  // The row kept from the earlier read draws its agent's running state as unknown, never as not
-  // running, while the list it would be judged by is refilling.
   const kept = screen.getByRole("option", { name: /^Planner/ });
   expect(
     kept.querySelector('[data-agent-name="planner-session"]')?.getAttribute("data-agent-state")
@@ -1404,10 +1455,8 @@ test("mention suggestions say the agent list is refilling instead of that no age
   expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
 });
 
-// A row is an option inside a listbox, which owns only options, so the agent in it is drawn with
-// its running state and no link: a session's row by its name, and a role's row by its holder.
 test("the mention picker draws each agent with its state and no link", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
   const comment = await field();
   await user.click(comment);
@@ -1422,11 +1471,8 @@ test("the mention picker draws each agent with its state and no link", async () 
   expect(list.querySelector("a")).toBeNull();
 });
 
-// A session's row is named by the session's name, which for a session with no title is the short
-// form `session:<8>…` that two sessions may share, so the row carries the session's full id as
-// its tooltip and accessible description. A role's row is named by its role, and carries none.
 test("a session's row has its full id as its title and description, and a role's row has none", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const twins = ["twin-session-one", "twin-session-two"];
   renderHost({
     agents: twins.map((session_id, index) => ({
@@ -1443,7 +1489,6 @@ test("a session's row has its full id as its title and description, and a role's
   const sessions = await within(list).findAllByRole("option", { name: /^session:twin-ses…/ });
   expect(sessions.map((option) => option.title).sort()).toEqual(twins);
   for (const option of sessions) {
-    // The title is the id of the session the row draws.
     expect(option.querySelector(`[data-agent-name="${option.title}"]`)).not.toBeNull();
     expect(option).toHaveAccessibleDescription(option.title);
   }
@@ -1452,23 +1497,18 @@ test("a session's row has its full id as its title and description, and a role's
   expect(role.hasAttribute("title")).toBe(false);
 });
 
-/** A comment's hit whose snippet is `snippet`, with the tree the server read it into where the
- *  test gives one, numbered so several can stand in one answer. */
 function commentHit(index: number, snippet: string, snippetTree?: DisplayTree): SearchResult {
   return {
     href: `/issues/CORE-2/comments/comment-${index}`,
     id: `comment-${index}`,
     kind: "comment",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1 - index / 100,
     snippet,
     ...(snippetTree === undefined ? {} : { snippet_tree: snippetTree }),
   };
 }
 
-/** A text of the display-tree fixture `pmdoc`'s `TestWebDisplayFixture` writes: its markdown,
- *  with the sentinels the search marks a match with, and the trees the server reads its snippet
- *  into, in the body mode for a comment's or a message's text. */
 interface FixtureText {
   readonly name: string;
   readonly markdown: string;
@@ -1476,9 +1516,6 @@ interface FixtureText {
   readonly body_snippet?: DisplayTree;
 }
 
-/** The fixture text `name` as a search hit carries it: its snippet as the route writes one
- *  (`markSnippet`, api/search.go), HTML-escaped as Go's `html.EscapeString` escapes it and each
- *  sentinel a `<mark>` tag, and its tree read as `tree` names. */
 function fixtureHit(
   name: string,
   tree: "snippet" | "body_snippet"
@@ -1499,31 +1536,23 @@ function fixtureHit(
   return { snippet, snippet_tree: read };
 }
 
-/** A comment's hit on the fixture's body `name`, with the tree the server read it into in the
- *  body mode. */
 function bodyHit(index: number, name: string): SearchResult {
   const { snippet, snippet_tree } = fixtureHit(name, "body_snippet");
   return commentHit(index, snippet, snippet_tree);
 }
 
-/** The id of the row a search hit at `href` of `kind` is drawn as: its kind and the address its
- *  row writes (`searchRows`, useRefPicker.ts). */
 function hitRowId(kind: RefPickerKind, href: string): string {
   const route = nodeRouteFromHref(href);
   if (route === undefined) throw new Error(`${href} names no node`);
   return `ref-picker-${kind}-${buildDispatchReference(route)}`;
 }
 
-/** The id of the row of comment hit `index` (`commentHit`). */
 function commentRowId(index: number): string {
   return hitRowId("comment", `/issues/CORE-2/comments/comment-${index}`);
 }
 
-// A row is an option the reader takes, which holds no link, so a hit worded with its record's
-// own text draws that text's plain words from the tree the server read it into: its formatting
-// gone, and a mention read as the party's current name rather than as its Markdown.
 test("a hit's row reads its snippet as its plain words", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const snippet = "I saw **the relay** drop [@Old](dispatch://agent/planner-session)";
   renderHost({
     searchAnswer: async () => searchResponse([commentHit(1, snippet, displayTree(snippet))]),
@@ -1535,10 +1564,8 @@ test("a hit's row reads its snippet as its plain words", async () => {
   await waitFor(() => expect(drawnRows()).toContain("Comments: I saw the relay drop @Planner"));
 });
 
-// The head of a block, which its node's `part_of` backlink carries with its tree, is drawn the
-// same way.
 test("a block's row reads its excerpt as its plain words", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   const text = "Ask *the planner*: [@Old](dispatch://agent/planner-session)";
   const [edge] = blocks.edges ?? [];
@@ -1556,13 +1583,8 @@ test("a block's row reads its excerpt as its plain words", async () => {
   await waitFor(() => expect(drawnRows()).toContain("Comment blocks: Ask the planner: @Planner"));
 });
 
-// A hit the server sent no tree for is drawn as its words written, cut to one line where no
-// reference crosses the cut: a cut that would land in a mention's link, in an address or in a
-// bare key moves back to its start, so the row never ends in half of one. A snippet that holds
-// none is cut by length, as it always was.
 test("a hit's row drawn as written is cut where no reference crosses the cut", async () => {
-  const user = userEvent.setup();
-  // 108 characters, so a reference written after them crosses the 120th.
+  const user = userOnFakeClock();
   const lead = "relay ".repeat(18);
   const plain = "relay ".repeat(30).trim();
   renderHost({
@@ -1589,19 +1611,15 @@ test("a hit's row drawn as written is cut where no reference crosses the cut", a
   );
 });
 
-// A comment or message hit's label, which the row draws before the reader's engine answers, is
-// the words of the tree the server read its snippet into as a body, so Legion's footer is no word
-// of it; a hit with no tree drops the footer through proof-editor's own rule. A document hit
-// keeps its name.
 test("a comment or message hit's label drops Legion's footer, and a document hit keeps its name", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   const documentHit: SearchResult = {
     artifact: { name: "notes.md", slug: "notes-md" },
     href: "/issues/CORE-2/artifacts/notes-md",
     id: "document-1",
     kind: "document",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.08,
     ...fixtureHit("a-document-with-a-footer", "snippet"),
   };
@@ -1609,7 +1627,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.07,
     ...fixtureHit("body-a-message-with-a-footer", "body_snippet"),
   };
@@ -1648,10 +1666,8 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
   expect(labels.get(hitRowId("document", documentHit.href))).toBe("notes.md");
 });
 
-// A `<!--` in a code span is the characters a body shows, so it opens no comment in a label
-// either; a comment outside code still drops.
 test("a comment hit whose snippet holds `<!--` in a code span keeps the words after it in its label", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {
@@ -1674,10 +1690,8 @@ test("a comment hit whose snippet holds `<!--` in a code span keeps the words af
   expect(labels.get(commentRowId(2))).toBe("Write <!-- to open a comment and --> to close it");
 });
 
-// Inline raw HTML other than a comment reads as its literal characters in a body, so a comment
-// hit's label keeps it: the body-mode tree holds the tag as an `html` node's `attrs.value`.
 test("a comment hit with a tree keeps inline raw HTML in its label", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {
@@ -1693,11 +1707,8 @@ test("a comment hit with a tree keeps inline raw HTML in its label", async () =>
   expect(labels.get(commentRowId(1))).toBe("Fix <Suspense> fallback");
 });
 
-// Whichever of a comment or a code span opens first wins: a code span written inside an HTML
-// comment drops with the comment, and a backtick inside a dropped comment does not pair with one
-// after it.
 test("a comment hit whose snippet holds a code span inside an HTML comment drops the whole comment", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {
@@ -1723,8 +1734,6 @@ test("a comment hit whose snippet holds a code span inside an HTML comment drops
   expect(labels.get(commentRowId(2))).toBe("x b <!-- c d");
 });
 
-/** Each body of the display-tree fixture the table row below reads, and the label its hit gets:
- *  the words of the server's body-mode reading, every run of white space one space. */
 const BODY_LABELS: readonly (readonly [string, string])[] = [
   ["body-a-comment-mid-line", "zq one two"],
   ["body-an-unclosed-comment", "zq unclosed <!-- gone to the end"],
@@ -1741,11 +1750,8 @@ const BODY_LABELS: readonly (readonly [string, string])[] = [
   ["body-an-opener-in-a-code-block", "zq block <!-- words after"],
 ];
 
-// An HTML comment goes from the label wherever the body mode drops it - in a line, in a quote, in
-// a list item - and a `<!--` the body mode keeps as characters stays: in code, unclosed, or ended
-// by `--!>`, which closes no comment inside a paragraph.
 test("a comment hit's label is the words of its body-mode tree: no comment the body drops, every `<!--` it keeps", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {
@@ -1767,21 +1773,14 @@ test("a comment hit's label is the words of its body-mode tree: no comment the b
   );
 });
 
-/** A cut holding two `<!-- -->` nodes: the task form's task, whose comment is the first, then a
- *  paragraph holding one alone, with no task around it. */
 function formThenPlainComment(): DisplayTree {
   const form = formTree("task-form-checked-heading");
   const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
   return { ...form, content: [...(form.content as DisplayTree[]), paragraph] };
 }
 
-// A hit's snippet is a cut of its record's text, which can drop the task around a `<!-- -->` or
-// the words after it, so the row draws it with a cut's scope: it reads as nothing exactly the
-// comments the server judged on the whole text to be the task form's
-// (`snippet_tree_task_comments`), and a hit that names none reads every comment as the picker
-// always has, from a tree the row leaves as it was.
 test("an ask hit's row reads as nothing only the comments the server names as the task form's", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const form = formTree("task-form-checked-heading");
   const twice = formThenPlainComment();
   const before = [structuredClone(form), structuredClone(twice)];
@@ -1795,7 +1794,7 @@ test("an ask hit's row reads as nothing only the comments the server names as th
       href: `/issues/CORE-2/asks/ask-${index + 1}`,
       id: `ask-${index + 1}`,
       kind: "ask",
-      owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+      owner: RELAY_OWNER,
       rank: 0.1 - index / 100,
       snippet: "- [x] <!-- -->\n  # Heading CHARLIE relay",
     })
@@ -1819,12 +1818,8 @@ test("an ask hit's row reads as nothing only the comments the server names as th
   expect([form, twice], "each hit's tree reads as it did before").toEqual(before);
 });
 
-// A block's excerpt is a cut of its record's text whose tree the server reads with the task
-// form's comment already left out where it can tell, so the row draws it with the empty cut
-// (`EMPTY_CUT`): a tree that looks like the task form reads its comment as written,
-// from a tree the row leaves as it was.
 test("a block's row whose excerpt tree looks like the task form reads its comment as written", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   const tree = formTree("task-form-unchecked-quote");
   const before = structuredClone(tree);
@@ -1842,4 +1837,84 @@ test("a block's row whose excerpt tree looks like the task form reads its commen
   await user.click(screen.getByRole("button", { name: "Blocks" }));
   await waitFor(() => expect(drawnRows()).toContain(`Comment blocks: ${COMMENT} quoted CHARLIE`));
   expect(tree, "the excerpt's tree reads as it did before").toEqual(before);
+});
+
+test("the rows of the tree the writer is in stand before what search finds", async () => {
+  const user = userOnFakeClock();
+  const stuck: readonly RefPickerRow[] = [
+    {
+      detail: "Requirement",
+      id: "tree-row-stuck-rule",
+      kind: "requirement",
+      label: "A stuck reader says so",
+      reference: "dispatch://requirement/stuck-rule",
+    },
+    {
+      detail: "Check",
+      id: "tree-row-stuck-check",
+      kind: "check",
+      label: "A stuck reader is read as stuck",
+      reference: "dispatch://check/stuck-check",
+    },
+  ];
+  const hits: SearchResult[] = [
+    {
+      href: "/issues/CORE-2#comment-stuck",
+      id: "comment-stuck",
+      kind: "comment",
+      owner: { key: "CORE-2", kind: "issue", status: "todo", title: "A reader that is stuck" },
+      rank: 0.9,
+      snippet: "the reader was <mark>stuck</mark> behind the",
+    },
+    {
+      href: "/issues/CORE-3",
+      id: "issue-stuck",
+      kind: "issue",
+      owner: { key: "CORE-3", kind: "issue", status: "todo", title: "Stuck" },
+      rank: 0.8,
+      snippet: "a <mark>stuck</mark> reader",
+    },
+  ];
+  renderHost({ extraRows: stuck, searchAnswer: async () => searchResponse(hits) });
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}stuck`);
+  await waitFor(() => expect(drawnRows()).toContain("Requirements: A stuck reader says so"));
+  await waitFor(() => expect(drawnRows().length).toBeGreaterThan(2));
+  expect(drawnRows().slice(0, 2)).toEqual([
+    "Requirements: A stuck reader says so",
+    "Checks: A stuck reader is read as stuck",
+  ]);
+});
+
+test("of the tree's own rows the list draws as many as of the search results, ranked as they are, and more letters reach any row", async () => {
+  const user = userOnFakeClock();
+  const many: RefPickerRow[] = Array.from({ length: 8_000 }, (_, index) => ({
+    detail: "Requirement",
+    id: `tree-row-many-${index}`,
+    kind: "requirement",
+    label: `Requirement ${index} of the tree`,
+    reference: `dispatch://requirement/many-${index}`,
+  }));
+  many.push({
+    detail: "Requirement",
+    id: "tree-row-named",
+    kind: "requirement",
+    label: "Requirement 12",
+    reference: "dispatch://requirement/named",
+  });
+  renderHost({ extraRows: many, searchAnswer: async () => searchResponse([]) });
+  const rules = () => drawnRows().filter((row) => row.startsWith("Requirements: "));
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}R`);
+  await waitFor(() => expect(rules().length).toBeGreaterThan(0));
+  expect(rules()).toHaveLength(REF_PICKER_SEARCH_LIMIT);
+  await user.keyboard("equirement 12");
+  await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12"));
+  expect(rules()).toHaveLength(REF_PICKER_SEARCH_LIMIT);
+  await user.keyboard(" of");
+  await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12 of the tree"));
+  await user.keyboard("{Backspace>17}7999");
+  await waitFor(() => expect(rules()).toEqual(["Requirements: Requirement 7999 of the tree"]));
 });

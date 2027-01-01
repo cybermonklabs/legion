@@ -8,22 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples is the census of the visibility
-// and the state each run, lens, finding, risk, constraint and lens kind carries
-// (baseAttributeCensus): a node's row is the projection of its own base-attribute tuples, so the
-// census holds the graph_nodes columns to the newest tuple of each, both ways. A run and a lens
-// written through the store's writer agree. Then, one break at a time, the census reads: a column
-// that differs from its newest tuple (the lens moved to settled on its row alone, which the digest
-// names as the state alone, live on the row side and settled on the node's, the visibility the same
-// on both), a run at a visibility other than author with its tuple saying the same, a node whose
-// columns no tuple stands behind (a risk row written with no tuple), and a tuple whose node has no
-// row (a constraint's state with no node). Each is named with its kind and address, and the
-// attribute, by the digest that names each attribute and carries its value's md5.
 func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -34,6 +26,8 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 		lens       = "00000000-0000-4000-8000-0000000002a1"
 		risk       = "00000000-0000-4000-8000-0000000002a2"
 		constraint = "00000000-0000-4000-8000-0000000002a3"
+		proposed   = "00000000-0000-4000-8000-0000000002a4"
+		overtaken  = "00000000-0000-4000-8000-0000000002a5"
 	)
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	tx, err := database.Pool.Begin(ctx)
@@ -52,11 +46,44 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 		t.Fatalf("commit the lens: %v", err)
 	}
 
+	seedDocument(t, database, orphanIssue, 1, "premortem-md", proposed)
+	settled := seedBeneath(t, database, proposed, overtaken)
+	for _, moved := range []struct {
+		kind, id string
+		states   []string
+	}{
+		{graphstore.KindLens, proposed, []string{graphstore.StateProposed}},
+		{refs.BlockNodeKind, settled, []string{graphstore.StateProposed, graphstore.StateSettled}},
+		{graphstore.KindRisk, overtaken, []string{graphstore.StateOvertaken}},
+	} {
+		for _, state := range moved.states {
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				node, _, err := graphstore.ReadAnyNode(ctx, tx, moved.kind, moved.id)
+				if err != nil {
+					return err
+				}
+				_, err = graphstore.WriteState(ctx, tx, []graphstore.Node{node}, state, time.Now().UTC(), alice)
+				return err
+			}); err != nil {
+				t.Fatalf("move %s/%s to %s: %v", moved.kind, moved.id, state, err)
+			}
+		}
+		want := moved.states[len(moved.states)-1]
+		if node, held, err := graphstore.ReadAnyNode(ctx, database.Pool, moved.kind, moved.id); err != nil || !held || node.State != want {
+			t.Fatalf("the node %s/%s is %+v (held %t, %v), want it %s", moved.kind, moved.id, node, held, err, want)
+		}
+	}
+
 	agreed := storeCensusOf(t, database)
-	for _, name := range []string{"interaction_visibility_state", "lens_visibility_state"} {
-		if held := censusKind(t, agreed, name); held.Rows != 1 || held.Nodes != 1 || held.RowDifferences+held.NodeDifferences != 0 {
-			t.Fatalf("the census of the agreeing store reads %s at %d rows, %d nodes, %+v and %+v, want one each and no difference",
-				name, held.Rows, held.Nodes, held.ReportedRows, held.ReportedNodes)
+	for _, want := range []checkedKind{
+		{"interaction_visibility_state", 1, 1},
+		{"lens_visibility_state", 2, 2},
+		{"finding_visibility_state", 1, 1},
+		{"risk_visibility_state", 1, 1},
+	} {
+		if held := censusKind(t, agreed, want.name); held.Rows != want.rows || held.Nodes != want.nodes || held.RowDifferences+held.NodeDifferences != 0 {
+			t.Fatalf("the census of the agreeing store reads %s at %d rows, %d nodes, %+v and %+v, want %d and %d and no difference",
+				want.name, held.Rows, held.Nodes, held.ReportedRows, held.ReportedNodes, want.rows, want.nodes)
 		}
 	}
 	for _, name := range []string{"lens_kind_visibility_state", "constraint_visibility_state"} {

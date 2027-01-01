@@ -1,24 +1,16 @@
-import type { GraphReferences } from "../api/types";
+import type { GraphEdge, GraphReferences } from "../api/types";
+import { edgesBySource } from "../features/refs/referenced-by-keys";
+import {
+  REFERENCED_BY_PAGE_ROWS,
+  type ReferencedByPage,
+} from "../features/refs/referenced-by-pages";
 
-/** One node of the reference graph, as `GET /api/v1/references` answers with it. */
 export type GraphNode = GraphReferences["node"];
 
-/**
- * A graph node with the fields the server writes on every one of them, and whatever the caller
- * names on top. Dispatch answers `made_at`, `made_by`, `changed_at` and `changed_by` with null on
- * a node nothing has made or changed - every node but a block of a document with a recorded
- * authorship - `parent`/`parent_version` with null on a node that is not part of another, and
- * `state` and `visibility` as the store holds them, `live` and `project` for every node nothing
- * has marked otherwise.
- */
 export function graphNode(fields: Partial<GraphNode> & Pick<GraphNode, "id" | "kind">): GraphNode {
   return { ...graphNodeFields(), ...fields };
 }
 
-/**
- * The same eight fields on their own, for a fixture that builds the rest of its node inline:
- * spread this first and let the fixture's own fields win.
- */
 export function graphNodeFields(): Pick<
   GraphNode,
   | "changed_at"
@@ -39,5 +31,27 @@ export function graphNodeFields(): Pick<
     parent_version: null,
     state: "live",
     visibility: "project",
+  };
+}
+
+export function referencedByPageAt(
+  node: GraphNode,
+  edges: readonly GraphEdge[],
+  offset = 0
+): ReferencedByPage {
+  const items = edges.slice(offset, offset + REFERENCED_BY_PAGE_ROWS);
+  const nodes = edgesBySource(edges);
+  return {
+    items,
+    limit: REFERENCED_BY_PAGE_ROWS,
+    more: offset + REFERENCED_BY_PAGE_ROWS < edges.length,
+    node,
+    offset,
+    sources: [...edgesBySource(items).keys()].map((key) => ({
+      key,
+      nodes: nodes.get(key)?.nodes.size ?? 0,
+      rows: nodes.get(key)?.edges.length ?? 0,
+    })),
+    total: null,
   };
 }

@@ -8,13 +8,6 @@ import (
 
 const asksAnchorArtifactIDVersion = 148
 
-// 0148 must boot over any data a schema before it accepted. asks_anchor_artifact (0032) casts
-// anchor->>'artifact_id' only where block_artifact_id is null, so an ask holding both columns can
-// carry an artifact_id no index has ever cast, and production's asks cannot be counted to show
-// none does. The index expression's regex guard answers null for such a row instead of raising,
-// so 0148 applies, refuses nothing, and leaves those rows out of
-// asks_anchor_artifact_id, where AsksOutsideAnchorArtifactIndex counts them for the boot log. A
-// non-canonical spelling of a real document id is left out the same way.
 func TestMigration0148BootsOverAnAskWhoseAnchorArtifactIDDoesNotCast(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

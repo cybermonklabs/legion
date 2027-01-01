@@ -2,71 +2,86 @@ package telemetry_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// projectDeploysMigration is the migration of the views these tests read.
-const projectDeploysMigration = "20261222073103_project_deploys.up.sql"
+const deployCurrentProject = "DC"
 
-// The project deploys fixture: Dispatch's deploy.written of each write of a deploy row, published
-// through its outbox on each project that names the deploy's repository, every time set by hand on
-// 2026-12-15 so each answer below is a hand count. TL names acme/widgets and acme/gadgets, PV (a
-// project not marked public) names acme/widgets alone.
-//
-//   - Deploy 1: worker at 1111…, deployed 12:00 by ann through the route (written 12:00).
-//   - Deploy 2: the delivery timeline's production run 555 at 2222…, its job done at 13:00, attempt
-//     unknown (written 13:02); its rerun moves the row to attempt 2, done at 13:30 (written 13:32).
-//   - Deploy 3: worker at 3333…, generation 4 with its image digest and config fingerprint,
-//     deployed 14:00 by the deploy workflow's session (written 14:00).
-//   - Deploys 4 and 5: api at 4444… and 5555…, both deployed 15:00 (written 15:00 and 15:01).
-//   - Deploy 6: gizmo at 6666… in acme/gadgets, deployed 16:00 (written on TL alone).
 func projectDeploysFixture(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(hm string) time.Time { return f.at("2026-12-15T" + hm + ":00Z") }
-	written := func(at time.Time, deploy displaymodel.Deploy, projects ...string) {
+	publish := func(at time.Time, actor model.Actor, payload any, projects ...string) {
 		t.Helper()
 		for _, project := range projects {
 			f.event++
-			data, err := json.Marshal(model.Event{ID: f.event, Project: project, Type: "deploy.written", Actor: deploy.RecordedBy,
-				CreatedAt: at, Payload: deploy})
+			data, err := json.Marshal(model.Event{ID: f.event, Project: project, Type: "deploy.written", Actor: actor,
+				CreatedAt: at, Payload: payload})
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.publish = append(f.publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
 		}
 	}
+	written := func(at time.Time, deploy model.Deploy, projects ...string) {
+		t.Helper()
+		publish(at, deploy.RecordedBy, deploy, projects...)
+	}
+	selected := func(at time.Time, deploy model.Deploy, current bool) {
+		t.Helper()
+		data, err := json.Marshal(deploy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := map[string]any{}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["current"] = current
+		publish(at, deploy.RecordedBy, payload, deployCurrentProject)
+	}
 	deployer, timeline := session("envoy-workflow-deploys"), model.Actor{Kind: "system", ID: "delivery-timeline"}
 	commit := func(digit string) string { return strings.Repeat(digit, 40) }
 	run, two, generation := int64(555), 2, int64(4)
 	digest, fingerprint := "sha256:"+strings.Repeat("d", 64), "cfg-4"
 
-	written(d("12:00"), displaymodel.Deploy{ID: 1, Repo: "acme/widgets", Program: "worker", Commit: commit("1"), DeployedAt: d("12:00"),
+	written(d("12:00"), model.Deploy{ID: 1, Repo: "acme/widgets", Program: "worker", Commit: commit("1"), DeployedAt: d("12:00"),
 		Source: "route", URL: "https://example.com/worker/1", RecordedAt: d("12:00"), RecordedBy: person}, "TL", "PV")
-	production := displaymodel.Deploy{ID: 2, Repo: "acme/widgets", Program: "delivery", Commit: commit("2"), DeployedAt: d("13:00"),
+	production := model.Deploy{ID: 2, Repo: "acme/widgets", Program: "delivery", Commit: commit("2"), DeployedAt: d("13:00"),
 		Source: "delivery_run", RunID: &run, URL: "https://github.com/acme/widgets/actions/runs/555", RecordedAt: d("13:02"), RecordedBy: timeline}
 	written(d("13:02"), production, "TL", "PV")
 	production.DeployedAt, production.RunAttempt = d("13:30"), &two
 	written(d("13:32"), production, "TL", "PV")
-	written(d("14:00"), displaymodel.Deploy{ID: 3, Repo: "acme/widgets", Program: "worker", Commit: commit("3"), DeployedAt: d("14:00"),
+	written(d("14:00"), model.Deploy{ID: 3, Repo: "acme/widgets", Program: "worker", Commit: commit("3"), DeployedAt: d("14:00"),
 		Source: "route", RecordedAt: d("14:00"), RecordedBy: deployer, Generation: &generation, ImageDigest: &digest,
 		ConfigFingerprint: &fingerprint}, "TL", "PV")
-	written(d("15:00"), displaymodel.Deploy{ID: 4, Repo: "acme/widgets", Program: "api", Commit: commit("4"), DeployedAt: d("15:00"),
+	written(d("15:00"), model.Deploy{ID: 4, Repo: "acme/widgets", Program: "api", Commit: commit("4"), DeployedAt: d("15:00"),
 		Source: "route", RecordedAt: d("15:00"), RecordedBy: deployer}, "TL", "PV")
-	written(d("15:01"), displaymodel.Deploy{ID: 5, Repo: "acme/widgets", Program: "api", Commit: commit("5"), DeployedAt: d("15:00"),
+	written(d("15:01"), model.Deploy{ID: 5, Repo: "acme/widgets", Program: "api", Commit: commit("5"), DeployedAt: d("15:00"),
 		Source: "route", RecordedAt: d("15:01"), RecordedBy: deployer}, "TL", "PV")
-	written(d("16:00"), displaymodel.Deploy{ID: 6, Repo: "acme/gadgets", Program: "gizmo", Commit: commit("6"), DeployedAt: d("16:00"),
+	written(d("16:00"), model.Deploy{ID: 6, Repo: "acme/gadgets", Program: "gizmo", Commit: commit("6"), DeployedAt: d("16:00"),
 		Source: "route", RecordedAt: d("16:00"), RecordedBy: deployer}, "TL")
+	rocket := func(id int64, program string, deployedAt time.Time) model.Deploy {
+		return model.Deploy{ID: id, Repo: "acme/rockets", Program: program, Commit: fmt.Sprintf("%040d", id),
+			DeployedAt: deployedAt, Source: "route", RecordedAt: deployedAt, RecordedBy: deployer}
+	}
+	selected(d("17:01"), rocket(11, "booster", d("17:00")), true)
+	selected(d("18:01"), rocket(12, "booster", d("18:00")), false)
+	selected(d("18:02"), rocket(13, "booster", d("17:00")), false)
+	written(d("19:01"), rocket(14, "lander", d("19:00")), deployCurrentProject)
+	written(d("19:02"), rocket(15, "lander", d("19:00")), deployCurrentProject)
+	selected(d("20:01"), rocket(16, "capsule", d("20:00")), false)
+	selected(d("21:01"), rocket(17, "capsule", d("21:00")), false)
+	selected(d("21:30"), rocket(16, "capsule", d("20:00")), true)
 	return f
 }
 
-// projectDeploysStore is a migrated store holding the fixture above.
 func projectDeploysStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
@@ -74,13 +89,6 @@ func projectDeploysStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// TL's deploys against a hand count: six deploys, the rerun's row as its second write left it
-// (attempt 2, done 13:30), the newest of each program current, of api's two deployed at one time the
-// greater id. So TL's current rows of acme/widgets are api at 5555…, delivery at 2222… and worker at
-// 3333…, the lines `dispatch deploys --repo acme/widgets` prints, and no issue of TL needs to check
-// a program live for them. The controls: the view made again with the oldest write of each deploy
-// gives the rerun's first row; one that breaks a tie of deployed_at by the smaller id makes api's
-// 4444… current; and events.issue_deploys, which reads deploy.recorded alone, holds none of them.
 func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 	store := projectDeploysStore(t)
 
@@ -107,18 +115,34 @@ func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 	if got := timelineRows(t, store, "SELECT count() FROM events.project_deploys WHERE project = 'PV'"); got != "5" {
 		t.Errorf("events.project_deploys of PV holds %s rows, want 5: each deploy of acme/widgets, and none of acme/gadgets", got)
 	}
+	currentOf := func(program string) string {
+		return "SELECT deploy_id FROM events.project_deploys WHERE project = '" + deployCurrentProject + "' AND program = '" + program + "' AND current"
+	}
+	for _, program := range []struct{ name, want, why string }{
+		{"booster", "11", "the deploy its write made current, not deploy 12 of a later time nor deploy 13 of the same time and a greater id, whose writes did not"},
+		{"lander", "15", "of deploys whose events say nothing of current, the greatest deployed_at, then the greatest id"},
+		{"capsule", "16", "the deploy whose newest event says current, though its first said not, and not deploy 17 of a later time, whose write did not"},
+	} {
+		if got := timelineRows(t, store, currentOf(program.name)); got != program.want {
+			t.Errorf("%s's current deploy of %s = %q, want %s: %s", deployCurrentProject, program.name, got, program.want, program.why)
+		}
+	}
 
+	const pick = "argMaxIf(deploy_id, (deployed_at, deploy_id), selected)"
 	for _, control := range []struct {
 		what, from, to, query, want string
 	}{
 		{"takes the oldest write of each deploy", "argMax(payload, event_id) AS last_payload", "argMin(payload, event_id) AS last_payload",
 			deploysQuery, wantDeploys},
-		{"breaks a tie of deployed_at by the smaller id", "argMax(deploy_id, (deployed_at, deploy_id))",
-			"argMax(deploy_id, (deployed_at, -deploy_id))", currentQuery, wantCurrent},
+		{"breaks a tie of deployed_at by the smaller id", pick, "argMaxIf(deploy_id, (deployed_at, -deploy_id), selected)", currentQuery, wantCurrent},
+		{"reads no selection fact", pick, "argMax(deploy_id, (deployed_at, deploy_id))", currentOf("booster"), "11"},
+		{"counts a write that says nothing of current as not selected", "NOT JSONHas(last_payload, 'current') OR ", "", currentOf("lander"), "15"},
+		{"reads the selection fact of each deploy's first write", "JSONExtractBool(last_payload, 'current')",
+			"JSONExtractBool(argMin(payload, event_id), 'current')", currentOf("capsule"), "16"},
 	} {
-		restore := changedViewOf(t, store, projectDeploysMigration, "project_deploys", control.from, control.to)
+		restore := changedView(t, store, "project_deploys", control.from, control.to)
 		if got := timelineRows(t, store, control.query); got == control.want {
-			t.Errorf("control: events.project_deploys that %s still gives TL's answer", control.what)
+			t.Errorf("control: events.project_deploys that %s still answers %q", control.what, got)
 		}
 		restore()
 	}
@@ -127,9 +151,6 @@ func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 	}
 }
 
-// legion_reader reads none of TL's deploys until TL is marked public, and then
-// events.project_deploys_public gives TL's six rows and none of PV's. Control: legion_dispatch_reader
-// reads both projects' rows before.
 func TestLegionReaderReadsTheDeploysOfAPublicProjectAlone(t *testing.T) {
 	store := projectDeploysStore(t)
 

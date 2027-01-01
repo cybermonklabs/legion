@@ -6,16 +6,15 @@ import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keptLongAgo, keyMinted } from "../../__tests__/kept-sends-harness";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { enqueueBroadcast } from "../agents/broadcast-queue";
 import { heldSends } from "../conversation/held-sends";
 import { agentKey, agentSend, request } from "../conversation/held-sends-fixture";
 import { KeptWrites } from "./KeptWrites";
-import { SEND_DEADLINE_MS } from "./keyed-write";
-import { plainWrite, type Writes, writesOf } from "./write-store";
+import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
+import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
 
-/** The sign-in page's list of what a lapsed session keeps, over one app's write queue, which the
- *  test drives directly: the rows are the queue's, whichever surface made them. */
 function mountKept(): { client: QueryClient; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -32,15 +31,10 @@ async function settle(): Promise<void> {
   });
 }
 
-/** alice's session lapses: the page draws the sign-in page, and the store keeps her writes. */
 function lapse(client: QueryClient): void {
   act(() => writesOf(client).signedIn(undefined));
 }
 
-// A write the reader stopped before their session lapsed may have landed: the sign-in page says
-// that Dispatch has not confirmed it and what it may have been, in the write's own word for what
-// it does once it lands - alone, with no retry sentence because that page offers Discard and no
-// Retry, and never that it was not saved.
 test("unknown outcome: a stopped write on the sign-in page reads Not confirmed with what it may have been", async () => {
   jest.useFakeTimers();
   const { client, unmount } = mountKept();
@@ -85,17 +79,58 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
   }
 });
 
-// A composer's send and a broadcast name what each does once it lands: a message is delivered, a
-// comment posted, and a broadcast, which is a message, delivered. Stopped before the session
-// lapsed, each may have landed, and the sign-in page says it may have been that, in that word -
-// alone, with no retry sentence, and never that it may have been saved.
+test("unknown outcome: on the sign-in page a write refused after a lost answer reads Not confirmed, and one refused at once Not saved", async () => {
+  jest.useFakeTimers();
+  const { client, unmount } = mountKept();
+  const writes = writesOf(client);
+  const refused = (label: string, answers: Error[]) =>
+    writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label,
+        made: "made",
+        method: "POST",
+        presentation: "indicator",
+        write: (bounds) => {
+          bounds.sent?.({ method: "POST", path: "/api/v1/artifacts/doc-1/reviews" });
+          return Promise.reject(answers.shift());
+        },
+      })
+      .catch(() => undefined);
+  const forbidden = () =>
+    new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, true);
+  try {
+    act(() => {
+      void refused("Approval on Design notes", [
+        new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
+        forbidden(),
+      ]);
+      void refused("Approval on Meeting notes", [forbidden()]);
+    });
+    await settle();
+    await jump(10_000);
+    lapse(client);
+
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    const drawn = within(kept)
+      .getAllByRole("listitem")
+      .map((row) => row.querySelector("span")?.textContent ?? "");
+    expect(drawn.sort()).toEqual([
+      "Approval on Meeting notes — Not saved",
+      "Not confirmed: Approval on Design notes — it may have been made.",
+    ]);
+  } finally {
+    unmount();
+    realClock();
+  }
+});
+
 test("unknown outcome: a stopped message, comment and broadcast on the sign-in page read Not confirmed with delivered, posted and delivered", async () => {
   jest.useFakeTimers();
   const { client, unmount } = mountKept();
   const writes = writesOf(client);
   const down = () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-  // Each attempt tells its request before anything goes out, as the client's routes do: the
-  // request went out, so the write may have landed.
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
     (sessionID, input, bounds) => {
       bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
@@ -107,7 +142,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     return down();
   });
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
     return down();
   });
   try {
@@ -129,7 +164,6 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     await jump(30 * 60_000);
     lapse(client);
 
-    // Every row's line in one comparison, so a row that fails says what the page drew instead.
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const drawn = within(kept)
       .getAllByRole("listitem")
@@ -149,8 +183,6 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
   }
 });
 
-// A write a reload interrupted after its request went out may have landed as much as one the
-// reader stopped, and the sign-in page says the same of it, with no retry sentence.
 test("unknown outcome: a write a reload interrupted after its request went out reads Not confirmed on the sign-in page", () => {
   const { client, unmount } = mountKept();
   try {
@@ -174,8 +206,6 @@ test("unknown outcome: a write a reload interrupted after its request went out r
   }
 });
 
-// Dispatch's refusal made nothing, and a write a reload interrupted before its request went out
-// never reached Dispatch: each was not saved, and says so.
 test("a refusal by Dispatch and a write no request carried read Not saved on the sign-in page", () => {
   const { client, unmount } = mountKept();
   try {
@@ -196,8 +226,6 @@ test("a refusal by Dispatch and a write no request carried read Not saved on the
   }
 });
 
-/** A store whose person, alice, pressed a write for each of `labels` that Dispatch refused, and
- *  whose session then lapsed: the writes the sign-in page's kept list shows, each with Discard. */
 async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
   readonly client: QueryClient;
   readonly writes: Writes;
@@ -213,7 +241,10 @@ async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
         label,
         method: "PATCH",
         presentation: "indicator",
-        write: () => Promise.reject(new ApiError(422, { code: "ISSUE_INPUT", error: "refused" })),
+        write: (bounds) => {
+          bounds.sent?.({ method: "PATCH", path: "/api/v1/issues/CORE-1" });
+          return Promise.reject(new ApiError(422, { code: "ISSUE_INPUT", error: "refused" }));
+        },
       })
       .catch((error: unknown) => error);
   }
@@ -224,8 +255,6 @@ async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
   return { client, writes };
 }
 
-// Discarding the last row of the sign-in page's kept list removes the list from the page, so
-// focus moves to the sign-in page's link instead of dropping to the page body.
 test("Discard on the last row of the sign-in page's kept list moves focus to the sign-in link", async () => {
   const user = userEvent.setup();
   const { client } = await refusedWhileSignedOut(["CORE-1 set to done"]);
@@ -257,11 +286,141 @@ test("Discard on the last row of the sign-in page's kept list moves focus to the
   }
 });
 
-// A Discard pressed with the pointer hands the focus on to no other control. Chromium focuses a
-// button that the pointer presses and draws it no focus ring, so a hand-off would put the focus,
-// unseen, on the next row's Discard, and the next Space or Enter would discard that write too.
-// happy-dom matches `:focus-visible` on every focused element, so this row makes the pressed
-// button answer as Chromium does after a pointer press.
+test("a second Enter on Discard drops no other change that the sign-in page keeps", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { client, writes } = await refusedWhileSignedOut([
+    "CORE-1 set to done",
+    "CORE-2 set to done",
+  ]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    act(() => screen.getAllByRole("button", { name: "Discard" })[0]?.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(writes.rows().map(({ label }) => label)).toEqual(["CORE-2 set to done"]);
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
+test("Discard on the last row of the not-kept list moves focus to the kept list's Discard", async () => {
+  const user = userEvent.setup();
+  const { client, writes } = await refusedWhileSignedOut(["CORE-1 set to done"]);
+  writes.signedIn("alice");
+  await writes
+    .run({
+      detail: null,
+      kind: plainWrite,
+      label: "Approval of a machine login",
+      method: "POST",
+      presentation: "indicator",
+      stored: false,
+      write: () => Promise.reject(new ApiError(422, { code: "RECORD", error: "refused" })),
+    })
+    .catch((error: unknown) => error);
+  writes.signedIn(undefined);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    const dropped = screen.getByRole("region", { name: "Changes not kept" });
+    act(() => within(dropped).getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    expect(dropped).not.toBeInTheDocument();
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    expect(within(kept).getByRole("button", { name: "Discard" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+const discardIn = (row: Element) =>
+  within(row as HTMLElement).getByRole("button", { name: "Discard" });
+
+test("a change that leaves the sign-in page by itself hands the focus on its Discard to the next one, and the last to the sign-in link", async () => {
+  const { client, writes } = await refusedWhileSignedOut([
+    "CORE-1 set to done",
+    "CORE-2 set to todo",
+  ]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main>
+        <a href="/auth/start">Sign in with Google</a>
+        <KeptWrites />
+      </main>
+    </QueryClientProvider>
+  );
+  const goes = (row: Element | undefined) =>
+    act(() => {
+      writes.discard(Number(row?.getAttribute("data-kept-write")));
+    });
+  try {
+    const [first, second] = screen.getAllByRole("listitem");
+    if (first === undefined || second === undefined) throw new Error("two changes are not listed");
+    act(() => discardIn(first).focus());
+    goes(first);
+    expect(first).not.toBeInTheDocument();
+    expect(discardIn(second)).toHaveFocus();
+    goes(second);
+    expect(second).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a stopped change that a later one replaces on the sign-in page moves to the other list with the focus on its Discard", async () => {
+  const numbered = defineWriteKind<number>({
+    kept: (value): value is number => typeof value === "number",
+    name: "kept-writes-numbered",
+    outdates: ({ detail: later }, { detail: earlier }) => earlier < later,
+  });
+  const { client, unmount } = mountKept();
+  const writes = writesOf(client);
+  const change = (detail: number, write: () => Promise<unknown>) =>
+    act(async () => {
+      void writes
+        .run({
+          detail,
+          kind: numbered,
+          label: `Change ${detail}`,
+          presentation: "indicator",
+          request: { body: { detail }, method: "PATCH", path: "/api/v1/issues/CORE-1" },
+          write,
+        })
+        .catch(() => undefined);
+    });
+  const later = Promise.withResolvers<unknown>();
+  try {
+    await change(1, () => Promise.reject(new SendStoppedError()));
+    await settle();
+    await change(2, () => later.promise);
+    await settle();
+    lapse(client);
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    const discard = within(kept).getByRole("button", { name: "Discard" });
+    act(() => discard.focus());
+
+    await act(async () => later.resolve({}));
+    await settle();
+    const notKept = screen.getByRole("region", { name: "Changes not kept" });
+    expect(within(notKept).getByRole("listitem")).toHaveTextContent("Change 1");
+    expect(discard).not.toBeInTheDocument();
+    expect(discardIn(notKept)).toHaveFocus();
+  } finally {
+    unmount();
+  }
+});
+
 test("Discard pressed with the pointer on the sign-in page's kept list moves no focus to the next Discard", async () => {
   const user = userEvent.setup();
   const { client, writes } = await refusedWhileSignedOut([
@@ -278,8 +437,9 @@ test("Discard pressed with the pointer on the sign-in page's kept list moves no 
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const row = kept.querySelector(`[data-kept-write="${first}"]`) as HTMLElement;
     const discard = within(row).getByRole("button", { name: "Discard" });
+    const selectorTest: { matches(selectors: string): boolean } = discard;
     const matches = discard.matches.bind(discard);
-    spyOn(discard, "matches").mockImplementation(
+    spyOn(selectorTest, "matches").mockImplementation(
       (selectors: string) => selectors !== ":focus-visible" && matches(selectors)
     );
 

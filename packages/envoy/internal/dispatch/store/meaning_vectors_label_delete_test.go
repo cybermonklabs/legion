@@ -8,12 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// labelDelete is the part of each statement-level trigger's delete that also takes a copy from the
-// partition the source row's project_key names.
 const labelDelete = " or d.project_key = v_project"
 
-// dropLabelDelete removes labelDelete from both statement-level triggers, the control's form: they
-// then delete only from each owner's current partition.
 func dropLabelDelete(t *testing.T, db *Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -31,12 +27,6 @@ func dropLabelDelete(t *testing.T, db *Store) {
 	}
 }
 
-// A source whose owner is hidden or has moved by the time its windows go keeps its copies in the
-// partition its project_key names. The statement-level triggers delete from that partition too, so
-// the copies go when the statement that removes the windows commits: a post soft-deleted and then
-// stripped of its windows in one transaction (api/post_history.go's order), and a document moved
-// to another project in the transaction that deletes its windows. The control removes the delete by
-// project_key; the copies then stay until the owner repair the soft delete or the move queued.
 func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *testing.T) {
 	t.Parallel()
 	const comment = "22222222-2222-4222-8222-222222222222"
@@ -46,19 +36,21 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 		name, kind, owner string
 		windows           int
 		statements        []string
+		hide              string
+		repairs           int
 	}{
 		{"post deleted, then its window deleted", "comment_block", "comment/" + comment, 1, []string{
 			`update comments set deleted_at = now() where id = '` + comment + `'`,
 			`delete from embeddings where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
-		}},
+		}, "meaning_vectors_comment_hidden", 0},
 		{"post deleted, then its window's vector cleared", "comment_block", "comment/" + comment, 1, []string{
 			`update comments set deleted_at = now() where id = '` + comment + `'`,
 			`update embeddings set embedding = null, model = null where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
-		}},
+		}, "meaning_vectors_comment_hidden", 0},
 		{"document moved, then its windows deleted", "document_block", document, 3, []string{
 			`update artifacts set project_key = 'MVTO' where id = '` + document + `'`,
 			`delete from embeddings where kind = 'document_block' and id like '` + document + `#%'`,
-		}},
+		}, "", 1},
 	} {
 		for _, control := range []bool{false, true} {
 			name := removal.name
@@ -93,7 +85,6 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 				exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 					values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
 				exec(`insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
-				// The windows carry the project_key the enqueue functions write.
 				exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, project_key)
 					select $1, $2 || '#b' || g, 'text', 'hash', 'hash', `+vector+`, 'test', now(), embeddings_owner_project_key($1, $2 || '#b' || g)
 					  from generate_series(1, $3::int) g
@@ -106,6 +97,9 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 				exec(`delete from meaning_vectors_owner_repairs`)
 				if control {
 					dropLabelDelete(t, db)
+					if removal.hide != "" {
+						exec(`alter table comments disable trigger ` + removal.hide)
+					}
 				}
 				tx, err := db.Pool.Begin(ctx)
 				if err != nil {
@@ -122,14 +116,18 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 				}
 				atCommit, repairs := copies(), count(`select count(*) from meaning_vectors_owner_repairs`)
 				want := map[bool]int{false: 0, true: removal.windows}[control]
-				if atCommit != want || repairs != 1 {
-					t.Fatalf("at commit %d copies and %d queued repairs, want %d and 1", atCommit, repairs, want)
+				if atCommit != want || repairs != removal.repairs {
+					t.Fatalf("at commit %d copies and %d queued repairs, want %d and %d", atCommit, repairs, want, removal.repairs)
 				}
 				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 					t.Fatal(err)
 				}
-				if n := copies(); n != 0 {
-					t.Fatalf("after the owner repair %d copies, want none", n)
+				after := 0
+				if control && removal.repairs == 0 {
+					after = removal.windows
+				}
+				if n := copies(); n != after {
+					t.Fatalf("after the owner repair %d copies, want %d", n, after)
 				}
 				t.Logf("at commit %d copies and %d queued repair; none after the repair", atCommit, repairs)
 			})

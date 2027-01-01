@@ -1,19 +1,17 @@
 import { beforeAll, expect, test } from "bun:test";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
-import { Y } from "@legion/proof-editor/testing";
+import { TextSelection, Y } from "@legion/proof-editor/testing";
 import { settled } from "@legion/test-fixtures/wait";
 import { within } from "@testing-library/react";
+import { artifactVersionUrl } from "../artifacts/version-address";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { createEditor, type StoredMark } from "./editor";
+import { createEditor, type EditorHandle, type StoredMark } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// Two documents relaying every update to each other, as the room relays one browser's.
 function linkedDocs(): { browser: Y.Doc; server: Y.Doc } {
   const browser = new Y.Doc();
   const server = new Y.Doc();
@@ -41,25 +39,19 @@ function replaceSuggestion(status: "pending" | "accepted"): StoredMark {
   };
 }
 
-// A server write that accepts a suggestion can reach the browser as one update: the text change
-// and the marks map entry that closes the suggestion together. The editor must end on the
-// accepted text, and must not write the replaced text back to the server.
 test("bindRemoteMarks keeps an accepted suggestion's text when its projection arrives in the same update", async () => {
   const { browser, server } = linkedDocs();
   const root = document.body.appendChild(document.createElement("div"));
   const handle = await createEditor(root, {
     awareness: null,
     blockSchema: compiledBlockSchema,
-    // This row reads the marks binding, never the document's decision blocks.
     onAskBlockHosts: () => {},
-    // No picture in this row's document, so nothing ever asks for a latest version.
     watchPicture: () => () => {},
     user: { color: "#f59e0b", name: "alice" },
     ydoc: browser,
   });
   let unbind = () => {};
   try {
-    // The document holds a pending suggestion anchored on "brown", as the server leaves it.
     handle.setMarkdown("The quick brown fox");
     handle.applyRemoteMarks({ "suggestion-1": replaceSuggestion("pending") });
     server.getMap("marks").set("suggestion-1", replaceSuggestion("pending"));
@@ -88,9 +80,6 @@ test("bindRemoteMarks keeps an accepted suggestion's text when its projection ar
   }
 });
 
-// `createEditor` installs Dispatch's typed-block node views in `beforeBuild` rather than after the
-// build resolves, so no second `view.setProps({ nodeViews })` forces ProseMirror to destroy and
-// redraw the whole document once the batches have finished.
 test("an editor built through createEditor still holds the element its first batch drew for a block", async () => {
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
@@ -143,8 +132,6 @@ test("an editor built through createEditor still holds the element its first bat
     }
   };
   try {
-    // The build's own end races the first batch, so a build that rejects, or resolves with no
-    // pause after its first batch, ends this wait rather than leaving it on `firstBatch`.
     const reached = await settled(
       "the first batch of createEditor's build, or the build's end",
       Promise.race([
@@ -172,8 +159,6 @@ test("an editor built through createEditor still holds the element its first bat
     expect(handle.view.dom.contains(firstBatchElement)).toBe(true);
     expect(handle.view.dom.querySelector('[data-block-id="block-0"]')).toBe(firstBatchElement);
   } catch (rowError) {
-    // A teardown that fails too keeps the row's own failure first, as `ownDatabase` does
-    // (`@legion/test-fixtures/postgres`). A build that rejected fails both with one error.
     try {
       await tearDown();
     } catch (teardownError) {
@@ -195,18 +180,12 @@ test("an editor built through createEditor still holds the element its first bat
   await tearDown();
 });
 
-// A document is not a body: the raw-HTML policy is a parse option its body renderers pass and
-// the document path does not, so an HTML comment in a document is a node of it and is written
-// back exactly as its author typed it. A document that lost one on every save would lose
-// what it holds for a reader who never sees it.
 test("a document keeps an inline HTML comment byte for byte when another block is edited", async () => {
   const root = document.body.appendChild(document.createElement("div"));
   const handle = await createEditor(root, {
     awareness: null,
     blockSchema: compiledBlockSchema,
-    // This row reads what a save writes back, never the document's decision blocks.
     onAskBlockHosts: () => {},
-    // No picture in this row's document, so nothing ever asks for a latest version.
     watchPicture: () => () => {},
     user: { color: "#f59e0b", name: "alice" },
     ydoc: new Y.Doc(),
@@ -214,7 +193,6 @@ test("a document keeps an inline HTML comment byte for byte when another block i
   try {
     handle.setMarkdown("Held <!-- legion: keep me --> here.\n\nThe second block.\n");
     const { state } = handle.view;
-    // The edit is elsewhere: the last word of the other block.
     handle.view.dispatch(state.tr.insertText(" today", state.doc.content.size - 2));
 
     expect(handle.getMarkdown()).toBe(
@@ -224,4 +202,95 @@ test("a document keeps an inline HTML comment byte for byte when another block i
     await handle.destroy();
     root.remove();
   }
+});
+
+const STORED_FILE_ID = "3f0c6f3e-6f0a-4f43-9d7c-0d5c6f1c2b7a";
+
+const OLD_ADDRESSES = [
+  "![by slug](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1)",
+  `![by id](/api/v2/artifacts/${STORED_FILE_ID}/versions/2)`,
+  "[the page](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1)",
+  `[the bytes](/api/v2/artifacts/${STORED_FILE_ID}/versions/2?download=true)`,
+  "[![in a link](https://ci.example.test/run.png)](/api/v1/projects/CORE/artifacts/log/versions/4)",
+  "`/api/v1/issues/CORE-1/artifacts/shot-png/versions/1`",
+];
+
+const OLD_ADDRESS_DOCUMENT = `${OLD_ADDRESSES.join(" ")} end\n`;
+
+async function withOldAddresses(use: (handle: EditorHandle) => void): Promise<void> {
+  const root = document.body.appendChild(document.createElement("div"));
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    watchPicture: () => () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    ydoc: new Y.Doc(),
+  });
+  try {
+    handle.setMarkdown(OLD_ADDRESS_DOCUMENT);
+    use(handle);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+}
+
+test("a document draws a picture and a link at an old file address by the page's own address", async () => {
+  await withOldAddresses(({ view }) => {
+    const drawn = within(view.dom);
+    expect(drawn.getByAltText("by slug").parentElement).toHaveAttribute(
+      "data-dispatch-doc-picture",
+      "dispatch://CORE-1/artifact/shot-png@v1"
+    );
+    expect(drawn.getByAltText("by id")).toHaveAttribute(
+      "src",
+      artifactVersionUrl(STORED_FILE_ID, 2)
+    );
+    for (const [words, href] of [
+      [drawn.getByText("the page"), "/issues/CORE-1/artifacts/shot-png?v=1"],
+      [drawn.getByText("the bytes"), artifactVersionUrl(STORED_FILE_ID, 2, { download: true })],
+      [drawn.getByAltText("in a link"), "/projects/CORE/documents/log?version=4"],
+    ] as const) {
+      expect(words.closest("a")).toHaveAttribute("href", href);
+    }
+    expect(view.dom.querySelector("code")?.textContent).toBe(
+      "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
+    );
+  });
+});
+
+test("an edit beside a picture and a link at an old file address leaves both addresses as stored", async () => {
+  await withOldAddresses((handle) => {
+    const { state } = handle.view;
+    handle.view.dispatch(state.tr.insertText("Now ", 1));
+    handle.view.dispatch(
+      handle.view.state.tr.insertText(" today", handle.view.state.doc.content.size - 1)
+    );
+    expect(handle.getMarkdown()).toBe(`Now ${OLD_ADDRESSES.join(" ")} end today\n`);
+  });
+});
+
+test("a copy of a picture and a link at an old file address pastes the addresses as stored", async () => {
+  await withOldAddresses((handle) => {
+    const { view } = handle;
+    const all = TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1);
+    const { dom } = view.serializeForClipboard(all.content());
+    view.dispatch(view.state.tr.setSelection(all));
+    view.pasteHTML(dom.innerHTML);
+    const addresses = (markdown: string) => markdown.match(/\/api\/v[^)\s`]+/gu);
+    expect(addresses(handle.getMarkdown())).toEqual(addresses(OLD_ADDRESS_DOCUMENT));
+  });
+});
+
+test("a download link copied out of a comment pastes its address as stored", async () => {
+  const stored = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1?download=true";
+  const drawn = `${window.location.origin}/issues/CORE-1/artifacts/shot-png?v=1`;
+  await withOldAddresses((handle) => {
+    const { view } = handle;
+    const all = TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1);
+    view.dispatch(view.state.tr.setSelection(all));
+    view.pasteHTML(`<p>see <a href="${drawn}" data-dispatch-href="${stored}">the file</a> end</p>`);
+    expect(handle.getMarkdown()).toBe(`see [the file](${stored}) end\n`);
+  });
 });

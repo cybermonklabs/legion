@@ -11,10 +11,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,7 +41,7 @@ func TestAnOrphanVacuumBackendExcludesTheNextPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	if _, err = conn.Exec(ctx, `select pg_advisory_lock($1,0)`, WorkNamespace); err != nil {
+	if _, err = conn.Exec(ctx, `select pg_advisory_lock($1,0)`, advisorystore.HNSWFreezeWorkNamespace); err != nil {
 		t.Fatal(err)
 	}
 	var output logtest.Buffer
@@ -45,7 +50,7 @@ func TestAnOrphanVacuumBackendExcludesTheNextPass(t *testing.T) {
 	if !strings.Contains(output.String(), "HNSW freeze work lock held; skipping pass") || strings.Contains(output.String(), "outcome=") || w.inventoried {
 		t.Fatalf("orphan work lock was not a nonblocking skip: %s", output.String())
 	}
-	if _, err = conn.Exec(ctx, `select pg_advisory_unlock($1,0)`, WorkNamespace); err != nil {
+	if _, err = conn.Exec(ctx, `select pg_advisory_unlock($1,0)`, advisorystore.HNSWFreezeWorkNamespace); err != nil {
 		t.Fatal(err)
 	}
 	w.Pass(ctx)
@@ -54,10 +59,6 @@ func TestAnOrphanVacuumBackendExcludesTheNextPass(t *testing.T) {
 	}
 }
 
-// TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory: a pass that read the catalog keeps
-// R3's lines however it ends. The server's shutdown cancels the first pass while its VACUUM of
-// cut_short waits for a lock; later_past, past the threshold too, still gets its run line, and the
-// inventory comes last. The next pass logs no second inventory.
 func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -73,7 +74,6 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 			}
 		}
 	}
-	// Every HNSW heap past the threshold, in the pass's own order: the template's tables too.
 	rows, err := db.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c
 		join pg_namespace n on n.oid=c.relnamespace
 		where c.relkind in ('r', 'm') and c.relpersistence <> 't' and age(c.relfrozenxid) > 1 and exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid
@@ -112,19 +112,19 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 		}
 		return fmt.Sprintf("queued=%t", queued), queued
 	})
-	cancel() // the server's shutdown
+	cancel()
 	<-ended
 	first := output.String()
 	var runs []string
 	inventoryAfterRuns := false
-	for line := range strings.Lines(first) {
-		switch msg, _ := horizontest.Field(line, "msg"); msg {
+	for _, line := range dispatchlog.ServerLinesEitherForm(first) {
+		switch line.Message {
 		case "dispatch: HNSW freeze":
-			table, _ := horizontest.Field(line, "table")
-			if outcome, _ := horizontest.Field(line, "outcome"); outcome != "error" {
+			table, _ := line.Field("table")
+			if outcome, _ := line.Field("outcome"); outcome != "error" {
 				t.Fatalf("the cut-short pass logged a run that did not fail on its ended context:\n%s", first)
 			}
-			if errText, _ := horizontest.Field(line, "error"); !strings.HasSuffix(errText, "context canceled") {
+			if errText, _ := line.Field("error"); !strings.HasSuffix(errText, "context canceled") {
 				t.Fatalf("a run after the cut must name the shutdown's error, got %q:\n%s", errText, first)
 			}
 			runs = append(runs, table)
@@ -150,9 +150,6 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 		return fmt.Sprintf("freeze sessions left=%d", left), left == 0
 	})
 	w.Pass(ctx)
-	// cut_short itself may already be frozen: the cancelled VACUUM can still take the lock once the
-	// transaction commits, before pgx's cancel lands. Any completed run shows the pass got past the
-	// work lock and the catalog read.
 	ran := false
 	for line := range strings.Lines(output.String()[len(first):]) {
 		ran = ran || (strings.Contains(line, `msg="dispatch: HNSW freeze" `) && strings.Contains(line, "outcome=done"))
@@ -184,7 +181,7 @@ func TestVacuumRestoresItsTimeoutsAfterSuccessAndServerError(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"timeout_heap", "missing_heap"} {
-		_, err = vacuum(ctx, conn, table{Schema: "public", Name: name, OID: oid})
+		_, err = vacuum(ctx, conn, table{Schema: "public", Name: name, OID: oid}, LockTimeout)
 		if (name == "missing_heap") != (err != nil) {
 			t.Fatalf("vacuum %s: %v", name, err)
 		}
@@ -198,12 +195,168 @@ func TestVacuumRestoresItsTimeoutsAfterSuccessAndServerError(t *testing.T) {
 	}
 }
 
-// From PostgreSQL 17, transaction_timeout also bounds a single statement's implicit transaction,
-// and when it fires it ends the session. A role or database default far shorter than a VACUUM
-// would end every long freeze, so the VACUUM clears it for itself, as it clears statement_timeout.
-// The database's new sessions take a 1 s transaction_timeout here, and the VACUUM of slow_lock
-// waits on a lock for more than twice that before it runs, so it outlasts the limit by
-// construction. The run must complete, and no run may fail.
+// failNthTracer fails statement n (from 0) of the statements sent while it is armed, before the
+// statement reaches the server: its TraceQueryStart hands pgx a context that is already canceled,
+// and pgx refuses such a statement and keeps the connection open. The caller's own context stays
+// live.
+type failNthTracer struct {
+	armed  bool
+	n      int
+	sent   int
+	failed string
+}
+
+func (f *failNthTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.armed {
+		return ctx
+	}
+	f.sent++
+	if f.sent-1 != f.n {
+		return ctx
+	}
+	f.failed = data.SQL
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	return canceled
+}
+
+func (*failNthTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestVacuumLeavesAnOpenSessionsTimeoutsAsItFoundThemWhicheverStatementFails fails one statement of a
+// vacuum call per run, each statement in turn, before it reaches the server and with the caller's
+// own context still live. Whichever fails, vacuum returns an error, and a connection it leaves open
+// holds the lock_timeout, statement_timeout and transaction_timeout it had before the call: Pass
+// sends its next statements on that connection, and a session left with statement_timeout 0 would
+// run them without a limit.
+func TestVacuumLeavesAnOpenSessionsTimeoutsAsItFoundThemWhicheverStatementFails(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	if _, err := db.Pool.Exec(ctx, `create table failed_statement_heap (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	var oid uint32
+	if err := db.Pool.QueryRow(ctx, `select 'failed_statement_heap'::regclass::oid`).Scan(&oid); err != nil {
+		t.Fatal(err)
+	}
+	target := table{Schema: "public", Name: "failed_statement_heap", OID: oid}
+	var failed []string
+	for n := 0; ; n++ {
+		tracer := &failNthTracer{n: n}
+		config := db.Pool.Config().ConnConfig
+		config.Tracer = tracer
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sql := range []string{`set lock_timeout='7s'`, `set statement_timeout='11s'`, `set transaction_timeout='13s'`} {
+			if _, err = conn.Exec(ctx, sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tracer.armed = true
+		_, err = vacuum(ctx, conn, target, LockTimeout)
+		tracer.armed = false
+		if tracer.failed == "" {
+			conn.Close(context.Background())
+			if err != nil {
+				t.Fatalf("a vacuum call that sent %d statements, none failed, returned %v", tracer.sent, err)
+			}
+			break
+		}
+		statement := strings.Join(strings.Fields(tracer.failed), " ")
+		failed = append(failed, statement)
+		if err == nil {
+			t.Errorf("statement %d of the vacuum call (%s) failed, and vacuum returned no error", n, statement)
+		}
+		if !conn.IsClosed() {
+			var lock, statementTimeout, transaction string
+			if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'),current_setting('statement_timeout'),current_setting('transaction_timeout')`).Scan(&lock, &statementTimeout, &transaction); err != nil {
+				t.Fatal(err)
+			}
+			if lock != "7s" || statementTimeout != "11s" || transaction != "13s" {
+				t.Errorf("statement %d of the vacuum call (%s) failed, and vacuum left its connection open with lock_timeout=%s statement_timeout=%s transaction_timeout=%s, want 7s, 11s and 13s",
+					n, statement, lock, statementTimeout, transaction)
+			}
+		}
+		conn.Close(context.Background())
+	}
+	// A loop that failed no statement of the window this case judges proves nothing: the failed
+	// statements must include the one that sets the timeouts and the VACUUM.
+	var setsTimeouts, vacuums bool
+	for _, statement := range failed {
+		setsTimeouts = setsTimeouts || strings.Contains(statement, "set_config('lock_timeout', $1, false)")
+		vacuums = vacuums || strings.HasPrefix(statement, "VACUUM ")
+	}
+	if !setsTimeouts || !vacuums {
+		t.Fatalf("the vacuum calls failed %d statements, %q, which do not include both the one that sets lock_timeout and the VACUUM", len(failed), failed)
+	}
+}
+
+// TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt holds the wait a deployment makes:
+// a worker no test configures sends PostgreSQL a 30-second lock_timeout, a worker whose LockWait a
+// test set sends that wait in its place, and the VACUUM leaves the heap when the wait passes.
+// cmd/dispatch's TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater (case d) sets LockWait to
+// 5 s through DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT, so this case is what keeps the 30 seconds.
+func TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	for _, wiring := range []struct {
+		worker Worker
+		want   time.Duration
+	}{
+		{Worker{}, 30 * time.Second},
+		{Worker{LockWait: 5 * time.Second}, 5 * time.Second},
+	} {
+		worker := wiring.worker
+		sent := lockTimeoutSetting(worker.lockTimeout())
+		var applied string
+		if err = conn.QueryRow(ctx, `select set_config('lock_timeout', $1, false)`, sent).Scan(&applied); err != nil {
+			t.Fatal(err)
+		}
+		read, parse := time.ParseDuration(applied)
+		if parse != nil || read != wiring.want {
+			t.Errorf("a worker with LockWait %s sends lock_timeout %q, which this server reads as %q (%v), want %s",
+				worker.LockWait, sent, applied, parse, wiring.want)
+		}
+	}
+	const wait = 300 * time.Millisecond
+	if _, err = db.Pool.Exec(ctx, `create table freeze_lock_wait (id int) with (autovacuum_enabled=false)`); err != nil {
+		t.Fatal(err)
+	}
+	var oid uint32
+	if err = conn.QueryRow(ctx, `select 'freeze_lock_wait'::regclass::oid`).Scan(&oid); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	if _, err = holder.Exec(ctx, `begin; lock table freeze_lock_wait in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, err = vacuum(ctx, conn, table{Schema: "public", Name: "freeze_lock_wait", OID: oid}, wait)
+	waited := time.Since(started)
+	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("a VACUUM behind another session's SHARE UPDATE EXCLUSIVE lock, with a %s wait, ended after %s with %v, want SQLSTATE %s",
+			wait, waited, err, pgerrcode.LockNotAvailable)
+	}
+	if waited < wait || waited > 2300*time.Millisecond {
+		t.Errorf("that VACUUM left the heap after %s, want at least its %s wait and at most 2.3s", waited, wait)
+	}
+	if _, err = holder.Exec(ctx, `commit`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -217,7 +370,6 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The lock holder's session predates the default and clears the limit for itself.
 	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +389,6 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	if _, err = holder.Exec(ctx, `alter database `+pgx.Identifier{name}.Sanitize()+` set transaction_timeout = '1s'`); err != nil {
 		t.Fatal(err)
 	}
-	// Control: the freeze's login, a new session of this database, reads the default.
 	probe, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +413,6 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 		default:
 		}
 		var waited float64
-		// Not the holder's session: inside its transaction pg_stat_activity is one cached snapshot.
 		if err := db.Pool.QueryRow(ctx, `select coalesce(max(extract(epoch from clock_timestamp() - a.query_start)), 0)::float8
 			from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.datname = current_database() and a.application_name = $1
@@ -276,15 +426,15 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	}
 	<-ended
 	done := false
-	for line := range strings.Lines(output.String()) {
-		if msg, _ := horizontest.Field(line, "msg"); msg != "dispatch: HNSW freeze" {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
+		if line.Message != "dispatch: HNSW freeze" {
 			continue
 		}
-		outcome, _ := horizontest.Field(line, "outcome")
+		outcome, _ := line.Field("outcome")
 		if outcome != "done" {
 			t.Fatalf("a run under the database's 1 s transaction_timeout did not complete:\n%s", output.String())
 		}
-		table, _ := horizontest.Field(line, "table")
+		table, _ := line.Field("table")
 		done = done || table == "public.slow_lock"
 	}
 	if !done {
@@ -292,11 +442,6 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	}
 }
 
-// The freeze reads only heaps it can freeze: a table or materialized view with an HNSW index. A
-// partitioned table's HNSW index is the parent of its partitions' indexes; the parent holds no rows
-// and its relfrozenxid is 0, which age() reads as 2147483647, so a VACUUM of it every pass would
-// freeze every partition and report no heap of its own. Another session's temporary table is that
-// session's alone, and VACUUM skips it. Each partition and the materialized view are frozen.
 func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -333,8 +478,6 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 		join pg_namespace n on n.oid = c.relnamespace where c.oid = 'freeze_temp'::regclass`).Scan(&temp); err != nil {
 		t.Fatal(err)
 	}
-	// Control: the catalog holds an HNSW index on each excluded relation, and the parent's age is
-	// past every threshold.
 	var parentAge int64
 	var excludedWithHNSW int
 	if err = db.Pool.QueryRow(ctx, `select age(relfrozenxid)::bigint from pg_class where oid = 'freeze_parted'::regclass`).Scan(&parentAge); err != nil {
@@ -354,13 +497,13 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 	w.Pass(ctx)
 	outcomes := map[string]string{}
 	var inventory []string
-	for line := range strings.Lines(output.String()) {
-		switch msg, _ := horizontest.Field(line, "msg"); msg {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
+		switch line.Message {
 		case "dispatch: HNSW freeze":
-			table, _ := horizontest.Field(line, "table")
-			outcomes[table], _ = horizontest.Field(line, "outcome")
+			table, _ := line.Field("table")
+			outcomes[table], _ = line.Field("outcome")
 		case "dispatch: HNSW freeze inventory":
-			raw, _ := horizontest.Field(line, "tables")
+			raw, _ := line.Field("tables")
 			var listed []struct {
 				Table string `json:"table"`
 			}
@@ -372,8 +515,6 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 			}
 		}
 	}
-	// The exclusion first: a pass that reads an excluded relation also fails its run, and that
-	// failure must not hide which relation it read.
 	for _, excluded := range []string{"public.freeze_parted", temp} {
 		if _, ran := outcomes[excluded]; ran || slices.Contains(inventory, excluded) {
 			t.Fatalf("the pass read %s, which it cannot freeze; inventory %v:\n%s", excluded, inventory, output.String())
@@ -490,8 +631,6 @@ func TestAnEmptyCatalogLogsAnEmptyInventoryOnlyOnce(t *testing.T) {
 
 type vacuumEndKey struct{}
 
-// afterVacuumTracer acts in pgx's synchronous end callback, after a real VACUUM succeeds
-// but before Exec returns to vacuum's post-command guard.
 type afterVacuumTracer struct {
 	onVacuumEnd func(conn *pgx.Conn)
 	fired       bool
@@ -543,7 +682,7 @@ func TestVacuumReturnsErrorWhenCanceledOrClosedAfterExec(t *testing.T) {
 		}
 		defer conn.Close(context.Background())
 
-		_, err = vacuum(runCtx, conn, target)
+		_, err = vacuum(runCtx, conn, target, LockTimeout)
 		if !tracer.fired {
 			t.Fatalf("VACUUM did not complete successfully before cancellation (tag: %q, trace err: %v, vacuum err: %v)", tracer.commandTag, tracer.vacErr, err)
 		}
@@ -564,7 +703,7 @@ func TestVacuumReturnsErrorWhenCanceledOrClosedAfterExec(t *testing.T) {
 		}
 		defer conn.Close(context.Background())
 
-		_, err = vacuum(runCtx, conn, target)
+		_, err = vacuum(runCtx, conn, target, LockTimeout)
 		if !tracer.fired {
 			t.Fatalf("VACUUM did not complete successfully before close (tag: %q, trace err: %v, vacuum err: %v)", tracer.commandTag, tracer.vacErr, err)
 		}

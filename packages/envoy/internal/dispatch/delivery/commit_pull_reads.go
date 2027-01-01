@@ -2,109 +2,60 @@ package delivery
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// commit_pull_reads.go bounds when a writer may apply a commit's read-through answer, and tells a
-// read refused that bound what holds the commit. Its caller is the results read
-// (api/results_comparison.go, comparisonReader.readThroughHead). A writer claims the commit before
-// applying an answer and ends its claim with one terminal call. A read-only caller takes no claim
-// and only reads the writers' holds (Held, Refuses, CompletedSince), since it stores nothing after
-// its request.
-// Speculative fetches can run before a claim, so this cache does not bound their total cost.
-//
-// The claims live in one process's memory (CommitPullReads). What a writer's Complete and Settle
-// hold, its read also records for every process on the database (RecordCommitPullAnswered, the
-// table commit_pull_reads), and every results read reads those records before it reads any bases
-// (AnsweredCommitPulls): Dispatch runs several processes behind one load balancer, and a caller's
-// asks land on any of them, so an answer one process stored holds the others off GitHub too.
-//
-// A writer's answer that names no pull request headed at the commit is held longer, for every
-// process, where Dispatch hears the changes that can move it (api/results_comparison.go,
-// comparisonReader.holdsUntilHeadMoves): its commit_pull_reads row stands until a head row is
-// written at that commit, which deletes it in the head write's own transaction
-// (endCommitPullReads), or until its backstop, CommitPullHeldUntil, at most CommitPullHeldMost
-// after the claim. A result at a commit moves only where a stored open or merged head is at that
-// commit, and a pull_request event writes such a head, so nothing short of a head write teaches
-// a later read anything. The backstop bounds what a lost delivery costs: the first read after it
-// asks GitHub again and stores the pull request the delivery would have written.
-
-// CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
-// claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls for
-// each page GitHub lists, at most commitPullPages, and one to five more, pages of 100 commits
-// (maxCommitPages), per pull request GitHub names whose head is in the pull request's own
-// repository and whose links, cited GitHub issue, branch and body `Dispatch:` trailer name no
-// issue Dispatch holds, whatever its title or body mentions, since that one's commit messages are
-// paged too (attributeHead). The
-// Verification tab refetches an issue's results on every result.recorded, so without a bound
-// every refetch would spend those calls again for every result at a commit heading no pull
-// request Dispatch knows — for ever, since nothing about such a commit is stored. Five minutes
-// is the span every other answer about a commit is believed for (BranchCommitStaleAfter) and
-// the longest the reconcile waits between two passes (ReconcileInterval), so a pull request
-// opened at a recorded commit is read as that result's basis within it.
 const CommitPullReadStaleAfter = 5 * time.Minute
 
-// CommitPullSettledFor is how long the answer "GitHub names a pull request for this commit whose
-// head is another commit" holds later read-throughs (Settle) where Dispatch may hear of no event
-// that moves it: a deployment where no GitHub pull_request delivery arrived lately
-// (PullRequestEventsArrive), a fork, whose parent's pull requests can take a head at the commit,
-// a repository read under a former name, and an answer naming a pull request of another
-// repository (api/results_comparison.go, comparisonReader.holdsUntilHeadMoves). The hour avoids
-// retrying that answer every CommitPullReadStaleAfter, while a pull request opened at the
-// recorded commit, which no event tells Dispatch of there, becomes a basis on a later read.
 const CommitPullSettledFor = time.Hour
 
-// CommitPullHeldMost is the longest a held answer stands (CommitPullHeldUntil), and the window in
-// which a pull_request delivery counts as evidence that GitHub's events arrive
-// (PullRequestEventsArrive).
-const CommitPullHeldMost = 24 * time.Hour
+// CommitPullHeldMost bounds the hold of an answer that names no pull request headed at its
+// commit: each hold ends between half of it and all of it after its claim, spread by the commit
+// and the claim (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results
+// sweep finds such a commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep
+// 15 h or more after the last asked about most result commits again, 5,599 to 7,240 calls on one
+// installation (INFRA-3663). A head stored at the commit ends the hold at once
+// (upsertPullRequestHeadInTx's endCommitPullReads). A stored ETag cannot replace the hold: each
+// pull request in GitHub's answer embeds its repository's pushed_at, so the answer and its ETag
+// change at every push to the repository.
+const CommitPullHeldMost = 72 * time.Hour
 
-// commitPullHeldSpread is how many seconds the ends of answers held together spread over: the
-// second half of CommitPullHeldMost.
 const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
 
-// CommitPullHeldUntil is the moment a held answer about sha, claimed at claimed, ends:
-// claimed + CommitPullHeldMost/2 + (h mod 43200) seconds, h the FNV-1a 32 hash of sha and 43200
-// the seconds in twelve hours. So answers recorded together, as a deploy's first reads record
-// thousands, end spread over twelve hours in whole seconds rather than in one hour, and every
-// process computes the same moment from the commit alone.
+// CommitPullHeldUntil spreads the end of a hold by the commit and the second of its claim, so a
+// commit held again draws a new length. Spread by the commit alone, each commit kept its length,
+// and daily sweeps brought the commits due every second day and those due every third day due
+// together at every sixth day's sweep.
 func CommitPullHeldUntil(sha string, claimed time.Time) time.Time {
 	hash := fnv.New32a()
+	_, _ = hash.Write(binary.BigEndian.AppendUint64(nil, uint64(claimed.Unix())))
 	_, _ = hash.Write([]byte(sha))
 	return claimed.Add(CommitPullHeldMost/2 + time.Duration(hash.Sum32()%commitPullHeldSpread)*time.Second)
 }
 
-// CommitPullHold is what holds one repository-and-commit pair at a moment (CommitPullReads.Held):
-// nothing, a claim whose holder has not ended it, one whose holder stored GitHub's answer, or one
-// whose holder's ask of GitHub failed. A read refused a claim reads it to choose what it answers
-// the commit with (api/results_comparison.go, comparisonReader.readThroughHead).
 type CommitPullHold int
 
 const (
-	// CommitPullUnheld is no hold: nothing is held for the pair, or the span of what was held
-	// has passed. Claim grants a claim of it.
 	CommitPullUnheld CommitPullHold = iota
-	// CommitPullInFlight is a granted claim its holder has not ended: the holder is asking
-	// GitHub, or storing what GitHub answered. A read refused by it answers the commit for its
-	// own request, since what the holder is finding is not stored yet.
 	CommitPullInFlight
-	// CommitPullCompleted is a claim whose holder stored GitHub's answer (Complete), or a settle
-	// (Settle). A read refused by it reads the stored rows, which hold that answer.
 	CommitPullCompleted
-	// CommitPullFailed is a claim whose holder's ask of GitHub failed while its request stood
-	// (Fail). A read refused by it answers the commit's discovery failed and asks GitHub nothing.
 	CommitPullFailed
 )
 
-// String names the hold for a test's failure message.
 func (h CommitPullHold) String() string {
 	switch h {
 	case CommitPullInFlight:
@@ -118,51 +69,18 @@ func (h CommitPullHold) String() string {
 	}
 }
 
-// CommitPullReads holds, for each repository-and-commit pair, what holds it and until when.
-// Claim grants one writer permission to ask GitHub and apply the answer, and later claims are
-// refused until the span ends. The holder ends its claim with one terminal call: Complete or
-// Settle once GitHub's answer is stored, Fail where its ask of GitHub failed, and Release where it
-// stored nothing for a reason that says nothing about GitHub (a store that failed, a request that
-// was cancelled), which drops the entry so the next read is granted at once. Held and Refuses let
-// speculative planners and read-only callers observe the hold without changing it. Reads that plan
-// before any claim can each fetch the same pair from GitHub
-// (api/results_comparison.go, comparisonReader.prefetchCommitPulls).
-// Its zero value is an empty cache. The server shares one across requests (api.server.commitPulls).
-//
-// Only the read-time read-through records here, and the one a recorded result makes
-// (api/results.go's readThroughPullRequests) must not: a result recorded while no pull request
-// carries its commit would leave a fresh read behind, and the read a moment after the pull
-// request opened would be refused a read-through of its own and answer `other_commit` — which
-// is the whole of what dispatch://INFRA-1240 repairs.
-//
-// One decision, one lock: Claim tests the hold and records the claim together, so no caller can
-// hold the two apart and two reads that ask at once cannot both be granted. One entry per
-// repository-and-commit pair carries the hold and its span: Claim records CommitPullReadStaleAfter
-// past the read it grants, Complete and Fail keep that span, and Settle records
-// CommitPullSettledFor past GitHub's answer that the pull request's head is elsewhere, which is the
-// longer answer and the one that overwrites the claim that bought it. A claim whose holder never
-// makes its terminal call, a process that stopped mid-read among them, lapses at its span as any
-// other entry does.
-//
-// Each completion is counted (Completions), Complete's and Settle's alike, and the entry it
-// completes carries its count, so a results read that took the count before it read any bases
-// tells a store that finished after it began, which those bases may lack, from one they hold
-// already (CompletedSince).
-//
-// What bounds the map is that one span. A granted claim drops every entry whose span has passed
-// once the map has passed commitPullReadSweepAt, so nothing is kept for ever and a process that
-// reads the results of many issues for weeks holds one entry per commit its last hour asked
-// about. That sweep walks the whole map under the lock, and it runs only on a claim that is
-// granting a GitHub call, so what waits for it is already waiting for a round trip.
 type CommitPullReads struct {
 	mu          sync.Mutex
 	holds       map[commitPullKey]commitPullEntry
 	completions uint64
 }
 
-// commitPullEntry is what holds one pair (hold), the moment the claim that holds it was granted
-// (claimed), which names the holder whose terminal call may end it, the moment it stops refusing
-// claims (until), and, for a completed hold, the count of the completion that made it (ended).
+func (c *CommitPullReads) CacheState() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return fmt.Sprintf("holds=%+v completions=%d", c.holds, c.completions)
+}
+
 type commitPullEntry struct {
 	hold    CommitPullHold
 	claimed time.Time
@@ -170,28 +88,13 @@ type commitPullEntry struct {
 	ended   uint64
 }
 
-// commitPullReadSweepAt is the size the map is swept from. An entry whose span has passed
-// refuses nothing and is overwritten by the next claim for its pair, so it is dead weight; below
-// this size the weight is not worth a walk, and above it a process that reads the results of
-// many issues for weeks would otherwise hold one entry per commit it ever asked about.
 const commitPullReadSweepAt = 1024
 
-// commitPullKey is the pair one read-through is spent on: a repository, under the name its
-// caller resolved, and a commit.
 type commitPullKey struct {
 	repo string
 	sha  string
 }
 
-// Claim reports whether sha's pull requests in repoFull may be read through at now — nothing holds
-// the pair, or the span of what held it has passed — and records a claim in flight,
-// CommitPullReadStaleAfter long, when it answers yes, under the one lock that read the hold. The
-// holder passes now to its terminal call (Complete, Settle, Fail, Release).
-//
-// The failed mark is what holds a repository whose every ask fails off GitHub: only a failed ask
-// of GitHub leaves one (Fail), for the span of the claim that asked, so a later read inside it
-// answers the discovery failed without asking again. One read of one issue's results asks about a
-// commit once whatever this answers (api/results_comparison.go, comparisonReader's own memo).
 func (c *CommitPullReads) Claim(repoFull, sha string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -212,27 +115,16 @@ func (c *CommitPullReads) Claim(repoFull, sha string, now time.Time) bool {
 	return true
 }
 
-// Held is what holds sha's pull requests in repoFull at now, CommitPullUnheld where Claim would
-// grant a claim, read under the lock Claim reads the hold under, and records nothing: no claim,
-// and no sweep. A writer's results read asks it once Claim has refused it, and a read-only
-// caller's read asks it where a writer's read claims (api/results_comparison.go,
-// comparisonReader.readThroughHead), so each answers the commit by what refused it and leaves
-// every later read's claim as it found it.
 func (c *CommitPullReads) Held(repoFull, sha string, now time.Time) CommitPullHold {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.heldLocked(commitPullKey{repo: repoFull, sha: sha}, now)
 }
 
-// Refuses reports whether Claim would refuse sha's pull requests in repoFull at now: whether
-// anything holds the pair (Held). The speculative reads of a results read ask it, and fetch
-// nothing for a pair a claim, a failed mark or a settle holds.
 func (c *CommitPullReads) Refuses(repoFull, sha string, now time.Time) bool {
 	return c.Held(repoFull, sha, now) != CommitPullUnheld
 }
 
-// heldLocked is what holds key at now, the one test Claim, Held, Refuses and CompletedSince read
-// the hold by: the entry's hold while its span has not passed, and CommitPullUnheld after.
 func (c *CommitPullReads) heldLocked(key commitPullKey, now time.Time) CommitPullHold {
 	entry, found := c.holds[key]
 	if !found || !now.Before(entry.until) {
@@ -241,20 +133,12 @@ func (c *CommitPullReads) heldLocked(key commitPullKey, now time.Time) CommitPul
 	return entry.hold
 }
 
-// Completions is how many entries have become completed so far, by Complete or Settle. A results
-// read takes it before it reads any bases (api/results_comparison.go, newComparisonReader), as the
-// mark CompletedSince tells a later completion by.
 func (c *CommitPullReads) Completions() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.completions
 }
 
-// CompletedSince reports whether sha's pull requests in repoFull are held completed at now by a
-// completion counted after mark (Completions): another read stored GitHub's answer for the pair,
-// or settled it, after the read that took mark began, so that read's bases and its first read of
-// the stored heads may lack what it stored. A completion counted at or before mark came after its
-// store, and before that read took any bases, so both hold the store already.
 func (c *CommitPullReads) CompletedSince(repoFull, sha string, now time.Time, mark uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -262,34 +146,18 @@ func (c *CommitPullReads) CompletedSince(repoFull, sha string, now time.Time, ma
 	return c.heldLocked(key, now) == CommitPullCompleted && c.holds[key].ended > mark
 }
 
-// Complete ends the claim on sha's pull requests in repoFull granted at claimed: its holder stored
-// GitHub's answer, so a read inside the claim's span reads the stored rows. The span stays the
-// claim's. It reports whether this holder completed it and when that completed hold ends.
 func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (time.Time, bool) {
 	return c.end(repoFull, sha, claimed, CommitPullCompleted)
 }
 
-// Fail ends the claim on sha's pull requests in repoFull granted at claimed: its holder's ask of
-// GitHub failed while its request stood, so a read inside the claim's span answers the commit's
-// discovery failed and asks GitHub nothing. The span stays the claim's, and the sweep drops the
-// mark after it as it drops any other.
 func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time) {
 	c.end(repoFull, sha, claimed, CommitPullFailed)
 }
 
-// Release drops the claim on sha's pull requests in repoFull granted at claimed: its holder stored
-// nothing of GitHub's answer for a reason that says nothing about GitHub, a store that failed or a
-// request that ended, so no claim, failed mark or settle is left and the next read is granted at
-// once.
 func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
 	c.end(repoFull, sha, claimed, CommitPullUnheld)
 }
 
-// end makes hold what holds the pair where the claim granted at claimed still holds it in flight,
-// counting the completion where hold is CommitPullCompleted, and drops the entry where hold is
-// CommitPullUnheld. A claim that lapsed and was granted again is another holder's, whose entry
-// another moment names, so a late terminal call of the first holder leaves it as it is. It reports
-// whether it ended this holder's claim and, unless it released it, when the resulting hold ends.
 func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -311,24 +179,6 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 	return entry.until, true
 }
 
-// Settle holds the asking about one repository and commit off for CommitPullSettledFor, as a
-// completed hold: GitHub has been read for the pair and named a pull request whose head is
-// another commit, so this commit is behind that pull request and nothing a read within that span
-// can learn about it repairs a result there (api/results_comparison.go,
-// comparisonReader.readThroughHead). Without it the pair would be claimed again every
-// CommitPullReadStaleAfter for as long as the result is read, since nothing is stored at a commit
-// no pull request heads. The holder of a claim settles it in place of Complete, with the moment
-// its claim was granted. A retained entry may be settled only while that same claim is in flight:
-// a late terminal call leaves a newer holder's claim or finished hold as it is, and a finished
-// claim is counted once. Where nothing holds the pair, Settle records all the same. It reports
-// whether it settled this holder's claim and when that completed hold ends.
-//
-// It carries a moment because the answer does go stale: GitHub has answered about this commit
-// for now, and a pull request opened later can have its head at it, so the answer is believed
-// for a span and then asked again. The moment is recorded in the same map a claim records in,
-// which is what makes the settling a longer bound of the same kind rather than a second rule:
-// the sweep drops it once it has passed, as it drops every other entry no claim can be refused
-// by.
 func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -345,31 +195,8 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 	return until, true
 }
 
-// RecordCommitPullAnswered records, for every process on the database, that a writer stored
-// GitHub's answer about sha's pull requests in repoFull and that the answer holds every read of
-// the pair off GitHub before notBefore: the commit_pull_reads row of the pair, answered. Its moment
-// is what a writer's Complete or Settle holds in its own process (the claim's span, or
-// CommitPullSettledFor past the claim), or a held answer's backstop (CommitPullHeldUntil), and the
-// writer records it once its store has returned, so a read that finds the row finds the stored
-// rows too. A row already holding the pair keeps the later of its moment and notBefore, as a
-// settle outlasts a claim's span in the process's own map.
-//
-// renamed is whether the writer's own read of the repository found GitHub naming it otherwise
-// than repoFull. Such a writer records no held answer (a renamed repository keeps the short
-// spans), so a held answer the row stands for (one standing more than CommitPullSettledFor past
-// now) was recorded before the rename, and its end is no longer what holds the pair: the writer's
-// record replaces it, and every process shares the short record, as for any renamed repository.
-// The later moment is kept only between records made under one name.
-//
-// A separate statement then drops every row whose moment had passed at now, which refuses
-// nothing, so the table holds no more than the pairs read within the last CommitPullHeldMost. The
-// answer commits before that sweep takes any other row's lock, and the sweep passes over a row
-// another transaction holds: a head write deleting the rows of its commit (endCommitPullReads)
-// holds them, and a sweep that waited for one head write while holding another pair's row could
-// cross a second head write deleting that pair's rows under two spellings of its repository. A row
-// passed over is swept by a later record.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
-	if _, err := pool.Exec(ctx, `
+	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = case
@@ -379,7 +206,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	`, repoFull, sha, notBefore, renamed, now.Add(CommitPullSettledFor)); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if err := execDiscoveryWrite(ctx, pool, `
 		delete from commit_pull_reads where (repo, sha) in (
 			select repo, sha from commit_pull_reads where not_before <= $1 for update skip locked
 		)
@@ -389,19 +216,13 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	return nil
 }
 
-// endCommitPullReads deletes, in the head write's transaction tx, every commit_pull_reads row of
-// sha in repoFull, the repository compared without case: every hold of a commit a head is now
-// written at, a held answer, a settle, a claim's record and an answer at the head alike. A result
-// at that commit can stand at a basis now, so the next read reads the stored heads and, where they
-// do not answer, asks GitHub once.
-//
-// It reads first and deletes only where a row is there. Postgres gives a transaction its id at the
-// first row it changes or locks, so a delete that matches no row takes none, but the xid rig takes
-// a delete it cannot place between two of its polls as the start of the window it measures
-// (xidwindowtest.XidShape), and most head writes are at a commit no hold names. On the intake's path
-// the delivery's claim (claimEffect) gave the transaction its id already, so there the read and any
-// delete run inside its window. A hold recorded after the read is one recorded after the head
-// write, which is harmless: every read reads the stored heads at a commit before any hold of it.
+func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
+	return duty.WriteFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, sql, args...)
+		return err
+	})
+}
+
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
 	var held bool
 	if err := tx.QueryRow(ctx, `
@@ -418,15 +239,6 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 	return nil
 }
 
-// AnsweredCommitPulls is each pair, at one of shas, whose commit_pull_reads row holds a stored
-// answer of GitHub's that still stands at now (RecordCommitPullAnswered), by its repository
-// lowercased and its commit, and whether that answer is a held one: GitHub compares a
-// repository's name without case, and a process records the pair under the spelling its own read
-// resolved, so two rows can hold one pair, and the earliest of their moments decides. An answer
-// standing more than CommitPullSettledFor past now is held (CommitPullHeldUntil), since a claim's
-// span and a settle end within it; a held answer in its last CommitPullSettledFor reads as a
-// settle. A results read reads it before it reads any bases, so every store such a row stands for
-// is already in those bases.
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
 	rows, err := q.Query(ctx, `
 		select repo, sha, not_before from commit_pull_reads where answered and not_before > $1 and sha = any($2)
@@ -452,3 +264,291 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 	}
 	return answered, nil
 }
+
+// CommitPullReadsPerHour bounds the commit-pulls reads (ReadCommitPulls) that one installation's
+// budget lets start in any 60 minutes. A read whose GitHub client holds the repository's
+// installation in memory (githubapp.Client.KnownInstallation), the one that client's token for the
+// repository is minted for, takes the permit of its first request from that installation's budget
+// before it sends anything, its token mint included, and starts only while the budget holds fewer
+// than this many permits (TakeCommitPullRead). Each request it sends after that takes a permit too,
+// each page, each retry, each send again, the read of a fork's parent and the reads of each pull
+// request's commits and comparison, but the budget refuses none of them (countCommitPullRead): a
+// read the budget let start answers all it read, never part of it. Any other read is not asked, as
+// no installation is known without a request: each read a process starts before a request of its
+// client resolves the repository's installation, again once the client's entry for it ends, 10
+// minutes after the request that fetched it however often reads use it, and again once the client
+// forgets it, where a mint of the repository's installation token fails, but for a refused request
+// permit, or GitHub refuses any mint of a token scoped to the repository on the same client
+// (mintScoped, through githubapp.Client.RepositoryContentsToken, RepositoryContentsAccess and the
+// merge window's RepositoryChecksToken); and every read by a repository reader, whose token source
+// names each token's installation only once asked. Such a read sends what exact main sends, each
+// send counted where the budget can be written and logged uncounted where it cannot. With the other
+// calls of a results sweep (branch comparisons, check runs, pull request and commit reads: 572 to
+// 980 a sweep), a full budget leaves an hour near 3,000 of the installation's 15,000, past that
+// only by the requests below (INFRA-3663).
+//
+// The budget's minutes can hold more than this many permits, by the requests it counts and does not
+// ask for. Let K be the number of reads that send with installation I's token after I's budget
+// grants its last first permit before some moment: the reads under way that I's budget let start,
+// that grant's read included; and the reads that send on I's token without asking I's budget: those
+// that read a fork's parent's pull requests, as a read asks only its own repository's budget; those
+// that started unasked, among them the reads a process starts of a repository on I while its
+// client holds no entry for it, before the first, after each ends and after each is forgotten, and
+// every read by a repository reader; and those asked of another installation whose client's entry
+// for the repository changed to I before their first send. The minutes up to that moment hold at
+// most CommitPullReadsPerHour + K * P. P bounds the requests of one read: githubPageAttempts *
+// (commitPullPages + commitPullPages * commitPullsPerPage * (1 + 2 * maxCommitPages)) = 3 * (10 +
+// 300 * 11) = 9,930, the tries of each page of the commit's pull requests and, for each of up to
+// 300 pull requests, of the read of the fork's parent and of each page of its commits and of its
+// comparison. A read adds up to P, not P - 1, as one that started unasked or on another
+// installation's permit took no first permit of I's. A redirect or a send net/http makes again
+// takes a permit as well, and no constant bounds those. No read whose client holds I for its
+// repository starts again until I's minutes hold fewer than CommitPullReadsPerHour.
+//
+// Each send takes its permit before it goes, the sends net/http makes again of a request included,
+// each asked within the call's own bound (githubapp.WithRESTInstallationPermit), and begins within
+// githubapp.InstallationPermitSpan of its permit's grant. A count is granted within
+// commitPullCountSpan of reading the database's clock, and a read's first send uses the permit the
+// read took before it began where it asks within commitPullPrepaidSpan of that take and moves that
+// permit to the minute of its own count where it asks later, so each send begins under a minute
+// after the take that counts it read the database's clock. Each permit counts for two minutes more
+// than an hour (TakeCommitPullRead), so the budget counts each send that goes within 120 s of that
+// read, on a steady clock, or within 60 s across an isolated forward step of up to a minute. A send
+// whose headers net/http wrote before its window ended, or as it ended
+// (githubapp.WithRESTInstallationPermit), can reach GitHub later and fall outside; nothing enforces
+// that bound on a send. A send that failed before it wrote anything can still hold its permit, and
+// a send whose count did not finish within its ask's span or commitPullCountSpan goes uncounted, as
+// one whose count fails does (commitPullPacing).
+const CommitPullReadsPerHour = 2000
+
+// ErrCommitPullPaced is a commit-pulls read the installation's budget did not let start: the read's
+// GitHub client holds the repository's installation in memory, and that installation's budget is
+// spent or could not be read (startCommitPulls). The read sent no request, a token mint included,
+// and answers nothing.
+var ErrCommitPullPaced = errors.New("the installation's commit-pulls budget allows no request now")
+
+// CommitPullWindow is the window of an installation's commit-pulls share (CommitPullShare): the 63
+// minutes of the database's clock up to a take's minute (TakeCommitPullRead).
+const CommitPullWindow = 63 * time.Minute
+
+// CommitPullShare is installation's commit-pulls budget, its share of Dispatch's requests to GitHub
+// in github_send_allowances: CommitPullReadsPerHour in CommitPullWindow.
+func CommitPullShare(installation int64) githubsend.Share {
+	return githubsend.Share{Key: fmt.Sprintf("commit-pulls:%d", installation), Limit: CommitPullReadsPerHour, Window: CommitPullWindow}
+}
+
+// TakeCommitPullRead takes one permit from installation's commit-pulls budget for the first request
+// of a read, before the read sends anything. It takes nothing and reports false when the 63 minutes
+// of the database's clock up to its current minute (CommitPullWindow) already hold
+// CommitPullReadsPerHour permits, the later requests' permits (countCommitPullRead) among them: the
+// 61 that hold any 60 minutes ending in that minute; the one before them, since a permit's sends can
+// go in the minute after its own (CommitPullReadsPerHour); and one more, so a forward step of the
+// database's clock of up to a minute still counts each permit in every 60 minutes that hold a send
+// of it. An isolated larger forward step, of S seconds, can leave out up to max(0, ceil(S/60) - 1)
+// of the oldest of those minutes while their sends may still be in the last 60 minutes, so their
+// permits can be taken again, once; the step's phase in its minute and each send's lag decide which.
+// The budget is the installation's share of github_send_allowances (CommitPullShare), one row per
+// minute, shared by every process; the share's advisory lock orders the takes, and the minute is
+// read once the lock is held, so a take that waited charges the minute it was granted in.
+func TakeCommitPullRead(ctx context.Context, pool *store.Pool, installation int64) (bool, error) {
+	return takeCommitPullReadAt(ctx, pool, installation, time.Time{})
+}
+
+// takeCommitPullReadAt is TakeCommitPullRead in the minute of at where at is not zero, so a test
+// can place takes either side of a clock hour.
+func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation int64, at time.Time) (bool, error) {
+	_, taken, err := takeCommitPullPermit(ctx, pool, installation, at, false, time.Time{})
+	return taken, err
+}
+
+// countCommitPullRead takes one permit from installation's commit-pulls budget for a request of a
+// read the budget did not refuse, however many permits the budget holds. Where from is not zero, it
+// gives back one permit installation's budget charged in minute from in the same transaction, so
+// the permit a read took before it began moves to the minute its first send is counted in and no
+// moment holds both.
+func countCommitPullRead(ctx context.Context, pool *store.Pool, installation int64, from time.Time) error {
+	_, _, err := takeCommitPullPermit(ctx, pool, installation, time.Time{}, true, from)
+	return err
+}
+
+// takeCommitPullPermit answers the minute it charged and whether it took the permit. It commits
+// outside the block schema's fence (outside_fence.txt): the take counts requests sent to GitHub,
+// which a schema install that repeats the read cannot undo.
+func takeCommitPullPermit(
+	ctx context.Context, pool *store.Pool, installation int64, at time.Time, started bool, from time.Time,
+) (time.Time, bool, error) {
+	share := CommitPullShare(installation)
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("begin a take from the commit-pulls budget of installation %d: %w", installation, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
+		return time.Time{}, false, err
+	}
+	if started {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, commitPullCountSpan)
+		defer cancel()
+	}
+	minute, err := githubsend.Minute(ctx, tx, at)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if started {
+		err = githubsend.Count(ctx, tx, minute, githubsend.Use{Share: share})
+	} else {
+		var refused []githubsend.Share
+		refused, err = githubsend.Take(ctx, tx, minute, githubsend.Use{Share: share})
+		if err == nil && len(refused) > 0 {
+			return time.Time{}, false, nil
+		}
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if !from.IsZero() {
+		if err := githubsend.GiveBack(ctx, tx, from, githubsend.Use{Share: share}); err != nil {
+			return time.Time{}, false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return time.Time{}, false, fmt.Errorf("commit a take from the commit-pulls budget of installation %d: %w", installation, err)
+	}
+	return minute, true, nil
+}
+
+// returnCommitPullPermit gives back one permit installation's budget charged in minute. Like the
+// take, it commits outside the block schema's fence (outside_fence.txt).
+func returnCommitPullPermit(ctx context.Context, pool *store.Pool, installation int64, minute time.Time) error {
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin a return to the commit-pulls budget of installation %d: %w", installation, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := githubsend.GiveBack(ctx, tx, minute, githubsend.Use{Share: CommitPullShare(installation)}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit a return to the commit-pulls budget of installation %d: %w", installation, err)
+	}
+	return nil
+}
+
+// commitPullPrepaidSpan bounds how long after its take a read's first send may use the permit
+// startCommitPulls took in the minute it was taken in: that permit is granted at the send's ask,
+// and the send begins within githubapp.InstallationPermitSpan of the grant, so under a minute after
+// the take read the database's clock (CommitPullReadsPerHour). A first send asked later moves the
+// permit to the minute of its own count (countCommitPullRead).
+const commitPullPrepaidSpan = 10 * time.Second
+
+// commitPullCountSpan bounds a count's work once it holds the budget's lock and has read the
+// database's clock (countCommitPullRead), so its permit is granted within it of that read and the
+// send it lets go begins under a minute after the read (CommitPullReadsPerHour). A count that runs
+// out takes nothing, and its send goes uncounted (commitPullPacing).
+const commitPullCountSpan = 5 * time.Second
+
+// commitPullSettleTimeout bounds the give-back of a permit no send used (commitPullPacing.settle),
+// which runs past its caller's end, so a caller that left does not leave the permit counted.
+const commitPullSettleTimeout = 5 * time.Second
+
+// commitPullPacing is one commit-pulls read's permits (githubapp.WithRESTInstallationPermit).
+// startCommitPulls asks the budget of the installation the read's client holds for the repository
+// (known) before the read sends anything. Each send then takes a permit before it goes, whatever
+// the budget holds (countCommitPullRead), but for the read's first. A first send with known's token
+// uses the permit startCommitPulls took (paidAt, a minute of the database's clock paidIn), in its
+// minute where it asks within commitPullPrepaidSpan of the take and moved to the minute of its own
+// count where it asks later; one with a token that names no installation uses it the same way, as
+// the budget can count that send on no other installation; and one with another installation's
+// token, as where the client's entry for the repository changed during the read, gives the read's
+// permit back (settle) before it is counted on that installation, so no commit leaves the read
+// holding a permit of each. That give-back comes before the count reads the database's clock, so
+// it takes time from the send's ask, not from the minute the send has after that read. A give-back
+// that fails, as where it waits past commitPullSettleTimeout on the read's installation's lock,
+// leaves the read's permit in its minute, logged, and the send is still counted on the other
+// installation, so the read then holds a permit of each. used is whether the read's permit is used
+// or given back. No send is refused; one that cannot be counted is still sent, and logged, and a
+// move that fails leaves the read's permit in its minute.
+type commitPullPacing struct {
+	pool   *store.Pool
+	known  int64
+	paidAt time.Time
+	paidIn time.Time
+	asked  atomic.Bool
+	used   atomic.Bool
+}
+
+// startCommitPulls is the pacing of a commit-pulls read, asked before the read sends anything.
+// installation is the one the read's GitHub client holds in memory for the repository
+// (githubapp.Client.KnownInstallation), which the read's token is minted for, or 0 where it holds
+// none. Where it is known, startCommitPulls takes the permit of the read's first request from that
+// installation's budget (TakeCommitPullRead), and answers ErrCommitPullPaced where the budget is
+// spent or cannot be read. Where none is known, the read starts unasked: no installation is known
+// without a request, and a refusal after the installation lookup and token mint would leave a later
+// read to send them again. No installation is stored for a later process to ask, since the
+// client's own entry is the one its token is minted for, and a stored one could name a budget the
+// read does not send on once GitHub moves the repository to another installation.
+func startCommitPulls(ctx context.Context, pool *store.Pool, installation int64) (*commitPullPacing, error) {
+	pacing := &commitPullPacing{pool: pool}
+	if installation <= 0 {
+		return pacing, nil
+	}
+	paidAt := time.Now()
+	minute, taken, err := takeCommitPullPermit(ctx, pool, installation, time.Time{}, false, time.Time{})
+	if err != nil {
+		slog.Warn("dispatch delivery: the commit-pulls budget was not read; the read does not start",
+			"installation", installation, "error", err)
+		return nil, fmt.Errorf("%w: %w", ErrCommitPullPaced, err)
+	}
+	if !taken {
+		return nil, ErrCommitPullPaced
+	}
+	pacing.known, pacing.paidAt, pacing.paidIn = installation, paidAt, minute
+	return pacing, nil
+}
+
+func (p *commitPullPacing) permit(ctx context.Context, installation int64) error {
+	var from time.Time
+	paid := !p.asked.Swap(true) && !p.paidAt.IsZero()
+	if paid && (installation <= 0 || installation == p.known) && !p.used.Swap(true) {
+		if time.Since(p.paidAt) < commitPullPrepaidSpan {
+			return nil
+		}
+		installation, from = p.known, p.paidIn
+	}
+	if paid && from.IsZero() {
+		p.settle(ctx)
+	}
+	err := errCommitPullOfNoInstallation
+	if installation > 0 {
+		err = countCommitPullRead(ctx, p.pool, installation, from)
+	}
+	switch {
+	case err != nil && !from.IsZero():
+		slog.Warn("dispatch delivery: a commit-pulls request is sent on its read's permit, left in the minute it was taken in",
+			"installation", installation, "error", err)
+	case err != nil:
+		slog.Warn("dispatch delivery: a commit-pulls request is sent without its permit counted",
+			"installation", installation, "error", err)
+	}
+	return nil
+}
+
+// settle gives back the permit startCommitPulls took where no send used it: at the read's first
+// send, before that send is counted, where it goes with another installation's token (permit); and
+// at the read's end, where the read's first request never went, as where a held rate limit or a
+// failed token mint stopped it. It runs past ctx's end, within commitPullSettleTimeout, so a caller
+// that left during the read still gets the permit back.
+func (p *commitPullPacing) settle(ctx context.Context) {
+	if p.paidAt.IsZero() || p.used.Swap(true) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitPullSettleTimeout)
+	defer cancel()
+	if err := returnCommitPullPermit(ctx, p.pool, p.known, p.paidIn); err != nil {
+		slog.Warn("dispatch delivery: a commit-pulls permit no request used was not given back",
+			"installation", p.known, "error", err)
+	}
+}
+
+var errCommitPullOfNoInstallation = errors.New("the request's token names no installation")

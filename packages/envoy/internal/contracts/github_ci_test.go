@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
-// githubFixtureBody is the fixture of scripts/fixtures/github named name, as the file holds it, and
-// the same body decoded as the webhook route decodes it.
 func githubFixtureBody(t *testing.T, name string) ([]byte, map[string]any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name))
@@ -26,11 +25,40 @@ func githubFixtureBody(t *testing.T, name string) ([]byte, map[string]any) {
 	return raw, body
 }
 
-// Each CI kind's delivery has one copy, a valid envelope on notifications.github.<owner>.<repo>.ci.
-// <event>.<action> (a status's state in place of its action), keyed on its delivery, whose payload
-// is the body as GitHub sent it, every byte of it. A pull request that does not move through the
-// merge queue, an event that is no CI kind, a status that names no state and a body that holds no
-// object named as its event have none.
+func TestGitHubCICopyReceiptRequiresDedicatedStreamEpoch(t *testing.T) {
+	_, body := githubFixtureBody(t, "recorded/workflow_job-completed.json")
+	input := GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: "receipt-test", Body: body}
+	const epoch int64 = 1797856935123456
+	item, err := GitHubCIReceiptForCopy(input, 17, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const subject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
+	dedicated := GitHubCIReceiptForDispatch(Envelope{Topic: "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed"}, item)
+	receipt, err := DecodeGitHubCIReceipt(subject, dedicated)
+	if err != nil || receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawEpoch != epoch || receipt.RawSequence != 17 {
+		t.Fatalf("decoded dedicated receipt = %+v, %v", receipt, err)
+	}
+	for _, invalid := range []int64{0, -1} {
+		if _, err := GitHubCIReceiptForCopy(input, 17, invalid); err == nil {
+			t.Errorf("copy constructor accepted epoch %d", invalid)
+		}
+	}
+
+	untagged := strings.Replace(item.Payload, `,"raw_epoch":1797856935123456`, "", 1)
+	if untagged == item.Payload {
+		t.Fatalf("receipt has no integer raw_epoch field: %s", item.Payload)
+	}
+	dedicated.Payload = untagged
+	if _, err := DecodeGitHubCIReceipt(subject, dedicated); err == nil {
+		t.Error("dedicated decoder accepted a receipt without an epoch")
+	}
+	item.Payload = untagged
+	if receipt, err := DecodeGitHubCIReceipt(item.Topic, item); err != nil || receipt.RawEpoch != 0 || receipt.RawSequence != 17 {
+		t.Errorf("legacy notification receipt = %+v, %v", receipt, err)
+	}
+}
+
 func TestEachCIDeliveryHasOneCopyOnItsGitHubLaneSubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -93,7 +121,98 @@ func TestEachCIDeliveryHasOneCopyOnItsGitHubLaneSubject(t *testing.T) {
 	}
 }
 
-// copyMarkerOf is the marker that stands for the copy of input's delivery (GithubCICopyMarker).
+func TestACICopyWithoutItsStoredBodyIsTheSameMessage(t *testing.T) {
+	t.Parallel()
+	const enqueued = "pull-request-opened-dotted-repository.json"
+	for _, row := range []struct {
+		event, fixture, action, summary string
+	}{
+		{GithubWorkflowJob, "recorded/workflow_job-waiting.json", "waiting", "workflow_job waiting scrubbed-login-1/elastic-machines-testing: 1000001 at 16c5286e"},
+		{GithubWorkflowRun, "recorded/workflow_run-completed.json", "completed", "workflow_run completed scrubbed-login-1/octo-repo: 1000006 at 3484a3fb"},
+		{"check_run", "recorded/check_run-rerequested.json", "rerequested", "check_run rerequested scrubbed-login-1/hello-world: 1000001 at d6fde929"},
+		{"check_suite", "recorded/check_suite-requested.json", "requested", "check_suite requested scrubbed-login-2/Hello-World: 1000001 at f95f852b"},
+		{"status", "status-example.json", "", "status success example-org/Hello-World: default at 6113728f"},
+		{"merge_group", "recorded/merge_group-checks_requested.json", "checks_requested", "merge_group checks_requested scrubbed-login-1/octo-repo: at 2ffea6db"},
+		{"pull_request", "pull-request-dequeued.json", "dequeued", "pull_request dequeued example-org/example-repo: #42 at 22222222"},
+		{"pull_request", enqueued, "enqueued", "pull_request enqueued example-org/example.repo: #42 at 11111111"},
+	} {
+		t.Run(row.event+" "+row.action, func(t *testing.T) {
+			t.Parallel()
+			raw, body := githubFixtureBody(t, row.fixture)
+			if row.fixture == enqueued {
+				body["action"] = "enqueued"
+			}
+			input := GithubEnvelopeInput{Event: row.event, Delivery: ciTestDelivery, Body: body, EventID: "copy", TraceID: "t"}
+			copied, ok := GithubCICopy(input, raw)
+			if !ok {
+				t.Fatal("UNKNOWN: the fixture's delivery has no copy")
+			}
+			input.EventID = "receipt"
+			receipt, err := GitHubCIReceiptForCopy(input, 7, 1)
+			if err != nil {
+				t.Fatalf("UNKNOWN: the fixture's delivery has no receipt: %v", err)
+			}
+			const place = 11
+			reference, err := GitHubCICopyReference(copied, receipt, place)
+			if err != nil {
+				t.Fatal(err)
+			}
+			named, ok := DecodeGitHubCICopyReference(reference.Topic, reference)
+			if !ok {
+				t.Fatalf("UNKNOWN: the reference %+v cannot be read", reference)
+			}
+			if named.ReceiptSequence != place {
+				t.Errorf("the reference names its receipt at %d, want %d", named.ReceiptSequence, place)
+			}
+			got := GitHubCICopyWithoutBody(reference, named)
+			if err := got.Validate(); err != nil {
+				t.Fatalf("the message is not valid: %v", err)
+			}
+			if got.Source != copied.Source || got.EventID != copied.EventID || got.SourceEventID != copied.SourceEventID ||
+				got.DedupeKey != copied.DedupeKey || got.Topic != copied.Topic {
+				t.Errorf("the message is %s %s of %s under %s on %s, want the copy's %s %s of %s under %s on %s",
+					got.Source, got.EventID, got.SourceEventID, got.DedupeKey, got.Topic,
+					copied.Source, copied.EventID, copied.SourceEventID, copied.DedupeKey, copied.Topic)
+			}
+			if !strings.HasPrefix(got.PayloadSummary, row.summary) || !strings.Contains(got.PayloadSummary, "; body left out") {
+				t.Errorf("the summary is %q, want it to begin %q and to say that the body is left out", got.PayloadSummary, row.summary)
+			}
+			var want, marker GithubCIMarker
+			if err := json.Unmarshal([]byte(GithubCICopyMarker(copied, input, len(raw), "too large").Payload), &want); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(got.Payload), &marker); err != nil {
+				t.Fatalf("read the payload %s: %v", got.Payload, err)
+			}
+			if marker.BodyOmitted == "" || strings.Contains(got.Payload, "body_bytes") {
+				t.Errorf("the payload is %s, want one that says why the body is left out and names no size", got.Payload)
+			}
+			want.BodyOmitted, want.BodyBytes, want.RepositoryNodeID, want.CheckRun = marker.BodyOmitted, 0, "", nil
+			if row.event == "status" || row.event == "pull_request" {
+				want.ObjectID = ""
+			}
+			if want.Action != row.action || !reflect.DeepEqual(marker, want) {
+				t.Errorf("the payload names %+v, want %+v with action %q", marker, want, row.action)
+			}
+		})
+	}
+}
+
+func TestTheReceiptOfACICopyIsOnItsRepositorysReceiptSubject(t *testing.T) {
+	t.Parallel()
+	for subject, want := range map[string]string{
+		"notifications.github.acme.widgets.ci.workflow_job.completed": "notifications.github.acme.widgets.ci.receipt",
+		"notifications.github.acme.my_repo.ci.status.a_b_c":           "notifications.github.acme.my_repo.ci.receipt",
+		"notifications.github.acme.widgets.ci.receipt":                "",
+		"notifications.github.acme.widgets.pr.7":                      "",
+		"notifications.agent.ses_other":                               "",
+	} {
+		if got := GitHubCICopyReceiptSubject(subject); got != want {
+			t.Errorf("the receipt of a copy on %s is on %q, want %q", subject, got, want)
+		}
+	}
+}
+
 func copyMarkerOf(t *testing.T, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
 	t.Helper()
 	copied, ok := GithubCICopy(input, nil)
@@ -103,10 +222,6 @@ func copyMarkerOf(t *testing.T, input GithubEnvelopeInput, bodyBytes int, reason
 	return GithubCICopyMarker(copied, input, bodyBytes, reason)
 }
 
-// A marker names what a reader needs to read the object of its delivery once: a status's id, its
-// commit and its context, by which GitHub reads it; a check run's id and head commit, with its
-// name, id and status in the envelope's summary; and a pull request's head, its head's sha. Only a
-// status's marker names an object by name.
 func TestACICopyMarkerNamesItsDeliverysObject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -160,9 +275,6 @@ func filtersTake(filters []string, subject string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return routing.Match(filter, subject) })
 }
 
-// GitHub's filters without the CI copies take, of every repository or of one, each kind of
-// GithubTopicKinds right after the repository and with more tokens after it, and no subject under
-// the ci kind, the copies' among them; a repository's take no other repository's.
 func TestGitHubFiltersWithoutCITakeEveryKindButTheCopies(t *testing.T) {
 	t.Parallel()
 	if !slices.Contains(GithubTopicKinds, GithubCIKind) {
@@ -187,9 +299,6 @@ func TestGitHubFiltersWithoutCITakeEveryKindButTheCopies(t *testing.T) {
 	}
 }
 
-// A session's topic of GitHub's lane whose kind token is a wildcard follows every kind but the CI
-// copies' (GithubTopicWithoutCI): its expansion takes pr.7 and no copy, while the topic as written
-// takes both; a topic that names a kind, ci among them, and one outside the lane stay as written.
 func TestASessionsGitHubWildcardFollowsEveryKindButTheCICopies(t *testing.T) {
 	t.Parallel()
 	pr := GithubSubject("acme", "widgets", "pr.7")
@@ -198,20 +307,20 @@ func TestASessionsGitHubWildcardFollowsEveryKindButTheCICopies(t *testing.T) {
 		if !filtersTake([]string{topic}, copied) {
 			t.Fatalf("%s does not take %s as written, so this proves nothing", topic, copied)
 		}
-		expanded := GithubTopicWithoutCI(topic)
+		expanded := GithubSessionTopics(topic)
 		if !filtersTake(expanded, pr) || filtersTake(expanded, copied) {
 			t.Errorf("%s expands to %q, which takes %s: %t and %s: %t; want true and false", topic, expanded, pr, filtersTake(expanded, pr), copied, filtersTake(expanded, copied))
 		}
-		if NamesGithubCI(topic) {
+		if NamesGithubNamedOnlyKind(topic) {
 			t.Errorf("%s names the CI kind", topic)
 		}
 	}
 	for _, topic := range []string{"notifications.github.acme.widgets.ci.>", "notifications.github.acme.widgets.pr.>", "notifications.dispatch.>", "notifications.github.acme.widgets.ci.workflow_job.completed"} {
-		if got := GithubTopicWithoutCI(topic); !slices.Equal(got, []string{topic}) {
+		if got := GithubSessionTopics(topic); !slices.Equal(got, []string{topic}) {
 			t.Errorf("%s expands to %q, want itself", topic, got)
 		}
 	}
-	if !NamesGithubCI("notifications.github.acme.widgets.ci.>") || !IsGithubCIKindSubject(copied) || IsGithubCIKindSubject(pr) {
+	if !NamesGithubNamedOnlyKind("notifications.github.acme.widgets.ci.>") || !IsGithubNamedOnlySubject(copied) || IsGithubNamedOnlySubject(pr) {
 		t.Error("the CI kind is not read where it is named")
 	}
 }
@@ -223,7 +332,7 @@ func TestGitHubCIKindCoversEverySubjectUnderTheKind(t *testing.T) {
 		"notifications.github.acme.widgets.ci.hook_deliveries",
 		"notifications.github.acme.widgets.ci.hook_deliveries.page.1",
 	} {
-		if !IsGithubCIKindSubject(subject) {
+		if !IsGithubNamedOnlySubject(subject) {
 			t.Errorf("%s is under the CI kind, but was not recognized", subject)
 		}
 	}
@@ -232,7 +341,7 @@ func TestGitHubCIKindCoversEverySubjectUnderTheKind(t *testing.T) {
 		"notifications.github.acme.widgets.pr.7",
 		"notifications.dispatch.acme.widgets.ci.hook_deliveries",
 	} {
-		if IsGithubCIKindSubject(subject) {
+		if IsGithubNamedOnlySubject(subject) {
 			t.Errorf("%s is not under the CI kind, but was recognized", subject)
 		}
 	}

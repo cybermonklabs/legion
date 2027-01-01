@@ -2,21 +2,16 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Unlike the positive test's ACCESS EXCLUSIVE mark holder, this control holds ACCESS SHARE,
-// starts the real migration with only the three drops appended, and waits for its DROP TABLE
-// ACCESS EXCLUSIVE request before starting the old call. The old call must queue behind that
-// request, not behind pgmigrate's preliminary SHARE UPDATE EXCLUSIVE first lock.
 func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
@@ -35,7 +30,7 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 	if err := holder.QueryRow(ctx, `select 'public.owner_lock_legacy_mark'::regclass::oid`).Scan(&markerOID); err != nil {
 		t.Fatalf("read the marker relation before its DROP: %v", err)
 	}
-	holderPID := int32(holder.Conn().PgConn().PID())
+	holderPID := int32(BackendPID(holder))
 	type markerLock struct {
 		PID      int32
 		Mode     string
@@ -97,11 +92,10 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldPID := int32(oldCall.Conn().PgConn().PID())
+	oldPID := int32(BackendPID(oldCall))
 	answered := make(chan error, 1)
 	callCtx, cancelCall := context.WithCancel(ctx)
 	callFinished := make(chan struct{})
-	// The old call's goroutine alone uses its transaction, and rolls it back.
 	go func() {
 		defer close(callFinished)
 		const exclusive = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
@@ -117,8 +111,6 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 		_ = oldCall.Rollback(context.Background())
 		answered <- err
 	}()
-	// A failure below cancels the old call and waits for its goroutine, which rolls the old call
-	// back, so the test's goroutine never touches the transaction while the call is in its query.
 	defer func() {
 		cancelCall()
 		<-callFinished
@@ -155,9 +147,9 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 		t.Fatalf("schema version = %d, want %d", got, ownerLockGateRetiredVersion)
 	}
 	callErr := testwait.Receive(t, "the old body after DROP committed", answered)
-	var pgErr *pgconn.PgError
-	if !errors.As(callErr, &pgErr) || pgErr.Code != "42P01" {
-		t.Fatalf("the old body after the real DROP-migration returned %v, want SQLSTATE 42P01; last marker locks=%+v", callErr, lastLocks)
+	state := ReadSQLState(callErr)
+	if !state.Is(pgerrcode.UndefinedTable) {
+		t.Fatalf("the old body after the real DROP-migration returned %v, want SQLSTATE %s; last marker locks=%+v", callErr, pgerrcode.UndefinedTable, lastLocks)
 	}
-	t.Logf("phase after commit: old call=%d SQLSTATE=%s error=%v detail=%s where=%s", oldPID, pgErr.Code, callErr, pgErr.Detail, pgErr.Where)
+	t.Logf("phase after commit: old call=%d SQLSTATE=%s error=%v detail=%s where=%s", oldPID, state.PgError().Code, callErr, state.PgError().Detail, state.PgError().Where)
 }

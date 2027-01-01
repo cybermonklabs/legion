@@ -9,15 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 )
 
-// The map file `envoy-dispatch premortem-convert --prevented-by` reads: one line for each risk, three
-// fields separated by one tab each, blank lines and lines opening with # skipped. A file of that
-// shape reads as its entries with the line each came from; every line of another shape is refused
-// naming its line, through the command table the binary dispatches on and before any database is
-// opened, with exit 1 and nothing written.
 func TestThePremortemMapFileIsRefusedNamingTheLine(t *testing.T) {
 	check := "dispatch://CORE-1/artifact/verification-md#b-c-visibility-kinds"
 	other := "dispatch://CORE-2/artifact/verification-md#b-k2"
@@ -33,7 +28,7 @@ func TestThePremortemMapFileIsRefusedNamingTheLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse a well-formed map: %v", err)
 	}
-	want := []api.PremortemEntry{
+	want := []documents.PremortemEntry{
 		{Risk: 0, Checks: []string{}, Reason: "No check covers a slice that ships nothing visible."},
 		{Risk: 8, Checks: []string{check, other}, Reason: "The kind census fails a kind with no predicate."},
 		{Risk: 3, Checks: []string{}, Reason: "A reason\twith a tab in it."},
@@ -48,8 +43,6 @@ func TestThePremortemMapFileIsRefusedNamingTheLine(t *testing.T) {
 		}
 	}
 
-	// Each refusal names what is wrong on the line: the count of its fields, the field by its place
-	// and the value it holds, the reason, the encoding.
 	for _, refused := range []struct {
 		name, line string
 		names      []string
@@ -86,8 +79,6 @@ func TestThePremortemMapFileIsRefusedNamingTheLine(t *testing.T) {
 		}
 	}
 
-	// The refusal of a missing flag is its first line, which names the flag; the usage that
-	// follows it names every flag.
 	var stdout, stderr bytes.Buffer
 	if code := runSubcommand(context.Background(), []string{"premortem-convert", "--issue", "CORE-1"},
 		envGetter(map[string]string{}), &stdout, &stderr); code != 2 || !graphstoretest.NamesAsAWord(strings.SplitN(stderr.String(), "\n", 2)[0], "--artifact") {

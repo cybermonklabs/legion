@@ -12,21 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func jjTools(t *testing.T, arms string) map[string]string {
 	t.Helper()
 	tools := testTools(t)
-	wrapper := filepath.Join(t.TempDir(), "jj")
-	script := "#!/bin/sh\n" +
-		"case \" $* \" in\n" + arms + "esac\n" +
-		"exec '" + tools["jj"] + "' \"$@\"\n"
-	if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	tools["jj"] = wrapper
+	tools["jj"] = jjWrapper(t, tools["jj"], "case \" $* \" in\n"+arms+"esac\n")
 	return tools
 }
 
@@ -39,9 +32,6 @@ func markerAtCheckoutTools(t *testing.T, record string) map[string]string {
 	return jjTools(t, "*' sparse reset '*)\n"+recordCheckoutMarker(record)+";;\n")
 }
 
-// cutShortCheckoutTools is testTools with a jj that intercepts `sparse reset`: it records whether
-// `.jj/legion-checkout` exists in record, copies the pre-staged partial directory into the
-// workspace (simulating files written before a kill, including a truncated file), and exits 137.
 func cutShortCheckoutTools(t *testing.T, record, partial string) map[string]string {
 	t.Helper()
 	return jjTools(t, "*' sparse reset '*)\n"+recordCheckoutMarker(record)+"  cp -RP '"+partial+"/.' .\n  exit 137\n;;\n")
@@ -163,7 +153,6 @@ func TestProvisionMarksAWorkspaceAsSoonAsItIsRegistered(t *testing.T) {
 	}
 	marker := filepath.Join(location.Dir, ".jj", checkoutMarkerFile)
 
-	// The step clock logs the registration's line as the configuration begins.
 	var markedAtConfiguration bool
 	stopped := req
 	stopped.Steps = NewSteps(newTestClock(), func(line string) {
@@ -189,7 +178,7 @@ func stopAfterTheAdd(t *testing.T, run *recordingRunner, req Request, location W
 	t.Helper()
 	record := filepath.Join(location.Dir, ".jj", createdFile)
 	realTools := run.tools
-	run.tools = jjTools(t, "*' workspace add '*)\n  '"+realTools["jj"]+"' \"$@\" || exit\n  mkfifo '"+record+"' || exit\n  exit 0\n;;\n")
+	run.tools = jjTools(t, "*' workspace add '*)\n  "+shellprefix.Literal(realTools["jj"])+" \"$@\" || exit\n  mkfifo '"+record+"' || exit\n  exit 0\n;;\n")
 	_, err := Provision(context.Background(), run, req)
 	run.tools = realTools
 	if err == nil || !strings.Contains(err.Error(), record+" is a fifo") {
@@ -275,11 +264,8 @@ func checkProvisionedIssueBookmarks(t *testing.T, run Runner, working Workspace,
 	}
 }
 
-// A marked, unfinished workspace is safe to replace because no role has started in it. Retry must
-// still start from origin's current branch state, which may have changed during the interruption.
 func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded(t *testing.T) {
 	t.Parallel()
-	// pushed is what pushRemoteBranch writes into the file it adds.
 	const pushed = "pushed from another clone\n"
 	afterTheAdd := func(damage func(t *testing.T, record string)) func(*testing.T, stopping) {
 		return func(t *testing.T, s stopping) {
@@ -344,9 +330,7 @@ func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
 		}},
 	}
 	for _, branch := range []struct {
-		name string
-		// first is the file a commit on the issue's branch adds on GitHub before the first
-		// provision, and retry the file one adds before the next; "" for none.
+		name         string
 		first, retry string
 	}{
 		{"a branch on GitHub", "branch.txt", ""},
@@ -383,8 +367,6 @@ func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
 				if listed := strings.TrimSpace(runSetup(t, location.Dir, "jj", "sparse", "list", "--ignore-working-copy", "-R", location.Dir)); listed != "" {
 					t.Fatalf("after the provision stopped %s, the workspace holds the sparse patterns %q, want none", stop.name, listed)
 				}
-				// What only the old workspace holds: a file in its .jj, which jj never checks out
-				// or snapshots, and its working-copy commit.
 				planted := filepath.Join(location.Dir, ".jj", "old-workspace")
 				if err := os.WriteFile(planted, nil, 0o644); err != nil {
 					t.Fatal(err)
@@ -472,19 +454,14 @@ func cutShortCheckout(t *testing.T, run *recordingRunner, req Request) {
 
 func TestProvisionRecoversFromAStoppedWorkspaceReset(t *testing.T) {
 	t.Parallel()
-	// pushed is what pushRemoteBranch writes into the file it adds.
 	const pushed = "pushed from another clone\n"
 	failing := func(command string) string {
 		return "*' " + command + " '*) echo 'the test fails jj " + command + "' >&2; exit 1 ;;\n"
 	}
 	stops := []struct {
-		name string
-		// command is the jj command that fails, and in the step it fails in.
-		command, in string
-		// branchless is a stop only the issue GitHub has no branch of reaches.
-		branchless bool
-		// aside is whether the stop leaves the workspace's directory renamed aside, and registered
-		// whether it leaves the workspace registered in the shared clone.
+		name              string
+		command, in       string
+		branchless        bool
 		aside, registered bool
 	}{
 		{name: "at its jj bookmark delete", command: "bookmark delete", in: "workspace-reset", branchless: true, registered: true},
@@ -663,9 +640,6 @@ func TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut(t *testing.T) {
 	}
 }
 
-// R3-5: a checked-out workspace with a planted `.jj/legion-checkout` (left by a crash between the
-// checkout's end and the marker's removal) has that marker removed on its next provision, so a
-// later agent sparse-clear and untracked file are kept across the provision after that.
 func TestProvisionRemovesTheMarkerOfAFinishedCheckout(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)

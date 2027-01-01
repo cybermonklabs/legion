@@ -1,5 +1,9 @@
 package mergebot
 
-// RestartForTest makes b as a process that just started: it has swept no repository and read no
-// head.
 func RestartForTest(b *Bot) { b.swept, b.sweep = nil, nil }
+
+// Drain is the mode of a drain whose id is id.
+func Drain(id string) string { return ModeDrain + ":" + id }
+
+// LandMessageForTest is landMessage: the message of the squash commit that lands member m of s.
+func LandMessageForTest(s Staging, m Member, urgent bool) string { return landMessage(s, m, urgent) }

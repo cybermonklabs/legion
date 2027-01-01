@@ -10,15 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// TestTheIndexPassRetractsThePointersOfABlockItMarksGone holds the block index to what a block
-// the version drops takes with it (spec requirement r-constraint-risk): a risk's
-// prevented_by at a check block and a requirement block's constrained_by to a constraint are each
-// retracted, in the pass's own transaction and under the version's event, once a version drops
-// the block, so the store holds neither now. The same risk's prevented_by at a check the version
-// keeps, and the constrained_by of a requirement it keeps, stand as they stood, and the pass
-// retracts nothing else.
 func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -30,13 +24,12 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 		constraint = "9a5e0000-0000-4000-8000-000000000002"
 	)
 
-	// version is a document of one block per line, each of the type it is named with.
 	version := func(blocks ...[2]string) blockDoc {
 		var doc blockDoc
 		var markdown strings.Builder
 		for _, block := range blocks {
 			line := block[0] + " " + block[1] + ".\n"
-			doc.blocks = append(doc.blocks, model.ArtifactBlock{ID: block[0], Type: block[1], From: markdown.Len(), To: markdown.Len() + len(line)})
+			doc.blocks = append(doc.blocks, pmdoc.BlockOffset{ID: block[0], Type: block[1], From: markdown.Len(), To: markdown.Len() + len(line)})
 			markdown.WriteString(line)
 		}
 		doc.markdown = markdown.String()
@@ -83,8 +76,6 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 	requireBlockState(t, document, "c-dropped", graphstore.StateGone, graphstore.VisibilityProject, []string{graphstore.StateLive, graphstore.StateGone})
 	requireBlockState(t, document, "r-dropped", graphstore.StateGone, graphstore.VisibilityProject, []string{graphstore.StateLive, graphstore.StateGone})
 
-	// The pass retracted the two pointers at the blocks it dropped, dated by the version and
-	// signed by its writer, under the event that recorded it, and nothing else.
 	var retracted []string
 	for _, tuple := range stated {
 		if tuple.Asserted {

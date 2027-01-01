@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,14 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// mergedHeadsProject is the project token the merged heads are read for, the claims' spelling,
-// whose records carry the Dispatch key it lowercases ("LEGION").
 const mergedHeadsProject = "legion"
 
 func mergedHead(digit string) string { return strings.Repeat(digit, 40) }
 
-// mergedHeadsRecord writes, through the record's and the store's own writes, what an issue's
-// record can name a merged head in.
 type mergedHeadsRecord struct {
 	t  *testing.T
 	st *Store
@@ -46,7 +43,7 @@ func (r mergedHeadsRecord) issue(key, tree string) {
 func (r mergedHeadsRecord) merged(key string, number int, head string) {
 	r.t.Helper()
 	r.write("record the merge of "+key, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		_, err := records.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: number, Head: head, SHA: mergedHead("e"), Base: "main", Repo: "acme/widgets"})
+		_, err := records.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: number, Head: head, HeadConfirmed: true, SHA: mergedHead("e"), Base: "main", Repo: "acme/widgets"})
 		return err
 	})
 }
@@ -55,12 +52,10 @@ func (r mergedHeadsRecord) pullRequest(key, branch string, number int, head stri
 	r.t.Helper()
 	r.write("record pull request #"+branch, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: key, Repo: "acme/widgets", Number: number,
-			Branch: branch, HeadSHA: head, Failing: []string{}})
+			Branch: branch, HeadSHA: head, HeadConfirmed: state == record.PullRequestMerged, Failing: []string{}})
 	})
 }
 
-// queuedStart queues a start of key's implementer on a next change, written with head as the
-// merged head the start subtracts ("" for a start that names none), as the workflow queues it.
 func (r mergedHeadsRecord) queuedStart(key, tree, head string) {
 	r.t.Helper()
 	row, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: tree, Role: claim.RoleImplementer, Generation: 1,
@@ -74,8 +69,6 @@ func (r mergedHeadsRecord) queuedStart(key, tree, head string) {
 	})
 }
 
-// nextChange writes key as a root on its next change, generation 2, whose branch starts from the
-// issue's own pull request number, merged at head (record.Issue.NextChangeStart).
 func (r mergedHeadsRecord) nextChange(key string, number int, head string) {
 	r.t.Helper()
 	putRunIssue(r.t, r.st, record.Issue{Key: key, Project: "LEGION", Tree: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
@@ -83,8 +76,6 @@ func (r mergedHeadsRecord) nextChange(key string, number int, head string) {
 		LastDispatchSeq: 1, NextChangeStart: record.Merge{Number: number, Base: "main", Head: head}})
 }
 
-// linkedMerge records, as key's merge snapshot, the merge at head of pull request number of
-// acme/deploy, another repository than key's, whose pull request key links.
 func (r mergedHeadsRecord) linkedMerge(key string, number int, head string) {
 	r.t.Helper()
 	r.write("record the linked merge of "+key, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -93,8 +84,6 @@ func (r mergedHeadsRecord) linkedMerge(key string, number int, head string) {
 	})
 }
 
-// delivery puts a claim of role on key in tree holding a pending task that starts the working copy
-// at the issue's branch with head as its merged head ("" for a task that starts nothing).
 func (r mergedHeadsRecord) delivery(key, tree string, role claim.Role, head string) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -104,7 +93,7 @@ func (r mergedHeadsRecord) delivery(key, tree string, role claim.Role, head stri
 	}
 	c := tmuxClaim(token)
 	c.Tree, c.Issue, c.Role = tree, key, role
-	if err := r.st.PutClaim(ctx, c); err != nil {
+	if _, err := r.st.PutClaim(ctx, c); err != nil {
 		r.t.Fatalf("put the claim %s: %v", token, err)
 	}
 	pending := supervise.Delivery{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: at(1)}
@@ -116,18 +105,7 @@ func (r mergedHeadsRecord) delivery(key, tree string, role claim.Role, head stri
 	}
 }
 
-// MergedHeads answers each merged head the issue's record names, each once and sorted, from every
-// place the record keeps one: the merge snapshot's head, also while a new pull request of the
-// issue stands open on its branch; the head of the merge a next change starts its branch from,
-// which a snapshot of a linked merge of another repository does not name, once the change's start
-// has cleared that merge's row and its queued start and delivery have ended; a head a start was
-// written with that no other place names, in a queued start's outbox row and in a pending task
-// delivery of one of the issue's claims, a claim of a child issue whose tree is its root's among
-// them; and the final head of a task's pull request that merged, never an open or a closed one's.
-// A record that names no merged head, or names only a value that is no commit id, answers none,
-// and so does an issue of another project or another issue's record. Each case fails where the
-// read drops the place it names, reads one place too many, or answers a head twice.
-func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
+func TestMergedHeadsAreConfirmedOwnRepositoryHeads(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	r := mergedHeadsRecord{t: t, st: st}
@@ -145,29 +123,28 @@ func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 			seed: func(issue string) {
 				r.issue(issue, issue)
 				r.pullRequest(issue, "legion/"+issue, 7, snapshot, record.PullRequestMerged)
-				// A pull request opened again from the branch replaces the merged one's row and
-				// saves its merge as the issue's snapshot (record.Postgres.PutPullRequest).
 				r.pullRequest(issue, "legion/"+issue, 8, mergedHead("4"), record.PullRequestOpen)
 			}},
-		{name: "a head only a queued start names, beside the snapshot's", issue: "LEGION-803", want: []string{started, snapshot},
+		{name: "the snapshot's head and another merged pull request's, in order", issue: "LEGION-815", want: []string{task, snapshot},
+			seed: func(issue string) {
+				r.issue(issue, issue)
+				r.merged(issue, 10, snapshot)
+				r.pullRequest(issue, "legion/"+issue+"-a", 11, task, record.PullRequestMerged)
+			}},
+		{name: "a queued start authorizes no exclusion beside the confirmed snapshot", issue: "LEGION-803", want: []string{snapshot},
 			seed: func(issue string) {
 				r.issue(issue, issue)
 				r.merged(issue, 7, snapshot)
 				r.queuedStart(issue, issue, started)
 			}},
 		{name: "the head of the merge a next change starts from, beside a snapshot of a linked merge of another repository", issue: "LEGION-811",
-			want: []string{startMerge, linked},
+			want: nil,
 			seed: func(issue string) {
-				// The run the change left merged the issue's own #7 and then acme/deploy#6990, the
-				// snapshot; the change's start cleared #7's row, and its queued start and that start's
-				// delivery have ended, so only the start merge names #7's head.
 				r.nextChange(issue, 7, startMerge)
 				r.linkedMerge(issue, 6990, linked)
 			}},
-		{name: "a head only a pending delivery of a claim of the issue names, beside the snapshot's", issue: "LEGION-805", want: []string{delivered, snapshot},
+		{name: "a pending delivery authorizes no exclusion beside the confirmed snapshot", issue: "LEGION-805", want: []string{snapshot},
 			seed: func(issue string) {
-				// The issue is a child of LEGION-804, whose tree its claims are in; the root's own
-				// claim holds another head, which is the root's and not the child's.
 				r.issue("LEGION-804", "LEGION-804")
 				r.issue(issue, "LEGION-804")
 				r.merged(issue, 7, snapshot)
@@ -193,8 +170,8 @@ func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 		{name: "each head once where every place names it", issue: "LEGION-808", want: []string{snapshot},
 			seed: func(issue string) {
 				r.issue(issue, issue)
-				r.pullRequest(issue, "legion/"+issue+"-a", 7, snapshot, record.PullRequestMerged)
-				r.merged(issue, 7, snapshot)
+				r.pullRequest(issue, "legion/"+issue+"-a", 9, snapshot, record.PullRequestMerged)
+				r.merged(issue, 9, snapshot)
 				r.queuedStart(issue, issue, snapshot)
 				r.delivery(issue, issue, claim.RoleImplementer, snapshot)
 			}},
@@ -207,6 +184,12 @@ func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 				r.queuedStart("LEGION-809", "LEGION-809", started)
 				r.delivery("LEGION-809", "LEGION-809", claim.RoleImplementer, delivered)
 			}},
+		{name: "a queued start alone authorizes no exclusion", issue: "LEGION-812",
+			seed: func(issue string) { r.issue(issue, issue); r.queuedStart(issue, issue, started) }},
+		{name: "a next change alone authorizes no exclusion", issue: "LEGION-813",
+			seed: func(issue string) { r.nextChange(issue, 7, startMerge) }},
+		{name: "a pending delivery alone authorizes no exclusion", issue: "LEGION-814",
+			seed: func(issue string) { r.issue(issue, issue); r.delivery(issue, issue, claim.RoleImplementer, delivered) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r.t = t
@@ -217,9 +200,67 @@ func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 			}
 		})
 	}
-	// The record of another project answers none for a project that does not record it, whatever
-	// its record names.
 	if got, err := st.MergedHeads(context.Background(), "acme", "LEGION-801"); err != nil || got != nil {
 		t.Fatalf("MergedHeads of acme's LEGION-801 = %q, %v; want none: legion records it", got, err)
+	}
+}
+
+func TestMergedHeadsRequireConfirmedOwnRepositoryEvidence(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	r := mergedHeadsRecord{t: t, st: st}
+	for i, tc := range []struct {
+		name, head, repo, github, source, state string
+		pull, confirmed, want                   bool
+	}{
+		{name: "unconfirmed snapshot", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/widgets"},
+		{name: "confirmed SHA-1 snapshot", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/widgets", confirmed: true, want: true},
+		{name: "confirmed SHA-256 snapshot", head: strings.Repeat("b", 64), repo: "acme/widgets", source: "acme/widgets", confirmed: true, want: true},
+		{name: "case insensitive snapshot", head: strings.Repeat("a", 40), repo: "acme/old", github: "Acme/Widgets", source: "ACME/widgets", confirmed: true, want: true},
+		{name: "linked snapshot", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/linked", confirmed: true},
+		{name: "missing issue identity", head: strings.Repeat("a", 40), source: "acme/widgets", confirmed: true},
+		{name: "missing snapshot identity", head: strings.Repeat("a", 40), repo: "acme/widgets", confirmed: true},
+		{name: "unconfirmed merged pull", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/widgets", pull: true, state: "merged"},
+		{name: "confirmed SHA-1 pull", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/widgets", pull: true, state: "merged", confirmed: true, want: true},
+		{name: "confirmed SHA-256 pull", head: strings.Repeat("b", 64), repo: "acme/widgets", source: "acme/widgets", pull: true, state: "merged", confirmed: true, want: true},
+		{name: "case insensitive pull", head: strings.Repeat("a", 40), repo: "acme/old", github: "Acme/Widgets", source: "ACME/widgets", pull: true, state: "merged", confirmed: true, want: true},
+		{name: "linked pull", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/linked", pull: true, state: "merged", confirmed: true},
+		{name: "missing pull issue identity", head: strings.Repeat("a", 40), source: "acme/widgets", pull: true, state: "merged", confirmed: true},
+		{name: "reopened pull", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/widgets", pull: true, state: "open", confirmed: true},
+		{name: "closed pull", head: strings.Repeat("c", 40), repo: "acme/widgets", source: "acme/widgets", pull: true, state: "closed", confirmed: true},
+		{name: "short id", head: strings.Repeat("a", 39), repo: "acme/widgets", source: "acme/widgets", confirmed: true},
+		{name: "long id", head: strings.Repeat("a", 65), repo: "acme/widgets", source: "acme/widgets", confirmed: true},
+		{name: "uppercase id", head: strings.Repeat("A", 64), repo: "acme/widgets", source: "acme/widgets", confirmed: true},
+		{name: "SHA-1 zeros", head: strings.Repeat("0", 40), repo: "acme/widgets", source: "acme/widgets", confirmed: true},
+		{name: "SHA-256 zeros", head: strings.Repeat("0", 64), repo: "acme/widgets", source: "acme/widgets", pull: true, state: "merged", confirmed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r.t = t
+			key := fmt.Sprintf("LEGION-%d", 900+i)
+			r.issue(key, key)
+			r.write("seed recorded merge evidence", func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if _, err := tx.Exec(ctx, `update issues set repo=$2, github_repo=$3 where key=$1`, key, tc.repo, tc.github); err != nil {
+					return err
+				}
+				if !tc.pull {
+					_, err := tx.Exec(ctx, `update issues set merge_number=7, merge_repo=$2, merge_head=$3, merge_head_confirmed=$4 where key=$1`,
+						key, tc.source, tc.head, tc.confirmed)
+					return err
+				}
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: tc.source, Number: 1000 + i,
+					Branch: "legion/" + key, HeadSHA: tc.head, State: record.PullRequestState(tc.state), Failing: []string{}}); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `update pull_requests set head_confirmed=$3 where issue=$1 and number=$2`, key, 1000+i, tc.confirmed)
+				return err
+			})
+			var want []string
+			if tc.want {
+				want = []string{tc.head}
+			}
+			if got, err := st.MergedHeads(t.Context(), mergedHeadsProject, key); err != nil || !slices.Equal(got, want) {
+				t.Fatalf("MergedHeads = %q, %v; want %q", got, err, want)
+			}
+		})
 	}
 }

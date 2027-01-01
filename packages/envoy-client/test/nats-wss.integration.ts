@@ -1,10 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
-import { nkeys } from "nats";
-import { awaitReady, stopProcess } from "./envoy-stack";
+import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../src/nats-connection";
+import { awaitReady, natsdAddresses, stopProcess } from "./envoy-stack";
 import { type NatsWssRoute, startNatsWssRoute } from "./nats-wss-route";
 import { startStallProxy } from "./stall-proxy";
 
@@ -15,6 +19,8 @@ const dnsCert = join(work, "dns-server.pem");
 const dnsKey = join(work, "dns-server.key");
 const log = join(work, "nats.log");
 const config = join(work, "nats.conf");
+const tlsLog = join(work, "tls.log");
+const tlsConfig = join(work, "tls.conf");
 const client = join(import.meta.dir, "nats-wss-client.ts");
 const user = nkeys.createUser();
 const seed = new TextDecoder().decode(user.getSeed());
@@ -22,6 +28,9 @@ const natsBin = process.env.NATS_SERVER_BIN ?? process.env.TESTNATS_SERVER_2_15_
 let server: Subprocess | undefined;
 let tcpUrl = "";
 let wssUrl = "";
+let tlsServer: Subprocess | undefined;
+let tlsUrl = "";
+let tlsMonitor = "";
 
 interface ProbeSettings {
   readonly trusted?: boolean;
@@ -30,6 +39,7 @@ interface ProbeSettings {
   readonly secondUrl?: string;
   readonly insecureEnvironment?: boolean;
   readonly caFile?: string;
+  readonly limitMs?: number;
 }
 
 async function probe(
@@ -54,7 +64,7 @@ async function probe(
   if (settings.trusted !== false) env.NODE_EXTRA_CA_CERTS = settings.caFile ?? cert;
   else delete env.NODE_EXTRA_CA_CERTS;
   const child = Bun.spawn([process.execPath, client], { env, stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 12_000);
+  const timer = setTimeout(() => child.kill("SIGKILL"), settings.limitMs ?? 12_000);
   try {
     const [code, stdout, stderr] = await Promise.all([
       child.exited,
@@ -140,21 +150,24 @@ function clusterConfig(
   `;
 }
 
-async function startClusterMember(
-  configPath: string,
-  logPath: string,
-  children: Subprocess[]
-): Promise<{ process: Subprocess; websocket: string; route: string }> {
+function spawnServer(configPath: string, logPath: string): Subprocess {
   const fd = openSync(logPath, "w");
-  let child: Subprocess;
   try {
-    child = Bun.spawn([natsBin, "-c", configPath, "-a", "127.0.0.1", "-p", "-1"], {
+    return Bun.spawn([natsBin, "-c", configPath, "-a", "127.0.0.1", "-p", "-1"], {
       stdout: fd,
       stderr: fd,
     });
   } finally {
     closeSync(fd);
   }
+}
+
+async function startClusterMember(
+  configPath: string,
+  logPath: string,
+  children: Subprocess[]
+): Promise<{ process: Subprocess; websocket: string; route: string }> {
+  const child = spawnServer(configPath, logPath);
   children.push(child);
   let websocket = "";
   let route = "";
@@ -232,6 +245,64 @@ async function finishDiscoverySession(
   return { code, output };
 }
 
+interface ClosedConnection {
+  readonly tls_version?: string;
+}
+
+async function closedConnections(monitor: string, count: number): Promise<ClosedConnection[]> {
+  let listed: ClosedConnection[] = [];
+  try {
+    await until(`the server to list ${count} closed connections`, async () => {
+      const answer = await fetch(`${monitor}/connz?state=closed`);
+      listed = ((await answer.json()) as { connections: ClosedConnection[] }).connections;
+      return listed.length >= count;
+    });
+  } catch (error) {
+    throw new Error(`the server listed ${Bun.inspect(listed)}`, { cause: error });
+  }
+  return listed;
+}
+
+const HANDSHAKE_GUARD_MS = 15_000;
+const ROLL_GUARD_MS = 150_000;
+
+test(
+  "a timed-out WSS handshake closes its socket",
+  async () => {
+    useRowGuard(HANDSHAKE_GUARD_MS);
+    const proxy = await startStallProxy("127.0.0.1:0");
+    try {
+      proxy.stallNext(1);
+      const outcome = await connectNats(
+        connect,
+        {
+          ...natsConnectionOptions({
+            servers: [proxy.url.replace("nats://", "wss://")],
+            name: "stalled-handshake",
+            credential: { kind: "seed", seed: { value: seed, source: "test" } },
+          }),
+          timeout: 5_000,
+        },
+        { ...NATS_DIAL_PLAN, budgetMs: 5_000 }
+      ).then(
+        async (connection) => {
+          await connection.close();
+          return "connected";
+        },
+        () => "rejected"
+      );
+      expect(outcome).toBe("rejected");
+      expect(proxy.connections).toHaveLength(1);
+      const [connection] = proxy.connections;
+      if (connection === undefined) throw new Error("the client did not reach the stalled socket");
+      await settled("the stalled socket to close before proxy cleanup", connection.closed);
+    } finally {
+      await proxy.close();
+    }
+  },
+  HANDSHAKE_GUARD_MS
+);
+
 describe("session NATS transports against nats-server", () => {
   beforeAll(async () => {
     const openssl = Bun.spawnSync(
@@ -294,23 +365,7 @@ describe("session NATS transports against nats-server", () => {
       }
     `
     );
-    const fd = openSync(log, "w");
-    try {
-      server = Bun.spawn(
-        [
-          process.env.NATS_SERVER_BIN ?? process.env.TESTNATS_SERVER_2_15_4 ?? "nats-server",
-          "-c",
-          config,
-          "-a",
-          "127.0.0.1",
-          "-p",
-          "-1",
-        ],
-        { stdout: fd, stderr: fd }
-      );
-    } finally {
-      closeSync(fd);
-    }
+    server = spawnServer(config, log);
     await awaitReady("nats-server", server, log, { timeoutMs: 15_000, tailLines: 20 }, async () => {
       const text = readFileSync(log, "utf8");
       const tcp = text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1];
@@ -323,10 +378,37 @@ describe("session NATS transports against nats-server", () => {
       wssUrl = websocket;
       return true;
     });
+    writeFileSync(
+      tlsConfig,
+      `
+      authorization { users = [{ nkey: ${JSON.stringify(user.getPublicKey())} }] }
+      http: "127.0.0.1:-1"
+      allow_non_tls: true
+      tls {
+        cert_file: ${JSON.stringify(cert)}
+        key_file: ${JSON.stringify(key)}
+      }
+    `
+    );
+    tlsServer = spawnServer(tlsConfig, tlsLog);
+    await awaitReady(
+      "nats-server that offers TLS",
+      tlsServer,
+      tlsLog,
+      { timeoutMs: 10_000, tailLines: 20 },
+      async () => {
+        const addresses = natsdAddresses(tlsLog);
+        if (addresses === undefined) return false;
+        tlsUrl = `tls://${addresses.client}`;
+        tlsMonitor = `http://${addresses.monitor}`;
+        return true;
+      }
+    );
   }, 30_000);
 
   afterAll(async () => {
     if (server !== undefined) await stopProcess(server, "SIGTERM");
+    if (tlsServer !== undefined) await stopProcess(tlsServer, "SIGTERM");
   }, 30_000);
 
   test("a trusted WSS client authenticates and receives a message", async () => {
@@ -338,6 +420,13 @@ describe("session NATS transports against nats-server", () => {
     const result = await probe(tcpUrl);
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
   }, 15_000);
+
+  test("a tls:// server that offers TLS without requiring it admits the client over TLS, again after a reconnect", async () => {
+    const result = await probe(tlsUrl, { reconnect: true, limitMs: 4_000 });
+    expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
+    const connections = await closedConnections(tlsMonitor, 2);
+    expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
+  });
 
   test("a Pi session registers over WSS and TCP", async () => {
     await probeHost("pi", wssUrl);
@@ -359,144 +448,135 @@ describe("session NATS transports against nats-server", () => {
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
   }, 15_000);
 
-  test("a timed-out WSS handshake closes its socket", async () => {
-    const proxy = await startStallProxy(new URL(wssUrl).host);
-    try {
-      proxy.stallNext(1);
-      const result = await probe(proxy.url.replace("nats://", "wss://"));
-      expect(result.code).not.toBe(0);
-      const deadline = performance.now() + 2_000;
-      while (
-        proxy.connections.some((connection) => connection.closedAt === undefined) &&
-        performance.now() < deadline
-      ) {
-        await Bun.sleep(25);
-      }
-      expect(proxy.connections).toHaveLength(1);
-      expect(proxy.connections[0]?.closedAt).toBeDefined();
-    } finally {
-      await proxy.close();
-    }
-  }, 15_000);
-
-  test("WSS ignores an advertised address after backend loss, with a discovery-following control", async () => {
-    const children: Subprocess[] = [];
-    let attempts = 0;
-    let cleartextAttempts = 0;
-    const trap = Bun.listen({
-      hostname: "127.0.0.1",
-      port: 0,
-      socket: {
-        data(socket, bytes) {
-          if (bytes[0] === 22) attempts += 1;
-          else cleartextAttempts += 1;
-          socket.end();
+  test(
+    "WSS ignores an advertised address after backend loss, with a discovery-following control",
+    async () => {
+      useRowGuard(ROLL_GUARD_MS);
+      const children: Subprocess[] = [];
+      let attempts = 0;
+      let cleartextAttempts = 0;
+      let unavailable = Promise.withResolvers<void>();
+      let advertisedDial = Promise.withResolvers<void>();
+      const serverName = Promise.withResolvers<string>();
+      const trap = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data(socket, bytes) {
+            if (bytes[0] === 22) {
+              attempts += 1;
+              advertisedDial.resolve();
+            } else cleartextAttempts += 1;
+            socket.end();
+          },
         },
-      },
-    });
-    let route: NatsWssRoute | undefined;
-    try {
-      route = await startNatsWssRoute(dnsCert, dnsKey);
-      const wssRoute = route;
-      const configuredAdvertisement = new URL(wssRoute.url).host;
-      const internalAdvertisement = `127.0.0.1:${trap.port}`;
-      const memberConfig = (name: string, advertise: string, routes: string[]) => {
-        const path = join(work, `${name}.conf`);
-        writeFileSync(path, clusterConfig(name, -1, -1, advertise, routes));
-        return path;
-      };
-      const internal = await startClusterMember(
-        memberConfig("internal", internalAdvertisement, []),
-        join(work, "internal.log"),
-        children
-      );
-
-      // Each session meets the same transition: it connects through the route to a member
-      // whose cluster advertises the internal address; that member stops, the route has no
-      // backend for a moment, as a load balancer during a roll can, and then a replacement.
-      const roll = async (name: string, discovery: boolean) => {
-        const first = await startClusterMember(
-          memberConfig(`${name}-first`, configuredAdvertisement, [`nats://${internal.route}`]),
-          join(work, `${name}-first.log`),
-          children
-        );
-        wssRoute.pointTo(first.websocket);
-        const logPath = join(work, `${name}-session.log`);
-        const session = await startDiscoverySession(
-          wssRoute.url,
-          internalAdvertisement,
-          discovery,
-          logPath,
-          children
-        );
-        const replacement = await startClusterMember(
-          memberConfig(`${name}-replacement`, configuredAdvertisement, []),
-          join(work, `${name}-replacement.log`),
-          children
-        );
-        const before = attempts;
-        wssRoute.pointTo(undefined);
-        await stopProcess(first.process, "SIGTERM");
-        await Bun.sleep(1_500);
-        wssRoute.pointTo(replacement.websocket);
-        const result = await finishDiscoverySession(session, logPath);
-        await stopProcess(replacement.process, "SIGTERM");
-        return { ...result, internalDials: attempts - before };
-      };
-
-      // The certificate is trusted but names only localhost. The IP probe reaches the same route
-      // and must fail, while the copied ClientHello proves the successful dial sent localhost as SNI.
-      const sniMember = await startClusterMember(
-        memberConfig("sni", configuredAdvertisement, []),
-        join(work, "sni.log"),
-        children
-      );
-      wssRoute.pointTo(sniMember.websocket);
-      const hostname = await probe(wssRoute.url, { caFile: dnsCert });
-      if (hostname.code !== 0)
-        throw new Error(
-          `trusted hostname exited ${hostname.code}: ${hostname.stdout}\n${hostname.stderr}`
-        );
-      expect(hostname.stdout).toContain("delivered");
-      const sniDeadline = performance.now() + 2_000;
-      while (!wssRoute.serverNames.includes("localhost") && performance.now() < sniDeadline) {
-        await Bun.sleep(25);
-      }
-      expect(wssRoute.serverNames).toContain("localhost");
-      const beforeIp = wssRoute.connections;
-      const ip = await probe(wssRoute.ipUrl, { caFile: dnsCert });
-      expect(wssRoute.connections).toBeGreaterThan(beforeIp);
-      expect(ip.code).not.toBe(0);
-      expect(ip.stdout).not.toContain("delivered");
-      expect(ip.stderr).toMatch(/certificate|hostname|alt.?name|TLS/i);
-      await stopProcess(sniMember.process, "SIGTERM");
-
-      // The control follows discovery and dials the internal address, which an actor's egress
-      // refuses; the production session dials only the configured name and delivers.
-      const control = await roll("control", true);
-      expect(control.internalDials).toBeGreaterThan(0);
-      const session = await roll("session", false);
-      if (session.code !== 0)
-        throw new Error(`WSS session exited ${session.code}: ${session.output}`);
-      expect(session.output).toBe("connected\ndelivered\n");
-      expect(session.internalDials).toBe(0);
-      expect(cleartextAttempts).toBe(0);
-    } finally {
+      });
+      let route: NatsWssRoute | undefined;
       try {
-        for (const child of children.reverse()) {
-          if (child.exitCode === null && child.signalCode === null) {
-            await stopProcess(child, "SIGTERM");
-          }
-        }
+        route = await startNatsWssRoute(dnsCert, dnsKey, {
+          noBackend: () => unavailable.resolve(),
+          serverName: serverName.resolve,
+        });
+        const wssRoute = route;
+        const configuredAdvertisement = new URL(wssRoute.url).host;
+        const internalAdvertisement = `127.0.0.1:${trap.port}`;
+        const memberConfig = (name: string, advertise: string, routes: string[]) => {
+          const path = join(work, `${name}.conf`);
+          writeFileSync(path, clusterConfig(name, -1, -1, advertise, routes));
+          return path;
+        };
+        const internal = await startClusterMember(
+          memberConfig("internal", internalAdvertisement, []),
+          join(work, "internal.log"),
+          children
+        );
+
+        const roll = async (name: string, discovery: boolean) => {
+          const first = await startClusterMember(
+            memberConfig(`${name}-first`, configuredAdvertisement, [`nats://${internal.route}`]),
+            join(work, `${name}-first.log`),
+            children
+          );
+          wssRoute.pointTo(first.websocket);
+          const logPath = join(work, `${name}-session.log`);
+          const session = await startDiscoverySession(
+            wssRoute.url,
+            internalAdvertisement,
+            discovery,
+            logPath,
+            children
+          );
+          const replacement = await startClusterMember(
+            memberConfig(`${name}-replacement`, configuredAdvertisement, []),
+            join(work, `${name}-replacement.log`),
+            children
+          );
+          const before = attempts;
+          unavailable = Promise.withResolvers<void>();
+          advertisedDial = Promise.withResolvers<void>();
+          wssRoute.pointTo(undefined);
+          await stopProcess(first.process, "SIGTERM");
+          await settled(
+            discovery
+              ? "a dial to the advertised address"
+              : "a dial to the route without a backend",
+            discovery ? advertisedDial.promise : unavailable.promise
+          );
+          wssRoute.pointTo(replacement.websocket);
+          const result = await finishDiscoverySession(session, logPath);
+          await stopProcess(replacement.process, "SIGTERM");
+          return { ...result, internalDials: attempts - before };
+        };
+
+        const sniMember = await startClusterMember(
+          memberConfig("sni", configuredAdvertisement, []),
+          join(work, "sni.log"),
+          children
+        );
+        wssRoute.pointTo(sniMember.websocket);
+        const hostname = await probe(wssRoute.url, { caFile: dnsCert });
+        if (hostname.code !== 0)
+          throw new Error(
+            `trusted hostname exited ${hostname.code}: ${hostname.stdout}\n${hostname.stderr}`
+          );
+        expect(hostname.stdout).toContain("delivered");
+        expect(await settled("the routed ClientHello's server name", serverName.promise)).toBe(
+          "localhost"
+        );
+        const beforeIp = wssRoute.connections;
+        const ip = await probe(wssRoute.ipUrl, { caFile: dnsCert });
+        expect(wssRoute.connections).toBeGreaterThan(beforeIp);
+        expect(ip.code).not.toBe(0);
+        expect(ip.stdout).not.toContain("delivered");
+        expect(ip.stderr).toMatch(/certificate|hostname|alt.?name|TLS/i);
+        await stopProcess(sniMember.process, "SIGTERM");
+
+        const control = await roll("control", true);
+        expect(control.internalDials).toBeGreaterThan(0);
+        const session = await roll("session", false);
+        if (session.code !== 0)
+          throw new Error(`WSS session exited ${session.code}: ${session.output}`);
+        expect(session.output).toBe("connected\ndelivered\n");
+        expect(session.internalDials).toBe(0);
+        expect(cleartextAttempts).toBe(0);
       } finally {
         try {
-          await route?.close();
+          for (const child of children.reverse()) {
+            if (child.exitCode === null && child.signalCode === null) {
+              await stopProcess(child, "SIGTERM");
+            }
+          }
         } finally {
-          trap.stop(true);
+          try {
+            await route?.close();
+          } finally {
+            trap.stop(true);
+          }
         }
       }
-    }
-  }, 150_000);
+    },
+    ROLL_GUARD_MS
+  );
 
   test("WSS refuses an untrusted server certificate", async () => {
     const result = await probe(wssUrl, { trusted: false });

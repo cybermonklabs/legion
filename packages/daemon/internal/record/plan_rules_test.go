@@ -9,13 +9,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The task that merges is one rule (StoredPlan.MergingTask): the one task no task needs, whatever
-// the plan's count of tasks, and none where no task, or more than one, is such a task. A task is
-// read by its id through one lookup (StoredPlan.TaskOf), which a plan that is not there answers
-// with no task.
 func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
+	t.Parallel()
 	task := func(id string, needs ...string) PlanTask { return PlanTask{Task: id, Needs: needs} }
 	for _, tc := range []struct {
 		name  string
@@ -50,18 +48,8 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	}
 }
 
-// A task stands where its place's phase is (at), and a held or a stopped task stands held from
-// that phase: for its hold's reason, or for its stop (HoldTaskStopped). A held or stopped task
-// whose hold came from no phase the record knows (PlanTask.HoldOriginUnknown) stands held from no
-// phase, for the same reason, though its place at no act derives admitted, and its issue stands at
-// held (StandsAtOf), where a hold from admitted stands at admitted; the datum moves no other task.
-// It is the one reading of a task's standing, which the workflow's copy of an issue read for one
-// task and the derivation of an issue's phase from its tasks each take.
-//
-// The fault it catches is an unknown origin read as the admitted of no act (its control:
-// TaskStanding's `from = ""` read as `from = phase.Admitted`, under which the unknown rows stand
-// held from admitted and at admitted).
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		at      phase.Phase
 		state   TaskState
@@ -92,15 +80,6 @@ func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 	}
 }
 
-// StartHeldByChildren is the one rule of whether a task's start at a phase is held by its issue's
-// wait on its open children: the issue holds a wait (WaitsOnChildren, its own record of the wait,
-// never the copy of its phase), the task is the wait's owner by its stored identity
-// (ChildrenWait.Owner, PlanTask.ID) and running (StandingOfTask), and the phase is the start the
-// issue's wait holds (ChildrenWait.Start), whatever the plan's count of tasks. Another running task
-// at that phase, a task of the owner's name at another generation and a run with no plan rows,
-// whose wait can name no task, hold none. Each id is the one the store's read of the plan gives
-// (PlanTask.ID), as the workflow reads it: the plan of planIssue holds a, b and h at generation 1,
-// and a at generation 2.
 func TestStartHeldByChildren(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -180,11 +159,8 @@ func TestStartHeldByChildren(t *testing.T) {
 	}
 }
 
-// A plan whose tasks hold no one task that merges (two tasks no task needs, which plan.Supported
-// refuses at register_plan) has no pull request of its merge: each read of it answers none, and
-// the read of the merges of several issues answers the others' and none of its, rather than
-// failing for every issue it was asked with (the one rule, StoredPlan.MergingTask).
 func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -221,6 +197,61 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		merges, err := records.PullRequestsOf(ctx, tx, []string{planIssue, noPlan.Key})
 		if err != nil || len(merges) != 1 || merges[noPlan.Key].Number != alone.Number {
 			t.Fatalf("the merge pull requests of %s and %s = %+v, %v, want #%d of %s alone", planIssue, noPlan.Key, merges, err, alone.Number, noPlan.Key)
+		}
+	})
+}
+
+func TestAnExplicitMergeOptOutSurvivesAnImageRollbackAndPlanCarry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const version = 20261228153459
+	inTx(t, st, func(tx pgx.Tx) {
+		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: 1, Task: "delivery", PlanVersion: 1, State: TaskWaiting},
+			{Issue: planIssue, Generation: 1, Task: "inspection", PlanVersion: 1, State: TaskWaiting, DoesNotMerge: true},
+		}, nil)
+	})
+	down, err := migrations.WayBack(version)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, down)
+	must(t, err)
+	_, err = st.Migrate(ctx)
+	must(t, err)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 3, false))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, generation := range []uint64{1, 2, 3} {
+			p := readPlan(t, tx, planIssue, generation)
+			if !p.TaskMerges("delivery") || p.TaskMerges("inspection") {
+				t.Fatalf("generation %d merges %v, want delivery without inspection", generation, p.MergingTasks())
+			}
+		}
+	})
+	cutover, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, cutover)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, down)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, `alter table plan_tasks drop column does_not_merge`)
+	must(t, err)
+	_, err = st.Migrate(ctx)
+	must(t, err)
+	inTx(t, st, func(tx pgx.Tx) {
+		v := PlanVersion{Issue: planIssue, Generation: 4, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: 4, Task: "delivery", PlanVersion: 1, State: TaskWaiting},
+			{Issue: planIssue, Generation: 4, Task: "inspection", PlanVersion: 1, State: TaskWaiting, DoesNotMerge: true},
+		}, nil)
+		p := readPlan(t, tx, planIssue, 4)
+		if !p.TaskMerges("delivery") || p.TaskMerges("inspection") {
+			t.Fatalf("plan after the table's merge option was recreated merges %v, want only delivery", p.MergingTasks())
 		}
 	})
 }

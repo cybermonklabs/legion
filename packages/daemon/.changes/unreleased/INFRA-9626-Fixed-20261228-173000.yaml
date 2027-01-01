@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The daemon's intake handles and confirms only the messages that its own consumer delivered. It
+  logs `nats reader ignored a message that its own consumer did not deliver` for any other, at most
+  once a minute. No header of a stored message ends the intake. It still stops where its consumer was
+  deleted.
+time: 2026-12-28T17:30:00Z
+custom:
+  Issue: INFRA-9626

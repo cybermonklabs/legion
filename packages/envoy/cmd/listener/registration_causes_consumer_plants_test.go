@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -10,17 +12,14 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A filter write whose fence ends unconfirmed: the relay's settle after the restart a new epoch
-// makes on the answering listener, whose read of the row after its write fails (left unjudged),
-// and an unsubscribe's refollow on a second listener whose fence read fails the same way.
 func plantFilterUnconfirmed(t *testing.T) {
 	const second = "notifications.team.causes-second"
 	interests := &causeReadFault{}
@@ -30,8 +29,6 @@ func plantFilterUnconfirmed(t *testing.T) {
 
 	var plant atomic.Bool
 	c.a.hooks.afterStoredRowRead.set(func(string) {
-		// The relay restart's own read of the row is this one; the fence's read after its write
-		// is the next read of the key.
 		if plant.CompareAndSwap(true, false) {
 			interests.arm(s.id, errCausePlantedRead)
 		}
@@ -63,50 +60,39 @@ func plantFilterUnconfirmed(t *testing.T) {
 	}
 	b.hooks.afterFilterUpdate.set(nil)
 	requireCauseLogged(t, b, s, causeFilterUnjudged, unjudged)
-	// B's unjudged write reaches A through B's rewrite of the entry, made off this goroutine.
 	b.deps.consumers.rewrites.await(testwait.Context(t))
 	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	c.fullThenUnchanged(t, s, "an unsubscribe's filter write left unjudged on a second listener")
 }
 
-// The consumer missing at the relay: the server removes the session's consumer, as its inactive
-// threshold does, and the relay pauses with no consumer.
 func plantConsumerMissing(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "missing", "notifications.team.causes")
 	c.keep(t, s)
-	paused := c.a.logCount(causeRelayPausedNoConsumer, s.id)
+	missed := c.a.logCount(relayFoundNoConsumer, s.id)
 	if err := c.js(t).DeleteConsumer(bus.Stream, s.consumer); err != nil {
 		t.Fatalf("remove the consumer of %s: %v", s.id, err)
 	}
-	awaitCauseLog(t, c.a, s, causeRelayPausedNoConsumer, paused)
-	c.register(t, s, "the registration after the relay paused with no consumer", wantFullPath)
+	awaitCauseLog(t, c.a, s, relayFoundNoConsumer, missed)
+	c.register(t, s, "the registration after the relay found no consumer", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
-// The lines A's relay writes when it hears a delete of its session's consumer: the pull that waited
-// on the consumer ends, and the restart that follows pauses where the consumer is gone
-// (sessionRelays.restartFailed).
-const (
-	causeRelayPullEnded = "session relay pull ended; restarting at the ack floor"
-	causeRelayPaused    = "session relay paused: the session has no consumer; its next registration creates one"
-)
+const causeRelayPullEnded = "session relay pull ended; restarting at the ack floor"
 
-// reapOnSecond plays rig B's session reaper on s: B deletes s's entry and then its consumer, and a
-// registration of s on rig A lands between B's read of the deleted entry and B's delete of the
-// consumer, so B's repair after the delete runs (deleteConsumer). arm sets the fault of B's repair
-// once the delete is answered, and disarm clears it once the repair's fence has ended; either may
-// be nil. It returns once the rewrites of the entry B's repair asked for have ended, since those
-// are how B's delete and repair reach A, and once A's relay has heard the delete and ended the
-// restart it makes for it. The registration in the race restarts A's relay, whose new pull waits
-// on the consumer when B deletes it (holdBetweenPulls holds one request only), so A's relay hears
-// the delete and pauses, or pulls again from the consumer B's repair made, at a moment nothing else
-// orders: a pause that marked the session during the row's next full registration left that
-// registration unkept, and a restart's consumer read could land in the next heartbeat's window.
-func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm, disarm func()) {
+func (c *heldPullCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm, disarm func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	dropped := make(chan struct{}, 1)
+	c.a.hooks.afterRunDropped.set(func(sessionID string) {
+		if sessionID == s.id {
+			select {
+			case dropped <- struct{}{}:
+			default:
+			}
+		}
+	})
 	if err := b.harness.sessions.Delete(ctx, s.id); err != nil {
 		t.Fatalf("delete the entry of %s on the second listener: %v", s.id, err)
 	}
@@ -114,14 +100,24 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		_, state := c.a.harness.sessions.Lookup(s.id)
 		return state == session.Gone
 	})
-	var heard, paused, beforeDelete int
+	awaitRegistrationMemory(t, c.a, 0, "the session's entry was deleted")
+	testwait.Receive(t, "A's relay loop to drop the run of the deleted entry", dropped)
+	c.a.hooks.afterRunDropped.set(nil)
+	var heard, missed, beforeDelete int
 	b.hooks.beforeConsumerDelete.set(func(sessionID string) {
 		if sessionID == s.id {
+			sent := c.pulls.Sent()
 			c.register(t, s, "the registration that lands between the second listener's read of the deleted entry and its delete of the consumer", wantFullPath)
+			if c.heldPull != nil {
+				c.heldPull()
+			}
+			testwait.Eventually(t, "the relay run that registration starts to send its pull request", func() bool { return c.pulls.Sent() > sent })
 			awaitPulled(t, c.a.consumers, []string{s.id})
+			c.register(t, s, "the next heartbeat, which finds the consumer there again", wantFullPath)
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
-			heard, paused = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(causeRelayPaused, s.id)
+			heard, missed = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(relayFoundNoConsumer, s.id)
 			beforeDelete = c.wire.syncRig(t, c.a.sessionConsumerRig)
+			c.holdRelayLoop(t)
 		}
 	})
 	b.hooks.beforeDeleteRepair.set(func(sessionID string) {
@@ -139,7 +135,7 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		b.hooks.beforeDeleteRepair.set(nil)
 		b.hooks.afterDeleteRepairFence.set(nil)
 	}()
-	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil) {
+	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil, nil) {
 		t.Fatalf("the second listener's delete of the consumer of %s did not reach its repair", s.id)
 	}
 	b.deps.consumers.rewrites.await(ctx)
@@ -148,19 +144,17 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		return c.a.logCount(causeRelayPullEnded, s.id) > heard
 	})
 	pull := causePullSubject(s.consumer)
-	testwait.Eventually(t, "A's relay to end its restart after the delete: paused, or pulling from the consumer B's repair made", func() bool {
-		if c.a.logCount(causeRelayPaused, s.id) > paused {
+	testwait.Eventually(t, "A's relay to end its restart after the delete: with no consumer found, or pulling from the consumer B's repair made", func() bool {
+		if c.a.logCount(relayFoundNoConsumer, s.id) > missed {
 			return true
 		}
 		return slices.Contains(c.wire.log[beforeDelete:c.wire.syncRig(t, c.a.sessionConsumerRig)], pull)
 	})
 }
 
-// The consumer missing, met outside the relay: a second listener's repair after its delete whose
-// Ensure the server answers with an error, so the consumer stays deleted.
 func plantConsumerMissingOffRelay(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "missing-off-relay", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
 	b := c.second(t, causeRigConfig{})
@@ -181,10 +175,6 @@ func plantConsumerMissingOffRelay(t *testing.T) {
 	c.fullThenUnchangedAfterRestart(t, s, "a second listener's repair whose Ensure the server refused")
 }
 
-// The consumer created again at a new start: the relay's restart at the ack floor, which the
-// session's answer to the paused relay's probe of an unanswered frame after an answered one makes,
-// creates the consumer again at the unanswered frame's sequence; and a second listener's
-// registration of the session whose repair creates the consumer again after a delete raced it.
 func plantConsumerRecreated(t *testing.T) {
 	relayClock := clocktest.New(time.Now())
 	c := newCauseCase(t, causeRigConfig{relayClock: relayClock})
@@ -223,19 +213,7 @@ func plantConsumerRecreated(t *testing.T) {
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
-// recreateAtFloor has the relay of s on rig A, whose relay clock is relayClock, create its consumer
-// again at a new start, as its restart at the ack floor does once the session answers the probe of
-// an unanswered frame that follows an answered one: a stand-in of the session answers one frame and
-// leaves the next unanswered, the relay pauses once that frame's receipt wait passes, and once its
-// first backoff does it sends that frame again as its probe, on the consumer it has
-// (sessionRelays.probeNATS). The stand-in answers the probe with its receipt alone, which takes the
-// restart (relayRewindReply) and acknowledges nothing, so the restart finds the frame still awaiting
-// its ack and creates the consumer at the frame's sequence. A done could reach the server first, and
-// a restart that finds nothing awaiting an ack keeps the consumer
-// (bus.SessionConsumers.RestartAtFloor). The stand-in then answers the frame the restart sends
-// again, and the call returns once the consumer has acknowledged it, answering that sequence, the
-// consumer's new start.
-func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake) uint64 {
+func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake, created ...func()) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
 	var answering atomic.Bool
@@ -263,14 +241,12 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 	answering.Store(false)
 	missed, unanswered := c.a.storeEvent(t, agent)
 	standIn.receive(t, 1)
-	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
-	relayClock.Advance(relayReceiptWait)
-	relayClock.AwaitArmedAt(t, "the paused relay's probe deadline", relayClock.Now().Add(relayPauseFirst))
-	relayClock.Advance(relayPauseFirst)
+	relayClock.Set(expireReceiptWaitIntoPause(t, relayClock, relayPauseFirst))
 	probe := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{probe}, missed)
 	answering.Store(true)
-	standIn.reply(probe, relayReplyReceived)
+	leavePullWaiting(t, c.a.harness.client.Conn, s.id)
+	standIn.reply(probe, bus.RelayReplyReceived)
 	testwait.Until(t, fmt.Sprintf("the session's answer to the probe to create the consumer of %s again at %d", s.id, unanswered), func() (string, bool) {
 		info, err := c.a.consumers.Info(ctx, s.id)
 		if err != nil {
@@ -278,16 +254,17 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 		}
 		return fmt.Sprintf("start %d", info.Config.OptStartSeq), info.Config.OptStartSeq == unanswered
 	})
+	for _, then := range created {
+		then()
+	}
 	requireFrames(t, standIn.receive(t, 1), missed)
 	acked(unanswered)
 	return unanswered
 }
 
-// The consumer deleted and created again by another listener: a second listener's session reaper
-// deletes the consumer, and its repair creates it again for the registration that landed between.
 func plantConsumerDeletedAndCreated(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "deleted-created", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	standIn := startSessionStandIn(t, c.url, s.id, answerDone)
 	before, err := c.a.consumers.Info(testwait.Context(t), s.id)
@@ -312,6 +289,7 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 		t.Fatalf("B recreated the consumer at %d, want a new start past %d", info.Config.OptStartSeq, before.Config.OptStartSeq)
 	}
 	answer := c.register(t, s, "the registration after a second listener deleted the consumer and created it again", wantFullPath)
+	c.resumeRelayLoop()
 	if answer.Delivery == nil || answer.Delivery.ConsumerStart != info.Config.OptStartSeq {
 		t.Errorf("the full registration after the repair answered %s, want the consumer's start %d", answer.raw, info.Config.OptStartSeq)
 	}
@@ -319,20 +297,12 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 	if err != nil || entry.ConsumerStart != info.Config.OptStartSeq {
 		t.Errorf("the full registration stored consumer_start %d, %v; want %d", entry.ConsumerStart, err, info.Config.OptStartSeq)
 	}
-	// A's relay ended its restart after the delete in one of two ways (reapOnSecond): it found the
-	// consumer B's repair made and pulls from it, and this registration restarts nothing; or it
-	// paused, and this registration, which names that consumer, restarts it onto it. The heartbeat
-	// waits for a pull on that consumer, which in the second way follows the restart's consumer
-	// read, so that read is not the heartbeat's; the first way leaves no new pull to wait for.
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
-// The consumer unconfirmed by the registration's own repair: a full registration whose repair's
-// read of the session's record fails, on the answering listener, and the same registration on a
-// second listener, whose entry write moves the revision the answering listener keeps.
 func plantConsumerUnconfirmed(t *testing.T) {
-	sessions := &causeReadFault{}
+	sessions := &causeLeaderReadFault{}
 	c := newCauseCase(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(sessions.wrap)}})
 	s := newCauseSession(t, "unconfirmed", "notifications.team.causes")
 	c.keep(t, s)
@@ -354,7 +324,7 @@ func plantConsumerUnconfirmed(t *testing.T) {
 	requireCauseLogged(t, c.a, s, causeRepairReadFailed, failed)
 	c.fullThenUnchanged(t, s, "a registration whose consumer its repair left unconfirmed")
 
-	secondSessions := &causeReadFault{}
+	secondSessions := &causeLeaderReadFault{}
 	b := c.second(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(secondSessions.wrap)}})
 	var armed atomic.Bool
 	b.hooks.beforeRepairPlan.set(func(string) {
@@ -370,12 +340,9 @@ func plantConsumerUnconfirmed(t *testing.T) {
 	c.fullThenUnchanged(t, s, "a second listener's registration whose consumer its repair left unconfirmed")
 }
 
-// A repair after a delete whose Ensure did not answer: a second listener's repair whose consumer
-// create fails unsent, as one whose answer was lost, so it may have created the consumer; here it
-// created none.
 func plantDeleteRepairUnanswered(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "repair-unanswered", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
 	b := c.second(t, causeRigConfig{})
@@ -396,14 +363,12 @@ func plantDeleteRepairUnanswered(t *testing.T) {
 	c.fullThenUnchangedAfterRestart(t, s, "a second listener's repair whose consumer create did not answer")
 }
 
-// A repair after a delete whose read of its target fails, and one whose read finds no record, as a
-// replica that lags answers while the leader holds the record, on a second listener.
 func plantDeleteRepairReadFailed(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "repair-read", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
-	sessions := &causeReadFault{}
+	sessions := &causeLeaderReadFault{}
 	b := c.second(t, causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(sessions.wrap)}})
 	for _, plant := range []struct {
 		err   error

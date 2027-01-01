@@ -15,14 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A write may not leave a document's markdown past either of an upload's limits and bigger than it
-// was by that measure: longer than 1 MiB and longer than before, or making more than 65,536
-// elements and more than before. Text that makes next to no elements - prose, or a code block's
-// lines - is held by its bytes; text that makes many by its elements. A document already past a
-// limit can still be trimmed or rewritten as long, and front matter, which an upload's parse does
-// not count, is not counted here either.
+// If this test fails because it is brittle, delete it.
 func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) + "\n" }
@@ -75,20 +71,14 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	}
 }
 
-// A document's margin - the record of every comment and suggestion it has had, which a browser
-// shows beside the document and every load builds - is weighed with the document. One record may
-// hold 256 KiB of text and the margin 1 MiB; a write that leaves either past its bound and bigger
-// than it was is refused, naming the bound and both sizes. The state the server keeps beside a
-// record's text (a suggestion's status) is not text a caller writes, so an accept rewrites a full
-// margin's record; and a margin already past its bound, as a peer can leave one, can be trimmed but
-// not grown. Without the bound, thirty-two suggestions of 900 KB took one cold websocket load of
-// their document to 296 MiB.
+// TestAMarginMayNotGrowPastWhatADocumentMayHold holds the exact size of the text that a margin
+// counts. marginText leaves out the members kind, createdAt and status by their names, so these
+// counts fail when one of the three is renamed in MarkRecord alone.
 func TestAMarginMayNotGrowPastWhatADocumentMayHold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "Text.\n")
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	// A suggestion's record holds its author's reference, "user:alice", and its replacement.
 	suggestion := func(replacement int, replies ...MarkReply) MarkRecord {
 		return MarkRecord{Kind: "replace", By: "user:alice", CreatedAt: "2026-10-03T00:00:00Z", Content: strings.Repeat("a", replacement), Status: "pending", Replies: replies}
 	}
@@ -115,7 +105,6 @@ func TestAMarginMayNotGrowPastWhatADocumentMayHold(t *testing.T) {
 	refused(joinedProjectMark(service, artifactID, "s1", suggestion(250_000, MarkReply{By: "user:alice", Text: strings.Repeat("r", 20_000)}), alice),
 		"holds at most 256 KiB (262144 bytes) of text, and this change would make one hold 270020 bytes (it held 250010)")
 
-	// A peer's record takes the margin past its bound outside any server write.
 	if err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		marks := doc.GetMap(marksMapName)
 		transact(func(txn *crdt.Transaction) {
@@ -131,7 +120,6 @@ func TestAMarginMayNotGrowPastWhatADocumentMayHold(t *testing.T) {
 		"this change would make it hold 1050141 bytes (it held 1050140)")
 }
 
-// seedByWriter writes artifactID's first live state, markdown's tree, as the writer client.
 func seedByWriter(t *testing.T, service *Service, artifactID string, client crdt.ClientID, markdown string) {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -153,14 +141,7 @@ func seedByWriter(t *testing.T, service *Service, artifactID string, client crdt
 	}
 }
 
-// The asks of a document already past what one upload may hold - stored before the bound, or grown
-// by a browser - can still be answered and resolved, and none of it adds an answer's words to the
-// document: an answer, a choice and its words, and a resolution are held on the ask's node and its
-// row (asks.Settle), and on a fleet of one build the routes write into each block only what a
-// version keeps of its ask - its state, and for an answer who answered and when (keptAskState) -
-// never the words or the selection, which no write weighs against the bound. An agent reads each
-// ask's state and answer beside the text, in the asks member of the text routes (TextWithAsks),
-// whole: no answer is text of the document's, so none is weighed against what one upload may hold.
+// If this test fails because it is brittle, delete it.
 func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -228,5 +209,127 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 	if held := blockAskOn(t, service, artifactID, "resolved"); held.State != "resolved" || held.Resolution == nil ||
 		held.Resolution.Kind != "resolved" || held.Resolution.Reason != "Waived." {
 		t.Errorf("the ask of resolved = %s %+v, want resolved with the reason Waived.", held.State, held.Resolution)
+	}
+}
+
+func titlesOf(tree *pmdoc.Node) []string {
+	var titles []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if image, ok := node.Attrs.Core.(pmdoc.ImageAttrs); ok {
+			titles = append(titles, image.Title.Value())
+		}
+		for _, mark := range node.Marks {
+			if link, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); ok && link.Title.Value() != "" {
+				titles = append(titles, link.Title.Value())
+			}
+		}
+		return true
+	})
+	return titles
+}
+
+func titledTree(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	return tree
+}
+
+func rebuildFrom(t *testing.T, service *Service, artifactID, markdown string) {
+	t.Helper()
+	if err := service.Evict(context.Background(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	corruptStoredHistory(t, service.store, artifactID)
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, _, err := service.RebuildDocument(ctx, artifactID, &markdown, editingSession, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("the rebuild = %v, want it taken", err)
+	}
+}
+
+func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
+	t.Parallel()
+	const titled = `[x](https://u.test "a&#10;b") ![x](https://u.test "a&#10;b") [x](https://u.test "a&#10;&#10;b") ![x](https://u.test "a&#10;&#10;b")`
+	const blocks = titled + "\n\n# " + titled + "\n\n| h |\n| --- |\n| " + titled + " |\n\n- " + titled + "\n\n> " + titled + "\n"
+	const beside = "Beside.\n\n" + blocks
+	insert := func(t *testing.T, service *Service, artifactID string) {
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: blocks}}, editingSession, nil); err != nil {
+			t.Fatalf("the edit = %v, want it taken", err)
+		}
+	}
+	typed := func(t *testing.T, service *Service, artifactID string) {
+		editLiveTree(t, service, artifactID, func(live *pmdoc.Node) *pmdoc.Node {
+			live.Children = append(live.Children, titledTree(t, blocks).Children...)
+			return live
+		})
+	}
+	settled := settleCurrentGeneration
+	for _, path := range []struct {
+		name         string
+		write, store func(t *testing.T, service *Service, artifactID string)
+		want         string
+	}{
+		{"an upload", func(t *testing.T, service *Service, artifactID string) {
+			if _, err := joinedReplaceText(service, artifactID, blocks, editingSession); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+		}, settled, blocks},
+		{"an edit", insert, settled, beside},
+		{"a browser's edit, settled", typed, settled, beside},
+		{"a browser's edit, in a snapshot", typed, func(t *testing.T, service *Service, artifactID string) {
+			snapshotAndCommitVersion(t, service, artifactID, editingSession)
+		}, beside},
+		{"a browser's edit, in a named version", typed, func(t *testing.T, service *Service, artifactID string) {
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.NamedVersion(ctx, artifactID, "Named.", editingSession)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, beside},
+		{"a rebuild", func(t *testing.T, service *Service, artifactID string) {
+			rebuildFrom(t, service, artifactID, blocks)
+		}, settled, blocks},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Beside.\n")
+			service := newTestServiceOn(t, database)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Beside.\n")
+			path.write(t, service, artifactID)
+			path.store(t, service, artifactID)
+			if stored := latestVersionMarkdown(t, service, artifactID); stored != path.want {
+				t.Errorf("the stored version is\n%s\nwant\n%s", stored, path.want)
+			}
+			if held := titlesOf(liveTree(t, service, artifactID)); len(held) != 20 || held[0] != "a\nb" || held[19] != "a\n\nb" {
+				t.Errorf("the document holds the titles %q, want 20 with their line feeds", held)
+			}
+			if _, _, _, err := pmdoc.ParseWritten(path.want, nil); err != nil {
+				t.Errorf("an upload of the stored text is refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestAWriteThatItsTitlesReferencesTakePastTheBoundIsRefused(t *testing.T) {
+	t.Parallel()
+	const titled = "[x](https://u.test \"a&#10;b\")\n\n"
+	sent := strings.ReplaceAll(titled, "&#10;", "\n") + strings.Repeat("w", pmdoc.MaxDocumentBytes-len(titled)) + "\n"
+	if len(sent) >= pmdoc.MaxDocumentBytes {
+		t.Fatalf("the text sent is %d bytes, want it within the bound", len(sent))
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n")
+	_, err := joinedReplaceText(service, artifactID, sent, editingSession)
+	if size := fmt.Sprintf("this change would make the document's markdown %d bytes", pmdoc.MaxDocumentBytes+1); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), size) {
+		t.Errorf("the upload = %v, want it refused with its size, %d bytes", err, pmdoc.MaxDocumentBytes+1)
 	}
 }

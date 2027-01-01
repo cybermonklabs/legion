@@ -1,7 +1,14 @@
 /** @stack real a bare address reads as its target's current name, which is the server's own
  *  resolution of the reference, re-read after the write that names it */
 import { statusText } from "../web/src/features/project/board-model";
-import { plannerSession, reviewerSession, setLiveSessions } from "./agents";
+import {
+  boxSession,
+  plannerSession,
+  reviewerSession,
+  setLiveSessions,
+  setSessionRecord,
+  setSessionStopped,
+} from "./agents";
 import {
   createAgentMessage,
   createComment,
@@ -12,11 +19,13 @@ import {
   getArtifactBlocks,
   getArtifactText,
   getIssueArtifactText,
+  listComments,
   patchIssue,
   renameArtifact,
   userHeaders,
 } from "./api";
 import { documentEditor } from "./editor";
+import { gotoIssue, openDetails } from "./issue-page";
 import { commentField, pickReference } from "./ref-picker";
 import {
   expandedComment,
@@ -29,28 +38,12 @@ import {
   UNKNOWN_PERSON_REFERENCE,
 } from "./reference-surfaces";
 import { expect, type Locator, test } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
-
-/**
- * The naming rule: one text, read the same way wherever it is shown.
- *
- * An address standing on its own, and a link whose words are that same address, read as the
- * target's current name - an issue as its status mark and its key, with its key, its status's words
- * and its title as its accessible name; a link whose words its author wrote keeps those words,
- * because the author has already said what the reference is there to say, after the issue's status
- * mark in a rendered body and alone in the document editor. Renaming the target moves the first and
- * leaves the second, with no reload.
- *
- * The text is seeded through the API before the page loads, which is the point: a row that
- * types it would pass against a renderer that applied the rule only to text written in front of
- * it. The same text is the host's spec and its one comment, so the rule is read on a rendered
- * body and in the document editor rather than on one surface alone.
- */
 
 const WORDS = "the warm one";
 
 // SLOW(>=2s): two page loads - the Conversation and the document - and a rename that has to
-// reach the open page through the event stream rather than a reload.
 test("a bare address is named by the target's current name, a worded link reads as its author's words, and a rename moves only the first", async ({
   browser,
 }) => {
@@ -58,8 +51,6 @@ test("a bare address is named by the target's current name, a worded link reads 
   const host = await createIssue({ project: "CORE", title: "Reference host" });
   const target = await createIssue({ project: "CORE", title: "Warm the cache" });
   const address = `dispatch://${target.key}`;
-  // One text, three references to the one node and one to a login Dispatch has never held. It
-  // is the host's spec and its one comment alike, so the rule is read on two surfaces.
   const body = `${address} and [${WORDS}](${address}) and [${address}](${address}) and ${UNKNOWN_PERSON_REFERENCE}.`;
   await editArtifact(
     host.primary_artifact_id,
@@ -69,8 +60,6 @@ test("a bare address is named by the target's current name, a worded link reads 
   const comment = await createComment(host.key, { body }, referenceAgent);
 
   const named = (title: string) => issueReferenceName({ ...target, title });
-  // In a rendered body a worded link draws the issue's status mark before its words, and the
-  // mark's name, the status's words, is the start of the link's.
   const worded = `${statusText(target.status)} ${WORDS}`;
   const alice = await asUser(browser, "alice");
 
@@ -79,33 +68,22 @@ test("a bare address is named by the target's current name, a worded link reads 
     await page.goto(`/issues/${host.key}/conversation`);
     const card = await expandedComment(page, comment.id);
 
-    // The address on its own and the link whose words are that address draw the node's status
-    // mark and its key, named by its current name; the link whose words the author wrote keeps
-    // them.
     const addressed = card.getByRole("link", { exact: true, name: named(target.title) });
     await expect(addressed).toHaveCount(2);
     await expect(addressed).toHaveText([target.key, target.key]);
     await expect(card.getByRole("link", { exact: true, name: worded })).toHaveCount(1);
-    // A login Dispatch does not hold names nobody, so it is the words it was written with and
-    // no link at all.
     await expect(card).toContainText(UNKNOWN_PERSON_LOGIN);
     await expect(card.getByRole("link", { name: UNKNOWN_PERSON_LOGIN })).toHaveCount(0);
 
-    // The rename reaches the open page through the stream: the two addressed references follow
-    // the node, the author's words do not.
     await patchIssue(target.key, { title: "Warm the cache first" });
     await expect(
       card.getByRole("link", { exact: true, name: named("Warm the cache first") })
     ).toHaveCount(2, { timeout: 30_000 });
     await expect(card.getByRole("link", { exact: true, name: worded })).toHaveCount(1);
-    // Exactly the old name, which the new one holds as a prefix: the old reading is gone.
     await expect(
       card.getByRole("link", { exact: true, name: named("Warm the cache") })
     ).toHaveCount(0);
 
-    // The same text in the host's own document reads the same way: the editor draws the two
-    // addressed references as the node's mark and key, named by its name, and leaves the
-    // author's words standing, with no mark.
     await page.goto(`/issues/${host.key}/spec`);
     const editor = documentEditor(page);
     await expect(
@@ -120,15 +98,12 @@ test("a bare address is named by the target's current name, a worded link reads 
 });
 
 // SLOW(>=2s): two page loads - the Conversation and the document - each waiting for the
-// references it draws to settle before it counts links.
 test("an address whose target does not exist reads as its writer's words with no link, in a comment as in a document", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const host = await createIssue({ project: "CORE", title: "Reference host" });
   const target = await createIssue({ project: "CORE", title: "Warm the cache" });
-  // An issue, its spec, an item of it and a project that do not exist, beside one that does,
-  // so the row reads the class and knows the page drew its references before it counts.
   const missing = [
     "dispatch://CORE-99",
     "dispatch://CORE-99/spec",
@@ -148,8 +123,6 @@ test("an address whose target does not exist reads as its writer's words with no
   try {
     const page = await alice.newPage();
 
-    // R8: a reference whose target Dispatch cannot resolve reads as the words the writer wrote,
-    // with no link - in a document and in a comment alike (`c-naming-rule`'s negative control).
     const expectWordsWithNoLink = async (scope: Locator) => {
       await expect(scope.getByRole("link", { exact: true, name: named })).toHaveCount(1);
       for (const address of missing) {
@@ -169,17 +142,13 @@ test("an address whose target does not exist reads as its writer's words with no
 });
 
 // SLOW(>=2s): two page loads, each waiting for the present reference to draw its title before
-// the row reads the three others.
 test("a document its issue does not hold, a component of a project with no architecture and a session Dispatch does not know read as their words with no link", async ({
   browser,
 }) => {
-  // Each soft read waits its full 15 s while the defect stands, so the row reads both surfaces.
   test.setTimeout(240_000);
   await createProject({ key: "CORE", name: "Core" });
   const host = await createIssue({ project: "CORE", title: "Reference host" });
   const target = await createIssue({ project: "CORE", title: "Warm the cache" });
-  // Each read answers 404: the document by slug (`ARTIFACT_NOT_FOUND`), the architecture of a
-  // project with no source (`SOURCE_NOT_FOUND`). The session id is one no agent ever held.
   const missing = [
     `dispatch://${target.key}/artifact/no-such-doc-md`,
     "dispatch://CORE/component/nope",
@@ -198,8 +167,6 @@ test("a document its issue does not hold, a component of a project with no archi
   try {
     const page = await alice.newPage();
 
-    // R8: each reads as the words its writer wrote, with no link, and the document is not drawn
-    // under its issue's title, which would name a node the reference does not name.
     const expectWordsWithNoLink = async (scope: Locator) => {
       await expect(scope.getByRole("link", { exact: true, name: named })).toHaveCount(1);
       for (const address of missing) {
@@ -221,18 +188,114 @@ test("a document its issue does not hold, a component of a project with no archi
   }
 });
 
-// The read route finds a document by its name when no slug is it (`resolveDocumentReference`),
-// and a correction of a document's title moves no slug (`renameArtifact`), so a document renamed
-// to a slug-shaped name opens at `artifact/<its name>`. The reference written so names it: it
-// links and reads as that name, in a comment and in the document editor alike, and its link opens
-// the page at that name, which finds the document as the read route does (`artifactAtAddress`)
-// rather than answering that the issue holds no such artifact. The name is the document read's
-// alone: a block of the document named through it is read by the block read and recorded by the
-// reference graph, which each resolve only the slug, so that reference names no block they hold
-// and reads as its words with no link, as any reference whose target does not answer does, while
-// the same block named through the slug links. The picker writes only the slug.
+// SLOW(>=2s): mentions the relay first tries through a silent bus, then settles once it answers
+test("a session whose mention is still on its way reads as its words, and becomes a link with no reload only if the listener holds that session", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const unknown = "00000000-0000-4000-8000-000000000003";
+  const stopped = "00000000-0000-4000-8000-000000000004";
+  await setLiveSessions([
+    boxSession(unknown, "Unknown"),
+    boxSession(stopped, "Stopped", { capabilities: ["steer"] }),
+  ]);
+  await setSessionRecord(unknown, "absent");
+  await setSessionStopped(stopped, true);
+  await setSessionRecord(unknown, "unreadable");
+  await setSessionRecord(stopped, "unreadable");
+  await createProject({ key: "CORE", name: "Core" });
+  const host = await createIssue({ project: "CORE", title: "Reference host" });
+  const addresses = [unknown, stopped].map((session) => `dispatch://agent/${session}`);
+  const comment = await createComment(
+    host.key,
+    { body: `The first is ${addresses[0]} and the second is ${addresses[1]} here.` },
+    referenceAgent
+  );
+  const mentionStates = async () =>
+    (await listComments(host.key))
+      .flatMap((row) => row.deliveries ?? [])
+      .map((delivery) => `${delivery.target} ${delivery.state}`)
+      .sort();
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    const traffic = watchApiRequests(page);
+    const asked = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/v1/agents/known"
+    );
+    await page.goto(`/issues/${host.key}/conversation`);
+    const card = await expandedComment(page, comment.id);
+    const linkTo = (session: string) =>
+      card.getByRole("link", { exact: true, name: `dispatch://agent/${session}` });
+    const anyLinkTo = (session: string) => card.locator(`a[href*="${session}"]`);
+    const deliveries = card.getByRole("list", { exact: true, name: "Mention deliveries" });
+    const recipient = (session: string) =>
+      deliveries.locator(`[data-agent-name="${session}"]`).first();
+    await expectQueriesSettled(page, traffic, () => asked);
+    expect(await mentionStates(), "the mentions while the bus is silent").toEqual([
+      `session:${unknown} pending`,
+      `session:${stopped} pending`,
+    ]);
+    for (const address of addresses) {
+      await expect.soft(card).toContainText(address);
+    }
+    await expect.soft(linkTo(unknown), "the unknown session, its mention pending").toHaveCount(0);
+    await expect.soft(linkTo(stopped), "the stopped session, its mention pending").toHaveCount(0);
+    for (const session of [unknown, stopped]) {
+      await expect.soft(recipient(session)).toBeVisible();
+      await expect
+        .soft(anyLinkTo(session), `any link to ${session}, its mention pending`)
+        .toHaveCount(0);
+    }
+
+    await setSessionRecord(unknown, "absent");
+    await setSessionRecord(stopped, "present");
+    await expect
+      .poll(mentionStates, {
+        message: "the relay did not settle the mentions after the bus answered again",
+        timeout: 0,
+      })
+      .toEqual([`session:${unknown} failed`, `session:${stopped} queued`]);
+    await expect(linkTo(stopped), "the stopped session, its mention kept for it").toHaveCount(1);
+    await expect(linkTo(unknown), "the unknown session, its mention failed").toHaveCount(0);
+    await expect(card).toContainText(`dispatch://agent/${unknown}`);
+    await expect(
+      deliveries.locator(`a[href="/agents/${stopped}/live"]`).first(),
+      "the stopped session on its delivery line"
+    ).toBeVisible();
+    await expect.soft(recipient(unknown)).toBeVisible();
+    await expect
+      .soft(anyLinkTo(unknown), "any link to the unknown session, its mention failed")
+      .toHaveCount(0);
+
+    await page.reload();
+    await expandedComment(page, comment.id);
+    await expect(linkTo(stopped), "the stopped session after a reload").toHaveCount(1);
+    await expect.soft(recipient(unknown)).toBeVisible();
+    await expect(anyLinkTo(unknown), "any link to the unknown session after a reload").toHaveCount(
+      0
+    );
+
+    await gotoIssue(page, `/issues/${host.key}?issue_page=new`);
+    await openDetails(page);
+    const deliveryLine = (session: string) =>
+      page.getByTestId("issue-history").locator(`[data-event-seq] [data-agent-name="${session}"]`);
+    await expect(
+      deliveryLine(stopped).getByRole("link"),
+      "the stopped session on its delivery's line in the history"
+    ).toHaveCount(1);
+    await expect(deliveryLine(unknown)).toBeVisible();
+    await expect(
+      deliveryLine(unknown).getByRole("link"),
+      "the unknown session on its delivery's line in the history"
+    ).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): four page loads, each waiting for the reference to draw the document's name or for
-// the document it opens to draw.
 test("a document's address written with its current name, which is not its slug, links, reads as that name and opens the document, in a comment as in a document, and a block named through it reads as its words", async ({
   browser,
 }) => {
@@ -246,7 +309,6 @@ test("a document's address written with its current name, which is not its slug,
   expect(uploaded.artifact.slug).toBe("notes-md");
   const renamed = "launch-notes";
   await renameArtifact(uploaded.artifact.id, { name: renamed });
-  // The precondition: the read route opens the document by the name the reference writes.
   expect((await getIssueArtifactText(target.key, renamed)).markdown).toContain("warms first");
 
   const address = `dispatch://${target.key}/artifact/${renamed}`;
@@ -273,14 +335,10 @@ test("a document's address written with its current name, which is not its slug,
     const expectDocumentName = async (scope: Locator) => {
       await expect(scope.getByRole("link", { exact: true, name: renamed })).toHaveCount(1);
       await expect(scope.getByRole("link", { exact: true, name: address })).toHaveCount(0);
-      // The block named through the slug is a link; the same block named through the name is
-      // its words, with no link at all.
       await expect(scope.getByRole("link", { name: /The cache warms first/ })).toHaveCount(1);
       await expect(scope).toContainText(blockByName);
       await expect(scope.getByRole("link", { name: blockByName })).toHaveCount(0);
     };
-    // The link's page is the document's: the Artifacts tab open on it, its name as the heading
-    // and its text drawn.
     const openAndExpectDocument = async (scope: Locator) => {
       await scope.getByRole("link", { exact: true, name: renamed }).click();
       await expect(page).toHaveURL(`/issues/${target.key}/artifacts/${renamed}`);
@@ -307,12 +365,6 @@ test("a document's address written with its current name, which is not its slug,
   }
 });
 
-// R8 for the one kind of target the registry alone cannot answer: a session. A session that held
-// a role and ended has left the registry but keeps its conversation, which Dispatch holds a
-// record of (here, a message sent to it), so its reference still links; an id no agent ever held
-// reads as its words; and a session the registry lists reads as its title. The comment and the
-// editor read the one answer (`reference-target.ts`'s `useReferenceData`, the registry and the
-// batched `GET /api/v1/agents/known`), so they agree.
 // SLOW(>=2s): two page loads, each waiting for the listed session's title before it reads.
 test("a session Dispatch holds a record of links though it has ended, a listed one reads as its title, and one nobody held reads as its words", async ({
   browser,
@@ -354,7 +406,6 @@ test("a session Dispatch holds a record of links though it has ended, a listed o
         .toHaveCount(0);
     };
 
-    // The comment's own body: its card also names its author, the same session, in its header.
     await page.goto(`/issues/${host.key}/conversation`);
     await expectSessions((await expandedComment(page, comment.id)).locator(RENDERED_BODY).first());
 
@@ -365,12 +416,7 @@ test("a session Dispatch holds a record of links though it has ended, a listed o
   }
 });
 
-// R4: a mention is written with the name the party had when it was picked, and reads as `@` and
-// the name it has now wherever it is shown: in the composer's pill before the send, and in the
-// record the send stores. A link to the same party whose words its author wrote another way keeps
-// those words through the rename (R8).
 // SLOW(>=2s): a pick, a rename that reaches the open page on the shell's 15 s registry poll, and
-// a send.
 test("a session renamed after it was picked reads as its new name in the pill and the stored record, and a link in other words keeps them", async ({
   browser,
 }) => {
@@ -391,11 +437,9 @@ test("a session renamed after it was picked reads as its new name in the pill an
     await field.press("End");
     await field.pressSequentially(` and [${WORDS}](${address})`);
     const composer = page.getByRole("form", { name: "Comment composer" });
-    // One pill for the one party, at its first appearance: the mention.
     const pills = composer.getByRole("region", { name: "References" }).getByRole("link");
     await expect(pills).toHaveText([`@${plannerSession.title}`]);
 
-    // The session is renamed while the draft is open: the pill follows it before the send.
     await setLiveSessions([{ ...plannerSession, title: renamed }]);
     await expect(pills).toHaveText([`@${renamed}`], { timeout: 30_000 });
 
@@ -406,7 +450,6 @@ test("a session renamed after it was picked reads as its new name in the pill an
     );
     await composer.getByRole("button", { exact: true, name: "Send" }).click();
     const stored = (await (await sent).json()) as { body: string; id: string };
-    // The text keeps the name the pick wrote; only what it reads as follows the party.
     expect(stored.body).toBe(`[@${plannerSession.title}](${address}) and [${WORDS}](${address})`);
     const card = await expandedComment(page, stored.id);
     await expect(card.getByRole("link", { exact: true, name: `@${renamed}` })).toHaveCount(1);
@@ -419,10 +462,6 @@ test("a session renamed after it was picked reads as its new name in the pill an
   }
 });
 
-// R5 and R8: a bare person reads as their login, with no link, where Dispatch knows the login,
-// and a login it does not know is the words written; a bare role a live session holds reads as
-// its token, linked to its page. The comment and the document editor read the one answer, so
-// they agree.
 // SLOW(>=2s): two page loads, each waiting for the role's title before it reads the rest.
 test("a bare known person reads as their login with no link, an unknown one as written, and a bare role as its token, linked", async ({
   browser,
@@ -430,9 +469,7 @@ test("a bare known person reads as their login with no link, an unknown one as w
   test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const host = await createIssue({ project: "CORE", title: "Reference host" });
-  // Dana signs in once, which is what makes her a person Dispatch knows.
   await userHeaders(PERSON_LOGIN);
-  // A role is named while a session the registry lists holds it.
   await setLiveSessions([{ ...reviewerSession, roles: [ROLE_TOKEN] }]);
   const person = `dispatch://person/${PERSON_LOGIN}`;
   const body = `Ask ${person}, ${UNKNOWN_PERSON_REFERENCE} and dispatch://role/${ROLE_TOKEN}.`;
@@ -460,7 +497,6 @@ test("a bare known person reads as their login with no link, an unknown one as w
     await page.goto(`/issues/${host.key}/spec`);
     const editor = documentEditor(page);
     await expect(roleLink(editor)).toHaveCount(1);
-    // The editor draws the known login over the address it stores, as words and no link.
     await expect(editor.locator("span.dispatch-reference")).toHaveText([PERSON_LOGIN]);
     await expect(editor.getByRole("link", { name: PERSON_LOGIN })).toHaveCount(0);
     await expect(editor).toContainText(UNKNOWN_PERSON_REFERENCE);

@@ -7,28 +7,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// TestTheKeywordFillReadsEveryEventOfTheSeededHistory: the keyword fill (textversions) reads, of
-// each issue, comment and ask event, the fields Dispatch's own event carries. It stops at the
-// first event that lacks one it needs, an issue event's title, a comment's id or body, or an ask's
-// id or question (a key or issue_key the payload lacks it reads from events.issue_key), and a
-// serving process tries that event again, at most a minute apart, so the keyword table never
-// fills past it. A history with every shape the rig writes (trees the sampler saw and trees it
-// never saw, children moved to backlog or icebox, merged pull requests and filings of every
-// class), filled once to the horizon, has every event decided with no refusal. The fill returns
-// no error, its cursor stands at the newest event, each issue's latest keyword version holds
-// the title the rig wrote the issue with, and each comment and each ask has its version.
 func TestTheKeywordFillReadsEveryEventOfTheSeededHistory(t *testing.T) {
 	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	fixture := Seed(t, database.Pool, Spec{Project: "LEGION", Trees: 4, Now: now, Unobserved: 2, Queued: true,
 		InBacklogOrIcebox: true, Merged: true, Filings: true})
 
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("the keyword fill refused the seeded history: %v", err)
 	}
 	var newest, comments, asks int64

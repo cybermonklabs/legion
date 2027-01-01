@@ -33,18 +33,21 @@ const (
 	AttributeSource = "source"
 )
 
-// SourceGoingRequests is the source every interaction node this build writes holds: a run of the
-// command bar, which going_requests projects. The sweep states such a node gone once its run is
-// more than an hour old (api's sweepGoingRequests), and reads the value to leave alone an
-// interaction node of any other source, which a later release writes.
+// SourceGoingRequests identifies a short answer, whose one-hour sweep leaves other sources alone.
 const SourceGoingRequests = "going_requests"
+
+// InteractionSourceAgentRun identifies a command-bar run, with one node per going_runs row.
+const InteractionSourceAgentRun = "going_runs"
+
+// AttributeConversation holds the first run's ID, or this run's ID when it starts a conversation.
+const AttributeConversation = "conversation"
 
 // RowlessRunSQL is true of the graph_nodes row n that is an interaction node of the source
 // going_requests (SourceGoingRequests), not gone, whose run's going_requests row is no longer
 // there (RunRowGoneSQL): a run whose rows a process of the release before deleted an hour old,
-// during a roll or after a rollback, which leaves the node live. It is the one test of such a
-// node: the sweep reads those an hour old (api's goingRowlessRuns) and the backfill every one
-// (graphcensus' backfillGoneRuns), and each states the node gone. The kind, the state and the
+// during a roll or after a rollback, which leaves the node live. The backfill reads every one
+// (graphcensus' backfillGoneRuns) and states the node gone, as the sweep does with each live node
+// an hour old (api's goRunsPastTheHour). The kind, the state and the
 // source are the literals graph_nodes_interaction_live is partial on (migration 20261122230407),
 // so a read bound by it can read that index. Every writer of an interaction keys it by its run's
 // uuid as Postgres writes it, and an id of any other shape is read as a run with no row rather
@@ -93,24 +96,57 @@ type Interaction struct {
 // Every fact is made by the author, at the moment the run was asked, and caused by no event: a
 // run appends none.
 func InteractionFacts(run Interaction) ([]Node, []Tuple) {
-	authors, authored, _ := AuthorFacts(KindInteraction, run.ID, run.Author, run.At, NoEvent)
-	attributes := InteractionAttributes{
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
 		Words: run.Words, EndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano), Source: SourceGoingRequests,
-	}
+	})
+}
+
+// AgentInteraction is the graph projection of a going_runs row. It carries neither the request
+// text nor the streamed frames.
+type AgentInteraction struct {
+	ID           string
+	Author       model.Actor
+	Project      string
+	Conversation string
+	At           time.Time
+}
+
+// AgentInteractionFacts records a private run node, its author, and the source and conversation
+// value tuples. It uses the creation time of the run and no source event.
+func AgentInteractionFacts(run AgentInteraction) ([]Node, []Tuple) {
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
+		Source: InteractionSourceAgentRun, Conversation: run.Conversation,
+	})
+}
+
+// AgentRunAuthor returns the person the run row names, independent of the original credential.
+func AgentRunAuthor(login string) model.Actor {
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(login), Proven: true}
+}
+
+// AgentRunSweepWriter identifies the system actor that expires a command-bar run.
+func AgentRunSweepWriter() model.Actor {
+	return model.Actor{Kind: "system", ID: "going-sweep"}
+}
+
+func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes) ([]Node, []Tuple) {
+	authors, authored, _ := AuthorFacts(KindInteraction, id, author, at, NoEvent)
 	node := Node{
-		Kind: KindInteraction, ID: run.ID, Supertag: KindInteraction,
-		Visibility: VisibilityAuthor, State: StateLive, Project: run.Project,
-		Attributes: attributes,
-		MadeAt:     run.At, MadeBy: run.Author, SourceEvent: NoEvent,
+		Kind: KindInteraction, ID: id, Supertag: KindInteraction,
+		Visibility: VisibilityAuthor, State: StateLive, Project: project,
+		Attributes: attributes, MadeAt: at, MadeBy: author, SourceEvent: NoEvent,
 	}
-	// Each value its row carries, as a tuple of the node (AttributeTuples), in the order the
-	// interaction type declares them.
-	stated := []Tuple{
-		valueTupleOf(node, AttributeWords, attributes.Words),
-		valueTupleOf(node, AttributeEndsAt, attributes.EndsAt),
-		valueTupleOf(node, AttributeSource, attributes.Source),
+	var tuples []Tuple
+	if attributes.Source == InteractionSourceAgentRun {
+		tuples = make([]Tuple, 0, 2+len(authored))
+		tuples = append(tuples, valueTupleOf(node, AttributeSource, attributes.Source),
+			valueTupleOf(node, AttributeConversation, attributes.Conversation))
+	} else {
+		tuples = make([]Tuple, 0, 3+len(authored))
+		tuples = append(tuples, valueTupleOf(node, AttributeWords, attributes.Words),
+			valueTupleOf(node, AttributeEndsAt, attributes.EndsAt), valueTupleOf(node, AttributeSource, attributes.Source))
 	}
-	return append([]Node{node}, authors...), append(stated, authored...)
+	return append([]Node{node}, authors...), append(tuples, authored...)
 }
 
 // FrameWriter is who every frame value tuple is stated by: the server answering the run - the
@@ -131,9 +167,12 @@ const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 fo
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
 // and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
 // and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun).
+// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
+// lifts the session's default statement_timeout for that statement alone and keeps any bound the
+// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
+// row through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	tag, err := tx.Exec(ctx, NodeRowLockSQL, KindInteraction, run)
+	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
 	if err != nil {
 		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
 	}
@@ -179,7 +218,7 @@ func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
 	if err != nil {
 		return err
 	}
-	batch.Queue(tupleInsert(1, "")+valueRepeatKey, args...)
+	batch.Queue(tupleInsert(1, "")+repeatKey, args...)
 	return nil
 }
 
@@ -193,44 +232,45 @@ const FrameHeldSQL = `exists (
 		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
 		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
 
-// terminalFrameNames are the two frame names that end a run's stream (going.Event.Terminal), the
-// pair the going_events_terminal index holds as literals: every read of a run's ending names them
-// as TerminalFrameNamesSQL writes them (RunEndingSQL).
-var terminalFrameNames = []string{contracts.GoingEventEnd, contracts.GoingEventError}
-
-// TerminalFrameNamesSQL is terminalFrameNames as the SQL list the going_events_terminal index's
-// predicate writes, `'end', 'error'`: a read that names the two as literals is one the planner
-// proves that partial index answers, where a bound array leaves a prepared statement's generic
-// plan nothing to prove it by. The stream (api/going.go) and the graph read of a run's own address
+// TerminalFrameNamesSQL is the SQL list of the two frame names that end a run's stream
+// (going.Event.Terminal). The stream (api/going.go) and the graph read of a run's own address
 // (refs' interactionFrames) read the run's ending by it.
-var TerminalFrameNamesSQL = store.QuoteLiterals(terminalFrameNames)
+var TerminalFrameNamesSQL = store.QuoteLiterals([]string{contracts.GoingEventEnd, contracts.GoingEventError})
+
+// LastPartSQL reads columns of the newest part of the run whose uuid is the SQL expression run, and
+// no row for a run that has stored none. No constraint of the graph keeps a run's parts apart, so a
+// writer holds the run's node (LockInteraction) while it reads this and appends: then no two parts
+// share a number, and the newest one is the only one that can end the run.
+func LastPartSQL(columns, run string) string {
+	return `select ` + columns + ` from going_request_parts part where part.request_id = (` + run + `)::text order by part.seq desc limit 1`
+}
 
 // RunEndingSQL is the sequence of the one terminal frame the run whose uuid is the SQL expression
-// run has stored, null while it has stored none: one probe of going_events_terminal, which holds
-// that a run stores at most one (TerminalFrameNamesSQL). The stream reads it as the run's state
-// (api's goingRunStateOf), and the graph read of a withdrawn run answers the withdrawal at it, as
-// the stream writes it there (refs' interactionFrames, api's goingWithdrawal).
+// run has stored, null while it has stored none: the run's newest part, since nothing follows an
+// ending (LastPartSQL). The stream reads it as the run's state (api's goingRunStateOf), and the
+// graph read of a withdrawn run answers the withdrawal at it, as the stream writes it there (refs'
+// interactionFrames, api's goingWithdrawal).
 func RunEndingSQL(run string) string {
-	return `(select e.sequence from going_events e where e.request_id = ` + run + ` and e.name in (` + TerminalFrameNamesSQL + `))`
+	return `(select last.sequence from (` + LastPartSQL("part.sequence, part.name", run) + `) last where last.name in (` + TerminalFrameNamesSQL + `))`
 }
 
 // RunNextSequenceSQL is the sequence the next frame of the run whose uuid is the SQL expression run
-// takes: one past its newest, read backward on the (request_id, sequence) key, and 1 for a run
-// that has stored none. The frame path reads it once it holds the run's node (api's
-// goingNextFrame), so it is the sequence the run's ending takes where nothing is stored before it
-// (api's endGoingRun); the graph read of a run withdrawn with no ending stored answers the
-// withdrawal at it, and writes nothing (refs' interactionFrames).
+// takes: one past its newest (LastPartSQL), and 1 for a run that has stored none. The frame path
+// reads it once it holds the run's node (api's goingNextFrame), so it is the sequence the run's
+// ending takes where nothing is stored before it (api's endGoingRun); the graph read of a run
+// withdrawn with no ending stored answers the withdrawal at it, and writes nothing (refs'
+// interactionFrames).
 func RunNextSequenceSQL(run string) string {
-	return `coalesce((select max(e.sequence) from going_events e where e.request_id = ` + run + `), 0) + 1`
+	return `coalesce((` + LastPartSQL("part.sequence", run) + `), 0) + 1`
 }
 
 // RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a comment or an
 // issue message whose text it gave its model no longer stands: a going_request_posts row of the
-// run (api's recordGoingPosts) that no comments or messages row answers with deleted_at unset,
+// run (api's recordGoingSources) that no comments or messages row answers with deleted_at unset,
 // which is a deleted post and a post whose row is gone alike. It is the one test of a withdrawn
-// run (api's goingWithdrawal): the stream reads it on every poll (api's goingRunStateOf), and the
-// graph read of the run's own address reads it to answer what the stream answers (refs'
-// interactionFrames). It reads no verdict of a run whose going_requests row is gone
+// run (api's goingWithdrawal): the stream reads it on every poll (api's goingRunStateOf) and again
+// with the run's sources (refs' ShortCardSourcesReadable), and the graph read of the run's own
+// address reads it to answer what the stream answers (refs' interactionFrames). It reads no verdict of a run whose going_requests row is gone
 // (RunRowGoneSQL): the run's going_request_posts rows went with the row. The graph read answers
 // no frame of such a run, and reads this only of a run whose row is there.
 func RunWithdrawnSQL(run string) string {
@@ -278,9 +318,8 @@ type RunWritten struct {
 // transaction, the run a going_requests row holds where the store holds no interaction node of it,
 // which a pod of the release before writes during a roll, recording a run with no node and
 // appending its frames with no frame value. The frame path calls it for the first frame this build
-// writes of such a run (api's lockGoingRun), as does the sweep for such a run an hour old, whose
-// node it then states gone, and the backfill for each such run it finds (graphcensus' backfillRuns,
-// backfillRunFrames). It writes, from the row and the run's going_events rows, exactly what the
+// writes of such a run (api's lockGoingRun), and the backfill for each such run it finds
+// (graphcensus' backfillRuns, backfillRunFrames). It writes, from the row and the run's going_events rows, exactly what the
 // going POST and the frame path write of a run (InteractionFacts, FrameTuple): the interaction
 // node, its words, its ends_at and its source, its authored_by tuple with its author's own node
 // where the row's author names somebody, and one frame value for each going_events row of the run,

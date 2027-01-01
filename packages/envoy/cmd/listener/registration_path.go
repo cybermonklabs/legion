@@ -2,29 +2,28 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// initRegistrationMemory observes leaves even when no relay is running. A callback reads the
-// current entry rather than trusting the order in which concurrent change notifications arrive.
 func (d *listenerDeps) initRegistrationMemory(machineID string) {
 	if d.consumers == nil {
 		return
 	}
 	d.consumers.registrationWatch.Do(func() {
-		d.sessions.OnChange(func(sessionID string) {
-			entry, err := d.sessions.Get(sessionID)
-			if err != nil || entry.MachineID != machineID {
-				d.consumers.registrations.mark(sessionID)
+		d.sessions.OnChange(func(change session.Change) {
+			if change.Entry == nil || change.Entry.MachineID != machineID {
+				d.consumers.registrations.forget(change.SessionID)
 			}
 		})
 	})
@@ -38,13 +37,60 @@ func (m *sessionDelivery) bindingHeld() bool {
 	return ok && relay.owned.Load()
 }
 
-// registerUnchanged decides and writes under the same session lock as a full registration.
-// Every return releases it, before renewals, the final principal fence or a full-path fallback.
-// It waits for that lock within the consumer call's budget, as the full path's consumer call does
-// (consumerFor): a lock another call holds for the whole of it refuses the registration as that
-// call would, 503 consumer_error naming the lock (sessionDelivery.lockRefused), rather than wait
-// with no end and hold the registration past its budget and its client's attempt.
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
+const trustEndedReadWait = time.Second
+
+// The listener makes the reads that a full registration needs only while the request has 2 seconds
+// left, 1 for the reads and 1 for the writes after them, so a heartbeat that waited long for the
+// session's lock still renews the session's entry. With less time left it logs a WARN line, the
+// heartbeat takes the unchanged path, and the next heartbeat tries again, so where every heartbeat
+// has less than 2 seconds left the trust does not end.
+//
+// A hub that answers these reads but refuses, or does not finish in time, a write that the
+// registration needs refuses the heartbeat. Then each later heartbeat takes the full path until one
+// succeeds, and a session whose heartbeats are refused meanwhile can lapse, where the entry write
+// of the unchanged path alone would have kept it live.
+//
+// The entry's write keeps the rest of the request's 3.5 seconds (sendRequestBudget), and a hub that
+// does not answer is asked for at most one read of the interest row and one of the consumer for
+// each session in a heartbeat's 90 seconds.
+func (d *listenerDeps) hubAnswers(ctx context.Context, budgetEnds time.Time, sessionID string) bool {
+	m := d.consumers
+	wait := sendRequestBound(trustEndedReadWait)
+	if left := budgetEnds.Sub(d.clk().Now()); left < wait+knownRecordWriteBound() {
+		m.logger.Warn("listener keeps a registration past the end of its trust: the request has too little time left for the reads that a full registration needs; the session's next heartbeat reads again",
+			slog.String("session_id", sessionID), slog.Int64("left_ms", left.Milliseconds()))
+		return false
+	}
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, wait)
+	defer cancel()
+	for _, needed := range []struct {
+		store string
+		read  func() error
+	}{
+		{"the cutover marker", func() error { return m.consumers.OpenMarker(ctx) }},
+		{"the stream", func() error {
+			_, _, _, err := m.consumers.StreamIDAndSequences(ctx)
+			return err
+		}},
+		{"the session's interest row", func() error {
+			_, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
+			return err
+		}},
+		{"the session's consumer", func() error {
+			_, err := m.consumers.Info(ctx, sessionID)
+			return err
+		}},
+	} {
+		if err := needed.read(); err != nil && (ctx.Err() != nil || unanswered(err) || clusterUnavailable(err) || errors.Is(err, context.DeadlineExceeded)) {
+			m.logger.Warn("listener keeps a registration past the end of its trust: the hub did not answer a read that a full registration needs; the session's next heartbeat reads again",
+				slog.String("session_id", sessionID), slog.String("store", needed.store), slog.String("error", err.Error()))
+			return false
+		}
+	}
+	return true
+}
+
+func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Time, machineID string, body listenerwire.SubscribeRequest, requested []string, projects session.TokenProjects, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap, asked sessionAsked) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -57,8 +103,11 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	defer unlock()
 	kept, generation := m.registrations.get(body.SessionID)
-	if kept == nil || !m.bindingHeld() || !admission.Holds() || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
-		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || m.grantRefused() {
+	if kept == nil || !m.bindingHeld() || !admission.Holds(projects, brokerToken, keyThumbprint) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
+		kept.machineID != machineID || kept.principal != principal || !kept.projects.Same(projects) || kept.brokerToken != brokerToken || m.grantRefused() {
+		return registeredSession{}, nil, nil
+	}
+	if m.lastSide(body.SessionID, &asked.told).Side == sessionpath.NotOld {
 		return registeredSession{}, nil, nil
 	}
 	entry, state := d.sessions.Lookup(body.SessionID)
@@ -66,7 +115,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		return registeredSession{}, nil, nil
 	}
 	row, revision, found := d.registry.CachedWithRevision(body.SessionID)
-	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID {
+	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID || d.registry.RemovalUnanswered(body.SessionID, revision) {
 		return registeredSession{}, nil, nil
 	}
 	plan, err := d.registry.PlanInterest(ctx, body.SessionID, requested)
@@ -85,19 +134,31 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if !maps.Equal(kept.uncaptured, m.heldUncaptured(body.SessionID, requested, plan)) {
 		return registeredSession{}, nil, nil
 	}
+	if !kept.trusted(m.clk().Now()) && d.hubAnswers(ctx, budgetEnds, body.SessionID) {
+		return registeredSession{}, nil, nil
+	}
 	registered := kept.registered
 	registered.row, registered.plan = row, plan
 	registered.dropped, registered.leftOut = dropped, leftOut
 	registered.unchanged = true
-	registered.epochChanged, registered.returning = false, false
+	registered.epochChanged, registered.returning, registered.rescoped = false, false, false
 	registered.uncaptured = kept.uncaptured
 	registered.delivery.heard = m.mark()
-	// Rebuild the known fields from the body and carry only the retained entry's gap and unknown
-	// keys, without merging onto the cache or reading the bucket. The heartbeat is an admitted
-	// registration, so it writes a new admission token as the full path does: the absence census
-	// reads a session whose token stops changing as absent.
-	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, registered.entry)
-	entry.AdmissionToken = id.New()
+	registered.delivery.floor, registered.delivery.pastEnd = relayConsumerFloor{}, false
+	retained := registered.entry
+	retained.ToldResumeGap = entry.ToldResumeGap
+	registered.delivery.toldResume = m.heldResumeGap(body, kept, entry.ToldResumeGap)
+	if held := m.heldStream.Load(); held != nil && registered.delivery.answer != nil && held.streamID == registered.delivery.answer.StreamID {
+		registered.delivery.streamFirst = held.firstSeq
+	}
+	if registered.delivery.toldResume != nil {
+		answer := *registered.delivery.answer
+		gap := true
+		answer.Gap = &gap
+		registered.delivery.answer = &answer
+	}
+	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
+	entry.AdmissionToken = session.NewAdmissionToken(principal, keyThumbprint)
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {
@@ -107,19 +168,12 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		}
 		return registeredSession{}, nil, nil
 	}
-	// The renewal stamps the claims at the time this write stamped, not the kept registration's.
+	notice.recordedOver(registered.delivery.toldResume, retained.ToldResumeGap, written)
 	registered.registeredAt = registeredAt
 	m.registrations.written(body.SessionID, generation, written)
 	return registered, nil, nil
 }
 
-// resumesAnotherStream reports whether body's resume point names a stream other than the one the
-// kept registration's answer names (listenerwire.DeliveryAnswer.StreamID). The full path answers
-// such a point a gap whatever consumer it finds (sessionDelivery.resumeGap), and the kept answer
-// holds the stream's identity to compare it with, so the registration takes the full path at the
-// cost of no read. A point of the kept answer's stream past the stream's end is answered a gap by
-// the full path only after a read of the stream, which the unchanged path does not make, so the
-// unchanged path answers it gap false, as listenerwire.DeliveryAnswer.Gap says.
 func (k *keptRegistration) resumesAnotherStream(body listenerwire.SubscribeRequest) bool {
 	resume := subscribeDelivery(body).Resume
 	if resume == nil || resume.StreamID == "" {
@@ -129,8 +183,21 @@ func (k *keptRegistration) resumesAnotherStream(body listenerwire.SubscribeReque
 	return answer == nil || resume.StreamID != answer.StreamID
 }
 
-// heldUncaptured uses the response's private-topic and left-out rules, with only the deployed
-// subjects already held by this listener. It never asks the stream for another read.
+func (m *sessionDelivery) heldResumeGap(body listenerwire.SubscribeRequest, kept *keptRegistration, told *session.ToldResumePoint) *session.ToldResumePoint {
+	resume := subscribeDelivery(body).Resume
+	answer := kept.registered.delivery.answer
+	if resume == nil || resume.Seq == nil || answer == nil || resume.StreamID != answer.StreamID {
+		return nil
+	}
+	held := m.heldStream.Load()
+	point := session.ToldResumePoint{StreamID: resume.StreamID, Seq: *resume.Seq}
+	if held == nil || held.streamID != point.StreamID || m.expiryRelays().frontTold(body, point, held.firstSeq, told) ||
+		!m.expiryRelays().frontGap(body.SessionID, point.StreamID, point.Seq, held.firstSeq, confirmedGap(body)) {
+		return nil
+	}
+	return &point
+}
+
 func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, plan store.InterestPlan) map[string]struct{} {
 	var uncaptured map[string]struct{}
 	for _, topic := range requested {
@@ -147,13 +214,14 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 	return uncaptured
 }
 
-func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects []string, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
-	if !d.consumers.bindingHeld() {
+func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects session.TokenProjects, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
+	if !d.consumers.bindingHeld() || !d.consumers.registrations.meet(body.SessionID, generation, registered.delivery.made) {
 		return
 	}
+	body.HolderEpochs = nil
 	if body.Delivery != nil {
 		delivery := *body.Delivery
-		delivery.Resume = nil
+		delivery.Resume, delivery.ConfirmedGap = nil, nil
 		body.Delivery = &delivery
 	}
 	if registered.delivery.answer != nil {
@@ -162,17 +230,12 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 		answer.Gap = &gap
 		registered.delivery.answer = &answer
 	}
-	// A delivery warning names the failure of the session's last consumer create, which this full
-	// registration made again (keptCreate.warning): it is said once, by the registration that made
-	// the create again, and an unchanged heartbeat makes no create to warn of.
 	registered.delivery.warnings = nil
 	for topic := range uncaptured {
 		if plannedOut(body.SessionID, topic, registered.plan) {
 			delete(uncaptured, topic)
 		}
 	}
-	// A left-out topic carried only by the old row has now been removed. The next plan over
-	// the written row cannot name it, and neither can a second full registration's warning.
 	if len(registered.plan.LeftOut) != 0 {
 		registered.plan.LeftOut = slices.DeleteFunc(slices.Clone(registered.plan.LeftOut), func(topic string) bool {
 			return !slices.Contains(body.Topics, topic)
@@ -182,15 +245,11 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 		})
 	}
 	d.consumers.registrations.finish(body.SessionID, generation, &keptRegistration{
-		body: body, principal: principal, projects: projects, machineID: machineID,
-		registered: registered, uncaptured: uncaptured,
+		body: body, principal: principal, projects: projects, brokerToken: brokerToken, machineID: machineID,
+		registered: registered, uncaptured: uncaptured, fullAt: d.consumers.clk().Now(),
 	})
 }
 
-// registrationLogLevel is the level of the lines a registration writes of its own: Info on the
-// full path, and Debug on the unchanged path, which writes no Info line naming its session. The
-// accepted line each 200 writes (listener registration accepted) names no session and is at Info
-// on both paths.
 func registrationLogLevel(unchanged bool) slog.Level {
 	if unchanged {
 		return slog.LevelDebug

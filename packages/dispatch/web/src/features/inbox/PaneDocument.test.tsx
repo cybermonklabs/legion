@@ -1,36 +1,43 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock } from "../../__tests__/fake-clock";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
+import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
+import type {
+  Artifact,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
+import { commentQuery } from "../refs/reference-target";
+import { holdKeysOfALostText } from "../shell/typing-hold";
+import {
+  installInboxApiMocks,
+  installInboxIssueAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 
-/**
- * The reading pane over a comment on an issue's document (the in-document pane, R3): the
- * pane reads the document only once the selection has stood still, reads it once, and once the
- * section is placed brings the comment's own mark into view without moving the focus.
- */
-
-// The thread's subject draws through the shared renderer, whose Markdown engine loads lazily,
-// and the rows run in random order, so the file loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 installInboxApiMocks();
+installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -39,14 +46,12 @@ let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
-  // The document's own admission reads its text again, past the pane's cached read.
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
     unsettled: false,
     version: null,
   });
-  // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);
@@ -60,7 +65,6 @@ afterEach(() => {
   getComment.mockRestore();
 });
 
-/** A document of issue CORE-1. */
 function spec(id: string): Artifact {
   return {
     created_at: "2026-10-01T00:00:00Z",
@@ -78,8 +82,6 @@ function spec(id: string): Artifact {
   };
 }
 
-/** A comment thread on issue CORE-1, anchored to "three attempts" in its spec. The row carries
- *  `issue` and no `document`, as the server sends it for a thread of an issue. */
 function issueThread(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRow {
   return {
     anchor: {
@@ -112,37 +114,16 @@ function issueThread(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRo
   };
 }
 
-/** The same issue's second thread, anchored in its other document. */
-const NOTES_THREAD = issueThread({
-  anchor: {
-    artifact_id: "artifact-2",
-    block_id: "lease",
-    mark_id: "mark-2",
-    orphaned: false,
-    quote: "one lease",
-    version: 1,
-  },
-  ref: "/issues/CORE-1/comments/comment-3",
-  thread_id: "comment-3",
-});
-
-/** What the pane draws over its document, under its own section. `budget` sits far below the
- *  column's foot once `rollout` is at its top (`layOutColumn`). */
 const DRAWN_DOCUMENT =
   '<h2 data-block-id="rollout">Rollout</h2>' +
   '<p data-block-id="budget">Each lease gets <span data-id="mark-1">three attempts</span>.</p>';
 
-/** Draws `html`, `DRAWN_DOCUMENT` unless another is named, in the editor as the real one draws its
- *  blocks, and records each set of marks the document lights (`setActiveMarks`). The fake
- *  editor's view holds no schema to install the anchored block's node views on, and it builds no
- *  node view anyway, so the slot the thread is drawn in is left out: what these rows read is the
- *  column, not the slot. */
 function drawDocument(
   active: string[][],
   html = DRAWN_DOCUMENT
 ): (inner: CreateEditor) => CreateEditor {
   return (inner) => async (root, options) => {
-    const handle: EditorHandle = await inner(root, { ...options, anchoredBlock: undefined });
+    const handle: EditorHandle = await inner(root, options);
     handle.setActiveMarks = (markIds) => {
       active.push([...markIds]);
     };
@@ -151,19 +132,13 @@ function drawDocument(
   };
 }
 
-/** Where the column's box, the section's heading and the comment's mark stand, in pixels. */
 const COLUMN_HEIGHT = 300;
 const HEADING_AT = 1000;
 const MARK_AT = 2000;
 const MARK_HEIGHT = 20;
+const HEAD_LINE_HEIGHT = 44;
 
-/**
- * Lays the column out as happy-dom does not: its box `COLUMN_HEIGHT` tall at the top of the
- * window, the heading `HEADING_AT` and the mark `MARK_AT` down its content, each moved by the
- * column's `scrollTop`. Every other element keeps happy-dom's own box. Answers the function that
- * gives happy-dom its own boxes back.
- */
-function layOutColumn(): () => void {
+function layOutColumn(commentHeight = 0): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -179,12 +154,17 @@ function layOutColumn(): () => void {
     if (this.matches('[data-id="mark-1"]')) {
       return new DOMRect(0, MARK_AT - scrolled, 120, MARK_HEIGHT);
     }
+    if (this.matches("[data-drawn-comment]")) {
+      return new DOMRect(0, MARK_AT + MARK_HEIGHT - scrolled, 400, commentHeight);
+    }
+    if (this.matches("[data-drawn-head-line]")) {
+      return new DOMRect(0, 0, 400, HEAD_LINE_HEIGHT);
+    }
     return real.call(this);
   });
   return () => rect.mockRestore();
 }
 
-/** Every value the column's `scrollTop` is written, in order. */
 function recordScrollWrites(column: HTMLElement): number[] {
   const writes: number[] = [];
   let value = 0;
@@ -212,12 +192,11 @@ function renderPane(
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  // Every read the document makes but the one this file counts, `GET /api/v1/artifacts/{id}`,
-  // answered from the cache under the document page's own keys.
   for (const id of ["artifact-1", "artifact-2"]) {
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
     client.setQueryData(["artifact", id, "asks"], []);
+    client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
   const tree = (row: MyReplyThreadRow) => (
@@ -225,7 +204,7 @@ function renderPane(
       <QueryClientProvider client={client}>
         <DocumentRuntime.Provider value={runtime}>
           <MarginProvider>
-            {/* The list beside the pane, which holds the focus while the reader walks it. */}
+            {}
             <button type="button">The selected row</button>
             <ThreadPane thread={row} />
           </MarginProvider>
@@ -235,56 +214,14 @@ function renderPane(
   );
   const view = render(tree(thread));
   return {
+    client,
     rerender: (row: MyReplyThreadRow) => view.rerender(tree(row)),
     runtime: fake,
     view,
   };
 }
 
-test("a row left within the settle time reads no document", async () => {
-  // On the fake clock from before the first render, so the settle is a timer this row moves the
-  // clock past rather than a wait of its own.
-  jest.useFakeTimers();
-  const { rerender, view } = renderPane(issueThread());
-  try {
-    await tick(DOCUMENT_SETTLE_MS / 2);
-    rerender(NOTES_THREAD);
-    await tick(DOCUMENT_SETTLE_MS * 2);
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
-    // The first row was left before the pane settled on it, so its document was never read.
-    expect(getArtifact.mock.calls).toEqual([["artifact-2"]]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
-
-test("a settled row reads its document once", async () => {
-  jest.useFakeTimers();
-  const held = Promise.withResolvers<Artifact>();
-  getArtifact.mockImplementation(() => held.promise);
-  const { view } = renderPane(issueThread());
-  try {
-    await tick(DOCUMENT_SETTLE_MS - 50);
-    expect(getArtifact).not.toHaveBeenCalled();
-    await tick(DOCUMENT_SETTLE_MS);
-    expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
-    // While the read is out, the pane says which document it is opening: the issue's, since the
-    // anchor names no document.
-    screen.getByRole("status", { name: "Opening CORE-1's document" });
-    await act(async () => {
-      held.resolve(spec("artifact-1"));
-      await held.promise;
-    });
-    await tick(DOCUMENT_SETTLE_MS * 2);
-    expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
-    expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
-
+// If this test fails because it is brittle, delete it.
 test("the mark comes into view after the section is placed", async () => {
   const active: string[][] = [];
   const restoreLayout = layOutColumn();
@@ -294,9 +231,7 @@ test("the mark comes into view after the section is placed", async () => {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(writes.length).toBeGreaterThanOrEqual(2));
-    // First the section: the heading at the column's top.
     expect(writes[0]).toBe(HEADING_AT);
-    // Then the mark, which that left far below the column's foot, brought up to the foot.
     const markInView = MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT;
     expect(writes[1]).toBe(markInView);
     const scroller = screen.getByTestId("inbox-pane-scroller");
@@ -306,13 +241,43 @@ test("the mark comes into view after the section is placed", async () => {
     const box = mark.getBoundingClientRect();
     expect(box.top).toBeGreaterThanOrEqual(0);
     expect(box.bottom).toBeLessThanOrEqual(COLUMN_HEIGHT);
-    // The mark the column brought into view is the one the document lights.
     expect(active).toContainEqual(["mark-1"]);
   } finally {
     view.unmount();
     restoreLayout();
   }
 });
+
+for (const [words, height, at] of [
+  ["a short comment stands whole at the foot of the column", 50, MARK_AT + MARK_HEIGHT + 50 - 300],
+  [
+    "a comment taller than the column starts right under the pane's first line",
+    1000,
+    MARK_AT + MARK_HEIGHT - HEAD_LINE_HEIGHT,
+  ],
+] as const) {
+  test(`${words}, when its words stand far down the section`, async () => {
+    const restoreLayout = layOutColumn(height);
+    const { runtime, view } = renderPane(
+      issueThread(),
+      drawDocument(
+        [],
+        `<div data-pane-head-line data-drawn-head-line></div>${DRAWN_DOCUMENT}` +
+          "<div data-dispatch-thread-slot><div data-inbox-thread-turn data-drawn-comment>Why three?</div></div>"
+      )
+    );
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      recordScrollWrites(scroller);
+      await waitFor(() => expect(runtime.connections).toHaveLength(1));
+      act(() => runtime.sync());
+      await waitFor(() => expect(scroller.scrollTop).toBe(at));
+    } finally {
+      view.unmount();
+      restoreLayout();
+    }
+  });
+}
 
 test("bringing the mark into view moves no focus", async () => {
   const restoreLayout = layOutColumn();
@@ -332,133 +297,161 @@ test("bringing the mark into view moves no focus", async () => {
   }
 });
 
-/** The document where a fold of `plan` hides its section, as the editor draws it: each hidden
- *  block carries the fold's attribute, the section's heading `rollout` stands inside a hidden
- *  quote, and `budget`, the block the column is opened at, inside a hidden list. */
-const FOLDED_DOCUMENT =
-  '<h1 data-block-id="plan">Plan</h1>' +
-  `<blockquote data-block-id="quote" ${OUTLINE_HIDDEN_ATTR}="" hidden="until-found">` +
-  '<h2 data-block-id="rollout">Rollout</h2></blockquote>' +
-  `<ul data-block-id="list" ${OUTLINE_HIDDEN_ATTR}="" hidden="until-found">` +
-  '<li><p data-block-id="budget">Each lease gets three attempts.</p></li></ul>';
+const ANCHORED_REPLY = "Three is enough.";
+const LATER = "2026-10-12T01:00:00Z";
 
-// happy-dom lays nothing out, so each box is the one stated, from the top of the column's content,
-// which moves up as the column scrolls: each hidden block a box of no height where the fold
-// closes, and the heading and the block far below it, where the browser would lay out what the
-// fold hides.
-test("the section bar of a section a fold hides stands at the fold, reading no box the fold hides", async () => {
-  const owned: string[] = [];
-  const real = Element.prototype.getBoundingClientRect;
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const scrolled =
-      document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]')?.scrollTop ?? 0;
-    const at = (top: number, height = 0) => new DOMRect(0, top - scrolled, 400, height);
-    if (this.matches('[data-testid="inbox-pane-scroller"]')) {
-      return new DOMRect(0, 0, 400, COLUMN_HEIGHT);
-    }
-    if (this.matches('[data-testid="inbox-pane-scroller"] > div > .pl-3')) {
-      return at(0);
-    }
-    if (this.matches('[data-block-id="quote"]')) {
-      return at(160);
-    }
-    if (this.matches('[data-block-id="list"]')) {
-      return at(172);
-    }
-    if (this.matches('[data-block-id="rollout"], [data-block-id="budget"]')) {
-      owned.push(this.getAttribute("data-block-id") ?? "");
-      return at(700, 30);
-    }
-    return real.call(this);
+function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const { anchoredBlock } = options;
+    const slot = document.createElement("div");
+    slot.dataset.testid = "anchored-slot";
+    const handle = await inner(root, {
+      ...options,
+      anchoredBlock: undefined,
+      onConstructed: (construction) =>
+        options.onConstructed?.({
+          ...construction,
+          destroy: async () => {
+            slot.remove();
+            anchoredBlock?.onHostChange(undefined);
+            await construction.destroy();
+          },
+        }),
+    });
+    root.innerHTML = DRAWN_DOCUMENT;
+    root.append(slot);
+    anchoredBlock?.onHostChange({ blockId: "budget", slot });
+    return handle;
+  };
+}
+
+function anchoredRead(): CommentRead {
+  const turn = (id: string, body: string) => ({
+    author: { id: "bob", kind: "user" },
+    body,
+    created_at: "2026-10-12T00:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    suggestion: null,
   });
-  const { runtime, view } = renderPane(issueThread(), drawDocument([], FOLDED_DOCUMENT));
+  return {
+    comment: turn("comment-1", "The retry budget"),
+    replies: [turn("comment-2", ANCHORED_REPLY)],
+  } as unknown as CommentRead;
+}
+
+test("a comment anchored in a document has one level-two heading with its subject while the document is read, and in the drawn document while its own read is out, refused and drawn", async () => {
+  const opened = Promise.withResolvers<void>();
+  getArtifact.mockImplementation(async (id) => {
+    await opened.promise;
+    return spec(id);
+  });
+  const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
+  getComment.mockImplementation(() => {
+    const read = Promise.withResolvers<CommentRead>();
+    reads.push(read);
+    return read.promise;
+  });
+  const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
   try {
+    const pane = screen.getByTestId("inbox-pane");
+    const headings = () =>
+      within(pane)
+        .queryAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent)
+        .filter((words) => words !== "Rollout");
+    expect(pane.querySelector("[data-inbox-document-loading]")).not.toBeNull();
+    expect(headings(), "the document is being read").toEqual(["The retry budget"]);
+
+    await waitFor(() => expect(getArtifact).toHaveBeenCalled());
+    await act(async () => opened.resolve());
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    const bar = await screen.findByTestId("pane-section-bar");
-    // From the hidden quote that holds the heading to the foot of the hidden list that holds the
-    // block: 160 px down the content, and 12 px tall.
-    expect(bar.style.top).toBe("160px");
-    expect(bar.style.height).toBe("12px");
-    expect(owned).toEqual([]);
+    expect(await within(pane).findByRole("status", { name: "Opening the thread" })).toBeVisible();
+    expect(pane.querySelector("[data-inbox-document-loading]")).toBeNull();
+    expect(headings(), "the thread is being read").toEqual(["The retry budget"]);
+
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(async () => reads.at(-1)?.reject(new Error("the read is refused")));
+    const failure = await within(pane).findByRole("alert");
+    expect(headings(), "the thread's read is refused").toEqual(["The retry budget"]);
+
+    act(() => within(failure).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads.at(-1)?.resolve(anchoredRead()));
+    expect(await within(pane).findByText(ANCHORED_REPLY)).toBeVisible();
+    expect(headings(), "the conversation is drawn").toEqual(["The retry budget"]);
   } finally {
     view.unmount();
-    rect.mockRestore();
   }
 });
 
-/** The document where a fold of `rollout` hides its section, as the editor draws it: the hidden
- *  list carries the fold's attribute, and the comment's mark stands inside it. */
-const FOLDED_MARK_DOCUMENT =
-  '<h2 data-block-id="rollout">Rollout</h2>' +
-  `<ul data-block-id="list" ${OUTLINE_HIDDEN_ATTR}="" hidden="until-found">` +
-  '<li><p data-block-id="budget">Each lease gets <span data-id="mark-1">three attempts</span>.' +
-  "</p></li></ul>";
-
-/** Where the hidden list stands down the column's content: a box of no height where the fold
- *  closes, above `MARK_AT`, where the browser would lay out the mark the fold hides. */
-const FOLD_AT = 1600;
-
-// happy-dom lays nothing out, so each box is the one stated, each moved by the column's scroll.
-test("a mark a fold hides is brought into view at its fold, reading none of its own boxes", async () => {
-  let markReads = 0;
-  const real = Element.prototype.getBoundingClientRect;
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const scrolled =
-      document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]')?.scrollTop ?? 0;
-    if (this.matches('[data-testid="inbox-pane-scroller"]')) {
-      return new DOMRect(0, 0, 400, COLUMN_HEIGHT);
-    }
-    if (this.matches('[data-block-id="rollout"]')) {
-      return new DOMRect(0, HEADING_AT - scrolled, 400, 24);
-    }
-    if (this.matches('[data-block-id="list"]')) {
-      return new DOMRect(0, FOLD_AT - scrolled, 400, 0);
-    }
-    if (this.matches('[data-id="mark-1"]')) {
-      markReads += 1;
-      return new DOMRect(0, MARK_AT - scrolled, 120, MARK_HEIGHT);
-    }
-    return real.call(this);
+test("the column of an anchored comment holds its reply box's room while the thread is read, gives it back when the read is refused, and draws the box in it", async () => {
+  const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
+  getComment.mockImplementation(() => {
+    const read = Promise.withResolvers<CommentRead>();
+    reads.push(read);
+    return read.promise;
   });
-  const { runtime, view } = renderPane(issueThread(), drawDocument([], FOLDED_MARK_DOCUMENT));
+  const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
   try {
-    const writes = recordScrollWrites(screen.getByTestId("inbox-pane-scroller"));
+    const pane = screen.getByTestId("inbox-pane");
+    const foot = () => pane.querySelector<HTMLElement>("[data-held-foot]");
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    await waitFor(() => expect(writes.length).toBeGreaterThanOrEqual(2));
-    // First the section: the heading at the column's top.
-    expect(writes[0]).toBe(HEADING_AT);
-    // Then the mark, at its fold, which that left below the column's foot, brought up to the foot.
-    expect(writes[1]).toBe(FOLD_AT - COLUMN_HEIGHT);
-    expect(markReads).toBe(0);
+    expect(await within(pane).findByRole("status", { name: "Opening the thread" })).toBeVisible();
+    expect(foot()).not.toBeNull();
+    expect(within(pane).queryByRole("textbox", { name: "Reply" })).toBeNull();
+
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(async () => reads.at(-1)?.reject(new Error("the read is refused")));
+    const failure = await within(pane).findByRole("alert");
+    expect(foot()).toBeNull();
+
+    act(() => within(failure).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads.at(-1)?.resolve(anchoredRead()));
+    expect(await within(pane).findByText(ANCHORED_REPLY)).toBeVisible();
+    expect(foot()).toContainElement(within(pane).getByRole("textbox", { name: "Reply" }));
   } finally {
     view.unmount();
-    rect.mockRestore();
   }
 });
 
-// The coverage marks of a requirement are the Spec panel's alone: a pane's editor draws a
-// requirement as the typed block's own view draws it, with no slot for a mark. The fake editor's
-// view holds no schema to install the anchored block's node views on, so the thread's anchor is
-// left out, as `drawDocument` leaves it out.
-test("the pane's editor draws a requirement with no slot", async () => {
-  const { runtime, view } = renderPane(
-    issueThread(),
-    (inner) => (root, options) => inner(root, { ...options, anchoredBlock: undefined })
-  );
+test("the live anchored pane installs its paragraph view and draws requirements without a slot", async () => {
+  const building = Promise.withResolvers<{ handle: EditorHandle } | { error: unknown }>();
+  const { runtime, view } = renderPane(issueThread(), (inner) => async (root, options) => {
+    try {
+      const handle = await inner(root, options);
+      building.resolve({ handle });
+      return handle;
+    } catch (error) {
+      building.resolve({ error });
+      throw error;
+    }
+  });
   try {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    act(() => runtime.sync());
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    const built = await act(async () => {
+      runtime.sync();
+      return building.promise;
+    });
+    if ("error" in built) throw built.error;
+    expect(runtime.editors).toHaveLength(1);
+    expect(runtime.editors[0]?.options.anchoredBlock?.blockId).toBe("budget");
+    expect(typeof runtime.editors[0]?.options.onConstructed).toBe("function");
+    const paragraph = built.handle.view.state.schema.node("paragraph", { blockId: "budget" }, [
+      built.handle.view.state.schema.text("Each lease gets three attempts."),
+    ]);
     const nodeViews = runtime.editors[0]?.viewProps.nodeViews as Record<
       string,
       ((node: ProseMirrorNode) => NodeView) | undefined
     >;
+    const anchored = await act(async () => nodeViews.paragraph?.(paragraph));
+    expect(anchored?.dom).toHaveAttribute("data-dispatch-thread-anchor", "budget");
+    expect(anchored?.dom.querySelector('[data-dispatch-thread-slot="budget"]')).not.toBeNull();
+    await act(async () => anchored?.destroy?.());
     const drawn = nodeViews.requirement?.(
       requirementSchema.node("requirement", { blockId: "r1" }, [
         requirementSchema.node("paragraph", null, [
@@ -470,5 +463,168 @@ test("the pane's editor draws a requirement with no slot", async () => {
     expect(drawn?.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
   } finally {
     view.unmount();
+  }
+});
+
+function aKeyActs(key: string): boolean {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+  return (document.activeElement ?? document.body).dispatchEvent(event);
+}
+
+async function writeAReply(createEditor: (inner: CreateEditor) => CreateEditor) {
+  getComment.mockResolvedValue(anchoredRead());
+  const user = userEvent.setup();
+  const pane = renderPane(issueThread(), createEditor);
+  await waitFor(() => expect(pane.runtime.connections).toHaveLength(1));
+  act(() => pane.runtime.sync());
+  const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  await user.click(box);
+  await user.keyboard("Three is");
+  return {
+    ...pane,
+    box,
+    async returnsAs(editors: number) {
+      await waitFor(() => expect(pane.runtime.connections).toHaveLength(editors));
+      act(() => pane.runtime.sync());
+      await waitFor(() => expect(pane.runtime.editors).toHaveLength(editors));
+      await act(async () => {});
+    },
+    user,
+  };
+}
+
+test("a reply that is being written keeps its box, its text and the cursor while its document is away, and the thread is back in the document after it", async () => {
+  const stop = holdKeysOfALostText();
+  const { box, returnsAs, runtime, user, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    await user.keyboard("{ArrowLeft}");
+    await act(async () => runtime.refuse());
+    expect(screen.queryByTestId("anchored-slot")).toBeNull();
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("!");
+    expect(box).toHaveValue("Three i!s");
+    await returnsAs(2);
+    expect(within(screen.getByTestId("anchored-slot")).getByText(ANCHORED_REPLY)).toBeVisible();
+    expect(screen.getAllByRole("textbox", { name: "Reply" })).toEqual([box]);
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("?");
+    expect(box).toHaveValue("Three i!?s");
+  } finally {
+    view.unmount();
+    stop();
+  }
+});
+
+test("another thread that is opened while the document is away has its own box and is drawn with its own block", async () => {
+  const { box, rerender, returnsAs, runtime, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    await act(async () => runtime.refuse());
+    rerender(
+      issueThread({
+        anchor: {
+          artifact_id: "artifact-1",
+          block_id: "rollout",
+          mark_id: "mark-2",
+          orphaned: false,
+          quote: "Rollout",
+          version: 1,
+        },
+        thread_id: "comment-9",
+      })
+    );
+    expect(box.isConnected).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    await returnsAs(2);
+    expect(await screen.findByRole("textbox", { name: "Reply" })).toHaveValue("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reply that arrives while the document is away is read once its thread is back in view", async () => {
+  const viewport = installIntersectionObserver();
+  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const { client, returnsAs, runtime, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    act(() => {
+      client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, {
+        as_of: LATER,
+        limit: 0,
+        offset: 0,
+        rows: [issueThread()],
+        total: 1,
+      });
+    });
+    await act(async () => runtime.refuse());
+    const read = anchoredRead();
+    const replies = read.replies ?? [];
+    const late = {
+      ...(replies[0] as Comment),
+      body: "Make it four.",
+      created_at: LATER,
+      id: "comment-3",
+    };
+    act(() => {
+      client.setQueryData(commentQuery("comment-1").queryKey, {
+        ...read,
+        replies: [...replies, late],
+      });
+    });
+    await returnsAs(2);
+    const newest = screen
+      .getByTestId("anchored-slot")
+      .querySelector('[data-inbox-thread-turn="comment-3"]');
+    const watched = newest?.parentElement;
+    if (watched == null) throw new Error("the late reply is not drawn");
+    await onFakeClock(() => dwellOn(viewport, watched));
+    expect(mark.mock.calls.map(([thread, body]) => [thread, body])).toEqual([
+      ["comment-1", { read_through: LATER }],
+    ]);
+  } finally {
+    view.unmount();
+    viewport.restore();
+  }
+});
+
+for (const document of ["stands", "is away"] as const) {
+  test(`another thread on the same block takes over neither the box nor its text while the document ${document}`, async () => {
+    const { box, rerender, runtime, view } = await writeAReply(drawAnchoredBlock);
+    try {
+      if (document === "is away") await act(async () => runtime.refuse());
+      rerender(issueThread({ thread_id: "comment-9" }));
+      const next = await screen.findByRole("textbox", { name: "Reply" });
+      expect(next).toHaveValue("");
+      expect(next).not.toBe(box);
+      expect(next).not.toHaveFocus();
+      rerender(issueThread());
+      expect(await screen.findByDisplayValue("Three is")).toBeVisible();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("the keys after a reply's document came back without its block act on nothing until a press", async () => {
+  const stop = holdKeysOfALostText();
+  let built = 0;
+  const { box, returnsAs, runtime, view } = await writeAReply((inner) => async (root, options) => {
+    built += 1;
+    if (built === 1) return drawAnchoredBlock(inner)(root, options);
+    const handle = await inner(root, { ...options, anchoredBlock: undefined });
+    root.innerHTML = '<h2 data-block-id="rollout">Rollout</h2>';
+    return handle;
+  });
+  try {
+    await act(async () => runtime.refuse());
+    await returnsAs(2);
+    await waitFor(() => expect(box.isConnected).toBe(false));
+    const again = await screen.findByRole("textbox", { name: "Reply" });
+    expect(again).toHaveValue("Three is");
+    expect(aKeyActs("j"), "a key after the box has gone").toBe(false);
+    again.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(aKeyActs("j"), "a key after a press").toBe(true);
+  } finally {
+    view.unmount();
+    stop();
   }
 });

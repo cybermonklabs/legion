@@ -100,7 +100,7 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 		return identity.Caller{}, err
 	}
 	return identity.Caller{
-		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject,
+		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject, Pod: claims.PodUID,
 		Issuer: claims.Issuer, IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
 	}, nil
 }
@@ -130,7 +130,8 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // registration its deployment made says that pod uid may use it, and a relaunch is a second pod
 // uid registered for the same name rather than a refusal. An entry that fixes a session answers
 // no Instance and needs no registration, because the name its tokens carry is the
-// configuration's, the same for every pod of the account.
+// configuration's, the same for every pod of the account. So does a job entry that fixes several,
+// of which the request names one.
 //
 // An account entry that names no person names no project either (exchange.CheckGrant), and its
 // token acts as the account itself: ProjectScopeNamed with no project and no person, and the
@@ -158,13 +159,11 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // ctx is the request's and raw the token as the request carried it, which that decision has the
 // pod's cluster review.
 func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	account, err := exchange.ClaimString(token, "sub")
+	read, err := ReadPodToken(token)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	kubernetes, _ := token["kubernetes.io"].(map[string]any)
-	boundPod, _ := kubernetes["pod"].(map[string]any)
-	uid, _ := boundPod["uid"].(string)
+	account, uid := read.Subject, read.PodUID
 	listing, err := p.podEntry(account, uid)
 	if errors.Is(err, exchange.ErrNoEntry) {
 		return p.personPod(ctx, raw, token, account, uid, session, projects, err)
@@ -176,7 +175,7 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 	if err := listing.namesIssuer(account, issuer, taken); err != nil {
 		return exchange.Claims{}, err
 	}
-	name, err := exchange.ResolveSession(listing.fixed(), session, account)
+	name, err := listing.fixed().Resolve(session, account)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
@@ -195,8 +194,7 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 	claims.LegionStatus = isLegionDaemon(entry)
 	if entry.IssueCreatePod != "" {
 		// The API server binds the signed pod name to its UID and account.
-		podName, _ := boundPod["name"].(string)
-		claims.IssueCreate = podName == entry.IssueCreatePod
+		claims.IssueCreate = read.PodName == entry.IssueCreatePod
 	}
 	if entry.Session == "" {
 		claims.Instance = uid
@@ -217,9 +215,9 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 // (person:<email>), the principal it reads the person's dev box token as. So a session resumed in
 // another of the person's pods, or moved from the person's dev box into a pod, keeps its Dispatch
 // name and its Envoy principal, and with it the listener's message handover and Dispatch's
-// routing of its replies, which compare that principal; no other principal's name is taken. The
-// claims are marked PersonPod, for which the exchange asks Dispatch the person's member kind and
-// refuses a restricted member's, whose token never acts as its person.
+// routing of its replies, which compare that principal. The claims are marked PersonPod, for
+// which the exchange asks Dispatch the person's member kind. A restricted member's pod never
+// acts as its person.
 //
 // podEntry has already refused a token bound to no pod. A token of an issuer the exchange does not
 // take, and an account the decision calls no person's pod's, are refused as podEntry refused them.
@@ -239,14 +237,22 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	person, err := p.config.PersonPods.PersonOfPod(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
+	person, sandbox, err := p.config.PersonPods.PersonOfPodForExchange(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	return exchange.Claims{
+	claims := exchange.Claims{
 		Session: name, Person: person, Scope: exchange.ProjectScopePerson, Projects: slices.Clone(projects),
 		Principal: exchange.PersonPrincipal(person), PersonPod: true,
-	}, nil
+	}
+	// The watch's record, never the trade's own words: a pod that names a session the watch did
+	// not record for its Sandbox, a subagent's among them, trades as it did before, with no Sandbox
+	// evidence on its token.
+	if sandbox.Attested(name) {
+		claims.SandboxUID = sandbox.UID
+		claims.PriorRegistrationAnnotation = sandbox.PriorRegistrationAnnotation
+	}
+	return claims, nil
 }
 
 // tradeIssuer is the name of the exchange's issuer that signed token, a subject token the exchange
@@ -275,7 +281,7 @@ func (p *Provider) tradeIssuer(token map[string]any) (string, bool) {
 // entry fixes, never the one a request names, and a job entry names no Project, so it is never
 // one.
 func isLegionDaemon(entry AccountEntry) bool {
-	project, fixesDaemonSession := strings.CutPrefix(entry.Session, oauthwire.LegionDaemonSessionPrefix)
+	project, fixesDaemonSession := strings.CutPrefix(string(entry.Session), oauthwire.LegionDaemonSessionPrefix)
 	return fixesDaemonSession && entry.Project != "" && project == entry.Project
 }
 
@@ -287,11 +293,11 @@ type podListing struct {
 	readOnly bool
 }
 
-// fixed is the session name the listing fixes: a read entry's always, an account entry's when it
-// fixes one, and empty for an account entry that leaves the name to the request.
-func (l podListing) fixed() string {
+// fixed is the session the listing fixes: a read entry's always, an account entry's when it fixes
+// one, a job entry's one or several, and empty for an entry that leaves the name to the request.
+func (l podListing) fixed() exchange.FixedSessions {
 	if l.readOnly {
-		return l.read.Session
+		return exchange.FixedSessions(l.read.Session)
 	}
 	return l.account.Session
 }
@@ -387,4 +393,72 @@ func (p *Provider) Registration(account, podUID, session string) error {
 		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.PersonPodSessionRule)
 	}
 	return nil
+}
+
+// PodToken is a verified projected service-account token's claims, read once: the subject and the
+// pod it is bound to, which the pod decision reads (pod), and the registered issuer, audience and
+// times, which the library's handler already judged and the typed-claims fixture holds to the
+// capture (boot's TestEveryIdentityProviderHasATypedClaimsFixture). Numbers are as the verified
+// claim map holds them (a JSON number). The pod is kubernetes.io → pod → uid, a non-empty string on
+// a pod-bound mounted projection and "" for a token bound to no pod, such as one kubectl create
+// token mints. ReadPodToken reads it out of the claim map of a token the exchange's verifier has
+// already checked (rfc8693.CustomJWTTypeHandler, the library's handler of a JWT subject token, with
+// the key the token type's oauth.keyFunc looks up on the issuer's key set); it parses no token. A
+// subject that is absent or no non-empty string is refused; any other claim that is absent or of
+// another JSON type reads as empty, which the decision's own rule refuses.
+type PodToken struct {
+	// Issuer is the `iss` claim.
+	Issuer string
+	// Subject is the `sub` claim, system:serviceaccount:<namespace>:<name>.
+	Subject string
+	// Audience is the `aud` claim, a string or a list of them.
+	Audience []string
+	// Expiry, IssuedAt and NotBefore are `exp`, `iat` and `nbf` in Unix seconds, 0 for none.
+	Expiry, IssuedAt, NotBefore int64
+	// PodUID is the bound pod's uid.
+	PodUID string
+	// PodName is the bound pod's name, kubernetes.io → pod → name, which the API server signs
+	// with its uid.
+	PodName string
+}
+
+// ReadPodToken is token, a verified claim map, as a PodToken. A token whose `sub` is absent, null,
+// or no non-empty string is refused exchange.ErrClaimMissing (exchange.ClaimString), naming the
+// claim.
+func ReadPodToken(token map[string]any) (PodToken, error) {
+	subject, err := exchange.ClaimString(token, "sub")
+	if err != nil {
+		return PodToken{}, err
+	}
+	read := PodToken{Subject: subject, Expiry: unixClaim(token["exp"]), IssuedAt: unixClaim(token["iat"]), NotBefore: unixClaim(token["nbf"])}
+	read.Issuer, _ = token["iss"].(string)
+	switch audience := token["aud"].(type) {
+	case string:
+		read.Audience = []string{audience}
+	case []string:
+		read.Audience = audience
+	case []any:
+		for _, entry := range audience {
+			if text, ok := entry.(string); ok {
+				read.Audience = append(read.Audience, text)
+			}
+		}
+	}
+	kubernetes, _ := token["kubernetes.io"].(map[string]any)
+	pod, _ := kubernetes["pod"].(map[string]any)
+	read.PodUID, _ = pod["uid"].(string)
+	read.PodName, _ = pod["name"].(string)
+	return read, nil
+}
+
+// unixClaim is a registered time claim as a verified claim map holds it: a float64 from JSON, an
+// int64 the library wrote, or 0 for anything else.
+func unixClaim(claim any) int64 {
+	switch value := claim.(type) {
+	case float64:
+		return int64(value)
+	case int64:
+		return value
+	}
+	return 0
 }

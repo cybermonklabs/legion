@@ -5,306 +5,147 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-var (
-	// projectKeyPattern is a whole project key, the one rule Dispatch creates keys by, which both
-	// the exclusion roster's readers and the parent status rule's projects are read by.
-	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
-	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-)
+// All Dispatch boot settings that name projects use the same whole-key pattern.
+var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-func exclusionRosterReaders(value string) (map[string]string, error) {
-	const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
-	readers := make(map[string]string)
-	for i, entry := range strings.Fields(value) {
-		project, service, found := strings.Cut(entry, "=")
-		if !found || !projectKeyPattern.MatchString(project) || !rosterServiceName.MatchString(service) {
-			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
-		}
-		if readers[project] != "" {
-			return nil, fmt.Errorf("%s repeats a project at entry %d", setting, i+1)
-		}
-		readers[project] = service
-	}
-	return readers, nil
-}
-
-func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
-	var err error
-	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.RedeliveryHook, err = redeliveryHook(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
-	}
-	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
-	case "", "off":
-		boot.MergeBotRetryRecord = "off"
-	case "on":
-		boot.MergeBotRetryRecord = "on"
-	default:
-		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
-	}
-	if boot.MergeBotBroker, err = mergeBotBroker(env, boot.TestHooksEnabled); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
-		return bootConfig{}, err
-	}
-	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
-		if value != "on" {
-			return bootConfig{}, errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
-		}
-		boot.ClosePullRequests = true
-	}
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
-		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
-		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
-		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
-		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
-	} {
-		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
-			return bootConfig{}, err
-		}
-	}
-	if boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env); err != nil {
-		return bootConfig{}, err
-	}
-	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
-	if err := checkSignInSettings(boot, identityMode); err != nil {
-		return bootConfig{}, err
-	}
-	var devSignIn bool
-	switch flag := env.get("DISPATCH_DEV_SIGNIN"); flag {
+func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot = collectBootPushFeatures(env, boot, problems)
+	boot = collectBootChecksFeatures(env, boot, problems)
+	boot = collectBootRedeliverFeatures(env, boot, problems)
+	boot = collectBootDeliveryFeatures(env, boot, problems)
+	switch strings.TrimSpace(env.get("DISPATCH_SESSION_COPY_FORM")) {
 	case "":
-	case "1":
-		devSignIn = true
+	case "on":
+		boot.SessionCopyForm = true
 	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_DEV_SIGNIN=%q (expected 1 or unset)", flag)
+		problems.invalid("DISPATCH_SESSION_COPY_FORM", errors.New("DISPATCH_SESSION_COPY_FORM is neither on nor unset"))
 	}
-	// The shared key only ever replaces dev sign-in's per-process key; a server without the flag
-	// would ignore it, and a value an operator sets expecting it to sign their deployment's cookies
-	// would sign nothing.
-	if !devSignIn && boot.DevSignInSharedKey != "" {
-		return bootConfig{}, errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key")
+	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
+		switch step {
+		case "off":
+		case "on":
+			boot.MigrateStep = true
+		default:
+			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
+		}
 	}
-
-	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
-	switch mode := identityMode; {
-	case mode == "" || mode == "cookie":
-		// Cookie identity takes no sign-in setting: with none set, and no DISPATCH_DEV_SIGNIN,
-		// Dispatch asks nobody to sign in, refuses every cookie an earlier sign-in minted (requestIdentityFor), and serves
-		// its agent-token API alone.
-	case mode == "iap":
-		if iapAudience == "" {
-			return bootConfig{}, errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer")
-		}
-		if !iapAudienceShape.MatchString(iapAudience) {
-			return bootConfig{}, fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", iapAudience)
-		}
-		boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
-	case strings.HasPrefix(mode, "header:"):
-		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
-		if boot.IdentityHeader == "" {
-			return bootConfig{}, errors.New("DISPATCH_IDENTITY header name required")
-		}
-		// The header is fixed (identity.UserHeader), so header identity never reads a credential
-		// header such as Authorization or Cookie as a person.
-		if http.CanonicalHeaderKey(boot.IdentityHeader) != identity.UserHeader {
-			return bootConfig{}, fmt.Errorf("DISPATCH_IDENTITY=%q: header identity reads %s alone; set DISPATCH_IDENTITY=header:%s", mode, identity.UserHeader, identity.UserHeader)
-		}
-		if env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") != "1" {
-			return bootConfig{}, errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses")
-		}
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
-	}
-	if iapAudience != "" && boot.IAPAudience == "" {
-		return bootConfig{}, errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap")
-	}
+	var err error
+	boot.RecipientsAtCommit, err = settingOn(env, "DISPATCH_RECIPIENTS_AT_COMMIT")
+	problems.invalid("DISPATCH_RECIPIENTS_AT_COMMIT", err)
+	boot = collectBootIssuesParentStatusRule(env, boot, problems)
+	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
+	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)
 	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))
 	if envoyURL == "" {
 		envoyURL = defaultEnvoyURL
 	}
-	if boot.EnvoyURL, err = httpURLSetting("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
-		return bootConfig{}, err
+	if value, err := httpURLSetting("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
+		problems.invalid("ENVOY_URL", err)
+	} else {
+		boot.EnvoyURL = value
 	}
 
-	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
-	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
-	// verifier is built here, since this function reads the environment and returns errors and
-	// nothing else.
-	issuers, audience, err := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
-	if err != nil {
-		return bootConfig{}, err
-	}
-	if boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers); err != nil {
-		return bootConfig{}, err
-	}
-	boot.OIDCAudience = audience
-	if boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS",
-		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS")); err != nil {
-		return bootConfig{}, err
-	}
+	boot, issuersJudged := collectBootIdentityServiceTokens(env, boot, problems)
+	boot = collectBootProjectsFeatures(env, boot, issuersJudged, problems)
 
-	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
-	if agentSecretsURL != "" {
-		if err := agentSecretsURLRefusal(agentSecretsURL); err != nil {
-			return bootConfig{}, err
-		}
-		boot.AgentSecretsURL = agentSecretsURL
-		boot.AgentSecretsTokenFile = strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
-		if boot.AgentSecretsTokenFile == "" {
-			return bootConfig{}, errors.New(dispatchcipher.TokenFileSetting + " is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token")
-		}
-	}
-	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
-	// leave a deployment that meant to refuse issue creation taking it.
-	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
-		return bootConfig{}, err
-	}
-	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
-	if err != nil {
-		return bootConfig{}, err
-	}
+	boot = collectBootIdentityAgentSecrets(env, boot, problems)
+	collectRoleDelivery(env, &boot, problems)
+	collectResultsGitHub(env, &boot, problems)
+	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
+	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
+	boot = collectBootInvocationsFeatures(env, boot, problems)
+	boot = collectBootIssuesCreateScope(env, boot, problems)
+	boot = collectBootDeploysFeatures(env, boot, problems)
+	boot = collectBootIdentityProofOrigins(env, boot, problems)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
-	if boot.ServedOrigins, boot.FormerOrigins, err = parseAddressLists(env); err != nil {
-		return bootConfig{}, err
-	}
+	boot.ServedOrigins, err = parseOriginList("DISPATCH_SERVED_ORIGINS", env.get("DISPATCH_SERVED_ORIGINS"))
+	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
+	boot.FormerOrigins, err = parseOriginList("DISPATCH_FORMER_ORIGINS", env.get("DISPATCH_FORMER_ORIGINS"))
+	problems.invalid("DISPATCH_FORMER_ORIGINS", err)
 	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
-	if boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting)); err != nil {
-		return bootConfig{}, err
+	boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting))
+	problems.invalid(conversationFrameSetting, err)
+	boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES"))
+	problems.invalid("DISPATCH_TRUSTED_PROXY_RANGES", err)
+	if problems.stop() {
+		return boot
 	}
-	if boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES")); err != nil {
-		return bootConfig{}, err
+	boot = collectBootEmbedqueueFeatures(env, boot, problems)
+	if problems.stop() {
+		return boot
 	}
-	boot.Embedder, err = resolveEmbedder(env)
-	if err != nil {
-		return bootConfig{}, err
+	boot = collectBootGoingFeatures(env, boot, problems)
+	if problems.stop() {
+		return boot
 	}
-	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled)
-	if err != nil {
-		return bootConfig{}, err
-	}
-	if err := signInHasNoReader(env, boot.Embedder.Place); err != nil {
-		return bootConfig{}, err
-	}
-	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
-	// deployment that set it would answer meaning search with them and never know.
-	if !devSignIn && boot.Embedder.Place == embed.PlaceDev {
-		return bootConfig{}, errors.New("DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_EMBEDDER to embed a deployment's text at a model service")
-	}
-
-	if devSignIn {
-		if err := devSignInFence(boot, env); err != nil {
-			return bootConfig{}, err
-		}
-		boot.DevSignIn = true
-	}
+	boot = collectBootAPIFeatures(env, boot, problems)
+	boot = collectBootSearchReranker(env, boot, problems)
+	signInHasNoReader(env, boot.Embedder.Place, problems)
+	collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
+	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
+	// The test intake override is the one RUM setting refused: without a local fixture it conflicts
+	// with the listener and identity, and with one it must be a loopback origin.
 	localRUMFixture := boot.DevSignIn || (boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr))
-	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.ClickHouse, err = clickHouseConfig(env); err != nil {
-		return bootConfig{}, err
-	}
-	return boot, nil
-}
-
-// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
-// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
-// user beside it, or the start is refused naming the setting that is missing or malformed. The
-// password is read once, here (fileSetting). A refusal names settings, never their values.
-func clickHouseConfig(env settingValues) (telemetry.Config, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
-	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
-	if raw == "" {
-		if user != "" {
-			return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user")
+	// Beside a refused DISPATCH_DEV_SIGNIN, whose fix 1 is a local fixture, or a refused
+	// DISPATCH_IDENTITY or listen setting under which a fix may leave header identity on a loopback
+	// listener, the override is judged as a local fixture judges it: what that refuses, every fix
+	// refuses.
+	headerIdentity := boot.IdentityHeader != "" || identityModeRefusal(identityMode) != nil
+	judgedLocal := localRUMFixture || problems.has("DISPATCH_DEV_SIGNIN") ||
+		(headerIdentity && listenMayBeLoopback(env, boot.ListenAddr))
+	if boot.RUM, err = resolveRUMConfig(env, judgedLocal); err != nil {
+		class := "invalid"
+		if !judgedLocal {
+			class = "conflict"
 		}
-		return telemetry.Config{}, nil
+		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
-	base, err := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
-	if err != nil {
-		return telemetry.Config{}, err
-	}
-	if user == "" {
-		return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
-	}
-	password, err := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
-	if err != nil {
-		return telemetry.Config{}, err
-	}
-	return telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}, nil
+	boot = collectBootTelemetryFeatures(env, boot, problems)
+	return collectBootAgentsFeatures(env, boot, problems)
 }
 
-func strictOnOffSetting(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
+func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
+	var err error
+	if boot.RoleDelivery, err = envconf.RoleDelivery(env.lookup); err != nil {
+		problems.invalid(roleDeliverySetting, err)
+		return
 	}
+	if boot.RoleDelivery == roleDeliveryListener {
+		return
+	}
+	if boot.NATSDisabled {
+		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", roleDeliverySetting, roleDeliveryService))
+		return
+	}
+	if boot.MachineID == "" {
+		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s=%s: Dispatch asks the role service under that id", machineIDSetting, roleDeliverySetting, roleDeliveryService))
+		return
+	}
+	caller, err := dispatchenvoy.NewRoleCaller(boot.MachineID)
+	if err != nil {
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s=%s: the role service takes one word with no dot: %w", machineIDSetting, roleDeliverySetting, roleDeliveryService, err))
+		return
+	}
+	boot.RoleCaller = caller
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
@@ -321,22 +162,16 @@ var rumIntakeHosts = map[string]string{
 }
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
-// Neither a refusal nor a warning includes setting values.
+// Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
 	var config routes.RUMConfig
-	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	if override := env.get(overrideSetting); override != "" {
-		if !localFixture {
-			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
-		}
-		origin, err := url.Parse(strings.TrimSpace(override))
-		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
-			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
-			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
-			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
-		}
-		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
 	}
+	config.IntakeOrigin = override
 	const siteSetting = "DISPATCH_RUM_SITE"
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {
@@ -374,36 +209,6 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 	return &config, nil
 }
 
-// specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
-// issue keys of the roots of The Spec, trimmed, which api.NewSpecForm parses.
-func specRootsSetting(env settingValues) string {
-	return strings.TrimSpace(env.get("DISPATCH_SPEC_ROOTS"))
-}
-
-// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: project keys separated by
-// commas, each trimmed, a key named twice once. A blank value names no project, which is the rule
-// off. An item that is no project key, an empty one among them, refuses startup. Startup reads no
-// database here: the boot refuses a key that no project has once it can read them
-// (api.NewParentStatusRule).
-func parentStatusRuleProjects(env settingValues) ([]string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_PARENT_STATUS_RULE_PROJECTS"))
-	if raw == "" {
-		return nil, nil
-	}
-	var projects []string
-	for item := range strings.SplitSeq(raw, ",") {
-		key := strings.TrimSpace(item)
-		if !projectKeyPattern.MatchString(key) {
-			return nil, fmt.Errorf("invalid DISPATCH_PARENT_STATUS_RULE_PROJECTS %q (expected project keys separated by commas): %q is not a project key: %s",
-				raw, key, contracts.ProjectKeyRule)
-		}
-		if !slices.Contains(projects, key) {
-			projects = append(projects, key)
-		}
-	}
-	return projects, nil
-}
-
 // devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what
 // main loads after it. With the flag any loopback client signs in as any person it names, so the
 // process must listen, keep its data and reach the services that act on a human's word (NATS, the
@@ -411,37 +216,40 @@ func parentStatusRuleProjects(env settingValues) ([]string, error) {
 // this machine alone, and sign its cookies with a key no production server holds: one of its own,
 // or one derived from DISPATCH_DEV_SIGNIN_SHARED_KEY under a dev-only label (sessionSigningKey),
 // which the other processes of its harness derive too and a production server never signs with.
-func devSignInFence(boot bootConfig, env settingValues) error {
-	if boot.IdentityHeader != "" || boot.IAPAudience != "" {
-		return errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie")
+func devSignInFence(boot bootConfig, env settingValues, problems *settingProblems) {
+	if (boot.IdentityHeader != "" || boot.IAPAudience != "") && !problems.has("DISPATCH_IDENTITY") {
+		problems.add("DISPATCH_IDENTITY", "conflict", errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie"))
 	}
 	if boot.SignInIssuer != "" {
-		return errors.New("DISPATCH_DEV_SIGNIN=1 signs people in without the sign-in issuer, so DISPATCH_SIGNIN_* must be unset: a loopback server holds no sign-in client secret")
-	}
-	if !routes.LoopbackHostPort(boot.ListenAddr) {
-		if boot.ListenSocket != nil {
-			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: %s, must be on 127.0.0.1 or [::1]", boot.ListenSocket)
+		err := errors.New("DISPATCH_DEV_SIGNIN=1 signs people in without the sign-in issuer, so DISPATCH_SIGNIN_* must be unset: a loopback server holds no sign-in client secret")
+		for _, setting := range signInSettings(boot) {
+			if setting.value != "" && !problems.has(setting.name) {
+				problems.add(setting.name, "conflict", err)
+			}
 		}
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", env.get("DISPATCH_LISTEN_HOST"), boot.ListenAddr)
 	}
-	if err := loopbackDatabase(boot.DatabaseURL); err != nil {
-		return err
+	if boot.ListenAddr != "" && !routes.LoopbackHostPort(boot.ListenAddr) {
+		if boot.ListenSocket != nil {
+			problems.invalid("DISPATCH_LISTEN_FD", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: %s, must be on 127.0.0.1 or [::1]", boot.ListenSocket))
+		} else {
+			problems.invalid("DISPATCH_LISTEN_HOST", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", env.get("DISPATCH_LISTEN_HOST"), boot.ListenAddr))
+		}
+	}
+	if !problems.stop() && !problems.has("DATABASE_URL") {
+		problems.invalid("DATABASE_URL", loopbackDatabase(boot.DatabaseURL))
 	}
 	if !boot.SigningKey.Empty() {
-		return errors.New("DISPATCH_DEV_SIGNIN=1 signs cookies with a key generated for this process, or derived from DISPATCH_DEV_SIGNIN_SHARED_KEY when the processes of one local harness share their cookies; unset DISPATCH_SIGNING_KEY")
+		problems.add("DISPATCH_SIGNING_KEY", "conflict", errors.New("DISPATCH_DEV_SIGNIN=1 signs cookies with a key generated for this process, or derived from DISPATCH_DEV_SIGNIN_SHARED_KEY when the processes of one local harness share their cookies; unset DISPATCH_SIGNING_KEY"))
 	}
 	if !boot.NATSDisabled && env.get(bus.AllowRemoteEnvVar) == "1" {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 publishes to this machine's NATS only: unset %s, or set DISPATCH_NATS_DISABLED=1", bus.AllowRemoteEnvVar)
+		problems.add(bus.AllowRemoteEnvVar, "conflict", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 publishes to this machine's NATS only: unset %s, or set DISPATCH_NATS_DISABLED=1", bus.AllowRemoteEnvVar))
 	}
-	if boot.AgentSecretsURL != "" {
-		if !routes.LoopbackURL(boot.AgentSecretsURL) {
-			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 decides credential requests on this machine's secrets broker only: DISPATCH_AGENT_SECRETS_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.AgentSecretsURL))
-		}
+	if boot.AgentSecretsURL != "" && !routes.LoopbackURL(boot.AgentSecretsURL) {
+		problems.invalid("DISPATCH_AGENT_SECRETS_URL", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 decides credential requests on this machine's secrets broker only: DISPATCH_AGENT_SECRETS_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.AgentSecretsURL)))
 	}
-	if !routes.LoopbackURL(boot.EnvoyURL) {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 delivers through this machine's Envoy listener only: ENVOY_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.EnvoyURL))
+	if boot.EnvoyURL != "" && !routes.LoopbackURL(boot.EnvoyURL) {
+		problems.invalid("ENVOY_URL", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 delivers through this machine's Envoy listener only: ENVOY_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.EnvoyURL)))
 	}
-	return nil
 }
 
 // devSignInLoadedFence is the dev sign-in fence over what main loads after the environment: the
@@ -465,19 +273,10 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 	if _, err := routes.DevSignInOrigin(serverURL); err != nil {
 		return err
 	}
-	loopback := routes.LoopbackURL(boot.GitHubAPIBase)
-	if app != nil && app.PEM != "" {
-		if source.Path != "" {
-			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 refuses the App private key in %s, whatever DISPATCH_GITHUB_API_BASE names: that file is where the real App's key is kept, and with the flag any loopback client can have the App sign calls. Pass a throwaway App in the environment instead (DISPATCH_APP_CLIENT_ID and a generated DISPATCH_APP_PEM_B64, which take precedence over app.json), with DISPATCH_GITHUB_API_BASE naming a GitHub fake on a loopback host, as packages/dispatch/e2e/run-server.sh does", source.Path)
-		}
-		if !loopback {
-			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the App private key (DISPATCH_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
-		}
+	if err := devSignInAppFence(boot, app, source); err != nil {
+		return err
 	}
-	if boot.CancelApp != nil && !loopback {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
-	}
-	return nil
+	return devSignInCancelAppFence(boot)
 }
 
 // loopbackDatabase refuses a DATABASE_URL with a host that is not this machine: the data a
@@ -502,35 +301,8 @@ func loopbackDatabase(databaseURL string) error {
 	return nil
 }
 
-// proofOriginEntries reads DISPATCH_PROOF_ORIGINS: each comma-separated entry as the bare origin
-// it is, written scheme://host. A value of nothing but whitespace is unset. An entry that is not a
-// bare origin - empty, a scheme other than http or https, no host, a path, a query, a fragment or
-// user info - refuses the start, naming the entry by its position and by its value where
-// redact.URL prints it, as the DISPATCH_AGENT_SECRETS_URL refusal names its value.
-func proofOriginEntries(value string) ([]string, error) {
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
-	}
-	entries := strings.Split(value, ",")
-	origins := make([]string, 0, len(entries))
-	for i, entry := range entries {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			return nil, fmt.Errorf("DISPATCH_PROOF_ORIGINS entry %d of %d is empty", i+1, len(entries))
-		}
-		parsed, err := url.Parse(entry)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
-			parsed.Path != "" || parsed.User != nil || strings.ContainsAny(entry, "?#") {
-			return nil, fmt.Errorf("DISPATCH_PROOF_ORIGINS entry %d of %d is %q (expected an origin: an absolute http(s) URL with no path, query, fragment or user)",
-				i+1, len(entries), redact.URL(entry))
-		}
-		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
-	}
-	return origins, nil
-}
-
 // parseTrustedProxyRanges reads DISPATCH_TRUSTED_PROXY_RANGES: each comma-separated entry,
-// trimmed, a range netaddr.TrustedRange takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix,
+// trimmed, a range cipheraddr.TrustedRange takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix,
 // which no peer's address is ever inside, written as the network it names (10.129.0.0/23, not
 // 10.129.0.5/23, so the setting trusts what it says), with a prefix longer than /0, since
 // 0.0.0.0/0 or ::/0 would trust every peer's X-Forwarded-For and let any caller pick the address
@@ -547,18 +319,41 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 		if entry == "" {
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d is empty", index+1, len(entries))
 		}
-		prefix, err := netaddr.TrustedRange(entry)
+		prefix, err := cipheraddr.TrustedRange(entry)
 		switch {
-		case errors.Is(err, netaddr.ErrRangeNotCIDR):
+		case errors.Is(err, cipheraddr.ErrRangeNotCIDR):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d must be a CIDR such as 192.0.2.0/24 or 2001:db8::/64", index+1, len(entries))
-		case errors.Is(err, netaddr.ErrRangeMapped):
+		case errors.Is(err, cipheraddr.ErrRangeMapped):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d is an IPv4-mapped IPv6 prefix, which no peer's address is ever inside, since the server reads each peer's address as the IPv4 address it holds: write it as an IPv4 prefix", index+1, len(entries))
-		case errors.Is(err, netaddr.ErrRangeNotNetwork):
+		case errors.Is(err, cipheraddr.ErrRangeNotNetwork):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d must be written as the network it names, %s", index+1, len(entries), prefix.Masked())
-		case errors.Is(err, netaddr.ErrRangeEveryPeer):
+		case errors.Is(err, cipheraddr.ErrRangeEveryPeer):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d trusts every peer's X-Forwarded-For, so any caller would pick the address it is logged and rate limited by: name the proxies' own ranges", index+1, len(entries))
 		}
 		ranges[index] = prefix
 	}
 	return ranges, nil
+}
+
+func devSignInAppFence(boot bootConfig, app *auth.AppConfig, source appCredentialSource) error {
+	if app == nil || app.PEM == "" {
+		return nil
+	}
+	if source.Path != "" {
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 refuses the App private key in %s, whatever DISPATCH_GITHUB_API_BASE names: that file is where the real App's key is kept, and with the flag any loopback client can have the App sign calls. Pass a throwaway App in the environment instead (DISPATCH_APP_CLIENT_ID and a generated DISPATCH_APP_PEM_B64, which take precedence over app.json), with DISPATCH_GITHUB_API_BASE naming a GitHub fake on a loopback host, as packages/dispatch/e2e/run-server.sh does", source.Path)
+	}
+	if !routes.LoopbackURL(boot.GitHubAPIBase) {
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the App private key (DISPATCH_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
+	}
+	return nil
+}
+
+// devSignInCancelAppFence holds the merge-group cancel App's key (boot.CancelApp), which comes from
+// the environment alone (DISPATCH_CANCEL_APP_PEM_B64), to devSignInLoadedFence's second rule: with
+// DISPATCH_DEV_SIGNIN=1 it signs calls only to a loopback host.
+func devSignInCancelAppFence(boot bootConfig) error {
+	if boot.CancelApp == nil || routes.LoopbackURL(boot.GitHubAPIBase) {
+		return nil
+	}
+	return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
 }

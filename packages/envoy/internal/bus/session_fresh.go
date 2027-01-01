@@ -8,7 +8,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -16,64 +18,34 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// SessionConsumerNamePrefix begins the physical name of every session consumer the fresh mode
-// creates (consumernames.FreshName): session~<random>, the family table's (consumernames.SessionPrefix).
-// An earlier build's sweep lists only names that begin s-, so it never takes one of these for a
-// session.
 const SessionConsumerNamePrefix = consumernames.SessionPrefix
 
-// SessionIDMetadataKey is the metadata every session consumer of the fresh mode carries, naming
-// its session, beside consumernames.LogicalMetadataKey: the family table's
-// (consumernames.SessionIDMetadataKey).
 const SessionIDMetadataKey = consumernames.SessionIDMetadataKey
 
-// freshSessions is the selection record of every session, and what reads it.
 type freshSessions struct {
-	names *consumernames.Names
-	store *consumernames.KVStore
-	// observe is the counters' callback a caller set (ObserveNames), or nil.
+	names   *consumernames.Names
+	store   *consumernames.KVStore
 	observe atomic.Pointer[func(consumernames.Operation, consumernames.Outcome)]
-	// storeRefusal is the refusal the bucket, its sentinel or the cutover marker last gave a call
-	// or a check (a missing bucket or sentinel, a marker that is not done), nil once one admitted a
-	// call; SelectionHealth reads the sentinel again while it is set, so a bucket created after
-	// the start clears it with no session call.
-	storeRefusal atomic.Pointer[error]
-	// key is the last refusal of one session's key (a key whose last write is a delete), kept
-	// until a call for that same session is admitted: another session's success says nothing of
-	// it.
-	key atomic.Pointer[keyRefusal]
+	key     atomic.Pointer[keyRefusal]
 }
 
-// keyRefusal is a session whose key a call found lost or holding no record of its own, and what
-// that call answered.
 type keyRefusal struct {
 	sessionID string
 	err       error
 }
 
-// clientRequester is a consumernames.Requester over the client's confirmed requests, so a read
-// or write of the selection bucket the connection's user may not make returns ErrPublishDenied
-// at once.
 type clientRequester struct{ client *Client }
 
 func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	return r.client.requestConfirmedMsg(ctx, msg)
 }
 
-// ConnRequester is a consumernames.Requester over Conn, a connection no bus client owns, through
-// the request helper's form for such a connection (RequestConfirmedMsgOnConn): a read or write of
-// the selection bucket whose reply a drop of Conn lost answers ErrRequestLostWithConnection at
-// that drop, and one Conn's user may not make returns ErrPublishDenied at once. The operator's
-// create-bucket (consumernames.CreateSessionBucket) and a reader of the selection records on an
-// admin's connection take it.
 type ConnRequester struct{ Conn *nats.Conn }
 
-// Request implements consumernames.Requester.
 func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	return RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
 }
 
-// sessionNamesServer is the session consumers as consumernames.Server.
 type sessionNamesServer struct{ s *SessionConsumers }
 
 func (v sessionNamesServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -84,17 +56,13 @@ func (v sessionNamesServer) Info(ctx context.Context, name string) (*jetstream.C
 	return info, err
 }
 
-func (v sessionNamesServer) Delete(ctx context.Context, name string) error {
+func (v sessionNamesServer) Delete(ctx context.Context, name string) (bool, error) {
 	return v.s.delete(ctx, name)
 }
 
-// newFreshSessions is the fresh mode of s.
 func newFreshSessions(s *SessionConsumers) *freshSessions {
 	fresh := &freshSessions{store: s.client.SelectionStore()}
 	host, _ := os.Hostname()
-	// The naming, the metadata and the key rule are the session family's own
-	// (consumernames.SessionNaming), the ones an operator's reader judges a key, a record and a
-	// consumer by (consumernames.CheckFamily, consumernames.OwnsFamily).
 	naming := consumernames.SessionNaming()
 	fresh.names = consumernames.New(consumernames.Config{
 		Store:  fresh.store,
@@ -113,15 +81,11 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 				(*observe)(op, outcome)
 			}
 		},
-		Metadata: naming.Metadata,
-		CheckKey: naming.CheckKey,
-		// Each create is a consumer request with no deadline of its own, which request bounds by
-		// storedMessageWait: the bound a create's candidate is kept named for once retired.
+		Metadata:    naming.Metadata,
+		CheckKey:    naming.CheckKey,
 		CreateBound: storedMessageWait,
-		// The candidate as the server answers it, against the whole configuration a session
-		// consumer's create gives (freshConfig, ConsumerAdoptable): one that differs in a setting no
-		// update changes is refused. Its start Names checks, and every setting an update changes is
-		// corrected in place by the call that adopted it (published, updated) before it delivers.
+		Found:       stepFound,
+		FoundNone:   func(ctx context.Context) { takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing}) },
 		Adopt: func(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo) error {
 			return s.client.ConsumerAdoptable(ctx, info.Name, s.freshConfig(info.Name, sessionID, info.Config.OptStartSeq, nil))
 		},
@@ -129,21 +93,12 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 	return fresh
 }
 
-// sessionConsumerMetadata is the metadata every fresh-mode consumer of sessionID carries, which its
-// create writes (freshCreate): the family table's (consumernames.SessionNaming), the one the owner
-// check requires, so a key added to one is in the other.
 var sessionConsumerMetadata = consumernames.SessionNaming().Metadata
 
-// SelectionStore is the session family's selection bucket (consumernames.SessionBucket) through c's
-// confirmed requests, so a read or write c's user may not make answers ErrPublishDenied at once.
-// The session consumers keep their records in it, and the listener its own durable's
-// (consumernames.DurableKey).
 func (c *Client) SelectionStore() *consumernames.KVStore {
 	return consumernames.NewKVStore(clientRequester{c})
 }
 
-// ConsumerNames is how c's session consumers are named (WithConsumerNames): consumernames.ModeFixed
-// unless c was connected in the fresh mode, and for a nil client.
 func (c *Client) ConsumerNames() consumernames.Mode {
 	if c != nil && c.consumerNames == consumernames.ModeFresh {
 		return consumernames.ModeFresh
@@ -151,10 +106,6 @@ func (c *Client) ConsumerNames() consumernames.Mode {
 	return consumernames.ModeFixed
 }
 
-// ReadMarker is, in the fixed mode, the read of the selection bucket's cutover marker on the
-// session consumers' connection (Client.ReadMarker), which opens their marker gate (GateOnMarker)
-// for that connection when the cutover did not convert the store. In the fresh mode it answers nil:
-// that mode refuses every call until the marker says done.
 func (s *SessionConsumers) ReadMarker(ctx context.Context) error {
 	if s.fresh != nil {
 		return nil
@@ -162,43 +113,68 @@ func (s *SessionConsumers) ReadMarker(ctx context.Context) error {
 	return s.client.ReadMarker(ctx)
 }
 
-// GateOnMarker gives the session consumers' connection, in the fixed mode, its gate on the
-// selection bucket's cutover marker (Client.GateOnMarker): every consumer call of theirs (Ensure,
-// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, Delete, Info and the listing), and
-// KeepListed, is refused with ErrMarkerUnread until a read of the marker on the connection it would
-// go out on answers that the cutover did not convert the store. It does nothing in the fresh mode.
 func (s *SessionConsumers) GateOnMarker(converted func(error)) {
 	if s.fresh == nil {
 		s.client.GateOnMarker(converted)
 	}
 }
 
-// Fresh reports whether s runs in the fresh mode.
 func (s *SessionConsumers) Fresh() bool { return s.fresh != nil }
 
-// ObserveNames sets the counters' callback of the fresh mode's selection steps. The listener counts
-// them in envoy_session_consumer_names_total. It does nothing in the fixed mode.
+// MarkerStall reports how long the sessions' connection has owed its read of the cutover marker, and
+// the error of the last read that failed. It is zero where GateOnMarker has set no such read.
+func (s *SessionConsumers) MarkerStall() (time.Duration, error) {
+	if s.client.marker.Load() == nil {
+		return 0, nil
+	}
+	return s.client.HookStall()
+}
+
 func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, consumernames.Outcome)) {
 	if s.fresh != nil {
 		s.fresh.observe.Store(&observe)
 	}
 }
 
-// SelectionHealth is, in the fresh mode, why session-consumer calls are refused, naming what is
-// missing: the selection bucket, its sentinel, or the cutover marker, read again here while one
-// of them refused the last check or call, so a bucket the operator creates after the listener
-// starts clears it at the next probe; else the last session whose key was found deleted or holding
-// no record of its own (consumernames.ErrMalformedRecord), until a call for that session is
-// admitted. nil when neither stands, and always nil in the fixed mode.
-// The listener's /healthz names it, within ctx.
+// SetDeleteFinished sets the hook told of each session whose current consumer a call of one of c's
+// session consumer handles deleted by finishing a delete an earlier call left open, with the
+// messages that consumer still owed (as SessionConsumerDelete.Owed), a delete the server accepted
+// (consumernames Selection.Deleted): Ensure, EnsurePlaced, PrepareAt, Info, Position,
+// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, RestartAtFloorDroppingUnfollowed,
+// KeepListed and CleanRetired, each once the selection step that finished it has returned, whatever
+// the call answers after it, and SessionReadFloor, whose Info is made on a handle of c's own, unless
+// ReadSessionConsumersThrough gave c another client's, whose hook it then tells. Delete is not among
+// them: its answer carries that delete as its own (SessionConsumerDelete.Deleted). Every handle on c
+// tells this one hook, so no handle the client makes for itself finishes a delete that no hook
+// decides. finished
+// runs on the caller's goroutine, which can hold the caller's locks, so it must return at once. A
+// delete finished before the hook is set is told to none, so a caller sets it before its first
+// call on c, as it sets ObserveNames. Nothing calls it in the fixed mode, which keeps no record.
+func (c *Client) SetDeleteFinished(finished func(sessionID string, owed uint64)) {
+	c.deleteFinished.Store(&finished)
+}
+
+// SetDeleteFinished sets the hook of s's client (Client.SetDeleteFinished), which every handle on
+// that client tells.
+func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string, owed uint64)) {
+	s.client.SetDeleteFinished(finished)
+}
+
+func (s *SessionConsumers) deleteFinished(sessionID string, deleted *consumernames.Deletion) {
+	if deleted == nil {
+		return
+	}
+	if finished := s.client.deleteFinished.Load(); finished != nil {
+		(*finished)(sessionID, owedBy(deleted.Info))
+	}
+}
+
 func (s *SessionConsumers) SelectionHealth(ctx context.Context) error {
 	if s.fresh == nil {
 		return nil
 	}
-	if s.fresh.storeRefusal.Load() != nil {
-		if err := s.CheckSelection(ctx); err != nil {
-			return err
-		}
+	if err := s.CheckSelection(ctx); err != nil {
+		return err
 	}
 	if refusal := s.fresh.key.Load(); refusal != nil {
 		return refusal.err
@@ -206,44 +182,31 @@ func (s *SessionConsumers) SelectionHealth(ctx context.Context) error {
 	return nil
 }
 
-// CheckSelection reads the selection bucket's sentinel and admits it, recording the answer for
-// SelectionHealth; nil in the fixed mode, which reads no bucket.
+// SelectionState reads the session selection bucket on the sessions' current connection.
+func (s *SessionConsumers) SelectionState(ctx context.Context) (consumernames.StoreState, error) {
+	return s.client.SelectionStore().State(ctx)
+}
+
 func (s *SessionConsumers) CheckSelection(ctx context.Context) error {
 	if s.fresh == nil {
 		return nil
 	}
-	state, err := s.fresh.store.State(ctx)
-	if err == nil {
-		err = consumernames.Admit(state)
+	state, err := s.SelectionState(ctx)
+	if err != nil {
+		return err
 	}
-	switch {
-	case err == nil:
-		s.fresh.storeRefusal.Store(nil)
-	case errors.Is(err, consumernames.ErrCutoverNotRun), consumernames.IsSelectionStateLost(err):
-		s.fresh.storeRefusal.Store(&err)
-	}
-	return err
+	return consumernames.Admit(state)
 }
 
-// freshAnswer records err for SelectionHealth and returns it in this package's vocabulary. Only an
-// answer that proves the store admitted the call clears a refusal: a call that succeeded clears the
-// store's and its own session's key's, and a deleted key or one holding no record of its own,
-// which the store read to find, clears the store's and names that key. Any other failure leaves
-// both as they were, since it may never have reached the store (a refused key, a lost connection),
-// and SelectionHealth reads the sentinel again while the store's refusal stands.
 func (s *SessionConsumers) freshAnswer(sessionID string, err error) error {
-	switch {
-	case err == nil:
-		s.fresh.storeRefusal.Store(nil)
+	if err == nil {
 		if refusal := s.fresh.key.Load(); refusal != nil && refusal.sessionID == sessionID {
 			s.fresh.key.CompareAndSwap(refusal, nil)
 		}
 		return nil
-	case errors.Is(err, consumernames.ErrRecordDeleted), errors.Is(err, consumernames.ErrMalformedRecord):
-		s.fresh.storeRefusal.Store(nil)
+	}
+	if errors.Is(err, consumernames.ErrRecordDeleted) || errors.Is(err, consumernames.ErrMalformedRecord) {
 		s.fresh.key.Store(&keyRefusal{sessionID: sessionID, err: err})
-	case errors.Is(err, consumernames.ErrCutoverNotRun), consumernames.IsSelectionStateLost(err):
-		s.fresh.storeRefusal.Store(&err)
 	}
 	switch {
 	case errors.Is(err, consumernames.ErrInvalidKey):
@@ -256,7 +219,6 @@ func (s *SessionConsumers) freshAnswer(sessionID string, err error) error {
 	return err
 }
 
-// freshTarget checks sessionID as a key and reduces subjects to its filters.
 func freshTarget(sessionID string, subjects []string) ([]string, error) {
 	if err := consumernames.CheckKey(sessionID); err != nil {
 		if errors.Is(err, consumernames.ErrInvalidKey) {
@@ -264,21 +226,13 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 		}
 		return nil, err
 	}
-	filters := SessionConsumerFilters(subjects)
+	filters := SessionConsumerFilters(SessionOwnSubjects(sessionID), subjects)
 	if len(filters) == 0 {
 		return nil, fmt.Errorf("bus: no filter subject for the consumer of session %q", sessionID)
 	}
 	return filters, nil
 }
 
-// freshCreate is the consumernames.CreateFunc of sessionID's consumers on filters: create's
-// consumer, at the start Names gives, clamped past the stream's end to its first sequence as every
-// create is (pastStreamEnd, firstStart), carrying the session in its metadata. A start that
-// *judged holds a restart's verdict on (keepAtFloor) is clamped to the first sequence of that
-// verdict's read with no wait of its own, as create clamps one; judged is nil, or holds a zero
-// seq, where no verdict stands. Each create the server confirmed writes what it did to *result,
-// and logs the clamp and a start the resume record lowered (lowered, set by the first-create rule)
-// as create does.
 func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart, judged *judgedEnd) consumernames.CreateFunc {
 	return func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 		startSeq := start.Seq
@@ -291,6 +245,11 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			if err != nil {
 				return nil, err
 			}
+			if s.unsettledEnd(sessionID) {
+				if _, _, err := s.resumeFloor(ctx, sessionID, state.id); err != nil {
+					return nil, err
+				}
+			}
 			if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
 				return nil, err
 			}
@@ -299,21 +258,20 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			startSeq = bound.firstStart()
 		}
 		config := s.freshConfig(name, sessionID, startSeq, filters)
-		s.pendingMu.Lock()
-		fault := s.createFault
-		s.pendingMu.Unlock()
-		if fault != nil {
-			if err := fault(name); err != nil {
-				return nil, err
-			}
-		}
-		info, err := s.upsert(ctx, name, config, "create")
+		planned := SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
+			FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
+		sent := &SentCreate{Plan: planned}
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Create: sent})
+		sent.Sends()
+		info, err := s.sendCreate(ctx, name, planned, config)
+		sent.Answers(info, err)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}
 		if err != nil {
 			return nil, err
 		}
+		s.forgetEnd(endOf{sessionID: sessionID})
 		if lowered != nil && lowered.lowered && lowered.start == start.Seq {
 			s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 				slog.String("session_id", sessionID),
@@ -331,16 +289,12 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
 		}
-		*result = SessionConsumerStart{Created: true, Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1}
+		planned.CreatedAt = info.Created
+		*result = planned
 		return info, nil
 	}
 }
 
-// freshConfig is the whole configuration the fresh mode creates sessionID's consumer name with, at
-// stream sequence startSeq, filtering on filters: today's settings (applySettings), the session's
-// metadata (sessionConsumerMetadata), and its start. The create sends it (freshCreate), the
-// adoption check compares a candidate with it (ConsumerAdoptable), and the correction writes it
-// (updated, CorrectedConfig).
 func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, filters []string) jetstream.ConsumerConfig {
 	config := jetstream.ConsumerConfig{
 		Durable:       name,
@@ -352,20 +306,13 @@ func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, 
 	return config
 }
 
-// loweredStart is what the first-create rule did to a caller's start, for create's INFO line.
 type loweredStart struct {
 	lowered             bool
+	unplaced            bool
 	asked, floor, start uint64
 }
 
-// freshFirst is the session family's first-create rule, create's own: the caller's start
-// lowered to the resume record's floor plus one; with no caller's start that floor plus one; with
-// no record the stream's first sequence when the session's stored interest row was stopped
-// (wasStopped, EnsureAfterStop), else the first sequence the stream holds on the session's own
-// agent subject, else the sequence after the stream's last. Names starts a key with no record no
-// later than the cutover boundary, and a current the server no longer holds at this rule's start
-// for the caller's start, as create starts a missing consumer, when the caller gives one.
-func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
+func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, unplaced Unplaced, lowered *loweredStart, judged *judgedEnd) func(context.Context) (consumernames.Start, error) {
 	return func(ctx context.Context) (consumernames.Start, error) {
 		state, err := s.streamState(ctx)
 		if err != nil {
@@ -375,82 +322,102 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 		if err != nil {
 			return consumernames.Start{}, err
 		}
+		first := startSeq
 		switch {
+		case !recorded && unplaced == NotCreated:
+			return consumernames.Start{}, fmt.Errorf("%w: session %q", ErrPlaceUnknown, sessionID)
+		case !recorded && unplaced == AtOldestKept:
+			lowered.unplaced = true
+			return consumernames.Start{Seq: state.firstStart()}, nil
 		case startSeq > 0:
 			if recorded && floor+1 < startSeq {
 				*lowered = loweredStart{lowered: true, asked: startSeq, floor: floor, start: floor + 1}
 				return consumernames.Start{Seq: floor + 1}, nil
 			}
-			return consumernames.Start{Seq: startSeq}, nil
+			if recorded {
+				return consumernames.Start{Seq: startSeq}, nil
+			}
 		case recorded:
 			return consumernames.Start{Seq: floor + 1}, nil
 		case wasStopped:
 			return consumernames.Start{Seq: state.firstStart()}, nil
+		default:
+			if first, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+				return consumernames.Start{}, err
+			}
 		}
-		first, err := s.firstOwnMessage(ctx, sessionID, state.lastSeq+1)
+		bound, past, err := s.pastStreamEnd(ctx, sessionID, state, first)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		if past {
+			*judged = judgedEnd{seq: first, read: bound}
+			return consumernames.Start{Seq: first}, nil
+		}
+		first, err = s.startAtOwed(ctx, sessionID, bound, first)
 		return consumernames.Start{Seq: first}, err
 	}
 }
 
-// published is what a call that published sel's current answers: the create's own result when
-// this call created it; else the current as Names adopted it (Step 0, or a create whose outcome
-// was unknown), which is first brought to the whole configuration the family's create gives, this
-// call's filters among them (update, updated), so nothing is delivered from it under a filter or a
-// setting this call did not give it. Names adopted it only with its owner and start as the family
-// creates them, and every setting no update changes as the family's create gives it
-// (ConsumerAdoptable).
 func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Selection, result SessionConsumerStart, filters []string) (SessionConsumerStart, error) {
 	if result.Name == sel.Record.Current {
 		return result, nil
 	}
-	start := SessionConsumerStart{Created: true, Name: sel.Record.Current}
+	start := SessionConsumerStart{Created: true, Adopted: true, Name: sel.Record.Current}
 	if sel.Info == nil {
 		return start, nil
 	}
 	start.CreatedAt = sel.Info.Created
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
-	changed, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
-	start.Updated = changed
+	known := s.knownEnd(endOf{sessionID: sel.Logical})
+	start.Clamped = s.forgetFormerEnd(sel.Logical, start.CreatedAt) && known.lost && start.StartSeq < known.end.place.Start
+	updated, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
+	start.Updated = updated.info != nil
 	return start, err
 }
 
-// freshEnsure is Ensure in the fresh mode, and EnsureAfterStop when wasStopped: the session's
-// current consumer, its filters and settings updated in place, or a fresh one at the record's
-// start, the caller's lower start, or for a session with no record the first-create rule
-// (freshFirst), which starts a session whose stored interest row was stopped at the stream's first
-// sequence. A current the server no longer holds is created again at the first-create rule's start
-// for the caller's start when the caller gives one, as create starts a missing consumer, else at
-// the start its record proves safe, or refused.
-func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool, unplaced Unplaced) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	var result SessionConsumerStart
 	var lowered loweredStart
+	var judged judgedEnd
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
-		Create: s.freshCreate(sessionID, filters, &result, &lowered, nil),
-		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
+		Create: s.freshCreate(sessionID, filters, &result, &lowered, &judged),
+		First:  s.freshFirst(sessionID, startSeq, wasStopped, unplaced, &lowered, &judged),
 		Lower:  startSeq,
+
+		StartDoubted: unplaced != AtOwnStart,
 	})
+	s.deleteFinished(sessionID, sel.Deleted)
+	if lowered.unplaced {
+		s.setUntoldGap(sessionID, err != nil)
+	}
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return SessionConsumerStart{}, err
 	}
 	if created {
-		return s.published(ctx, sel, result, filters)
+		start, err := s.published(ctx, sel, result, filters)
+		start.Unplaced = lowered.unplaced
+		return start, err
 	}
-	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, CreatedAt: sel.Info.Created, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed}, err
+	updated, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
+	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: updated.info != nil, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
 }
 
-// freshCurrent is sessionID's current consumer and its info, or ErrSessionConsumerNotFound when
-// the record selects none or the server no longer holds it. It creates nothing.
 func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (consumernames.Selection, error) {
+	return s.freshSelected(ctx, sessionID, s.fresh.names.Select)
+}
+
+func (s *SessionConsumers) freshSelected(ctx context.Context, sessionID string, selects func(context.Context, string) (consumernames.Selection, error)) (consumernames.Selection, error) {
 	if err := consumernames.CheckKey(sessionID); err != nil {
 		return consumernames.Selection{}, s.freshAnswer(sessionID, err)
 	}
-	sel, err := s.fresh.names.Select(ctx, sessionID, nil)
+	sel, err := selects(ctx, sessionID)
+	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return sel, err
 	}
@@ -460,7 +427,6 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 	return sel, nil
 }
 
-// freshUpdateFilter is UpdateFilter in the fresh mode.
 func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -474,7 +440,6 @@ func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID stri
 	return err
 }
 
-// freshInfo is Info in the fresh mode.
 func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*jetstream.ConsumerInfo, error) {
 	sel, err := s.freshCurrent(ctx, sessionID)
 	if err != nil {
@@ -483,84 +448,100 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 	return sel.Info, nil
 }
 
-// freshRestartAtFloor is RestartAtFloor in the fresh mode, and with dropRequests
-// RestartAtFloorDroppingRequests. A current the restart may keep (mayKeepAtFloor: nothing awaits
-// an ack and, with dropRequests, the server reports no waiting pull request for it in the info
-// Names read) is kept as keepAtFloor keeps it; any other is replaced by a fresh consumer at the
-// sequence after its floor, which Names saves before anything is deleted, and the predecessor is
-// deleted only after the replacement is published, its waiting pull requests with it
-// (RestartAtFloorDroppingRequests). A session whose record selects no current, or whose current
-// the server no longer holds, is ErrSessionConsumerNotFound, and the restart creates nothing: the
-// session's next registration creates it (freshEnsure), as the fixed mode's restart leaves a
-// consumer it finds missing with no pending start. The fresh mode's pending start is an open
-// operation in the record, such as a replace whose candidate's create failed or was lost, its
-// start saved: Step 0 settles it with this restart's create (consumernames Names.SelectExisting),
-// adopting the candidate where the server holds it and else creating a fresh one at that start,
-// whether or not the server still holds the current.
+// freshRestartAtFloor is RestartAtFloor in the fresh mode, and for each other value of drops the
+// variant of it that gives that value. A current the restart may keep (recreateBeforeKeep and
+// keepAtFloor, on the info Names read) is kept as keepAtFloor keeps it; any other is replaced by a
+// fresh consumer at the sequence after its floor, which Names saves before anything is deleted, and
+// the predecessor is deleted only after the replacement is published, its waiting pull requests with
+// it (RestartAtFloorDroppingRequests). A current that is gone at one of keepAtFloor's updates is
+// reported missing once the replace sends its create or fails, unless it fails by a conflict: the
+// record then changed, as where another process replaced the current. A session whose record selects
+// no current, or whose current the server no longer holds, is ErrSessionConsumerNotFound, and the
+// restart creates nothing: the session's next registration creates it (freshEnsure), as the fixed
+// mode's restart leaves a consumer it finds missing with no pending start. The fresh mode's pending
+// start is an open operation in the record, such as a replace whose candidate's create failed or was
+// lost, its start saved: Step 0 settles it with this restart's create (consumernames
+// Names.SelectExisting), adopting the candidate where the server holds it and else creating a fresh
+// one at that start, whether or not the server still holds the current.
 //
-// A replacement whose filter drops a subject with messages waiting on it from the sequence after
-// the predecessor's floor passes them over, as the fixed mode's restart does: they are counted from
-// the predecessor's info before the replace (passedOverBy), and reported to the narrowed hook once
-// the replacement is published, its record's current then filtering without them, whatever the
-// predecessor's delete did after. A replace that failed before its publish reports nothing, since
-// the predecessor is still the current, and a round the record's conflict sends back counts again
-// from the info that round reads, so one restart reports once.
-func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
+// A replacement reports the filter patterns it no longer covers once the selection write is
+// acknowledged. If the write lands but its reply is lost, the replacement can become current
+// without a warning. If a conflict sends the restart around again, only the successful round reports.
+//
+// Its answer carries what the fixed mode's restart reports. A kept current's is keepAtFloor's. A
+// replacement's names the predecessor, as info read it before the replace, as its prior consumer
+// (SessionConsumerStart.PriorDelivered), and reports Redeliver where that predecessor had delivered
+// messages awaiting an acknowledgement, which the replacement delivers again. A current Step 0
+// published for an open operation is the fixed mode's create at the start a failed restart left
+// pending: no prior consumer and no Redeliver. A candidate the server already held names no
+// stream, and a restart that could not give it its filter is an UnconfirmedCreateError.
+func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	var result SessionConsumerStart
-	// judged is the round's keep check's verdict that the consumer's next sequence is past the
-	// stream's end, which the replacement's create then takes (freshCreate); each round clears it,
-	// so a verdict stands only for the round that reached it.
 	var judged judgedEnd
 	create := s.freshCreate(sessionID, filters, &result, nil, &judged)
 	for conflicts := 0; ; {
 		judged = judgedEnd{}
 		stream := s.joinStreamRead()
 		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
+		s.deleteFinished(sessionID, sel.Deleted)
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
+		}
+		if sel.Unsettled {
+			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerUnsettled, sessionID)
 		}
 		if sel.Record.Current == "" || sel.Missing {
 			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerNotFound, sessionID)
 		}
 		if sel.Created {
-			return s.published(ctx, sel, result, filters)
+			return s.publishedOver(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if mayKeepAtFloor(info, dropRequests) {
-			start, kept, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
-			if err != nil || kept {
+		s.forgetFormerEnd(sessionID, info.Created)
+		startSeq, cause := ackFloor(info)+1, s.recreateBeforeKeep(info, filters, drops)
+		if cause == "" {
+			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			if err != nil || why == "" {
 				start.Name = name
 				return start, err
 			}
-			if past != nil {
+			if startSeq, cause = start.StartSeq, why; past != nil {
 				judged = *past
 			}
 		}
-		startSeq := ackFloor(info) + 1
-		passedOver, err := s.passedOverBy(ctx, name, info, filters, startSeq)
-		if err != nil {
-			return SessionConsumerStart{}, err
-		}
-		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
+		s.logRecreate(sessionID, info, startSeq-1, cause)
+		begins := sync.OnceFunc(func() { s.stepRecreates(ctx, info, cause) })
+		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
+			begins()
+			return create(ctx, name, start)
+		})
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
 				continue
 			}
+		} else if cause == recreateConsumerGone {
+			begins()
 		}
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
-		s.reportNarrowed(sessionID, passedOver)
-		return s.published(ctx, replaced, result, filters)
+		s.reportNarrowed(sessionID, s.droppedFilterSubjects(info.Config, filters))
+		return s.publishedOver(ctx, replaced, result, filters, info)
 	}
 }
 
-// freshKeepListed is KeepListed in the fresh mode: info is kept only when it is the session's
-// current as its record names it, by the rules KeepListed applies.
+func (s *SessionConsumers) publishedOver(ctx context.Context, sel consumernames.Selection, result SessionConsumerStart, filters []string, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
+	start, err := s.published(ctx, sel, result, filters)
+	if err != nil {
+		return SessionConsumerStart{}, unconfirmedCreate(start, prior, err)
+	}
+	return start.replacing(prior), nil
+}
+
 func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string, subjects []string, info *jetstream.ConsumerInfo) (SessionConsumerStart, bool, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -569,10 +550,11 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if info == nil || info.NumAckPending != 0 {
 		return SessionConsumerStart{}, false, nil
 	}
-	if _, changed := s.updated(info.Config, filters); changed {
+	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(info.Name).filters != nil {
 		return SessionConsumerStart{}, false, nil
 	}
 	sel, err := s.fresh.names.Resolve(ctx, sessionID)
+	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return SessionConsumerStart{}, false, err
 	}
@@ -587,25 +569,28 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 		return SessionConsumerStart{}, false, err
 	}
 	startSeq := ackFloor(info) + 1
-	if startSeq > state.lastSeq+1 {
+	if startSeq > state.lastSeq+1 || s.unsettledEnd(sessionID) {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: info.Name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, CreatedAt: info.Created}.withPrior(info), true, nil
 }
 
-// freshDelete is Delete in the fresh mode: the delete through the session's record, which records
-// the floor on the resume lane and in the record's start before it deletes the current.
-func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
+func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
 	if consumernames.CheckKey(sessionID) != nil {
-		return 0, nil
+		return SessionConsumerDelete{}, nil
 	}
-	floor, err := s.fresh.names.Delete(ctx, sessionID, listed)
-	return floor, s.freshAnswer(sessionID, err)
+	deleted, err := s.fresh.names.Delete(ctx, sessionID, listed)
+	answer := SessionConsumerDelete{Floor: deleted.Floor, Deleted: deleted.Deleted}
+	if deleted.Deleted {
+		answer.Owed = owedBy(deleted.Info)
+		s.forgetEnd(endOf{sessionID: sessionID})
+	}
+	if deleted.Info != nil {
+		answer.CreatedAt = deleted.Info.Created
+	}
+	return answer, s.freshAnswer(sessionID, err)
 }
 
-// RecordLastFloor writes floor, read from consumer name on the stream streamID, as sessionID's
-// last floor in its selection record: the relay calls it at each run. It does nothing in the fixed
-// mode, which keeps no record.
 func (s *SessionConsumers) RecordLastFloor(ctx context.Context, sessionID, name string, floor uint64, streamID string) error {
 	if s.fresh == nil || streamID == "" {
 		return nil
@@ -613,20 +598,15 @@ func (s *SessionConsumers) RecordLastFloor(ctx context.Context, sessionID, name 
 	return s.freshAnswer(sessionID, s.fresh.names.RecordLastFloor(ctx, sessionID, name, floor, streamID))
 }
 
-// CleanRetired deletes sessionID's retired consumers the server still holds (consumernames
-// Names.Cleanup) and answers how many it deleted; the listener's sweep calls it. It does nothing
-// in the fixed mode.
 func (s *SessionConsumers) CleanRetired(ctx context.Context, sessionID string) (int, error) {
 	if s.fresh == nil {
 		return 0, nil
 	}
-	deleted, err := s.fresh.names.Cleanup(ctx, sessionID)
+	deleted, finished, err := s.fresh.names.Cleanup(ctx, sessionID)
+	s.deleteFinished(sessionID, finished)
 	return deleted, s.freshAnswer(sessionID, err)
 }
 
-// EndReplay ends the selection bucket's replay mode once none of the orphans its sentinel lists is
-// a consumer the stream holds (consumernames.KVStore.EndReplay): the listener's sweep calls it
-// with the names it listed. It does nothing in the fixed mode.
 func (s *SessionConsumers) EndReplay(ctx context.Context, held func(name string) bool) error {
 	if s.fresh == nil {
 		return nil
@@ -635,24 +615,24 @@ func (s *SessionConsumers) EndReplay(ctx context.Context, held func(name string)
 	return err
 }
 
-// SessionConsumerSets lists every session consumer of the fresh mode the stream holds, by the
-// session its metadata names, current and retired alike, with the paged consumer list; in the
-// fixed mode each session's one consumer, as ListSessionConsumers reads it, so the listener's sweep
-// lists both modes through this one call.
-func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string][]*jetstream.ConsumerInfo, error) {
+// SessionConsumerSets lists the session consumers the stream holds, by session. In the fresh mode
+// a session has each consumer its metadata names, current and retired alike, and in the fixed mode
+// its one consumer. complete has ListSessionConsumers' meaning: usable entries from an incomplete
+// scan cannot prove another consumer absent.
+func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string][]*jetstream.ConsumerInfo, bool, error) {
 	if s.fresh == nil {
-		listed, err := s.ListSessionConsumers(ctx)
+		listed, complete, err := s.ListSessionConsumers(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		sets := make(map[string][]*jetstream.ConsumerInfo, len(listed))
 		for sessionID, info := range listed {
 			sets[sessionID] = []*jetstream.ConsumerInfo{info}
 		}
-		return sets, nil
+		return sets, complete, nil
 	}
 	sets := map[string][]*jetstream.ConsumerInfo{}
-	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
+	complete, err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
 		if !strings.HasPrefix(info.Name, SessionConsumerNamePrefix+"~") {
 			return
 		}
@@ -661,25 +641,19 @@ func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string]
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return sets, nil
+	return sets, complete, nil
 }
 
-// freshList is ListSessionConsumers in the fresh mode: for each session, the consumer of its set
-// the server created last (NewestOfEach).
-func (s *SessionConsumers) freshList(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
-	sets, err := s.SessionConsumerSets(ctx)
+func (s *SessionConsumers) freshList(ctx context.Context) (map[string]*jetstream.ConsumerInfo, bool, error) {
+	sets, complete, err := s.SessionConsumerSets(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return NewestOfEach(sets), nil
+	return NewestOfEach(sets), complete, nil
 }
 
-// NewestOfEach is, for each session of sets (SessionConsumerSets), the consumer the server created
-// last, which is its current unless a replacement is in flight. A caller that keeps a consumer
-// from it checks it against the record (KeepListed, Delete), which use it only when it is the
-// current.
 func NewestOfEach(sets map[string][]*jetstream.ConsumerInfo) map[string]*jetstream.ConsumerInfo {
 	listed := make(map[string]*jetstream.ConsumerInfo, len(sets))
 	for sessionID, set := range sets {

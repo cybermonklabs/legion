@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -26,11 +27,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bootGitHub is a stub GitHub whose GET /app answers the App id appID, whose one installation is on
-// acme, and which mints that installation a token holding metadata at read. It counts each call it
-// receives by "<method> <path>".
 type bootGitHub struct {
 	appID string
 
@@ -66,19 +65,6 @@ func (g *bootGitHub) count(call string) int {
 	return g.calls[call]
 }
 
-// TestBootRefusesAKMSSourceOfAnotherApp boots the broker's policy as main wires it (policyLoader,
-// loadFirstPolicy, newGitHubApp, newRequestMachine) over a github-app-kms secret whose value binds
-// App 123456 to a Cloud KMS key version, which BROKER_KMS_APP_SECRETS binds to the secret, and a
-// second secret, MALLORY, holding the very same value, which the setting binds to nothing: anyone
-// who may write a secret may write that value. The first load refuses MALLORY value-malformed with
-// no signature, and has Cloud KMS sign once for the bound secret and asks GitHub's GET /app. Where
-// GitHub answers another App, the pod serves the bound secret not at all, refusing it as
-// value-malformed with the App GitHub answered. Where it answers App 123456, the control, the
-// secret is served, and the first release carries the token the boot signed: Cloud KMS signs nothing
-// more and GET /app is not asked again; a release from MALLORY is refused as the deployment's
-// binding, with no signature. Named revert: leave the loader's check out (policyLoader's
-// CheckValue), and the other App's binding is served; sign on the value alone, and MALLORY is
-// served and mints.
 func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -135,7 +121,7 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 			}
 			machine := newRequestMachine(cfg, nil, current, nil, nil, nil, nil, signer, nil, reader)
 			release := func(name string) (secrets.Minted, error) {
-				return machine.Minters[policy.TypeGitHubAppKMS](t.Context(), secrets.MintRequest{
+				return machine.Minters[policy.TypeGitHubAppKMS].Mint(t.Context(), secrets.MintRequest{
 					Name: name, Source: name, Type: policy.TypeGitHubAppKMS, Value: value,
 					GitHub: &secrets.GitHubScope{Accounts: []string{"acme"}, Permissions: map[string]string{"metadata": "read"}},
 				})
@@ -191,18 +177,14 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, &secrets.KMS{Signers: kms.Client()})), reader, metrics.New(), firstGroupReadsWait); err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
-	var line string
-	for deadline := time.Now().Add(10 * time.Second); line == ""; time.Sleep(10 * time.Millisecond) {
+	line := testwait.Until(t, "the boot's "+bindingLine+" line", func() (string, bool) {
 		for candidate := range strings.Lines(logged.String()) {
 			if strings.Contains(candidate, bindingLine) {
-				line = candidate
+				return candidate, true
 			}
 		}
-		if line == "" && time.Now().After(deadline) {
-			t.Fatalf("the boot logged no %s line within 10 s; the log reads:\n%s", bindingLine, logged.String())
-		}
-	}
-	// The text handler quotes a value that holds '=', as base64's padding does.
+		return "", false
+	})
 	for _, want := range []string{"level=INFO", "app=123456", "kms_key_version=" + policytest.FixtureKMSKeyVersion, "public_key_fingerprint=" + strconv.Quote(fingerprint)} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("the binding line is %q; want it to carry %s", line, want)
@@ -213,5 +195,82 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	}
 	if count := strings.Count(logged.String(), bindingLine); count != 1 {
 		t.Fatalf("the boot logged %d binding lines; want one", count)
+	}
+}
+
+func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
+	t.Parallel()
+	const name = "SESSION"
+	const version = policytest.FixtureGoogleSessionKeyVersion
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := kmssigntest.Start(t)
+	stub.AddVersion(version, key)
+	kms := &secrets.KMS{Signers: stub.Client()}
+	cfg := config.Config{
+		Secrets:       awsSecretsConfig(t, policytest.Prefix),
+		KMSAppSecrets: map[string]string{name: version},
+	}
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	req := secrets.MintRequest{
+		Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
+		Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
+	}
+	result, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if result.Value != "" || secrets.MintErrorClass(err) != "binding" || len(stub.Asked()) != 0 {
+		t.Fatalf("GitHub-only binding returned token %t, class %s and calls %v", result.Value != "", secrets.MintErrorClass(err), stub.Asked())
+	}
+	cfg.GoogleSessionSecrets = map[string]string{name: version}
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	result, err = m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if calls := stub.Asked(); err != nil || result.Value == "" || len(calls) != 1 || calls[0] != version {
+		t.Fatalf("Google binding returned token %t, calls %v and error %v", result.Value != "", calls, err)
+	}
+}
+
+// Controls: build the minter with no PersonDomain, with another setting's domain, or with any
+// domain hardcoded. A person's owner is the local part of their email, so the domain the boot
+// gives the minter is the whole of what keeps one person's subject from being asserted for a
+// person of another domain. Two configurations, each minting for its own domain and refusing the
+// other's, so no fixed domain in the boot can satisfy both rows.
+func TestGoogleSessionMinterTakesItsSignInDomainFromTheConfiguration(t *testing.T) {
+	t.Parallel()
+	const name = "SESSION"
+	const version = policytest.FixtureGoogleSessionKeyVersion
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := kmssigntest.Start(t)
+	stub.AddVersion(version, key)
+	for _, row := range []struct{ domain, mints, refused string }{
+		{"example.com", "ada@example.com", "ada@other.example"},
+		{"other.example", "ada@other.example", "ada@example.com"},
+	} {
+		t.Run(row.domain, func(t *testing.T) {
+			cfg := config.Config{
+				Secrets:              awsSecretsConfig(t, policytest.Prefix),
+				GoogleSessionSecrets: map[string]string{name: version},
+				SignIn:               approval.SignIn{Domain: row.domain},
+			}
+			m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, &secrets.KMS{Signers: stub.Client()}, nil, nil)
+			req := secrets.MintRequest{
+				Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
+				Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
+			}
+			req.Person = row.mints
+			minted, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+			if err != nil || minted.Value == "" {
+				t.Fatalf("%s, a person of the configured sign-in domain, returned token %t and error %v", row.mints, minted.Value != "", err)
+			}
+			signatures := len(stub.Asked())
+			req.Person = row.refused
+			refused, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+			if refused.Value != "" || secrets.MintErrorClass(err) != "refused" || len(stub.Asked()) != signatures {
+				t.Fatalf("%s, a person of another domain, returned token %t, class %s (%v) and %d new signatures", row.refused, refused.Value != "", secrets.MintErrorClass(err), err, len(stub.Asked())-signatures)
+			}
+		})
 	}
 }

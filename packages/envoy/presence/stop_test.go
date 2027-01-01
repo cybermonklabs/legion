@@ -17,29 +17,8 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-// StopIf's outcomes for a user holding natsgrant.KVRead("envoy_presence") and the delete of a key
-// at a revision (a publish on $KV.envoy_presence.>), the Legion daemon's grant on the bucket, on a
-// three-server cluster. Each row stops the presence of an ended process with the conditions the
-// daemon's read of it gives (ReadSession), and reads the session again after. Each read follows the
-// writes before it at once, with no wait for the stream's copies, as only a read at the stream's
-// leader is sure to see them:
-//   - the process's entry, stored exactly at the moment it ended, is stopped, and a successor under
-//     a new instance id keeps its own entry;
-//   - a session with no entry is absent;
-//   - a session whose only entry is another instance's, the ended process's own key holding a
-//     delete marker, is kept as other_instance;
-//   - a relaunch under the same key that registered after the process ended, before the stop's
-//     read, is kept as registered_after;
-//   - the process's own heartbeat, written after the daemon's read and before the stop, is kept as
-//     newer_write: the delete at the revision the read answered is refused, where a delete at any
-//     revision would remove the heartbeat;
-//   - the control, a user holding KVRead alone, has its stop refused naming the key's subject, and
-//     the entry stays;
-//   - against a stand-in of the stream's JetStream API (startStandIn), which answers the stop's read
-//     with the process's entry and captures no publish, a delete the server answers "no
-//     responders" is refused when a stream info then shows the bucket's stream gone, and an outage
-//     when it shows the stream standing, as one electing a leader answers no publish either.
 func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
+	t.Parallel()
 	read := natsgrant.KVRead(native.PresenceBucket)
 	daemonSeed, daemonKey := testnats.User(t)
 	readOnlySeed, readOnlyKey := testnats.User(t)
@@ -51,8 +30,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	daemon, daemonErrs := r.connect(t, daemonSeed)
 	first, second, missing := instanceVectors(t)
 
-	// write writes v's record as session sid's presence through the admin and returns the revision
-	// the bucket stored it at.
 	write := func(t *testing.T, sid string, v presenceVector) uint64 {
 		t.Helper()
 		record := v.record(t)
@@ -61,14 +38,12 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		require.NoError(t, err)
 		return revision
 	}
-	// readOn is the daemon's read of sid (readGranted), failing the test on an error.
 	readOn := func(t *testing.T, sid string) presence.SessionPresence {
 		t.Helper()
 		session, err := readGranted(t, daemon, daemonErrs, sid)
 		require.NoError(t, err)
 		return session
 	}
-	// entryOf is the entry of v's instance that the daemon reads in sid.
 	entryOf := func(t *testing.T, sid string, v presenceVector) presence.PresenceEntry {
 		t.Helper()
 		record := v.record(t)
@@ -79,7 +54,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		require.GreaterOrEqual(t, at, 0, "the daemon reads no entry of %s in %s: %+v", record.ClientInstanceID, sid, session.Entries)
 		return session.Entries[at]
 	}
-	// conditions are the stop's conditions for the process of v's instance, from entry.
 	conditions := func(t *testing.T, v presenceVector, entry presence.PresenceEntry, endedAt time.Time) presence.StopConditions {
 		t.Helper()
 		record := v.record(t)
@@ -139,9 +113,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("an entry stored after the end is kept at the revision the conditions name", func(t *testing.T) {
-		// The daemon's read answered the relaunch's own entry, so the conditions name its revision,
-		// but the process ended a moment before the server stored it: a delete at that revision
-		// would remove the relaunch's presence.
 		const sid = "ses_late"
 		relaunch := write(t, sid, first)
 		entry := entryOf(t, sid, first)
@@ -186,10 +157,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	t.Run("a delete no stream answers is refused only once the stream is gone", func(t *testing.T) {
 		gone := `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
 		standing := infoPage(1, 0, subjectsPerPage, "n1", first.Key)
-		// stopOnStandIn is the stop of the process of ses_a's first instance against a stand-in
-		// whose stream info answers the read with that key alone and then answers stream, and its
-		// error. The stand-in stores each entry at the moment it answers, so the process's end, a
-		// minute on, comes after the entry.
 		stopOnStandIn := func(t *testing.T, stream string) error {
 			t.Helper()
 			s := startStandIn(t)
@@ -207,4 +174,64 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		require.ErrorAs(t, err, &outage, "the delete while the stream stands")
 		require.ErrorIs(t, err, natsgo.ErrNoResponders)
 	})
+}
+
+func TestAStopWhoseLookupFailedIsAnOutageAndNotANewerWrite(t *testing.T) {
+	first, _, _ := instanceVectors(t)
+	s := startStandIn(t)
+	s.serve(t, infoPage(1, 0, subjectsPerPage, "n1", first.Key))
+	testnats.RespondOn(t, s.api, "$KV."+native.PresenceBucket+"."+first.Key, testnats.LookupFailedAnswer)
+	outcome, err := presence.StopIf(testnats.Context(t), s.client, "ses_a", presence.StopConditions{
+		ClientInstanceID: first.record(t).ClientInstanceID, Revision: 7, EndedAt: time.Now().Add(time.Minute),
+	})
+	var outage *presence.Outage
+	require.ErrorAs(t, err, &outage, "the stop whose lookup failed answered %+v", outcome)
+	require.ErrorContains(t, err, testnats.LookupFailed)
+	require.Zero(t, outcome)
+}
+
+func TestStopIfNeedsTheStoppedProcessesOwnRecordAlone(t *testing.T) {
+	first, second, _ := instanceVectors(t)
+	both := infoPage(2, 0, subjectsPerPage, "n1", first.Key, second.Key)
+	onlyFirst := infoPage(1, 0, subjectsPerPage, "n1", first.Key)
+	stopSecond := func(t *testing.T, unreadable []presenceVector, pages ...string) (presence.StopOutcome, error) {
+		t.Helper()
+		s := startStandIn(t)
+		for _, v := range unreadable {
+			s.unreadable = append(s.unreadable, "$KV."+native.PresenceBucket+"."+v.Key)
+		}
+		_, err := s.api.Subscribe("$KV."+native.PresenceBucket+"."+second.Key, func(m *natsgo.Msg) {
+			_ = m.Respond([]byte(`{"stream":"` + presenceStream + `","seq":8}`))
+		})
+		require.NoError(t, err)
+		s.serve(t, pages...)
+		return presence.StopIf(testnats.Context(t), s.client, "ses_a", presence.StopConditions{
+			ClientInstanceID: second.record(t).ClientInstanceID, Revision: 7, EndedAt: time.Now().Add(time.Minute),
+		})
+	}
+	for name, pages := range map[string][]string{
+		"another process's record is listed and cannot be read":       {both, both},
+		"another process's record cannot be read and no list answers": {both},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outcome, err := stopSecond(t, []presenceVector{first}, pages...)
+			require.NoError(t, err)
+			require.Equal(t, presence.StopOutcome{Result: presence.Stopped}, outcome)
+		})
+	}
+	for name, tc := range map[string]struct {
+		unreadable []presenceVector
+		pages      []string
+	}{
+		"its own record is listed and cannot be read":                     {[]presenceVector{second}, []string{both, both}},
+		"its own record left and another process's record cannot be read": {[]presenceVector{first, second}, []string{both, onlyFirst}},
+		"it holds no record and another process's record cannot be read":  {[]presenceVector{first}, []string{onlyFirst, onlyFirst}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outcome, err := stopSecond(t, tc.unreadable, tc.pages...)
+			var outage *presence.Outage
+			require.ErrorAs(t, err, &outage, "the stop answered %+v", outcome)
+			require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
+		})
+	}
 }

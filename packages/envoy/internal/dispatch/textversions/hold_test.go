@@ -1,6 +1,7 @@
 package textversions
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,17 +11,19 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,13 +34,20 @@ import (
 // name the first process alone, which writes every event's rows, while the second stands by. No
 // release wakes the standby, so only its ticker of standbyRetry brings a try: the test moves the
 // standby's clock to each tick, ten times, one for each event, and each try finds the first's hold
-// live and is refused. The first's clock never moves, so its hold is never renewed: its expiry is
-// planted a day ahead once it holds, so the hold stays live on the database's clock however long a
-// loaded machine takes over the ten tries. Then the first dies with its hold held: its pool closes,
-// so no renewal and no release of its reaches the database, and its context ends, and the lapse
-// its TTL would bring is planted (expires_at = now()). The second takes the hold at its first tick
-// after the lapse, on its clock, and writes the next events, and the cursor row's holder, once it
-// names the second, never names the first again.
+// live and is refused. The first's clock never moves, so its hold is never renewed: the wait for
+// its take reads the hold's row whether or not it has lapsed, its expiry is then planted a day
+// ahead, and its first transaction waits for both, as the standby's does below, so the hold stays
+// live on the database's clock however long a loaded machine takes, over the take and over the
+// ten tries. Then the first dies with its hold held: its pool closes, so no renewal and no release
+// of its reaches the database, and its context ends, and the lapse its TTL would bring is planted
+// (expires_at = now()). The second takes the hold at its first tick after the lapse, on its clock,
+// and writes the next events, and the cursor row's holder, once it names the second, never names
+// the first again. The wait for that take holds the hold's expiry, lapsed or not, to the take's, as
+// in TestAStandbyTakesTheReleasedHoldAtOnce, from the database's now() read before the move of the
+// standby's clock to that tick, and the standby's first transaction waits for that read and the
+// plant, as in TestAStandbyTakesTheReleasedHoldAtOnce. Without that wait, a take that left the dead
+// holder's expiry in place would be read only after that transaction's check had found it lapsed
+// and a second take, by insert, had replaced it.
 //
 // The 60 s of the name is a fact of the configuration, read from the constants and on no clock: a
 // dead holder's hold lapses holdOptions.TTL after its last renewal, and a standby takes a lapsed
@@ -53,11 +63,15 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	first := startFillWith(t, storetest.SecondProcess(t, database), nil, true, func(config *Config) { config.Clock = clocktest.New(fakeStart) })
-	firstHolder := awaitLiveHolder(t, database, "a fill to take the hold")
+	firstStore, releaseFirst := transactionHeldStore(t, database)
+	started := databaseNow(t, database)
+	first := startFillWith(t, firstStore, nil, true, func(config *Config) { config.Clock = clocktest.New(fakeStart) })
+	firstHolder := awaitTakeOver(t, database, "", started, "the first fill, on a clock the test never moves, to take the hold")
 	plantHoldExpiry(t, database, firstHolder, 24*time.Hour)
+	releaseFirst()
 	standbyClock := clocktest.New(fakeStart)
-	second := startFillWith(t, storetest.SecondProcess(t, database), nil, true, func(config *Config) { config.Clock = standbyClock })
+	standbyStore, releaseStandby := transactionHeldStore(t, database)
+	second := startFillWith(t, standbyStore, nil, true, func(config *Config) { config.Clock = standbyClock })
 	second.AwaitLine(t, standingByMessage)
 	tick := fakeStart.Add(standbyRetry)
 	standbyClock.AwaitArmedAt(t, "the standby's first tick, standbyRetry after it stood by", tick)
@@ -107,12 +121,13 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 	if live := liveHolder(t, database); live != "" || second.Logged(t, tookHoldMessage) {
 		t.Fatalf("the standby took the lapsed hold before its tick: the hold names %q live:\n%s", live, second.Log())
 	}
+	before := databaseNow(t, database)
 	standbyClock.Set(tick)
 	var standby string
 	testwait.Until(t, fmt.Sprintf("the standby's try at its first tick after the lapse, %s, to take the dead holder's hold", tick.Format(time.RFC3339)),
 		func() (string, bool) {
 			holders.sample(t, database)
-			if standby = liveHolder(t, database); standby != "" && standby != firstHolder {
+			if standby = takeOverHolder(t, database, firstHolder, before); standby != "" {
 				return "the hold names " + standby, true
 			}
 			return fmt.Sprintf("%s; the standby's clock holds %v", holdRow(t, database), standbyClock.Armed()), false
@@ -123,6 +138,7 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 	// The standby's clock does not move again, so its hold is never renewed either: its expiry is
 	// planted a day ahead, as the first's was, so the hold stays live while the standby writes.
 	plantHoldExpiry(t, database, standby, 24*time.Hour)
+	releaseStandby()
 	textversionstest.AwaitRows(t, database, next, func() {
 		holders.sample(t, database)
 		second.Wake()
@@ -136,6 +152,7 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 	if live := liveHolder(t, database); live != got[1] {
 		t.Fatalf("the hold names %q; want the second's holder %s, which wrote the cursor row", live, got[1])
 	}
+	requireOneTake(t, second, "the standby")
 }
 
 // TestAStandbyTakesTheReleasedHoldAtOnce stops the holder as a serving process stops, by its
@@ -146,18 +163,33 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 // the fill's hold alone (releasedWake), so the notification is the one thing that can make it take
 // the hold: it takes the hold, and a pass writes the next event. Its hold runs on that clock too,
 // so it is never renewed: its expiry is planted a day ahead once it holds (plantHoldExpiry), so no
-// check after the take waits on the hold's TTL on the database's clock. Its events are woken only
-// once it is seen to hold the hold, so a standby that needs an event's wake to take it fails
-// (handOver.standbyTakes). Each wait is on its fact, bounded by the test binary's deadline alone: a
-// fixed span from the stop would include the pass's wait on the event horizon, which waits on the
-// database's open event writes (textversionstest.AwaitRows), not on the standby.
+// check after the take waits on the hold's TTL on the database's clock. The wait for the take does
+// not either: it reads the hold's row whether or not it has lapsed, and holds its expiry to what
+// the take writes, its own now() plus holdOptions.TTL, which lies between the database's now()
+// read before the stop and the clock_timestamp() of the read that finds the take, each plus
+// holdOptions.TTL: the take begins after the first, and the read reads the second after the take
+// has committed. The standby's store holds back the begin of its first transaction
+// (transactionHeldStore) until the test has read the take and planted its expiry: that
+// transaction's check of the hold (holdCheckQuery), finding the take lapsed, would end the hold,
+// delete its row and take the name again, so the read would meet a later take and the plant no
+// row. It holds the begin, not the check, since the batch's own idle bound (batchBoundsQuery)
+// would end a transaction held open, and the test lets the begin go only once it is waiting there,
+// so a standby that never begins one fails the test by name. Once its rows are written, the
+// standby must have logged its take once and no loss of its hold (requireOneTake): a hold that
+// it freed and took again before the read, by whatever path, would otherwise hide what the take
+// wrote. Its events are woken only once it is seen to hold the hold, so a standby that needs an
+// event's wake to take it fails (handOver.standbyTakes). Each wait is on its fact, bounded by the
+// test binary's deadline alone: a fixed span from the stop would include the pass's wait on the
+// event horizon, which waits on the database's open event writes (textversionstest.AwaitRows), not
+// on the standby.
 func TestAStandbyTakesTheReleasedHoldAtOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	hand := startHandOver(t, database, storetest.SecondProcess(t, database), nil)
+	released := databaseNow(t, database)
 	hand.first.Stop(t)
 	id := commitComment(t, database, hand.broker, textversionstest.Issue).id
-	hand.standbyTakes(t, id)
+	hand.standbyTakes(t, id, released)
 }
 
 // TestCancelledKeywordBatchReleasesItsHold stops the holder of the fill's hold, as a serving
@@ -208,8 +240,9 @@ func TestCancelledKeywordBatchReleasesItsHold(t *testing.T) {
 	if cursor := readCursorRow(t, database).eventID; cursor != hand.written {
 		t.Fatalf("the cursor stands at event %d after the stopped batch; want event %d, where the batch found it", cursor, hand.written)
 	}
+	relayed := databaseNow(t, database)
 	released <- notification
-	hand.standbyTakes(t, id)
+	hand.standbyTakes(t, id, relayed)
 }
 
 // handOver is the fill as two serving processes run it, each on a store of its own, for a test of
@@ -224,6 +257,7 @@ type handOver struct {
 	firstHolder   string
 	written       int64
 	notified      <-chan struct{}
+	release       func()
 }
 
 // startHandOver runs the fill on holder, a store of database's, until it holds the fill's hold and
@@ -237,7 +271,8 @@ func startHandOver(t *testing.T, database, holder *store.Store, relay <-chan str
 	hand := &handOver{database: database, broker: events.NewBroker()}
 	hand.first = startFill(t, holder, nil, true)
 	hand.firstHolder = awaitLiveHolder(t, database, "a fill to take the hold")
-	standbyStore := storetest.SecondProcess(t, database)
+	standbyStore, release := transactionHeldStore(t, database)
+	hand.release = release
 	hand.notified = releasedWake(t, standbyStore)
 	released := hand.notified
 	if relay != nil {
@@ -252,10 +287,7 @@ func startHandOver(t *testing.T, database, holder *store.Store, relay <-chan str
 	return hand
 }
 
-// standbyTakes holds the stopped holder to having released its hold, and the standby to taking it
-// on the release's notification and then writing the rows of event id, with the cursor row naming
-// it as the hold does.
-func (h *handOver) standbyTakes(t *testing.T, id int64) {
+func (h *handOver) standbyTakes(t *testing.T, id int64, before time.Time) {
 	t.Helper()
 	if !h.first.Logged(t, releasedHoldMessage) {
 		t.Fatalf("the holder stopped without logging its release:\n%s", h.first.Log())
@@ -265,31 +297,35 @@ func (h *handOver) standbyTakes(t *testing.T, id int64) {
 	}
 	// Nothing wakes the standby's events before its take, and its clock stands still: only the
 	// release's notification can bring the take.
-	standby := awaitLiveHolder(t, h.database, "the standby to take the released hold on the release's notification")
+	standby := awaitTakeOver(t, h.database, h.firstHolder, before, "the standby to take the released hold on the release's notification")
 	// The standby's clock never moves, so its hold is never renewed: its expiry is planted a day
 	// ahead, so the hold stays live while the standby writes.
 	plantHoldExpiry(t, h.database, standby, 24*time.Hour)
+	h.release()
 	// The standby may have run its first pass under the hold before event id was written, or with
 	// the horizon read below it, and its clock never moves, so only a wake of its events brings the
 	// pass that writes it.
 	h.second.Wake()
 	textversionstest.AwaitRows(t, h.database, []int64{id}, nil)
-	if standby == h.firstHolder {
-		t.Fatalf("the hold names the holder that released it, %s; want the standby's", h.firstHolder)
-	}
 	if got := readCursorRow(t, h.database).holder; got != standby {
 		t.Fatalf("the cursor row names holder %q; want the standby's, %s, which holds the hold", got, standby)
 	}
+	requireOneTake(t, h.second, "the standby")
 }
 
 // TestAStandbyTakesAFreeHoldWithNoNotification gives the standby a released wake that is never
 // signalled, as a standby whose listener is down has: the holder releases its hold and nothing
 // tells the standby, which leaves the hold free until its next retry. The standby's ticker of
-// standbyRetry runs on a fake clock (Config.Clock), which the test moves to each tick once the
-// ticker has armed it, as standbyRetry passing does, until a try at a tick takes the free hold.
+// standbyRetry runs on a fake clock (Config.Clock), which the test moves to the ticker's first tick
+// after the hold came free once the ticker has armed it, as standbyRetry passing does. The try at
+// that tick takes the free hold, as standbyRetry promises after a missed release, and the test
+// moves the clock to a further tick only where the standby's log shows that the try before failed.
 // Its hold runs on that clock too, which the test does not move again, so it is never renewed: its
 // expiry is planted a day ahead once it holds (plantHoldExpiry), so no check after the take waits
-// on the hold's TTL on the database's clock. Nothing wakes the standby's events, so a standby that
+// on the hold's TTL on the database's clock. The wait for the take holds the hold's expiry, lapsed
+// or not, to the take's, from the database's now() read before the move of the standby's clock to
+// the tick, and the standby's first transaction waits for that read and the plant, both as in
+// TestAStandbyTakesTheReleasedHoldAtOnce. Nothing wakes the standby's events, so a standby that
 // took the hold only once an event woke it would not pass; its first pass under the hold writes
 // what was written while it stood by.
 //
@@ -306,7 +342,8 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 	first := startFill(t, storetest.SecondProcess(t, database), nil, true)
 	firstHolder := awaitLiveHolder(t, database, "a fill to take the hold")
 	standbyClock := clocktest.New(fakeStart)
-	second := startFillWith(t, storetest.SecondProcess(t, database), make(chan struct{}), true, func(config *Config) { config.Clock = standbyClock })
+	standbyStore, releaseStandby := transactionHeldStore(t, database)
+	second := startFillWith(t, standbyStore, make(chan struct{}), true, func(config *Config) { config.Clock = standbyClock })
 	second.AwaitLine(t, standingByMessage)
 	tick := fakeStart.Add(standbyRetry)
 	standbyClock.AwaitArmedAt(t, "the standby's first tick, standbyRetry after it stood by", tick)
@@ -326,79 +363,108 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 		t.Fatalf("the standby took the hold before its tick, with no wake for the release: the hold names %q live:\n%s", live, second.Log())
 	}
 
-	// A try at a tick that found no free hold, or failed, arms the next tick standbyRetry later.
 	var standby string
 	for standby == "" {
+		failed := len(second.Lines(t, tryFailedMessage))
+		before := databaseNow(t, database)
 		standbyClock.Set(tick)
 		next := tick.Add(standbyRetry)
 		testwait.Until(t, fmt.Sprintf("the standby's try at its tick %s to take the free hold, or to arm its next tick", tick.Format(time.RFC3339)),
 			func() (string, bool) {
-				if standby = liveHolder(t, database); standby != "" {
+				if standby = takeOverHolder(t, database, firstHolder, before); standby != "" {
 					return "the hold names " + standby, true
 				}
 				armed := standbyClock.Armed()
 				return fmt.Sprintf("%s; the standby's clock holds %v", holdRow(t, database), armed), slices.Contains(armed, next)
 			})
+		if standby == "" && len(second.Lines(t, tryFailedMessage)) == failed {
+			t.Fatalf("the standby's try at its tick %s armed its next tick, with the hold free and no failed try in its log; want it to take the free hold at that tick:\n%s",
+				tick.Format(time.RFC3339), second.Log())
+		}
 		tick = next
 	}
 	// The standby's clock does not move again, so its hold is never renewed: its expiry is planted
 	// a day ahead, so the hold stays live while the standby writes.
 	plantHoldExpiry(t, database, standby, 24*time.Hour)
+	releaseStandby()
 	textversionstest.AwaitRows(t, database, []int64{id}, nil)
-	if standby == firstHolder {
-		t.Fatalf("the hold names the holder that released it, %s; want the standby's", firstHolder)
-	}
 	if got := readCursorRow(t, database).holder; got != standby {
 		t.Fatalf("the cursor row names holder %q; want the standby's, %s, which holds the hold", got, standby)
 	}
+	requireOneTake(t, second, "the standby")
 }
 
-// TestTheFillWritesNothingUntilTheServerListens holds Serving open with events written and the
-// fill woken: Run's goroutine waits at its gate on Serving (Config.awaitingServing), and the fill
-// has written no row, no cursor row and no hold, then and after a span of 5 s (notServingWhy).
-// Once Serving closes, as it does once the server listens and is admitted to the registry of live
-// server processes, the rows come.
-//
-//nolint:paralleltest // it holds a span of 5 s of real time with Serving open (notServingWhy), in which a write the parallel tests' load delayed past the span would pass.
+// TestAStandbyOnTheRealClockTakesAFreeHoldAtItsTick runs the standby as cmd/dispatch runs the fill,
+// with no Config.Clock, so its ticker of standbyRetry and its hold run on clock.Real(). The first
+// holder runs on a fake clock the test never moves: the wait for its take reads the hold's row
+// whether or not it has lapsed, its expiry is then planted a day ahead, and its first transaction
+// waits for both, as in TestAStandbyTakesTheReleasedHoldAtOnce, so its stop's release is the
+// one way the hold comes free. Nothing tells the standby of that release, so only a try at a tick
+// of its ticker on the real clock can take the hold; that the first tick after the hold came free
+// takes it is TestAStandbyTakesAFreeHoldWithNoNotification's to check, on a fake clock. The wait
+// for the take holds the hold's expiry to the take's, from the database's now() read before the
+// standby starts, so that every try's own now() comes after it, and its holder to the one the
+// standby's log names. Each wait is on its fact, bounded by the test binary's deadline alone: the
+// test measures no span of the real clock.
+func TestAStandbyOnTheRealClockTakesAFreeHoldAtItsTick(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	firstStore, releaseFirst := transactionHeldStore(t, database)
+	started := databaseNow(t, database)
+	first := startFillWith(t, firstStore, nil, true, func(config *Config) { config.Clock = clocktest.New(fakeStart) })
+	firstHolder := awaitTakeOver(t, database, "", started, "the first fill, on a clock the test never moves, to take the hold")
+	plantHoldExpiry(t, database, firstHolder, 24*time.Hour)
+	releaseFirst()
+	before := databaseNow(t, database)
+	second := startFill(t, storetest.SecondProcess(t, database), nil, true)
+	second.AwaitLine(t, standingByMessage)
+	line, _ := logtest.LineWhere(logtest.JSONLines(t, second.Log()), func(line map[string]any) bool { return line["msg"] == standingByMessage })
+	standbyHolder, _ := line["holder"].(string)
+
+	first.Stop(t)
+	standby := awaitTakeOver(t, database, firstHolder, before, "the standby's tick on the real clock to take the hold its holder released")
+	if standby != standbyHolder {
+		t.Fatalf("the hold names holder %s; want the standby's, %q, which its standing-by line names:\n%s", standby, standbyHolder, second.Log())
+	}
+}
+
 func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	atGate := make(chan struct{})
-	fill := startFillWith(t, storetest.SecondProcess(t, database), nil, false, func(config *Config) {
-		config.awaitingServing = func() { close(atGate) }
-	})
 	var ids []int64
 	for range 3 {
 		ids = append(ids, commitComment(t, database, broker, textversionstest.Issue).id)
 	}
-	fill.Wake()
+	testwait.Bubble(t, func(t testing.TB) {
+		atGate := make(chan struct{})
+		fill := startFillWith(t, storetest.SecondProcess(t, database), nil, false, func(config *Config) {
+			setBeforeServing(t, config, func() { close(atGate) })
+		})
+		fill.Wake()
+		testwait.Receive(t, "the fill's Run to reach its gate on Serving", atGate)
+		synctest.Wait()
+		requireNothingWritten(t, database, "with a queued wake before startup")
+		synctest.Sleep(5 * time.Second)
+		synctest.Wait()
+		requireNothingWritten(t, database, "5 s after the fill reached its gate on Serving")
 
-	testwait.Receive(t, "the fill's Run to reach its gate on Serving", atGate)
-	requireNothingWritten(t, database, "at the fill's gate on Serving")
-	testwait.Span(t, 5*time.Second, notServingWhy)
-	requireNothingWritten(t, database, "5 s after the fill reached its gate on Serving")
-
-	close(fill.serving)
-	textversionstest.AwaitRows(t, database, ids, nil)
+		close(fill.serving)
+		textversionstest.AwaitRows(t, database, ids, nil)
+	})
 }
-
-// notServingWhy is why TestTheFillWritesNothingUntilTheServerListens holds a span with Serving
-// open, after the state that proves what it can.
-const notServingWhy = "the gate hook and the reads show Run's one goroutine waiting on Serving with nothing written, " +
-	"but no state reports, no clock of the test drives and no later action is ordered against a write from a goroutine " +
-	"Run starts before its gate, and synctest.Wait cannot hold the fill's real Postgres connections; " +
-	"5 s is main's window, so a write within it fails here as it failed there"
 
 // requireNothingWritten holds the fill to no keyword row, no cursor row and no hold, when names
 // the moment.
-func requireNothingWritten(t *testing.T, database *store.Store, when string) {
+func requireNothingWritten(t testing.TB, database *store.Store, when string) {
 	t.Helper()
 	var rows, cursors, holds int
 	if err := database.Pool.QueryRow(t.Context(), `
 		select (select count(*) from search_text_versions), (select count(*) from search_text_versions_fill),
 		       (select count(*) from duty_holds where name = $1)
-	`, fillHoldName).Scan(&rows, &cursors, &holds); err != nil {
+	`, HoldName).Scan(&rows, &cursors, &holds); err != nil {
 		t.Fatalf("read the keyword rows, the cursor row and the hold: %v", err)
 	}
 	if rows != 0 || cursors != 0 || holds != 0 {
@@ -406,42 +472,29 @@ func requireNothingWritten(t *testing.T, database *store.Store, when string) {
 	}
 }
 
-// TestACaughtUpFillSendsNoStatement runs the fill, and its hold, on a fake clock (Config.Clock),
-// on a store whose every statement a tracer sees, the hold's renewals counted apart from the rest.
-// Once the fill has written the events, it waits for its next pass with no timer, no wake standing
-// and no statement since (Config.waiting), and the fake, which has not moved, holds only its hold's
-// first renewal and its loss deadline. The test then moves the fake through four renewal
-// intervals, 20 s of its time, each move to the renewal armed: each brings one renewal and no other
-// statement, and arms the next renewal and the loss deadline holdOptions.TTL - holdOptions.Margin
-// past the renewal's moment, so every timer the fill and its hold run on the fake has had 20 s to
-// fire. A renewal that left the deadline where it was would let the hold lapse 13 s in, and the
-// fill release it and take it again. Then, with the fake standing still, the fill sends no
-// statement at all, renewals included, over a span of 19 s (caughtUpWhy).
-//
-//nolint:paralleltest // it holds a span of 19 s of real time over every statement of the fill (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would pass.
 func TestACaughtUpFillSendsNoStatement(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
-	broker := events.NewBroker()
-	fill, watch := startWatchedFill(t, database)
-	// The fill's clock does not move until requireQuiet moves it, so its hold renews nothing until
-	// then: the row is planted a day ahead on the database's clock, so it stays live however long
-	// the writes below take.
-	holder := awaitLiveHolder(t, database, "a fill to take the hold")
-	plantHoldExpiry(t, database, holder, 24*time.Hour)
-	var ids []int64
-	for range 3 {
-		ids = append(ids, commitComment(t, database, broker, textversionstest.Issue).id)
-	}
-	fill.Wake()
-	// The rows' statements were sent before the read returns, and the test's one wake before that.
-	textversionstest.AwaitRows(t, database, ids, nil)
-	watch.requireQuiet(t, fill, holder, "a fill caught up with nothing written")
+	testwait.Bubble(t, func(t testing.TB) {
+		writer := storetest.SecondProcess(t, database)
+		broker := events.NewBroker()
+		fill, watch := startWatchedFill(t, writer)
+		holder := awaitLiveHolder(t, writer, "a fill to take the hold")
+		plantHoldExpiry(t, writer, holder, 24*time.Hour)
+		var ids []int64
+		for range 3 {
+			ids = append(ids, commitComment(t, writer, broker, textversionstest.Issue).id)
+		}
+		fill.Wake()
+		textversionstest.AwaitRows(t, writer, ids, nil)
+		watch.requireQuiet(t, fill, holder, "a fill caught up with nothing written")
+	})
 }
 
 // caughtUpWatch is what requireQuiet reads of a fill that startWatchedFill runs: its statements
 // (renewalsApart), the fake clock it runs on, the database it runs against, and waited, its last
-// report that it waits for its next pass (Config.waiting): the wait due then, whether a wake it had
+// report that it waits for its next pass (fillHooks.beforeWait): the wait due then, whether a wake it had
 // not taken yet stood on its events channel, which ends that wait at once, and how many statements
 // other than the renewals it had sent by then.
 type caughtUpWatch struct {
@@ -459,36 +512,25 @@ type caughtUpWatch struct {
 // startWatchedFill runs the fill, and its hold, on a fake clock (Config.Clock) standing at
 // fakeStart, on a store of database's whose every statement a tracer sees, the hold's renewals
 // counted apart from the rest, and answers it with what requireQuiet reads of it.
-func startWatchedFill(t *testing.T, database *store.Store) (*fillProcess, *caughtUpWatch) {
+func startWatchedFill(t testing.TB, database *store.Store) (*fillProcess, *caughtUpWatch) {
 	t.Helper()
 	watch := &caughtUpWatch{fake: clocktest.New(fakeStart), database: database}
 	fill := startFillWith(t, storetest.TracedStore(t, database, &watch.tracer), nil, true, func(config *Config) {
 		config.Clock = watch.fake
 		// config is startFillWith's Config, whose Events the fill's goroutine sets before it runs
 		// Run on it, and the hook runs on that goroutine.
-		config.waiting = func(due time.Duration) {
+		setBeforeWait(t, config, func(due time.Duration) {
 			watch.waited.Lock()
 			defer watch.waited.Unlock()
 			watch.waited.seen, watch.waited.woken, watch.waited.due, watch.waited.others = true, len(config.Events) > 0, due, watch.tracer.others.Count()
-		}
+		})
 	})
 	return fill, watch
 }
 
-// requireQuiet holds the fill to sending no statement, renewals included, once it is caught up,
-// what names it. The caller has seen the fill write all it writes after the test's last wake, and
-// the fake has not moved since the fill took its hold. Then the fill waits for its next pass with
-// no timer, no wake standing and no statement since (Config.waiting), and the fake holds only its
-// hold's first renewal and its loss deadline. The fake then moves through four renewal intervals,
-// 20 s of its time, each move to the renewal armed: each brings one renewal and no other
-// statement, and arms the next renewal and the loss deadline holdOptions.TTL - holdOptions.Margin
-// past the renewal's moment, so every timer the fill and its hold run on the fake has had 20 s to
-// fire. A renewal that left the deadline where it was would let the hold lapse 13 s in, and the
-// fill release it and take it again. Before each move the hold's row is planted a day ahead on
-// the database's clock (plantHoldExpiry), on a pool the tracer does not see, so each renewal finds
-// the row live however much wall time a loaded machine put before it. Then, with the fake standing
-// still, the fill sends no statement at all over a span of 19 s (caughtUpWhy).
-func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, holder, what string) {
+// Move the hold clock through eight renewals. Then leave it stopped and advance
+// the bubble clock alone to catch work scheduled outside Config.Clock.
+func (w *caughtUpWatch) requireQuiet(t testing.TB, fill *fillProcess, holder, what string) {
 	t.Helper()
 	tracer, fake := &w.tracer, w.fake
 	// The state: the fill's last report, with no statement after it and no wake standing, is of a
@@ -526,7 +568,7 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, holder, wh
 	// The later action: each move to the renewal armed brings one renewal and no other statement,
 	// and arms the next renewal and the loss deadline from the renewal's moment.
 	renewed, others := tracer.renewals.Load(), tracer.others.Count()
-	for range 4 {
+	for range 8 {
 		plantHoldExpiry(t, w.database, holder, 24*time.Hour)
 		fake.Set(renewal)
 		renewed++
@@ -546,7 +588,13 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, holder, wh
 		renewal = want[0]
 	}
 
-	storetest.RequireNoStatementsBecause(t, &tracer.all, 19*time.Second, what+", on a clock standing still", caughtUpWhy)
+	synctest.Wait()
+	before := tracer.all.Count()
+	synctest.Sleep(19 * time.Second)
+	synctest.Wait()
+	if made := tracer.all.Count() - before; made != 0 {
+		t.Errorf("%s: %d statements in 19 s with the hold clock stopped, want none", what, made)
+	}
 }
 
 // keptRoundRows bounds a batch of the pass (Config.sweepRows) in
@@ -578,7 +626,7 @@ const (
 // The left rows come before that version in the key's order, in which the round reads its issue's
 // rows (sweepKeysQuery), and there are more of them than a batch takes: a round that took them
 // would fill each batch with them, take them again in the next, and never mark the version or
-// end. Each batch of the pass tells the test what it did before it commits (Config.sweepWritten),
+// end. Each batch of the pass tells the test what it did before it commits (fillHooks.beforeSweepCommit),
 // and a batch over the kept keys that left a row for a later sweep raises leftBehind, which the
 // wait for the mark reads at each try: such a round fails the test at its first batch, naming it.
 // The test also counts the batches of the pass once the first sweep has ended, and the wait for
@@ -587,7 +635,7 @@ const (
 // count that reaches keptRoundBatches, which a round that ends never does, fails the test there.
 // A round that marks the version and goes on, its batches taking no row, would never end either.
 // Once the mark is read, the test waits until the fill reports that it waits for its next pass
-// (Config.waiting) with no batch since the last it counted, which a fill whose round does not end
+// (fillHooks.beforeWait) with no batch since the last it counted, which a fill whose round does not end
 // never does, or until that count reaches keptRoundBatches. On the fake, which never moves, a
 // round that does not end runs its batches one after another with no rest, and reaches that count
 // at once, in either wait. The left rows stay unmarked, and no batch over the kept keys took one.
@@ -613,7 +661,7 @@ func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 		fill = startFillFor(t, parent, database, nil, true, func(config *Config) {
 			config.Clock = clocktest.New(fakeStart)
 			config.sweepRows = keptRoundRows
-			config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
+			setBeforeSweepCommit(t, config, func(_ context.Context, _ pgx.Tx, result sweepResult) {
 				if result.keys == 0 && result.left > 0 {
 					leftBehind.Add(1)
 				}
@@ -621,8 +669,8 @@ func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 					keptBatches.Add(1)
 				}
 				sweptAll = sweptAll || result.done
-			}
-			config.waiting = func(time.Duration) { restedAfter.Store(keptBatches.Load()) }
+			})
+			setBeforeWait(t, config, func(time.Duration) { restedAfter.Store(keptBatches.Load()) })
 		})
 		// The fake never moves to the hold's renewals, so the hold is kept live on the database's
 		// clock however long the test takes.
@@ -707,15 +755,6 @@ func TestTheFillsReleaseBoundIsTheRenewalUnlessShorter(t *testing.T) {
 	}
 }
 
-// caughtUpWhy is why requireQuiet holds a span with the fill's clock standing still, after the
-// state and the later action that prove what they can.
-const caughtUpWhy = "the waiting hook and the fake's armed set show the fill between passes with no timer but its hold's renewal and loss deadline, " +
-	"and the four renewals on the fake give every timer of the fill and its hold on Config.Clock 20 s to fire, " +
-	"but no state reports, no clock of the test drives and no later action is ordered against a statement from a timer left on the wall clock " +
-	"or from work no state reports, and synctest.Wait cannot hold the fill's real Postgres connections; " +
-	"19 s is main's 9 s of quiet and the 10 s after it: main fails a statement that recurs with a period under 19 s, " +
-	"one under 9 s never giving the quiet and one from 9 s to 19 s landing in the 10 s after it, so a shorter span would pass one main fails"
-
 // renewalsApart counts the statements the store it traces sends (storetest.TracedStore): every
 // one in all, and apart, the hold's renewals (duty's renewHold) in renewals and every other
 // statement in others.
@@ -753,10 +792,12 @@ func startFill(t *testing.T, db *store.Store, released <-chan struct{}, serving 
 	return startFillWith(t, db, released, serving, func(*Config) {})
 }
 
+var testPauseLines = PauseLines{Paused: "the fill paused", Continues: "the fill continues", ReadError: "the fill could not read database load"}
+
 // startFillWith is startFill with configure's change to the Config the fill runs with: the clock
 // its standby's ticker, its hold and its waits run on (Config.Clock), or a hook that reports its
 // state to the test.
-func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
+func startFillWith(t testing.TB, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
 	t.Helper()
 	return startFillFor(t, t, db, released, serving, configure)
 }
@@ -765,7 +806,7 @@ func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serv
 // starts it: a failure to open its lease pool fails t, the test that starts it, and owner, such as
 // t's parent, holds the fill's lifetime: owner's end stops it, and a Run that answers an error
 // fails owner.
-func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
+func startFillFor(t, owner testing.TB, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
 	t.Helper()
 	process := &fillProcess{db: db, serving: make(chan struct{})}
 	if serving {
@@ -775,20 +816,22 @@ func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	leases, err := ReserveLeases(callers)
+	leases, err := callers.ForAll(LeaseCallers()...)
 	if err != nil {
 		t.Fatalf("reserve the keyword fill's lease-pool connections: %v", err)
 	}
 	config := Config{
 		Leases:   leases,
 		Horizon:  events.NewHorizon(db.Pool),
-		Latency:  sessionanswers.NewLatency(time.Now),
 		Serving:  process.serving,
 		Released: released,
 	}
 	configure(&config)
 	process.Fill = textversionstest.StartFill(owner, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
+		if config.Pause == nil {
+			config.Pause = NewPause(NewLoadSignal(leases), DefaultPauseBackends, cmp.Or(config.Clock, clock.Real()), logger, testPauseLines)
+		}
 		return Run(ctx, config)
 	})
 	return process
@@ -805,7 +848,7 @@ func releasedWake(t *testing.T, db *store.Store) <-chan struct{} {
 	hub := &pglisten.Hub{Owner: "textversions test", Dial: db.Pool.Listener}
 	wake := make(chan struct{}, 1)
 	hub.Handle(duty.HoldReleasedChannel, func(payload string) {
-		if payload != fillHoldName {
+		if payload != HoldName {
 			return
 		}
 		select {
@@ -831,13 +874,44 @@ func releasedWake(t *testing.T, db *store.Store) <-chan struct{} {
 }
 
 // liveHolder is the holder duty_holds names live for the fill's hold, as text, or "" for none.
-func liveHolder(t *testing.T, database *store.Store) string {
+func liveHolder(t testing.TB, database *store.Store) string {
 	t.Helper()
 	var holder string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select coalesce((select holder::text from duty_holds where name = $1 and expires_at > now()), '')
-	`, fillHoldName).Scan(&holder); err != nil {
+	`, HoldName).Scan(&holder); err != nil {
 		t.Fatalf("read the fill's hold: %v", err)
+	}
+	return holder
+}
+
+func databaseNow(t testing.TB, database *store.Store) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's now(): %v", err)
+	}
+	return now
+}
+
+func takeOverHolder(t testing.TB, database *store.Store, firstHolder string, before time.Time) string {
+	t.Helper()
+	var holder string
+	var expires, read time.Time
+	err := database.Pool.QueryRow(t.Context(),
+		`select holder::text, expires_at, clock_timestamp() from duty_holds where name = $1`, HoldName).Scan(&holder, &expires, &read)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ""
+	case err != nil:
+		t.Fatalf("read the fill's hold: %v", err)
+	}
+	if holder == firstHolder {
+		return ""
+	}
+	if low, high := before.Add(holdOptions.TTL), read.Add(holdOptions.TTL); expires.Before(low) || expires.After(high) {
+		t.Fatalf("the hold names %s, expiring at %s; want its take's now() plus holdOptions.TTL %v, from %s, the database's now() before the take plus it, to %s, the clock_timestamp() of the read that found the take plus it",
+			holder, expires.Format(time.RFC3339Nano), holdOptions.TTL, low.Format(time.RFC3339Nano), high.Format(time.RFC3339Nano))
 	}
 	return holder
 }
@@ -845,7 +919,7 @@ func liveHolder(t *testing.T, database *store.Store) string {
 // awaitLiveHolder waits, through the shared wait, until the fill's hold names a live holder, and
 // answers it; what names what the test waits for. A read that finds none reads what duty_holds
 // holds for the hold (holdRow).
-func awaitLiveHolder(t *testing.T, database *store.Store, what string) string {
+func awaitLiveHolder(t testing.TB, database *store.Store, what string) string {
 	t.Helper()
 	var holder string
 	testwait.Until(t, what, func() (string, bool) {
@@ -857,16 +931,54 @@ func awaitLiveHolder(t *testing.T, database *store.Store, what string) string {
 	return holder
 }
 
+func awaitTakeOver(t testing.TB, database *store.Store, firstHolder string, before time.Time, what string) string {
+	t.Helper()
+	var holder string
+	testwait.Until(t, what, func() (string, bool) {
+		if holder = takeOverHolder(t, database, firstHolder, before); holder != "" {
+			return "the hold names " + holder, true
+		}
+		return holdRow(t, database), false
+	})
+	return holder
+}
+
+func requireOneTake(t testing.TB, fill *fillProcess, who string) {
+	t.Helper()
+	if took, lost := len(fill.Lines(t, tookHoldMessage)), len(fill.Lines(t, lostHoldMessage)); took != 1 || lost != 0 {
+		t.Fatalf("%s logged %q %d times and %q %d times; want once and never: a hold freed and taken again behind the gate would hide what the take wrote:\n%s", who, tookHoldMessage, took, lostHoldMessage, lost, fill.Log())
+	}
+}
+
+func transactionHeldStore(t testing.TB, database *store.Store) (*store.Store, func()) {
+	t.Helper()
+	gate := storetest.NewStatementGate()
+	waiting := make(chan struct{}, 1)
+	held := make(chan struct{})
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.HasPrefix(data.SQL, "begin") }, func(ctx context.Context, _ *pgx.Conn) {
+		waiting <- struct{}{}
+		select {
+		case <-held:
+		case <-ctx.Done():
+		}
+	})
+	return storetest.TracedStore(t, database, gate), func() {
+		t.Helper()
+		testwait.Receive(t, "the store's first transaction to wait at its begin", waiting)
+		close(held)
+	}
+}
+
 // holdRow says what duty_holds holds for the fill's hold: the holder its row names and how far
 // the row's expiry stands from the database's now() (below zero once it has lapsed), or that the
 // hold has no row.
-func holdRow(t *testing.T, database *store.Store) string {
+func holdRow(t testing.TB, database *store.Store) string {
 	t.Helper()
 	var row string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select coalesce((select format('duty_holds names holder %s, expiring %s after now()', holder, expires_at - now())
 			from duty_holds where name = $1), format('duty_holds has no row for %s', $1::text))
-	`, fillHoldName).Scan(&row); err != nil {
+	`, HoldName).Scan(&row); err != nil {
 		t.Fatalf("read the fill's hold row: %v", err)
 	}
 	return row
@@ -876,11 +988,11 @@ func holdRow(t *testing.T, database *store.Store) string {
 // database's now() plus left: zero plants the lapse holdOptions.TTL passing with no renewal
 // leaves, and a day keeps live the hold of a fill whose clock the test does not move to its
 // renewals.
-func plantHoldExpiry(t *testing.T, database *store.Store, holder string, left time.Duration) {
+func plantHoldExpiry(t testing.TB, database *store.Store, holder string, left time.Duration) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(),
 		`update duty_holds set expires_at = now() + make_interval(secs => $3) where name = $1 and holder::text = $2`,
-		fillHoldName, holder, left.Seconds())
+		HoldName, holder, left.Seconds())
 	if err != nil {
 		t.Fatalf("plant the fill's hold's expiry %v after now() for holder %s: %v", left, holder, err)
 	}

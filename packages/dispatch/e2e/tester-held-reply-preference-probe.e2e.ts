@@ -4,7 +4,9 @@
 import { createComment, createIssue, createProject } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { issuePage } from "./issue-page";
+import { viewPanel } from "./issue-views";
 import { answeredPost, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -24,7 +26,7 @@ test("tester probe returning to today's issue page through another tab's stored 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByTestId("issue-header")).toContainText("A reply whose composer remounts");
     await expect(issuePage(page)).toHaveCount(0);
-    const composer = page.locator("#issue-conversation-panel").getByRole("form", {
+    const composer = viewPanel(page, "All").getByRole("form", {
       exact: true,
       name: "Comment composer",
     });
@@ -44,6 +46,7 @@ test("tester probe returning to today's issue page through another tab's stored 
     await expect(
       other.getByRole("heading", { level: 1, exact: true, name: "Settings" })
     ).toBeVisible();
+    await settingsDrawn(other);
     const choice = other
       .getByRole("region", { exact: true, name: "Preview" })
       .getByRole("checkbox", {
@@ -125,7 +128,6 @@ test("tester probe returning to today's issue page through another tab's stored 
       );
     });
 
-    // No Reply press occurs in this tab: only the other tab changes the stored page choice.
     await choice.uncheck();
     await expect(choice).not.toBeChecked();
     await expect(issuePage(page)).toHaveCount(0);
@@ -157,7 +159,7 @@ test("tester probe returning to today's issue page through another tab's stored 
       };
     });
     console.log(
-      "TESTER-HELD-REPLY-PREFERENCE " + testInfo.project.name + " " + JSON.stringify(observed)
+      `TESTER-HELD-REPLY-PREFERENCE ${testInfo.project.name} ${JSON.stringify(observed)}`
     );
     await expectStillOnBody(
       page,

@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/refusal_test.go
-//
-// What a person running a deployment is told when the broker refuses the trade. Every caller of
-// this package prints a broker failure through internal/redact, whose allow-list prints an
-// error's own text only when it can prove that text carries nothing of the URL the deployment
-// configured. A refusal that did not read as the answered HTTP refusal it is printed as "the
-// request failed", and the broker's own words — the ones that say the request names no session,
-// or that no entry lists this account — never reached the person, who had nothing to act on.
-
 package cipherclient
 
 import (
@@ -20,17 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// A refusal vouches that its sentence is fixed words, the identity it names, and the broker's
-// answer alone.
 var _ redact.Printable = (*RefusedError)(nil)
 
-// tradeID is a caller's typed id, the kind of value a caller wraps around a failure.
 type tradeID string
 
-// TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper: redact prints a refusal as its own
-// sentence beside a clean broker URL, alone, in the *url.Error a call makes, and under a
-// caller's fmt.Errorf that names a typed id, and in none of them the id. The sentence is the one
-// Error answers, built from the broker's answer.
 func TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper(t *testing.T) {
 	t.Parallel()
 	const (
@@ -71,11 +55,6 @@ func TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper(t *testing.T) {
 	}
 }
 
-// TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine: whoever answers at a clean broker
-// address writes the description, and a line break in it would start a line of its own where the
-// refusal prints, such as `legion controller start`'s stderr. redact prints such a refusal as
-// x/oauth2's own text of the answer, which quotes the code and the description, so the words are
-// all there on one line and the sentence is not.
 func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 	t.Parallel()
 	const base = "http://127.0.0.1:1"
@@ -85,7 +64,7 @@ func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 		"no entry lists this account\x1b[2Kagent-secrets: FORGED",
 	} {
 		refused := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_grant", description)
-		want := fmt.Sprintf("oauth2: %q %q", "invalid_grant", description)
+		const want = `oauth2: "invalid_grant" (description not printed: it may hold a credential)`
 		inCall := &url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: refused}
 		for what, got := range map[string]string{
 			"redact.Error":           redact.Error(refused, base).Error(),
@@ -97,19 +76,14 @@ func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 				t.Errorf("%s of a description %q = %q, which holds a control character", what, description, got)
 			}
 			if !strings.HasSuffix(got, want) {
-				t.Errorf("%s of a description %q = %q, want it to end with the answer's own text %q", what, description, got, want)
+				t.Errorf("%s of a description %q = %q, want it to end with %q", what, description, got, want)
 			}
 		}
 	}
 }
 
-// refusalBody is the broker's own words for the refusal that costs the most to diagnose: the
-// deployment's entry fixes no session, so a trade that names none mints nothing.
 const refusalBody = "the fleet example-fleet is listed with no session of its own, so the request names one"
 
-// TestARefusalCarriesTheBrokersWordsThroughTheRedaction: the refusal reaches the caller as the
-// answered HTTP refusal it is, so redact prints it whole beside a broker URL that carries no
-// credential — a caller reads why its trade was refused without attaching a debugger.
 func TestARefusalCarriesTheBrokersWordsThroughTheRedaction(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
@@ -129,10 +103,6 @@ func TestARefusalCarriesTheBrokersWordsThroughTheRedaction(t *testing.T) {
 	}
 }
 
-// TestARefusalBesideABrokerURLThatCarriesACredentialNamesTheStatus: the same refusal where the
-// configured URL holds a credential, which redact never prints any part of. The caller is told
-// the broker answered and with what status — not merely that the request failed — and no byte of
-// that URL, of the identity traded, or of the proof is in the message.
 func TestARefusalBesideABrokerURLThatCarriesACredentialNamesTheStatus(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {

@@ -1,12 +1,5 @@
 package daemon
 
-// A launch whose write of the gateway-class mark Kubernetes refused, or whose answer was lost,
-// tells the daemon of its target (sandbox.Options.LaunchMarkRefused) once for each refusal whose
-// line says a fresh write follows: before its try fails, and at each of step 3's write-backs that
-// fails its test and that the try goes on from, after which the try may still start its pod. The
-// daemon takes the word without waiting on its store and queues the row that writes the mark at
-// its own pace, whatever becomes of the launch and its budget.
-
 import (
 	"context"
 	"encoding/json"
@@ -23,18 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// errMarkRefused is the failure of a launch whose write of the mark Kubernetes refused.
 var errMarkRefused = errors.New("Kubernetes refused the launch's write of the gateway-class mark (403 Forbidden)")
 
-// refusedLaunches is the fake runtime whose every launch fails as a Sandbox launch whose write of
-// the mark was refused does: it tells the daemon's callback (overrides.launchMarkRefused) of its
-// target first, the issue's key or the controller, naming uid where the launch read a Sandbox ("" for
-// a create whose answer was lost), and then fails the try.
 type refusedLaunches struct {
 	*timedMarks
+	pool         *store.Pool
 	uid          string
 	mu           sync.Mutex
 	refused      func(context.Context, runtime.GatewayClassTarget)
@@ -52,7 +42,6 @@ func (r *refusedLaunches) Resume(ctx context.Context, _ *runtime.Locator, spec r
 	return runtime.Locator{}, r.refuse(ctx, spec)
 }
 
-// WriteGatewayClass holds the first run under its lease until every launch trigger is queued.
 func (r *refusedLaunches) WriteGatewayClass(ctx context.Context, target runtime.GatewayClassTarget) (runtime.GatewayClassWrite, error) {
 	r.startWrite.Do(func() { close(r.writeStarted) })
 	select {
@@ -70,36 +59,55 @@ func (r *refusedLaunches) refuse(ctx context.Context, spec runtime.SpawnSpec) er
 	}
 	r.mu.Lock()
 	r.launches = append(r.launches, target)
-	first := len(r.launches) == 1
+	launched := len(r.launches)
 	refused := r.refused
 	r.mu.Unlock()
 	refused(ctx, target)
-	if first {
+	if launched == 1 {
 		select {
 		case <-r.writeStarted:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return errMarkRefused
+	poll := time.NewTicker(lockPoll)
+	defer poll.Stop()
+	for {
+		if triggers, _, err := launchTriggers(ctx, r.pool, target); err != nil {
+			return err
+		} else if triggers >= launched {
+			return errMarkRefused
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
-// told is how many launches told the callback of a mark.
+func launchTriggers(ctx context.Context, pool *store.Pool, target runtime.GatewayClassTarget) (count int, earliest *time.Time, err error) {
+	payload, err := json.Marshal(record.GatewayClass(target))
+	if err != nil {
+		return 0, nil, err
+	}
+	err = pool.QueryRow(ctx, `select count(*), min(next_at) from gateway_launch_triggers where payload = $1::jsonb`,
+		string(payload)).Scan(&count, &earliest)
+	return count, earliest, err
+}
+
 func (r *refusedLaunches) told() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.launches)
 }
 
-// launchMarkRig is the booted daemon (markBoot) over refusedLaunches.
 type launchMarkRig struct {
 	*markBoot
 	launches      *refusedLaunches
 	releaseWrites func()
 }
 
-// newLaunchMarkRig boots the daemon over a runtime whose launches name uid, launching the
-// project's controller itself where controller is true.
 func newLaunchMarkRig(t *testing.T, uid string, controller bool) *launchMarkRig {
 	t.Helper()
 	boot := newMarkBoot(t)
@@ -107,11 +115,10 @@ func newLaunchMarkRig(t *testing.T, uid string, controller bool) *launchMarkRig 
 		boot.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	}
 	r := &launchMarkRig{markBoot: boot, launches: &refusedLaunches{
-		timedMarks: boot.rt, uid: uid, writeStarted: make(chan struct{}), allowWrites: make(chan struct{}),
+		timedMarks: boot.rt, pool: boot.st.Pool(), uid: uid, writeStarted: make(chan struct{}), allowWrites: make(chan struct{}),
 	}}
 	r.releaseWrites = sync.OnceFunc(func() { close(r.launches.allowWrites) })
 	t.Cleanup(r.releaseWrites)
-	// BEFORE INSERT records every requested due time, including inserts the upsert coalesces.
 	if _, err := r.st.Pool().Exec(context.Background(), `
 		create table gateway_launch_triggers (payload jsonb not null, next_at timestamptz not null);
 		create function gateway_launch_triggers() returns trigger language plpgsql as $$
@@ -136,9 +143,6 @@ func newLaunchMarkRig(t *testing.T, uid string, controller bool) *launchMarkRig 
 	return r
 }
 
-// spawnFailing has the operator spawn key's architect, whose launches fail until its budget is
-// spent, and waits for its claim to fail. The spawn answers the launch's own failure (500), which
-// names the refusal of the mark.
 func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 	r.t.Helper()
 	r.board.place(key, "in_progress", "", false)
@@ -147,7 +151,7 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 		r.t.Fatal(err)
 	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims",
-		api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true)
+		api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true)
 	if status != http.StatusInternalServerError || !strings.Contains(string(body), errMarkRefused.Error()) {
 		r.t.Fatalf("spawn = %d %s, want the launch's failure on the refused mark", status, body)
 	}
@@ -155,13 +159,12 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 	return token
 }
 
-// awaitFailed waits until token's claim failed: its launches spent its budget.
 func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	r.t.Helper()
-	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
+	testwait.Eventually(r.t, string(token)+" to spend its launch budget", func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.State == "failed"
+				return c.Budgets.LaunchFailures == r.cfg.LaunchFailureLimit
 			}
 		}
 		return false
@@ -173,9 +176,6 @@ func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	r.releaseWrites()
 }
 
-// requireQueuedLaunchRows reads the queue while its first run is held and every try has called
-// back. All tries of these rigs name one payload: the issue or controller, with the launch's uid
-// or no uid for a create. The queue must hold exactly that row at the earliest requested time.
 func (r *launchMarkRig) requireQueuedLaunchRows() {
 	r.t.Helper()
 	r.launches.mu.Lock()
@@ -191,24 +191,16 @@ func (r *launchMarkRig) requireQueuedLaunchRows() {
 	if len(rows) != 1 || runtime.GatewayClassTarget(rows[0].target) != want {
 		r.t.Fatalf("the %d launch callbacks left %+v, want exactly one queued row of %+v", len(targets), rows, want)
 	}
-	payload, err := json.Marshal(record.GatewayClass(want))
+	triggers, earliest, err := launchTriggers(context.Background(), r.st.Pool(), want)
 	if err != nil {
-		r.t.Fatal(err)
-	}
-	var triggers int
-	var earliest time.Time
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at)
-		from gateway_launch_triggers where payload = $1::jsonb`, string(payload)).Scan(&triggers, &earliest); err != nil {
 		r.t.Fatalf("read the launch triggers of %+v: %v", want, err)
 	}
-	if triggers != r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(earliest) {
+	if triggers != r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(*earliest) {
 		r.t.Fatalf("queued row %+v follows %d triggers, want %d triggers and the earliest next_at %s",
 			rows[0], triggers, r.cfg.LaunchFailureLimit, earliest)
 	}
 }
 
-// rowKeys is the key of every gateway_class row the daemon queued for target, by the uid it
-// names, in the order they were queued (watchGatewayRows).
 func (r *launchMarkRig) rowKeys(target runtime.GatewayClassTarget) []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select issue from gateway_rows_seen
@@ -229,7 +221,6 @@ func (r *launchMarkRig) rowKeys(target runtime.GatewayClassTarget) []string {
 	return keys
 }
 
-// writesTo is every write the fake was asked of target, by the uid it names.
 func (r *launchMarkRig) writesTo(target runtime.GatewayClassTarget) []timedWrite {
 	r.t.Helper()
 	var to []timedWrite
@@ -241,8 +232,6 @@ func (r *launchMarkRig) writesTo(target runtime.GatewayClassTarget) []timedWrite
 	return to
 }
 
-// awaitPaced waits for twice the launch budget's writes and their committed follow-up rows,
-// so the retries demonstrably continue at their own pace after the launch budget is spent.
 func (r *launchMarkRig) awaitPaced(target runtime.GatewayClassTarget) {
 	r.t.Helper()
 	budget := r.cfg.LaunchFailureLimit
@@ -258,29 +247,16 @@ func (r *launchMarkRig) awaitPaced(target runtime.GatewayClassTarget) {
 	}
 }
 
-// awaitSettled waits until the outbox holds no gateway_class row and the fake has been asked no
-// write for liveSettle, and answers how many writes of target it was asked.
 func (r *launchMarkRig) awaitSettled(target runtime.GatewayClassTarget) int {
 	r.t.Helper()
 	testwait.Eventually(r.t, "no gateway_class row left", func() bool { return len(gatewayRows(r.t, r.st.Pool())) == 0 })
 	asked := len(r.writesTo(target))
-	time.Sleep(liveSettle)
-	if again := len(r.writesTo(target)); again != asked {
-		r.t.Fatalf("%d writes of %+v after the rows ended, want none", again-asked, target)
+	if testwait.Holds(liveSettle, testwait.Poll, func() bool { return len(r.writesTo(target)) != asked }) {
+		r.t.Fatalf("%d writes of %+v after the rows ended, want none", len(r.writesTo(target))-asked, target)
 	}
 	return asked
 }
 
-// For an issue's launch and for the controller's launch alike, the runtime's word of a mark the
-// launch could not write queues a gateway_class row for the launch's target, keyed by the issue for
-// an issue of the project and by the bare project key for the controller, naming the uid the launch
-// gave: the claim's launches fail until its launch budget is spent and the claim fails, and the row
-// and its follow-ups go on at their own pace while the runtime refuses, and write the mark once it
-// accepts, with no event of a priority to move them. A Sandbox gone while the refusals go on ends
-// the row with no follow-up. A create refused on the try's last attempt names no uid, and its row
-// finds no Sandbox by the name and ends. A create whose answer was lost names no uid either, and
-// its row pins the Sandbox it reads at its run and writes that one, the Sandbox made again under
-// the name included, finding the mark it needs already there or writing it.
 func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -375,9 +351,7 @@ func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 				if keys := r.rowKeys(pinned); len(keys) != 1 {
 					t.Fatalf("%d rows pinned to %s, want one coalesced follow-up of the unpinned runs", len(keys), tc.found)
 				}
-				if status, _ := r.d.request(http.MethodGet, "/legion/v1/state", nil, true); status != http.StatusOK {
-					t.Fatalf("GET the state = %d after the rows ended", status)
-				}
+				r.d.state()
 			})
 		}
 	})

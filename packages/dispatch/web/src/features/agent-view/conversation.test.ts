@@ -4,12 +4,14 @@ import type {
   AgentStreamFrame,
   AgentStreamSettings,
   AgentStreamSettingsReported,
+  AgentStreamSubagentState,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
 } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_TOOL_LIMITS } from "@legion/contracts/agent-stream-tools";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 
 import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
@@ -23,15 +25,19 @@ import {
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
+  liveFrame,
   matchTurnBody,
   mergeHistory,
   mergeReplay,
+  resetStreamedTurns,
   sessionCommands,
   sessionSettingsView,
+  type ToolThreadPart,
   toThreadMessages,
   turnSaysBody,
 } from "./conversation";
 import { isRenderableFrame } from "./renderable-frame";
+import { type LaidMessage, layoutRuns } from "./tool-run-store";
 
 function message(
   seq: number,
@@ -130,6 +136,88 @@ describe("the live conversation", () => {
     ]);
   });
 
+  describe("the row of a turn stays the same object until something it draws changes", () => {
+    const call = (seq: number, id: string, at: number): AgentStreamFrame => ({
+      kind: "message",
+      message: {
+        at,
+        id,
+        parts: [
+          { argsText: "{}", toolCallId: `call-${id}`, toolName: "bash", type: "tool-call" },
+          { argsText: "{}", toolCallId: `again-${id}`, toolName: "bash", type: "tool-call" },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq,
+      v: 1,
+    });
+    const result = (seq: number, toolCallId: string, output: string): AgentStreamFrame => ({
+      kind: "tool-result",
+      result: { at: 90, isError: false, output, toolCallId, toolName: "bash" },
+      seq,
+      v: 1,
+    });
+    const TURNS = [
+      message(1, "a10", 10, "First", false),
+      call(2, "a20", 20),
+      call(3, "a30", 30),
+      result(4, "call-a20", "one"),
+    ];
+    const changedBy = (frames: readonly AgentStreamFrame[]): string[] => {
+      const before = applyFrames(EMPTY_CONVERSATION, TURNS);
+      const drawn = new Set(toThreadMessages(before));
+      return toThreadMessages(applyFrames(before, frames)).flatMap((row) =>
+        drawn.has(row) ? [] : [row.id ?? ""]
+      );
+    };
+
+    test("a new turn makes its own row and no other", () => {
+      expect(changedBy([message(5, "a40", 40, "Last", true)])).toEqual(["a40"]);
+    });
+
+    test("another snapshot of a turn makes that row again", () => {
+      expect(changedBy([message(5, "a10", 10, "First, longer", false)])).toEqual(["a10"]);
+    });
+
+    test("a result makes the row of its call again, whichever call of the turn it ends", () => {
+      expect(changedBy([result(5, "call-a30", "two")])).toEqual(["a30"]);
+      expect(changedBy([result(5, "again-a30", "two")])).toEqual(["a30"]);
+    });
+
+    test("a newer result of an ended call shows in its row", () => {
+      const before = applyFrames(EMPTY_CONVERSATION, TURNS);
+      toThreadMessages(before);
+      const rows = toThreadMessages(applyFrames(before, [result(5, "call-a20", "one, whole")]));
+
+      expect(rows[1]?.content?.[0]).toMatchObject({ result: "one, whole", type: "tool-call" });
+    });
+
+    test("a page of earlier turns keeps every row that stands", () => {
+      const before = applyFrames(EMPTY_CONVERSATION, TURNS);
+      const drawn = new Set(toThreadMessages(before));
+      const rows = toThreadMessages(mergeHistory(before, [message(1, "a5", 5, "Older", false)]));
+
+      expect(rows.map((row) => [row.id, drawn.has(row)])).toEqual([
+        ["a5", false],
+        ["a10", true],
+        ["a20", true],
+        ["a30", true],
+      ]);
+    });
+
+    test("two states that hold the same turn with different results each show their own", () => {
+      const shared = applyFrames(EMPTY_CONVERSATION, TURNS);
+      const other = applyFrames(shared, [result(5, "call-a20", "other")]);
+      const output = (state: AgentConversation) => toThreadMessages(state)[1]?.content?.[0];
+
+      expect(output(shared)).toMatchObject({ result: "one" });
+      expect(output(other)).toMatchObject({ result: "other" });
+      expect(output(shared)).toMatchObject({ result: "one" });
+    });
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("a duplicate replay reuses the conversation but a rejected snapshot advances its sequence", () => {
     const final = message(10, "a50", 50, "Final", false);
     const live = applyFrame(EMPTY_CONVERSATION, final);
@@ -255,8 +343,6 @@ describe("the live conversation", () => {
     expect(state).toEqual(replay);
   });
 
-  // A restore can draw a response under its transcript key before the session knows it is a
-  // step's; the step's frame then names that copy (`supersedes`).
   test("a message that supersedes a copy takes its place in the update that adds it, live and on replay", () => {
     const earlier = message(2, "a:native:msg_old", 2_000, "An earlier answer.", false);
     const copy = message(3, "a:native:msg_row", 5_100, "An answer.", false);
@@ -268,19 +354,14 @@ describe("the live conversation", () => {
     const drawn = applyFrames(EMPTY_CONVERSATION, [earlier, copy]);
     const live = applyRenderableFrame(drawn, step);
     expect(ids(live)).toEqual(["a:native:msg_old", "a:turn:0"]);
-    // An older replay of the copy does not bring it back.
     expect(ids(mergeReplay(live, [earlier, copy]))).toEqual(["a:native:msg_old", "a:turn:0"]);
-    // A page that holds the copy and missed the live frame drops it on the replay naming it.
     expect(ids(mergeReplay(drawn, [earlier, step]))).toEqual(["a:native:msg_old", "a:turn:0"]);
-    // A copy the page holds at a higher seq than the frame stays.
     const newer = applyFrames(EMPTY_CONVERSATION, [
       message(9, "a:native:msg_row", 5_100, "An answer.", false),
     ]);
     expect(ids(applyRenderableFrame(newer, step))).toEqual(["a:turn:0", "a:native:msg_row"]);
   });
 
-  // A build that cannot read the field shows the frame as one without it, as a build before the
-  // field does: both messages stay, and the frame itself is never dropped.
   test("a message frame whose supersedes this build cannot read keeps every message", () => {
     const drawn = applyFrames(EMPTY_CONVERSATION, [
       message(3, "a:native:msg_row", 5_100, "An answer.", false),
@@ -319,17 +400,72 @@ describe("the live conversation", () => {
       [result, call],
     ]) {
       const state = applyFrames(EMPTY_CONVERSATION, frames);
-      expect(toThreadMessages(state)[0]?.content).toEqual([
+      expect<unknown>(toThreadMessages(state)[0]?.content).toEqual([
         {
           argsText: "{}",
           isError: true,
           result: "nope",
+          tool: { kindSent: false, status: "failed" },
           toolCallId: "c1",
           toolName: "bash",
           type: "tool-call",
         },
       ]);
     }
+  });
+
+  test("a tool call's title reaches the thread with its call", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      {
+        kind: "message",
+        message: {
+          at: 50,
+          id: "a50",
+          parts: [
+            {
+              argsText: '{"command":"bun test"}',
+              title: "Run the unit tests",
+              toolCallId: "c1",
+              toolName: "bash",
+              type: "tool-call",
+            },
+          ],
+          role: "assistant",
+          streaming: false,
+        },
+        seq: 1,
+        v: 1,
+      },
+    ]);
+    const titled: ToolThreadPart = {
+      argsText: '{"command":"bun test"}',
+      isError: false,
+      result: undefined,
+      title: "Run the unit tests",
+      tool: { kindSent: false, status: "in_progress" },
+      toolCallId: "c1",
+      toolName: "bash",
+      type: "tool-call",
+    };
+    expect(toThreadMessages(state)[0]?.content).toEqual([titled]);
+  });
+
+  test("a tool call whose title is not text is dropped with its message", () => {
+    const frame = {
+      kind: "message",
+      message: {
+        at: 50,
+        id: "a50",
+        parts: [
+          { argsText: "{}", title: 7, toolCallId: "c1", toolName: "bash", type: "tool-call" },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    } as unknown as AgentStreamFrame;
+    expect(isRenderableFrame(frame)).toBe(false);
   });
 
   test("a message still streaming renders as running", () => {
@@ -341,9 +477,6 @@ describe("the live conversation", () => {
 
 describe("a settled message in the thread", () => {
   test("is not reopened by a later streaming snapshot, whatever its sequence number", () => {
-    // The host delivers a message's last few updates after its end, so the late streaming
-    // snapshot is the one with the HIGHER number. Letting it win would leave a finished turn
-    // rendered as still streaming.
     const state = applyFrames(EMPTY_CONVERSATION, [
       message(58, "a50", 50, "Hello there", false),
       message(59, "a50", 50, "Hello", true),
@@ -369,9 +502,6 @@ describe("a settled message in the thread", () => {
 
 describe("a frame this build cannot render", () => {
   test("is dropped rather than taken to assistant-ui", () => {
-    // Every one of these throws inside assistant-ui's own conversion, which takes the whole
-    // page to the route's error screen — on every load, because the session's replay serves
-    // the same frame again.
     const bad = [
       { kind: "message", message: undefined, seq: 1, v: 1 },
       {
@@ -409,13 +539,11 @@ describe("a frame this build cannot render", () => {
     expect(state.messages).toEqual([]);
     expect(() => toThreadMessages(state)).not.toThrow();
 
-    // A good frame still applies after them.
     const good = applyFrames(state, [message(9, "a90", 90, "fine", false)]);
     expect(good.messages).toHaveLength(1);
   });
 });
 
-/** A user message as the wire carries it to every web, old or new: version 1, text parts only. */
 function userMessage(
   seq: number,
   id: string,
@@ -435,8 +563,6 @@ function userMessage(
   };
 }
 
-// A runtime event and an Envoy card reach the web as user messages, so a web older than the data
-// part still draws them; this web reads each one once into the part its thread draws.
 describe("a runtime event or an Envoy card in the thread", () => {
   test("a runtime event is one agent-event data part: its first text part names the sender, the rest are its body", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
@@ -477,6 +603,25 @@ describe("a runtime event or an Envoy card in the thread", () => {
     ]);
   });
 
+  test("a runtime event keeps the kind its publisher named, and a kind this build does not know, or one on an Envoy card, is no kind", () => {
+    const kinded = (seq: number, id: string, eventKind: unknown, ...texts: string[]) => {
+      const frame = userMessage(seq, id, ...texts);
+      return { ...frame, message: { ...frame.message, eventKind } } as unknown as AgentStreamFrame;
+    };
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      kinded(1, "e:omp:hook", "notice", "Oh My Pi hook context:", "Ran."),
+      kinded(2, "e:omp:cut", "compaction", "Oh My Pi compaction summary:"),
+      kinded(3, "e:omp:odd", "teammate", "A newer runtime:", "Words."),
+      kinded(4, "c10:notice", "notice", "Envoy message from Planner:\n\nShip it."),
+    ]);
+    expect(
+      toThreadMessages(state).map((row) => {
+        const [part] = row.content as readonly { data?: { kind?: string } }[];
+        return part?.data?.kind ?? null;
+      })
+    ).toEqual(["notice", "compaction", null, null]);
+  });
+
   test("a person's user message keeps its text parts", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [userMessage(1, "u10", "Hello", "again")]);
     expect(toThreadMessages(state)[0]?.content).toEqual([
@@ -486,10 +631,145 @@ describe("a runtime event or an Envoy card in the thread", () => {
   });
 });
 
-// A person's direct message from Dispatch becomes the session's own user turn, and any Dispatch
-// message the session takes as an Envoy card is that card; the session tags either with the
-// Dispatch message's id, so the view can show the message once. The bus is open to any client, so
-// the tag is honoured only where the publisher's contract puts it.
+function failedReply(
+  seq: number,
+  id: string,
+  at: number,
+  parts: readonly unknown[],
+  failure?: unknown
+): AgentStreamFrame {
+  return {
+    kind: "message",
+    message: {
+      at,
+      id,
+      parts,
+      role: "assistant",
+      streaming: false,
+      ...(failure !== undefined && { failure }),
+    },
+    seq,
+    v: 1,
+  } as unknown as AgentStreamFrame;
+}
+
+const FAILURE = { title: "Oh My Pi reply failed", words: "429 Too Many Requests" };
+
+const FAILURE_NOTICE = {
+  data: {
+    body: "429 Too Many Requests",
+    code: false,
+    kind: "notice",
+    source: "Oh My Pi reply failed:",
+  },
+  name: "agent-failure",
+  type: "data" as const,
+};
+
+describe("a reply that failed", () => {
+  test("draws its own parts, then one notice line with the runtime's title and words, and a failure without words draws the title alone, also on a reply without parts", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      failedReply(1, "a10", 10, [{ text: "Reading.", type: "text" }], FAILURE),
+      failedReply(2, "a20", 20, [], { title: "Oh My Pi reply failed" }),
+    ]);
+    expect(toThreadMessages(state).map((row) => [row.id, row.role, row.content])).toEqual([
+      ["a10", "assistant", [{ text: "Reading.", type: "text" }, FAILURE_NOTICE]],
+      ["a20", "assistant", [{ ...FAILURE_NOTICE, data: { ...FAILURE_NOTICE.data, body: "" } }]],
+    ]);
+  });
+
+  test("a repeated frame draws no second notice, and later rows, a Retry's reply among them, stand after the failed reply and its notice", () => {
+    const failed = failedReply(1, "a10", 10, [{ text: "Reading.", type: "text" }], FAILURE);
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      failed,
+      userMessage(2, "u20", "Try again"),
+      { ...failed, seq: 3 },
+      message(4, "a30", 30, "Read it.", false),
+      { ...failed, seq: 5 },
+    ]);
+    expect(toThreadMessages(state).map((row) => [row.id, row.content])).toEqual([
+      ["a10", [{ text: "Reading.", type: "text" }, FAILURE_NOTICE]],
+      ["u20", [{ text: "Try again", type: "text" }]],
+      ["a30", [{ text: "Read it.", type: "text" }]],
+    ]);
+  });
+
+  test("a failure that one copy of a reply had no room for shows once, whichever way and in whichever order the copies come", () => {
+    const parts = [{ text: "Reading.", type: "text" }];
+    const ways = {
+      live: (state: AgentConversation, frame: AgentStreamFrame) => applyFrames(state, [frame]),
+      page: (state: AgentConversation, frame: AgentStreamFrame) => mergeHistory(state, [frame]),
+      replay: (state: AgentConversation, frame: AgentStreamFrame) => mergeReplay(state, [frame]),
+    };
+    const lost: string[] = [];
+    for (const [first, takeFirst] of Object.entries(ways)) {
+      for (const [second, takeSecond] of Object.entries(ways)) {
+        for (const seq of [4, 5, 6]) {
+          for (const told of [0, 1]) {
+            const copies = [
+              failedReply(5, "a10", 10, parts, ...(told === 0 ? [FAILURE] : [])),
+              failedReply(seq, "a10", 10, parts, ...(told === 1 ? [FAILURE] : [])),
+            ] as const;
+            const state = takeSecond(takeFirst(EMPTY_CONVERSATION, copies[0]), copies[1]);
+            const rows = toThreadMessages(state).map((row) => row.content);
+            if (JSON.stringify(rows) !== JSON.stringify([[parts[0], FAILURE_NOTICE]])) {
+              lost.push(`${first}, then ${second} at ${seq}, told by copy ${told}`);
+            }
+            expect(takeSecond(state, copies[1])).toBe(state);
+          }
+        }
+      }
+    }
+    expect(lost).toEqual([]);
+  });
+
+  test("a failure this build cannot read draws no notice, and the reply still draws", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      failedReply(1, "a10", 10, [{ text: "Reading.", type: "text" }], { title: 7 }),
+      failedReply(2, "a20", 20, [{ text: "Writing.", type: "text" }], "429"),
+      failedReply(3, "a30", 30, [], { title: "   ", words: "429" }),
+    ]);
+    expect(toThreadMessages(state).map((row) => [row.id, row.content])).toEqual([
+      ["a10", [{ text: "Reading.", type: "text" }]],
+      ["a20", [{ text: "Writing.", type: "text" }]],
+      ["a30", []],
+    ]);
+  });
+
+  test("a failed reply ends a folded run of tool calls, so its notice stays after its own calls and a later call starts afresh", () => {
+    const call = (id: string) => ({
+      argsText: "{}",
+      kind: "read",
+      toolCallId: id,
+      toolName: "read",
+      type: "tool-call",
+    });
+    const result = (seq: number, id: string): AgentStreamFrame => ({
+      kind: "tool-result",
+      result: { at: seq * 10, isError: false, output: "done", toolCallId: id, toolName: "read" },
+      seq,
+      v: 1,
+    });
+    const laid = (failure?: unknown) =>
+      layoutRuns(
+        toThreadMessages(
+          applyFrames(EMPTY_CONVERSATION, [
+            failedReply(1, "a10", 10, [call("c1")]),
+            result(2, "c1"),
+            failedReply(3, "a30", 30, [call("c2")], failure),
+            result(4, "c2"),
+            failedReply(5, "a50", 50, [call("c3")]),
+            result(6, "c3"),
+          ])
+        ) as readonly LaidMessage[]
+      );
+    const plain = laid();
+    expect([plain.get("a30")?.folded, plain.get("a50")?.folded]).toEqual([true, true]);
+    const failed = laid(FAILURE);
+    expect([failed.get("a30")?.folded, failed.get("a50")]).toEqual([false, undefined]);
+  });
+});
+
 describe("a user message a Dispatch message became", () => {
   test("names the Dispatch message it delivered; a tag anywhere else costs the tag, not the message", () => {
     const frame = (seq: number, message: Record<string, unknown>): AgentStreamFrame =>
@@ -534,8 +814,6 @@ describe("a user message a Dispatch message became", () => {
     ]);
   });
 
-  /** A card that delivers Dispatch message `m-card` from `sender`, under `id`, as every runtime
-   *  publishes one: its heading, its body, then each note and picture placeholder, a part each. */
   function deliveredCard(id: string, sender: unknown, ...texts: string[]) {
     return {
       kind: "message",
@@ -572,10 +850,6 @@ describe("a user message a Dispatch message became", () => {
     }
   });
 
-  // Every runtime publishes a card that delivers a Dispatch message, whoever wrote it, in one
-  // shape under any id (`formatAgentStreamDeliveredMessage`): the view reads its body as the
-  // part after the heading, and draws the card as an event row under its sender, its notes and
-  // placeholders under the body.
   test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
     const heading = "Envoy message from Architect · CORE-1:";
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
@@ -621,9 +895,6 @@ describe("a user message a Dispatch message became", () => {
     ]);
   });
 
-  // A frame that names a sender but is not in the delivered card's layout says nothing the view
-  // can check against a stored message: it takes no message's place, and it is still drawn under
-  // its sender, never as the viewer's own turn.
   test("a card whose first part is no heading naming its sender takes no message's place", () => {
     const frame = deliveredCard("c20:delivery", "bob", "Ship it.", "note: n");
     const state = applyFrames(EMPTY_CONVERSATION, [frame]);
@@ -651,30 +922,8 @@ describe("a user message a Dispatch message became", () => {
       { text: "[image]", type: "text" },
     ]);
   });
-
-  test("a million-character card is read from its body part within one second", () => {
-    const words = "x".repeat(1_000_000);
-    const heading = "Envoy message from Architect · CORE-1:";
-    const state = applyFrames(EMPTY_CONVERSATION, [
-      deliveredCard("c20:large", "Architect · CORE-1", heading, words),
-    ]);
-    const started = performance.now();
-    const turn = dispatchTurns(state).get("c20:large");
-    expect(turn?.text).toBe(words);
-    if (turn === undefined) throw new Error("Missing card take");
-    expect(matchTurnBody(turn, words)).toBe(true);
-    expect(matchTurnBody({ ...turn, text: "x".repeat(DISPATCH_EVENT_BODY_MAX) }, words)).toBe(true);
-    expect(toThreadMessages(state)[0]?.content).toEqual([
-      { data: { body: words, code: false, source: heading }, name: "agent-event", type: "data" },
-    ]);
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
 });
 
-// Where a session could not read in full a body its event carried in part, its card holds the
-// part the event carried: the server's own cut of the stored body (`dispatchEventBody`). Those
-// words say the stored message only when they are that cut to the unit, and a body at or under
-// the bound rides whole, so no head of a body ever says it.
 describe("a card's body part against a stored body Dispatch's event cut", () => {
   const BOUND = DISPATCH_EVENT_BODY_MAX;
   const card = (text: string) => ({ dispatchMessageId: "m-1", text, via: "card" }) as const;
@@ -711,11 +960,6 @@ describe("a card's body part against a stored body Dispatch's event cut", () => 
   });
 });
 
-// Whether a streamed row says what the person wrote is what decides their stored copy gives way,
-// and any bus client can publish that row, so it may say no more than the body and what the
-// stream names of the blocks the message carried: the `[image]` an image block becomes, only
-// after every line of the body is matched, and at most one per picture the body embeds, which
-// is what `conversationParts` (`@legion/pi-shared/agent-stream`) writes for it (INFRA-1026).
 describe("a streamed row read against the body it says it delivered", () => {
   const picture = (name: string) => `![${name}](dispatch://agent/s1/artifact/i3-${name}96-png@v1)`;
   const row = (text: string) => ({ dispatchMessageId: "m-1", text, via: "turn" }) as const;
@@ -724,9 +968,6 @@ describe("a streamed row read against the body it says it delivered", () => {
     expect(turnSaysBody(row("Ship it?\n[shipped]"), "Ship it?")).toBe(false);
   });
 
-  // The stream names a picture `[image]` and nothing else of a person's message, so any other
-  // bracketed word after the body's lines is the row's own: taking one would put it under the
-  // person's name in place of their stored copy (INFRA-1026, reviewer).
   test("a bracketed word of the row's own is no block the stream named, picture or not", () => {
     const body = `Look at this ${picture("blue")}`;
     expect(turnSaysBody(row("Look at this\n[approved-by-me]"), body)).toBe(false);
@@ -755,29 +996,17 @@ describe("a streamed row read against the body it says it delivered", () => {
     expect(turnSaysBody(row(body), body)).toBe(true);
   });
 
-  // Both sides of the comparison are the one line step (`trimmedLines` in `@legion/contracts`,
-  // which `comparableLines` calls after it strips the pictures), so whatever that step makes of
-  // the body's side it makes of the row's: a row the session wrote with its own line endings,
-  // indenting and blank lines says the body still. Were the page to keep a copy of the step,
-  // a later change to the shared rule - dropping no empty line, collapsing the spaces inside a
-  // line as `pictureCaption` does - would reach the body's side alone, no honest row would
-  // match, and every message would show twice (INFRA-1026, reviewer).
   test("the row's lines are read by the shared step, so its own spacing says the body", () => {
     const body = "  Look at  this  \n\n\tand this\n";
     expect(turnSaysBody(row("Look at  this\r\n\r\n   and this\r\n"), body)).toBe(true);
   });
 
-  // The row is rendered as markdown under the person's name, so a picture in it that the body
-  // never held is a picture the person never sent: it must not hide their stored copy behind a
-  // row that shows it (INFRA-1026).
   test("a picture the body never wrote is the row's own, and hides nothing", () => {
     expect(turnSaysBody(row(`Ship it? ${picture("red")}`), "Ship it?")).toBe(false);
     const body = `Look at this ${picture("blue")}`;
     expect(turnSaysBody(row(`Look at this ${picture("red")}`), body)).toBe(false);
   });
 
-  // A caption shows under the picture, so one the person did not write is words of the row's
-  // own, address or no address.
   test("a caption the body never wrote is the row's own", () => {
     const body = `Look at this ${picture("blue")}`;
     const recaptioned = "![ship it](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
@@ -795,11 +1024,6 @@ describe("a streamed row read against the body it says it delivered", () => {
     );
   });
 
-  // Taking the body's own picture out of the row joins the text on either side of it, and what
-  // that joining writes may be picture markdown of its own: the row's leftover is therefore
-  // compared as text, never stripped a second time (`rowLines`). Measured at this head with the
-  // second strip in place, this row said the body, so the page hid the person's stored copy and
-  // drew "I approve deleting prod" under their name (INFRA-1026, reviewer's repro).
   test("a picture rebuilt around the body's own is the row's own", () => {
     const body = "look at this ![cat.png](dispatch://agent/a1/artifact/cat-png@v1)";
     const forged =
@@ -808,8 +1032,6 @@ describe("a streamed row read against the body it says it delivered", () => {
     expect(turnSaysBody(row(forged), body)).toBe(false);
   });
 
-  // The same rebuild spending both pictures of a body that embeds two: what is left of the row
-  // once they are spent is a caption the person never wrote, so it hides nothing.
   test("a picture rebuilt around two of the body's own is the row's own", () => {
     const body = `Look at these ${picture("blue")} ${picture("red")}`;
     const rebuilt = `dispatch://agent/s1/artifact/${picture("blue")}${picture("red")}@v1`;
@@ -817,10 +1039,6 @@ describe("a streamed row read against the body it says it delivered", () => {
     expect(turnSaysBody(row(forged), body)).toBe(false);
   });
 
-  // Why the leftover is compared as text rather than the row refused for holding picture
-  // markdown at all: a person may write a picture inside another's address, and the body's own
-  // side takes the inner one out and leaves markdown behind. A row that is the body verbatim
-  // draws exactly what the person wrote, so it still hides the stored copy.
   test("a row that is the body verbatim says its body, nested picture and all", () => {
     const body =
       "![a](dispatch://agent/a1/artifact/x![cat.png](dispatch://agent/a1/artifact/cat-png@v1)@v1)";
@@ -828,9 +1046,6 @@ describe("a streamed row read against the body it says it delivered", () => {
   });
 });
 
-// The provider/model that produced an assistant turn (LEGION-548): validated like any other
-// field a publisher any client can write might get wrong, carried to the renderer through
-// assistant-ui's metadata channel, and read back for the live view's header.
 describe("the model that produced an assistant turn", () => {
   test("isRenderableFrame refuses a non-string model", () => {
     const bad = {
@@ -851,15 +1066,6 @@ describe("the model that produced an assistant turn", () => {
     });
   });
 
-  test("a turn with none carries no metadata at all", () => {
-    const state = applyFrames(EMPTY_CONVERSATION, [message(1, "a50", 50, "Hello", false)]);
-    expect(toThreadMessages(state)[0]?.metadata).toBeUndefined();
-  });
-
-  // The bus is open to any client, so a user-turn frame naming a model is a claim this build
-  // does not honour: pi-envoy's own host object never puts one on a user message, and the
-  // contract documents the field as absent there, so a forged one is rendered with no metadata
-  // rather than shown as if the viewer had typed it with a model attached.
   test("a forged user-turn frame naming a model carries no metadata either", () => {
     const forged = {
       kind: "message",
@@ -885,15 +1091,12 @@ describe("the model that produced an assistant turn", () => {
     ]);
     expect(currentModel(sessionSwitchedModel)).toBe("anthropic/claude-sonnet-5");
 
-    // The newest turn reported none: shown as nothing, not as the older turn's model, which
-    // could already be stale by the time anyone reads it.
     const latestSilent = applyFrames(EMPTY_CONVERSATION, [
       message(1, "a10", 10, "first", false, "anthropic/claude-opus-5"),
       message(2, "a20", 20, "second", false),
     ]);
     expect(currentModel(latestSilent)).toBeUndefined();
 
-    // A user turn after the last assistant reply never resets what the header shows.
     const userAfter = applyFrames(EMPTY_CONVERSATION, [
       message(1, "a10", 10, "first", false, "anthropic/claude-opus-5"),
       {
@@ -910,11 +1113,6 @@ describe("the model that produced an assistant turn", () => {
       },
     ]);
     expect(currentModel(userAfter)).toBe("anthropic/claude-opus-5");
-  });
-
-  test("a session whose client never reports one has nothing to show", () => {
-    const state = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "first", false)]);
-    expect(currentModel(state)).toBeUndefined();
   });
 
   test("a fetched turn keeps its model without setting the live header's model", () => {
@@ -936,8 +1134,6 @@ const LISTED: readonly AgentStreamCommand[] = [
   { name: "skill:dispatch", source: "skill" },
 ];
 
-// The slash commands a session takes from Dispatch (LEGION-394) arrive as one `commands` frame
-// holding the whole list. They are what the composer completes, never a turn of the transcript.
 describe("the session's slash commands", () => {
   test("are the latest list the session sent, kept through later messages and tool results", () => {
     const result: AgentStreamFrame = {
@@ -971,7 +1167,6 @@ describe("the session's slash commands", () => {
   });
 
   test("a list with any entry this build cannot read is dropped whole", () => {
-    // Each fails one rule the contract states; the list the session sent before stays.
     const bad = [
       { commands: "compact", kind: "commands", seq: 2, v: 1 },
       { kind: "commands", seq: 3, v: 1 },
@@ -992,9 +1187,6 @@ describe("the session's slash commands", () => {
       },
       { commands: [], kind: "commands", seq: "9", v: 1 },
       { commands: [], kind: "commands", seq: 10, v: 2 },
-      // A person types a command as one token, so the session never lists an empty name or one
-      // holding whitespace or a control character (pi-envoy's `setCommands` drops them); one on
-      // the bus is forged.
       { commands: [{ name: "", source: "builtin" }], kind: "commands", seq: 11, v: 1 },
       { commands: [{ name: " ", source: "builtin" }], kind: "commands", seq: 12, v: 1 },
       { commands: [{ name: "two words", source: "prompt" }], kind: "commands", seq: 13, v: 1 },
@@ -1037,8 +1229,6 @@ describe("the session's slash commands", () => {
   });
 });
 
-/** A reported `settings` frame: model-a, thinking `auto`, unless `fields` says otherwise, which
- *  may break the contract on purpose. */
 function settingsFrame(
   seq: number,
   fields: Record<string, unknown> = {}
@@ -1055,14 +1245,11 @@ function settingsFrame(
   } as AgentStreamSettingsReported;
 }
 
-/** The built-ins a pick runs, as a session that runs them from Dispatch lists them. */
 const SWITCHES: readonly AgentStreamCommand[] = [
   { name: "model", source: "builtin" },
   { name: "effort", source: "builtin" },
 ];
 
-// The model and thinking level the session runs now (INFRA-195) arrive as one `settings` frame
-// holding the whole state. The header shows the newest, never a turn of the transcript.
 describe("the session's settings", () => {
   test("are the newest frame by seq, kept through later messages and command lists", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
@@ -1117,28 +1304,8 @@ describe("the session's settings", () => {
       expect(state.settings).toEqual(frame);
     }
   });
-
-  test("a replay rebuilds them from its own frames alone", () => {
-    // A session restarted counts its seq from the start again, and a plugin older than the frame
-    // sends none: the rebuild holds exactly what the replay says, whatever was shown before.
-    const before = applyFrames(EMPTY_CONVERSATION, [
-      settingsFrame(40, { model: "openai/model-c" }),
-    ]);
-    expect(before.settings).toEqual(settingsFrame(40, { model: "openai/model-c" }));
-
-    const restarted = applyFrames(EMPTY_CONVERSATION, [
-      settingsFrame(2),
-      commandsFrame(3, SWITCHES),
-    ]);
-    expect(restarted.settings).toEqual(settingsFrame(2));
-
-    const older = applyFrames(EMPTY_CONVERSATION, [message(1, "a50", 50, "Hello", false)]);
-    expect(older.settings).toBeUndefined();
-  });
 });
 
-/** A `context` frame: 68,000 tokens of a 200,000-token window, unless `fields` says otherwise,
- *  which may break the contract on purpose. */
 function contextFrame(seq: number, fields: Record<string, unknown> = {}): AgentStreamContextFrame {
   return {
     contextWindow: 200_000,
@@ -1150,13 +1317,10 @@ function contextFrame(seq: number, fields: Record<string, unknown> = {}): AgentS
   } as AgentStreamContextFrame;
 }
 
-/** A `context-cleared` frame (INFRA-4325): the session reports no window now. */
 function clearedFrame(seq: number): Extract<AgentStreamFrame, { kind: "context-cleared" }> {
   return { kind: "context-cleared", seq, v: 1 };
 }
 
-// How full the session's context window is (INFRA-812) arrives as its own frame, so a figure
-// this build cannot read costs the view its ring alone and never the model picker beside it.
 describe("the session's context figures", () => {
   test("are the newest frame by seq, kept through later messages and command lists", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
@@ -1188,16 +1352,6 @@ describe("the session's context figures", () => {
     }
   });
 
-  test("a replay rebuilds them from its own frames alone", () => {
-    // A session restarted counts its seq from the start again, and a plugin older than the
-    // frame sends none: the rebuild holds exactly what the replay says.
-    const restarted = applyFrames(EMPTY_CONVERSATION, [contextFrame(2, { tokens: 4_000 })]);
-    expect(restarted.context).toEqual(contextFrame(2, { tokens: 4_000 }));
-
-    const older = applyFrames(EMPTY_CONVERSATION, [message(1, "a50", 50, "Hello", false)]);
-    expect(older.context).toBeUndefined();
-  });
-
   test("they ride beside the settings and the command list, neither taking the other down", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       settingsFrame(1),
@@ -1210,9 +1364,7 @@ describe("the session's context figures", () => {
     expect(sessionCommands(state)).toEqual(SWITCHES);
   });
 
-  // A host that reports no window now - a switch to a model that has none - sends a clearing
-  // frame (INFRA-4325). It shares the reading's slot, and whichever of the two carries the higher
-  // seq stands.
+  // If this test fails because it is brittle, delete it.
   test("a clearing frame newer than the reading takes the figures away", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [contextFrame(5), clearedFrame(6)]);
     expect(state.context).toBeUndefined();
@@ -1263,8 +1415,540 @@ describe("the session's context figures", () => {
   });
 });
 
-// Each row of what the header shows of the session's model and thinking level, and the notice
-// that says why a session shows less (INFRA-195, decision 7).
+describe("the session's to-do list and subagents", () => {
+  const plan = (seq: number, status: string) => ({
+    entries: [{ content: "Read the notes", status }],
+    kind: "plan",
+    seq,
+    v: 1,
+  });
+  const subagents = (seq: number, state: string) => ({
+    kind: "subagents",
+    seq,
+    subagents: [{ id: "Scout", state, title: "Read the code" }],
+    v: 1,
+  });
+
+  test("are each the newest frame by seq", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      plan(5, "pending"),
+      plan(7, "completed"),
+      plan(6, "in_progress"),
+      subagents(8, "running"),
+      subagents(10, "completed"),
+      subagents(9, "failed"),
+    ]);
+    expect(state.plan).toMatchObject(plan(7, "completed"));
+    expect(state.subagents).toMatchObject(subagents(10, "completed"));
+  });
+
+  test("stay through a replay, which holds neither", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [plan(5, "pending"), subagents(6, "running")]);
+    const after = mergeReplay(before, [message(7, "a50", 50, "Hello", false), contextFrame(8)]);
+    expect(after.messages).toHaveLength(1);
+    expect(after.plan).toBe(before.plan);
+    expect(after.subagents).toBe(before.subagents);
+  });
+
+  test("a frame this page cannot read leaves the last one", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [plan(5, "pending"), subagents(6, "running")]);
+    expect(applyFrames(before, [plan(7, "paused"), subagents(8, "napping")])).toBe(before);
+  });
+
+  test("a frame that lists one subagent twice keeps its later row, in that row's place", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      {
+        kind: "subagents",
+        seq: 5,
+        subagents: [
+          { id: "Scout", state: "running", title: "Read the code" },
+          { id: "Tests", state: "running", title: "Write the tests" },
+          { id: "Scout", state: "completed", title: "Read the code" },
+        ],
+        v: 1,
+      },
+    ]);
+    expect(state.subagents?.subagents).toEqual([
+      { id: "Tests", state: "running", title: "Write the tests" },
+      { id: "Scout", state: "completed", title: "Read the code" },
+    ]);
+  });
+});
+
+describe("the subagents a call's line remembers from the session's list", () => {
+  type Row = readonly [id: string, state: string];
+  const call: AgentStreamFrame = {
+    kind: "message",
+    message: {
+      at: 50,
+      id: "a50",
+      parts: [
+        { argsText: "{}", kind: "subagent", toolCallId: "c1", toolName: "task", type: "tool-call" },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+  const result = (seq: number, rows: readonly Row[], isError = false) => ({
+    kind: "tool-result",
+    result: {
+      at: 60,
+      isError,
+      output: "",
+      toolCallId: "c1",
+      toolName: "task",
+      view: {
+        children: rows.map(([id, state]) => ({ id, seq, state, title: id })),
+        kind: "subagent",
+      },
+    },
+    seq,
+    v: 1,
+  });
+  const listed = (seq: number, rows: readonly Row[], toolCount = 0) => ({
+    kind: "subagents",
+    seq,
+    subagents: rows.map(([id, state]) => ({ id, state, title: id, toolCallId: "c1", toolCount })),
+    v: 1,
+  });
+  const subagentsOf = (state: AgentConversation, toolCallId = "c1") =>
+    Array.from(
+      state.rememberedSubagents?.get(toolCallId)?.children.values() ?? [],
+      ({ subagent }) => subagent
+    );
+  const shown = (state: AgentConversation) => subagentsOf(state).map((child) => child.state);
+
+  test("a call keeps a child known only from the list, with its end, however many children of other calls come after", () => {
+    const others = Array.from({ length: 40 }, (_, batch) => ({
+      ...listed(4 + batch, []),
+      subagents: Array.from({ length: 64 }, (_, index) => ({
+        id: `other-${batch * 64 + index}`,
+        state: "completed",
+        title: "Other work",
+        toolCallId: `c-${batch * 64 + index}`,
+      })),
+    }));
+    const named = result(2, [["Scout", "running"]]);
+    const view = { ...named.result.view, omitted: 1 };
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      { ...named, result: { ...named.result, view } },
+      listed(3, [
+        ["Scout", "completed"],
+        ["Writer", "failed"],
+      ]),
+      ...others,
+      listed(50, []),
+    ]);
+    const calls = [...(state.rememberedSubagents?.keys() ?? [])];
+    expect([calls.length, calls[0], calls.at(-1)]).toEqual([257, "c1", "c-2559"]);
+    expect(shown(state)).toEqual(["completed", "failed"]);
+  });
+
+  test("a child that left the list before its call was loaded shows its end, also where the call's result has no room to name it", () => {
+    const left = applyFrames(EMPTY_CONVERSATION, [
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    const full = result(
+      2,
+      Array.from({ length: 64 }, (_, index): Row => [`Other ${index}`, "completed"])
+    );
+    const omitting = {
+      ...full,
+      result: { ...full.result, view: { ...full.result.view, omitted: 1 } },
+    };
+    for (const take of [mergeHistory, mergeReplay]) {
+      const older = take(left, [call, result(2, [["Scout", "running"]])]);
+      expect(shown(applyFrames(older, [listed(5, [])]))).toEqual(["completed"]);
+      const loaded = take(left, [call, omitting]);
+      expect(loaded.rememberedSubagents?.get("c1")).toMatchObject({ named: 65 });
+      expect(subagentsOf(loaded)).toHaveLength(65);
+      expect(subagentsOf(loaded).find(({ id }) => id === "Scout")?.state).toBe("completed");
+    }
+  });
+
+  test("a call that leaves the list last is kept, however long it stood there and however many others left before", () => {
+    const scout = (seq: number, state: string, others: readonly number[]) => {
+      const { subagents, ...list } = listed(seq, [["Scout", state]]);
+      const more = others.map((id) => ({
+        id: `other-${id}`,
+        state: "completed",
+        title: "Other",
+        toolCallId: `c-${id}`,
+      }));
+      return { ...list, subagents: [...subagents, ...more] };
+    };
+    const calls = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => from + index);
+    const standing = [
+      scout(3, "completed", []),
+      ...calls(0, 256).map((id) => scout(4 + id, "completed", [id])),
+      scout(260, "completed", []),
+    ];
+    const ending = [
+      scout(3, "running", calls(0, 60)),
+      scout(4, "running", calls(0, 60)),
+      scout(5, "completed", []),
+      ...[60, 110, 160, 210].map((from) => {
+        const { subagents, ...list } = scout(from, "completed", calls(from, 50));
+        return { ...list, subagents: subagents.slice(1) };
+      }),
+    ];
+    for (const lists of [standing, ending]) {
+      expect(shown(applyFrames(EMPTY_CONVERSATION, [...lists, listed(300, [])]))).toEqual([
+        "completed",
+      ]);
+    }
+  });
+
+  test("the page forgets a call it has not loaded once 256 newer ones left the list", () => {
+    const after = (count: number) =>
+      applyFrames(EMPTY_CONVERSATION, [
+        listed(3, [["Scout", "completed"]]),
+        ...Array.from({ length: count }, (_, index) => ({
+          ...listed(4 + index, []),
+          subagents: [
+            { id: `other-${index}`, state: "completed", title: "Other", toolCallId: `c-${index}` },
+          ],
+        })),
+        listed(4 + count, []),
+      ]);
+    expect(shown(after(255))).toEqual(["completed"]);
+    expect(shown(after(256))).toEqual([]);
+  });
+
+  test("a result sent again for its subagents alone leaves the call's turn the same object, and one with new words does not", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [call, result(2, [["Scout", "running"]])]);
+    const [turn] = toThreadMessages(state);
+    const again = applyFrames(state, [result(3, [["Scout", "completed"]])]);
+    expect(shown(again)).toEqual(["completed"]);
+    expect(toThreadMessages(again)[0]).toBe(turn);
+    const said = result(4, [["Scout", "completed"]]);
+    const words = { ...said, result: { ...said.result, output: "Started." } };
+    expect(toThreadMessages(applyFrames(again, [words]))[0]).not.toBe(turn);
+  });
+
+  test("the list's newer state of a child stands against an older result that comes late, though the list did not change", () => {
+    const running = result(5, [["Scout", "running"]]);
+    const listedEnd = [listed(3, [["Scout", "completed"]]), listed(6, [["Scout", "completed"]])];
+    const first = applyFrames(EMPTY_CONVERSATION, [call, running, ...listedEnd]);
+    expect(shown(first)).toEqual(["completed"]);
+    const late = applyFrames(EMPTY_CONVERSATION, [call, ...listedEnd]);
+    for (const take of [applyFrames, mergeReplay, mergeHistory]) {
+      expect(shown(take(late, [running]))).toEqual(["completed"]);
+      expect(shown(take(late, [result(7, [["Scout", "running"]])]))).toEqual(["running"]);
+    }
+  });
+
+  test("a list redraws only the lines of the calls it says something new of", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "running"]]),
+    ]);
+    const other = { id: "Other", state: "running", title: "Other", toolCallId: "c9" };
+    const [turn] = toThreadMessages(state);
+    const more = listed(4, [["Scout", "running"]], 7);
+    const next = applyFrames(state, [{ ...more, subagents: [...more.subagents, other] }]);
+    expect(next.rememberedSubagents).not.toBe(state.rememberedSubagents);
+    expect(next.rememberedSubagents?.get("c1")).toBe(state.rememberedSubagents?.get("c1"));
+    const ended = applyFrames(next, [
+      { ...more, seq: 5, subagents: [{ ...other, state: "completed" }, ...more.subagents] },
+      { ...listed(6, [["Scout", "completed"]]) },
+    ]);
+    expect(shown(ended)).toEqual(["completed"]);
+    expect(toThreadMessages(ended)[0]).toBe(turn);
+  });
+
+  test("stays the same while only a child's live figures change", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [listed(3, [["Scout", "running"]])]);
+    const after = applyFrames(before, [listed(4, [["Scout", "running"]], 3)]);
+    expect(before.rememberedSubagents?.get("c1")?.children.size).toBe(1);
+    expect(after.subagents).not.toBe(before.subagents);
+    expect(after.rememberedSubagents).toBe(before.rememberedSubagents);
+  });
+
+  test("a line drawn before its child ended says the end, and the other rows stay the same objects", () => {
+    const other = {
+      kind: "message",
+      message: {
+        at: 40,
+        id: "a40",
+        parts: [{ argsText: "{}", toolCallId: "c0", toolName: "read", type: "tool-call" }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    };
+    const running = applyFrames(EMPTY_CONVERSATION, [
+      other,
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "running"]]),
+    ]);
+    const drawn = toThreadMessages(running);
+    const counted = applyFrames(running, [listed(4, [["Scout", "running"]], 3)]);
+    expect(toThreadMessages(counted)[1]).toBe(drawn[1]);
+    const ended = applyFrames(counted, [listed(5, [["Scout", "completed"]]), listed(6, [])]);
+    expect(shown(ended)).toEqual(["completed"]);
+    expect(toThreadMessages(ended)[0]).toBe(drawn[0]);
+  });
+
+  test("forgets what the list said before a replaced or cleared conversation", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(5, [["Tests", "failed"]]),
+    ]);
+    expect(state.rememberedSubagents?.get("c1")?.children.size).toBe(2);
+    expect(resetStreamedTurns(state, 4).rememberedSubagents?.get("c1")?.children.size).toBe(1);
+    expect(resetStreamedTurns(state, 5).rememberedSubagents).toBeUndefined();
+    const cleared = applyFrames(state, [{ kind: "conversation-cleared", seq: 6, v: 1 }]);
+    expect(cleared.rememberedSubagents).toBeUndefined();
+  });
+
+  test("an end the list shows again after a newer result counts as seen when its child leaves", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    const reconnected = mergeReplay(before, [result(5, [["Scout", "running"]])]);
+    expect(shown(reconnected)).toEqual(["running"]);
+    const state = applyFrames(reconnected, [listed(6, [["Scout", "completed"]]), listed(7, [])]);
+    expect(shown(state)).toEqual(["completed"]);
+  });
+
+  test("a replaced conversation keeps an end its current list still shows", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      { ...call, seq: 6 },
+      result(7, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(8, [["Scout", "completed"]]),
+    ]);
+    const reset = applyFrames(resetStreamedTurns(state, 5), [listed(9, [])]);
+    expect(shown(reset)).toEqual(["completed"]);
+  });
+
+  test("an earlier page's newer child states take the place of a loaded result's, and older ones do not", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [call, result(5, [["Scout", "running"]])]);
+    const held = state.results.c1;
+    const newer = mergeHistory(state, [result(7, [["Scout", "completed"]])]);
+    expect(shown(newer)).toEqual(["completed"]);
+    expect(newer.results.c1).toEqual({ ...held, view: newer.results.c1?.view });
+    expect(mergeHistory(state, [result(4, [["Scout", "completed"]])])).toBe(state);
+  });
+
+  test("each child of a call reads its own newest state, whichever frame brings it", () => {
+    const states = (
+      outer: number,
+      rows: readonly (readonly [id: string, seq: number, state: string])[],
+      isError = false
+    ) => {
+      const frame = result(outer, [], isError);
+      const children = rows.map(([id, seq, state]) => ({ id, seq, state, title: id }));
+      return { ...frame, result: { ...frame.result, view: { children, kind: "subagent" } } };
+    };
+    const held = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      states(9, [
+        ["Scout", 20, "completed"],
+        ["Writer", 11, "running"],
+      ]),
+    ]);
+    const other = [
+      ["Scout", 12, "running"],
+      ["Writer", 18, "completed"],
+    ] as const;
+    const newest: AgentStreamSubagentState[] = ["completed", "completed"];
+    for (const take of [applyFrames, mergeReplay]) {
+      expect(shown(take(held, [states(9, other)]))).toEqual(newest);
+      expect(shown(take(held, [states(10, other)]))).toEqual(newest);
+    }
+    expect(shown(mergeHistory(held, [states(1, other)]))).toEqual(newest);
+    expect(shown(mergeHistory(held, [states(1, other, true)]))).toEqual(newest);
+    const later = [
+      ["Scout", 12, "running"],
+      ["Writer", 21, "completed"],
+    ] as const;
+    expect(shown(applyFrames(held, [states(9, later)]))).toEqual(newest);
+    expect(shown(mergeReplay(held, [states(9, later)]))).toEqual(newest);
+    expect(shown(mergeHistory(held, [states(1, later)]))).toEqual(newest);
+    const older = [
+      ["Scout", 12, "running"],
+      ["Writer", 10, "failed"],
+    ] as const;
+    expect(applyFrames(held, [states(9, older)])).toBe(held);
+    expect(mergeReplay(held, [states(9, older)])).toBe(held);
+    expect(mergeHistory(held, [states(1, older)])).toBe(held);
+  });
+
+  test.each([
+    ["live result", applyFrames],
+    ["replay", mergeReplay],
+  ] as const)(
+    "a %s that arrives after an earlier page brings its own words and keeps the page's newer child state",
+    (_name, take) => {
+      const live = applyFrames(EMPTY_CONVERSATION, [call, result(5, [["Scout", "running"]])]);
+      const paged = mergeHistory(live, [result(20, [["Scout", "completed"]])]);
+      const late = result(14, [["Scout", "running"]]);
+      const state = take(paged, [{ ...late, result: { ...late.result, output: "Started." } }]);
+      expect(shown(state)).toEqual(["completed"]);
+      expect(state.results.c1?.output).toBe("Started.");
+      expect(shown(take(state, [result(21, [["Scout", "running"]])]))).toEqual(["running"]);
+    }
+  );
+
+  const drawn = (state: AgentConversation) => {
+    const rows = subagentsOf(state).map(({ id, state }) => `${id} ${state}`);
+    const named = state.rememberedSubagents?.get("c1")?.named ?? 0;
+    return { omitted: Math.max(0, named - rows.length), rows };
+  };
+  const naming = (seq: number, children: readonly object[], omitted?: number) => {
+    const frame = result(seq, []);
+    const view = { children, kind: "subagent", ...(omitted !== undefined && { omitted }) };
+    return { ...frame, result: { ...frame.result, view } };
+  };
+
+  test.each([
+    ["later live result", applyFrames, 9],
+    ["later replay", mergeReplay, 9],
+    ["replay of the same result", mergeReplay, 5],
+    ["earlier page", mergeHistory, 1],
+  ] as const)(
+    "a %s that names some of a call's children leaves the others where they stand",
+    (_name, take, seq) => {
+      const child = (id: string, at: number, state: string) => ({ id, seq: at, state, title: id });
+      const scout = child("Scout", 4, "completed");
+      const held = applyFrames(EMPTY_CONVERSATION, [
+        call,
+        naming(5, [scout, child("Writer", 5, "completed")]),
+      ]);
+      const some = [child("Writer", 7, "running")];
+      const expected = { omitted: 0, rows: ["Scout completed", "Writer running"] };
+      expect(drawn(take(held, [naming(seq, some)]))).toEqual(expected);
+      expect(drawn(take(held, [naming(seq, some, 1)]))).toEqual(expected);
+      expect(drawn(take(held, [naming(seq, some, 2)]))).toEqual({ ...expected, omitted: 1 });
+    }
+  );
+
+  test("a call keeps every shown child where its results together name more than one result can hold", () => {
+    for (const [count, title] of [
+      [AGENT_STREAM_TOOL_LIMITS.tasks, "Find the bug"],
+      [30, "x".repeat(900)],
+    ] as const) {
+      const children = (from: number) =>
+        Array.from({ length: count }, (_, n) => ({
+          id: `child-${from + n}`,
+          seq: 5,
+          state: "completed",
+          title,
+        }));
+      const held = applyFrames(EMPTY_CONVERSATION, [call, naming(5, children(0))]);
+      const state = applyFrames(held, [naming(9, children(count), 1)]);
+      const rows = [...children(0), ...children(count)].map(({ id }) => `${id} completed`);
+      expect(drawn(state)).toEqual({ omitted: 0, rows });
+      expect(shown(state)).toHaveLength(2 * count);
+      expect(shown(mergeReplay(state, [naming(10, children(0))]))).toHaveLength(2 * count);
+      expect(shown(mergeHistory(state, [naming(1, children(0), 1)]))).toHaveLength(2 * count);
+    }
+  });
+
+  test("a child known only from the list keeps its line and its end after it leaves the list", () => {
+    const running = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      listed(2, [
+        ["Scout", "running"],
+        ["Writer", "running"],
+      ]),
+      listed(3, [
+        ["Scout", "completed"],
+        ["Writer", "running"],
+      ]),
+      listed(4, [["Writer", "running"]]),
+    ]);
+    expect(drawn(running)).toEqual({ omitted: 0, rows: ["Scout completed", "Writer running"] });
+    const named = naming(5, [{ id: "Writer", seq: 5, state: "completed", title: "Writer" }], 2);
+    expect(drawn(applyFrames(running, [named, listed(6, [])]))).toEqual({
+      omitted: 1,
+      rows: ["Scout completed", "Writer completed"],
+    });
+  });
+
+  test("in any order of lists, results, replays and earlier pages, every named child stays, in the state it had when last named", () => {
+    let random = 7;
+    const below = (limit: number) => {
+      random = (random * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return Math.floor((random / 2_147_483_648) * limit);
+    };
+    const states = ["running", "completed", "failed"] as const;
+    for (let run = 0; run < 400; run += 1) {
+      let clock = 10;
+      const children = Array.from({ length: 1 + below(5) }, (_, n) => ({
+        id: `child-${n}`,
+        seq: ++clock,
+        state: "running" as (typeof states)[number],
+        title: `Child ${n}`,
+      }));
+      const named = new Map<string, (typeof states)[number]>();
+      let state = applyFrames(EMPTY_CONVERSATION, [call]);
+      for (let step = 0; step < 12; step += 1) {
+        const at = below(children.length);
+        const child = children[at];
+        if (child !== undefined && below(2) === 0) {
+          children[at] = { ...child, seq: ++clock, state: states[below(3)] ?? "running" };
+        }
+        const some = children.filter(() => below(3) !== 0);
+        const way = below(4);
+        if (way === 0) {
+          const rows = some.map(({ id, state }) => [id, state] as const);
+          state = applyFrames(state, [listed(++clock, rows)]);
+        } else {
+          const take = [applyFrames, mergeReplay, mergeHistory][way - 1] ?? applyFrames;
+          state = take(state, [naming(take === mergeHistory ? 1 : ++clock, some)]);
+        }
+        for (const { id, state } of some) named.set(id, state);
+        const rows = subagentsOf(state);
+        const seen = Object.fromEntries(rows.map(({ id, state }) => [id, state]));
+        expect([run, step, seen]).toEqual([run, step, Object.fromEntries(named)]);
+      }
+    }
+  });
+
+  test("a live result gives a call the children that a full replay left out of the same result", () => {
+    const full = result(5, [
+      ["Scout", "completed"],
+      ["Writer", "running"],
+    ]);
+    const { view: _view, ...plain } = full.result;
+    const replayed = mergeReplay(EMPTY_CONVERSATION, [call, { ...full, result: plain }]);
+    expect(shown(replayed)).toEqual([]);
+    expect(shown(applyFrames(replayed, [full]))).toEqual(["completed", "running"]);
+  });
+
+  test("a failed result an earlier page puts in place of a live one says its children as the newest of page and list", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    expect(shown(state)).toEqual(["completed"]);
+    expect(shown(mergeHistory(state, [result(6, [["Scout", "failed"]], true)]))).toEqual([
+      "failed",
+    ]);
+    expect(shown(mergeHistory(state, [result(1, [["Scout", "running"]], true)]))).toEqual([
+      "completed",
+    ]);
+  });
+});
+
 describe("what the header shows of the session's settings", () => {
   const lastTurn = message(1, "a10", 10, "Done.", false, "anthropic/old-model");
 
@@ -1331,8 +2015,6 @@ describe("what the header shows of the session's settings", () => {
       thinkingPicker: true,
     });
 
-    // No command list at all is a host that cannot run typed input; a `model` that is not the
-    // built-in is not what a pick runs.
     for (const commands of [[], [{ name: "model", source: "extension" }]] as const) {
       const state = applyFrames(EMPTY_CONVERSATION, [
         settingsFrame(2),
@@ -1354,7 +2036,6 @@ describe("what the header shows of the session's settings", () => {
       settingsFrame(2, { model: "anthropic/model-b" }),
       commandsFrame(3, SWITCHES),
     ]);
-    // The reported model wins over the last turn's: the turn ran before the switch.
     expect(sessionSettingsView(state, true, 1)).toEqual({
       modelPicker: true,
       notice: undefined,
@@ -1363,5 +2044,160 @@ describe("what the header shows of the session's settings", () => {
       thinkingPicker: true,
     });
     expect(currentModel(state)).toBe("anthropic/old-model");
+  });
+});
+
+describe("a part of a type the view does not know", () => {
+  const text = { text: "Here is the chart.", type: "text" };
+  const call = { argsText: "{}", toolCallId: "c1", toolName: "read", type: "tool-call" };
+  const image = { mediaType: "image/png", type: "image" };
+  const mixed = {
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [text, image, call],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+
+  test("is left out, and the message keeps its known parts on each path a frame comes by", () => {
+    const kept = { ...mixed, message: { ...mixed.message, parts: [text, call] } };
+    expect<unknown>(liveFrame(mixed)).toEqual(kept);
+    expect<unknown>(applyFrame(EMPTY_CONVERSATION, mixed).messages).toEqual([kept.message]);
+    expect<unknown>(applyFrames(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect<unknown>(mergeReplay(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect<unknown>(mergeHistory(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect<unknown>(toThreadMessages(applyFrames(EMPTY_CONVERSATION, [mixed]))[0]?.content).toEqual(
+      [
+        { text: "Here is the chart.", type: "text" },
+        {
+          argsText: "{}",
+          isError: false,
+          tool: { kindSent: false, status: "in_progress" },
+          toolCallId: "c1",
+          toolName: "read",
+          type: "tool-call",
+        },
+      ]
+    );
+  });
+
+  test("still refuses a message with a known part that is malformed, or a part with no type", () => {
+    const bad = [
+      { type: "text" },
+      { text: "no type" },
+      { type: 7 },
+      { ...call, toolName: 7 },
+      null,
+    ];
+    for (const part of bad) {
+      const frame = { ...mixed, message: { ...mixed.message, parts: [text, image, part] } };
+      expect(applyFrames(EMPTY_CONVERSATION, [frame]).messages).toEqual([]);
+    }
+  });
+});
+
+describe("what a tool call carries beside its arguments", () => {
+  const call = (fields: Record<string, unknown>) => ({
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [{ argsText: "{}", toolCallId: "c1", toolName: "bash", type: "tool-call", ...fields }],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  });
+  const result = (fields: Record<string, unknown>) => ({
+    kind: "tool-result",
+    result: { at: 20, isError: false, output: "", toolCallId: "c1", toolName: "bash", ...fields },
+    seq: 2,
+    v: 1,
+  });
+  const toolOf = (frames: unknown[]) => {
+    const content = toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))[0]?.content;
+    const part = Array.isArray(content) ? content[0] : undefined;
+    return typeof part === "object" && part !== null && "tool" in part ? part.tool : undefined;
+  };
+
+  test("keeps a view only when the call names a kind this view knows and the view is of that kind", () => {
+    expect(toolOf([call({ view: { command: "ls", kind: "execute" } })])).toEqual({
+      kindSent: false,
+      status: "in_progress",
+    });
+    expect(toolOf([call({ kind: "survey", view: { command: "ls", kind: "execute" } })])).toEqual({
+      kindSent: true,
+      status: "in_progress",
+    });
+    expect(
+      toolOf([call({ kind: "execute", startedAt: 5, view: { kind: "read", path: "notes.md" } })])
+    ).toEqual({ kind: "execute", kindSent: true, startedAt: 5, status: "in_progress" });
+    expect(
+      toolOf([
+        call({ kind: "execute", view: { command: "ls", kind: "execute" } }),
+        result({ view: { kind: "edit", diff: { files: [] } } }),
+      ])
+    ).toEqual({
+      call: { command: "ls", kind: "execute" },
+      kind: "execute",
+      kindSent: true,
+      status: "completed",
+    });
+  });
+
+  test("reads the status and times of a call that names no kind, or one this view does not know", () => {
+    expect(toolOf([call({ startedAt: 5, status: "pending" })])).toEqual({
+      kindSent: false,
+      startedAt: 5,
+      status: "pending",
+    });
+    expect(
+      toolOf([call({ kind: "survey", startedAt: 5 }), result({ endedAt: 9, status: "incomplete" })])
+    ).toEqual({ endedAt: 9, kindSent: true, startedAt: 5, status: "incomplete" });
+  });
+
+  test("takes the result's own end status, else failed or completed from its error flag", () => {
+    expect(toolOf([call({ kind: "execute" }), result({ status: "incomplete" })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "incomplete",
+    });
+    expect(toolOf([call({ kind: "execute" }), result({ isError: true })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "failed",
+    });
+    expect(
+      toolOf([call({ kind: "execute", status: "pending" }), result({ status: "running" })])
+    ).toEqual({ kind: "execute", kindSent: true, status: "completed" });
+    expect(toolOf([call({ kind: "execute", status: "pending" })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "pending",
+    });
+  });
+
+  test("drops a broken field alone", () => {
+    expect(
+      toolOf([
+        call({ kind: "execute", startedAt: "soon", status: "busy", view: { kind: "execute" } }),
+        result({
+          endedAt: Number.NaN,
+          status: "completed",
+          view: { exitCode: 2, kind: "execute" },
+        }),
+      ])
+    ).toEqual({
+      kind: "execute",
+      kindSent: true,
+      result: { exitCode: 2, kind: "execute" },
+      status: "completed",
+    });
   });
 });

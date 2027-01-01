@@ -1,12 +1,10 @@
-// The bar over words a reader selected in an ask, a comment or a message: the document
-// editor's own bar (`@legion/proof-editor`'s `dispatch-action-bar.ts`) drawn for the texts
-// outside a document. It offers Quote reply (`q`)
-// wherever the text has a reply box, and Define (`d`) where the text offers it (an ask's words),
-// each with its key beside its name. Mounted once, by the shell: each text records what it does
-// with a selection of its words (`useQuoteTarget`), and the bar asks the one holding the selection.
+import { TextButton } from "@legion/design/ui";
+import { activateQuoteTouch } from "@legion/proof-editor/display";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { floatLayer } from "../../components/float-layer";
+import { type SelectionEnds, sameWords, selectionEnds } from "../../components/selection-ends";
 import {
   selectionBarBg,
   selectionBarButtonHoverBg,
@@ -21,17 +19,10 @@ import {
   useQuoteTarget,
 } from "./quote-reply";
 
-/** How far the bar keeps from the window's edges, and from the words it stands over: nearer than
- *  the document's bar, whose blocks stand further apart than an ask's or a comment's lines, so it
- *  covers no more than the line just above them. */
 const MARGIN = 12;
 const GAP = 4;
-/** How long a touch selection stands still before its bar shows, as the document's waits. */
 const TOUCH_SETTLE_MS = 400;
 
-/** Text a reader may quote in a reply, with what the quote does (`useQuoteTarget`): drawn as its
- *  children are, the wrapper taking no box of its own. `onQuote` absent offers no Quote reply
- *  over these words while their thread takes none. */
 export function QuotableText({
   children,
   onQuote,
@@ -48,36 +39,18 @@ export function QuotableText({
   );
 }
 
-/** The selection a Define stepped the bar aside from: the bar stays hidden over it, so the answer
- *  beside the words is the one thing drawn over them, until the reader selects anew. */
-let asideFrom: Range | null = null;
+let asideFrom: SelectionEnds | null = null;
 const redraws = new Set<() => void>();
 
-/** Steps the bar aside from the current selection, for an action that answers beside it. */
 export function stepAsideFromSelection(): void {
-  const selection = window.getSelection();
-  asideFrom = selection === null || selection.rangeCount === 0 ? null : selection.getRangeAt(0);
+  asideFrom = selectionEnds();
   for (const redraw of redraws) redraw();
 }
 
-function steppedAside(): boolean {
-  const selection = window.getSelection();
-  if (asideFrom === null || selection === null || selection.rangeCount === 0) return false;
-  const range = selection.getRangeAt(0);
-  const same =
-    range.startContainer === asideFrom.startContainer &&
-    range.startOffset === asideFrom.startOffset &&
-    range.endContainer === asideFrom.endContainer &&
-    range.endOffset === asideFrom.endOffset;
-  if (!same) asideFrom = null;
-  return same;
+function forgetOtherWords(): void {
+  if (!sameWords(selectionEnds(), asideFrom)) asideFrom = null;
 }
 
-/** Places the bar over the selection's first line, centered on it, where there is room above and
- *  else under the whole selection, inside the text's own column where it fits there and else
- *  inside the window, as the document's bar is placed (`positionBar`): it never covers what the
- *  page draws beside or above the text. Over the first line rather than the whole selection, the
- *  bar covers no more of the line above than the words beside where the selection starts. */
 function place(bar: HTMLElement, { column, firstLine, rect }: QuotableSelection): void {
   const box = bar.getBoundingClientRect();
   const above = firstLine.top - box.height - GAP;
@@ -112,24 +85,30 @@ function BarButton({
   touch: boolean;
 }): ReactNode {
   return (
-    <button
-      className={`flex items-center gap-1.5 rounded-full ${touch ? "min-h-11 px-3.5 text-sm" : "px-1.5 py-0.5"} ${selectionBarButtonHoverBg}`}
-      data-selection-action={label}
-      onClick={onPress}
-      type="button"
-    >
-      {label}
-      <kbd
-        className={`min-w-[18px] rounded px-1 text-center font-mono text-xs leading-4 font-medium ${selectionBarKey}`}
+    <span className="flex">
+      <TextButton
+        corner="full"
+        data-selection-action={label}
+        onClick={onPress}
+        onTouchEnd={(event) => activateQuoteTouch(event.nativeEvent, event.currentTarget, onPress)}
+        tone="inherit"
+        wrap
       >
-        {hotkey}
-      </kbd>
-    </button>
+        <span
+          className={`flex items-center gap-1 rounded-full wrap-normal ${touch ? "min-h-11 px-3 text-sm" : "min-h-5 px-1"} ${selectionBarButtonHoverBg}`}
+        >
+          {label}
+          <kbd
+            className={`min-w-4 rounded-md px-1 text-center font-mono text-xs font-medium ${selectionBarKey}`}
+          >
+            {hotkey}
+          </kbd>
+        </span>
+      </TextButton>
+    </span>
   );
 }
 
-/** The bar, while the reader has words of an ask, a comment or a message selected. Its name is
- *  not `SelectionBar`, which is the shared bar of marked rows (`components/SelectionBar.tsx`). */
 export function SelectedWordsBar(): ReactNode {
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -143,8 +122,8 @@ export function SelectedWordsBar(): ReactNode {
       (pointerType === null && window.matchMedia?.("(pointer: coarse)").matches === true);
     const read = () => {
       timer = undefined;
-      // A drag that is still selecting has not chosen its words yet.
-      const selection = pointerDown || steppedAside() ? null : quotableSelection();
+      forgetOtherWords();
+      const selection = asideFrom !== null || pointerDown ? null : quotableSelection();
       setShown(selection === null ? null : { selection, touch: touch() });
     };
     const schedule = () => {
@@ -194,19 +173,15 @@ export function SelectedWordsBar(): ReactNode {
   return createPortal(
     <div
       aria-label="Selected words"
-      // On a touch screen the bar docks at the foot of the screen, clear of the browser's own
-      // selection menu, as the document's does.
-      className={`fixed z-[190] flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
+      className={`fixed ${floatLayer("selection", selection.words)} flex w-max max-w-[calc(100vw-24px)] flex-wrap items-center justify-center gap-1 rounded-full border px-2 py-1 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
         touch
-          ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"
-          : ""
+          ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2"
+          : "xl:any-pointer-coarse:py-3"
       }`}
       data-selection-bar=""
-      // A press on the bar must not take the reader's selection, which its actions read.
       onPointerDown={(event) => event.preventDefault()}
       ref={barRef}
       role="toolbar"
-      // Off screen until placed beside the words, so it is never drawn a frame elsewhere.
       style={touch ? undefined : { left: -9999, top: -9999 }}
     >
       <BarButton hotkey="q" label="Quote reply" onPress={quoteSelection} touch={touch} />

@@ -5,17 +5,17 @@ package pmdoc
 
 // BlockSchema is the document schema manifest, the shape of
 // packages/envoy/internal/dispatch/pmdoc/schema/blocks.json, the one block schema the document
-// service embeds, serves at GET /api/v1/schema/blocks, and holds every stored document to: the
-// nodes and marks of the Proof schema and the typed blocks Dispatch adds to them. Every element of
-// it - a node, a mark, a typed block, a typed block's attribute, an enum attribute's choice - may
-// say from which schema version a build reads it (`since`) and from which a build may create it
-// (`creatable_since`). A build reads every element its manifest declares and creates those whose
-// `creatable_since` is at most `version`.
+// service embeds, serves at GET /api/v2/block-schema, and holds every stored document to: the nodes
+// and marks of the Proof schema and the typed blocks Dispatch adds to them. Every element of it - a
+// node, a node's attribute, a mark, a typed block, a typed block's attribute, an enum attribute's
+// choice - may say from which schema version a build reads it (`since`) and from which a build may
+// create it (`creatable_since`). A build reads every element its manifest declares and creates
+// those whose `creatable_since` is at most `version`.
 type BlockSchema struct {
 	// Version is the schema version clients present when they admit a document.
 	Version int `json:"version"`
 	// Nodes is every node of the Proof schema. A manifest that predates element versions names none.
-	Nodes []BlockSchemaElement `json:"nodes,omitempty"`
+	Nodes []BlockSchemaNode `json:"nodes,omitempty"`
 	// Marks is every mark of the Proof schema. A manifest that predates element versions names none.
 	Marks []BlockSchemaElement `json:"marks,omitempty"`
 	// Types is every typed block the schema declares.
@@ -71,6 +71,10 @@ type BlockAttributeSchema struct {
 	// other kind carries it.
 	Targets []string            `json:"targets,omitempty"`
 	Scope   BlockAttributeScope `json:"scope,omitempty"`
+	// IssueTreeCreatableSince is the first block schema version whose structured writer may introduce
+	// a reference to another issue of the same parent tree. An attribute without it keeps its ordinary
+	// scope. Earlier readers keep existing references and do not gain permission to introduce them.
+	IssueTreeCreatableSince int `json:"issue_tree_creatable_since,omitempty"`
 	// ChoiceVersions is the versions of each choice that has some, by choice: an enum's choices stay
 	// plain strings, since the editors of earlier builds compare a value against them. A choice the
 	// manifest gives no versions is read and created from version 1.
@@ -83,15 +87,33 @@ type BlockAttributeSchema struct {
 	CreatableSince int `json:"creatable_since,omitempty"`
 }
 
-// BlockSchemaElement is one node or one mark of the Proof schema, as the manifest names it.
-type BlockSchemaElement struct {
-	// Name is the node's or the mark's type name.
+// BlockSchemaNode is one node of the Proof schema, as the manifest names it.
+type BlockSchemaNode struct {
+	// Name is the node's type name.
 	Name string `json:"name"`
-	// Since is the schema version from which a build reads the node or the mark; 1 when the manifest
-	// names none.
+	// Since is the schema version from which a build reads the node; 1 when the manifest names none.
 	Since int `json:"since,omitempty"`
-	// CreatableSince is the schema version from which a build creates the node or the mark; 1 when the
-	// manifest names none.
+	// CreatableSince is the schema version from which a build creates the node; 1 when the manifest
+	// names none.
+	CreatableSince int `json:"creatable_since,omitempty"`
+	// AttributeVersions is the versions of each attribute of the node that has some, by the
+	// attribute's name, as an enum attribute's choices carry theirs: an attribute a later release adds
+	// to a node the Proof schema already has, which an editor built before it does not know and drops
+	// from its copy of a document. An attribute the manifest gives no versions is read and created
+	// with its node. A document holds such an attribute where one of its nodes holds a value for it
+	// that is neither null nor the empty string, so a document whose nodes hold none needs no later
+	// version than the node does.
+	AttributeVersions map[string]BlockElementVersions `json:"attribute_versions,omitempty"`
+}
+
+// BlockSchemaElement is one mark of the Proof schema, as the manifest names it.
+type BlockSchemaElement struct {
+	// Name is the mark's type name.
+	Name string `json:"name"`
+	// Since is the schema version from which a build reads the mark; 1 when the manifest names none.
+	Since int `json:"since,omitempty"`
+	// CreatableSince is the schema version from which a build creates the mark; 1 when the manifest
+	// names none.
 	CreatableSince int `json:"creatable_since,omitempty"`
 }
 
@@ -109,12 +131,10 @@ type BlockElementVersions struct {
 }
 
 // BlockAttributeScope limits where a `block[]` attribute may point. `document` points only at a
-// block of the document holding it: a plan task's `needs` orders the tasks of one plan, so it names
-// a task of its own document and never another plan's. An attribute declaring no scope points at a
-// block of its document's own issue or of any issue above it, which every pointer is held to
-// anyway. It is a server rule, which the server checks on a write it accepts (pmdoc's
-// CheckBlockPointers), not something an editor draws, so declaring it leaves the schema version
-// alone.
+// block of the document holding it, apart from the cross-issue extension an attribute may declare
+// separately. An attribute declaring no scope points at a block of its document's own issue or of
+// any issue above it. The server checks scope on the structured write, not when the editor draws
+// the pointer.
 type BlockAttributeScope string
 
 const (

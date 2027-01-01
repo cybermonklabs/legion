@@ -7,29 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// TestTheSeedsDeliveryWriteTakesTheStoreLockOrder holds one batch of the seed's delivery write
-// (writeDeliveries) to the lock order written on api/inbox_read.go's markInboxReadThreads, against
-// a real Postgres. A batch that answers an ask indexes the ask's parts again, and the window write
-// that ends that index takes the ask's owner lock (indexAskParts, refs.WriteItemWindows), so the
-// batch takes the owner lock of every ask it answers or declines first, in one store.LockOwners
-// call, as writeAsks takes its asks' owners: before it reads or writes the asks row, the ask's
-// index or the events table.
-//
-// The batch runs through the real plan. The fixture's issue holds two open asks with no block,
-// created long before the old session's span and written by writeAsks first, and the plan names
-// one session and two deliveries in the window: planDeliveries takes both asks, the first turn
-// answering one and the second, finding no comment and no message in the span, declining the
-// other (deliveryPools.draw). The issue's owner lock, which owns both asks, is held for the whole
-// run, and the batch is followed through it (lockstep.Follow): it must queue behind that lock at
-// store.LockOwners' statement, holding no lock on asks, on the ask's index tables (ask_blocks,
-// ask_block_state, ask_block_texts, ask_block_refs), on the tables its windows are written to
-// (embedding_window_states, embeddings) or on events, and then finish. What it wrote is then read
-// back - the answered ask holding the planned answer, the declined one the planned decline, and
-// each delivery's event on the issue - so the run followed is the one that committed.
 func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newSeedLockFixture(t)
 	ask := func(number int) askPlan {
@@ -62,7 +45,7 @@ func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
 		Statement: lockstep.OwnerLockStatement,
 		Unlocked: []string{
 			"asks", "ask_blocks", "ask_block_state", "ask_block_texts", "ask_block_refs",
-			"embedding_window_states", "embeddings", "events",
+			"embedding_window_states", "embeddings", "events", "event_recipients",
 		},
 	}, issueOwnerLock.owner)
 	pid, done := f.startWrite(t, f.run.writeDeliveries)
@@ -94,5 +77,46 @@ func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
 		if written != 1 {
 			t.Errorf("%s wrote %d %s events of ask %s on %s, want 1", run, written, planned.eventType, id, seedLockIssue)
 		}
+		f.requireDeliveryRecipients(t, ctx, run, planned, id)
+	}
+}
+
+func (f *seedLockFixture) requireDeliveryRecipients(t *testing.T, ctx context.Context, run string, planned delivery, id string) {
+	t.Helper()
+	rows, err := f.database.Pool.Query(ctx, `
+		select r.addressee_kind, r.addressee, r.reason, r.place, r.person_words, r.at_commit, r.event_at = e.created_at
+		from events e join event_recipients r on r.event_id = e.id
+		where e.issue_key = $1 and e.type = $2 and e.payload->>'id' = $3
+		order by r.place
+	`, seedLockIssue, planned.eventType, id)
+	if err != nil {
+		t.Fatalf("read back the event_recipients rows of the %s event of %s: %v", planned.eventType, id, err)
+	}
+	type recipient struct {
+		kind, addressee, reason string
+		place                   int
+		personWords, atCommit   bool
+		atTheEvent              bool
+	}
+	var got []recipient
+	for rows.Next() {
+		var row recipient
+		if err := rows.Scan(&row.kind, &row.addressee, &row.reason, &row.place, &row.personWords, &row.atCommit, &row.atTheEvent); err != nil {
+			t.Fatalf("read back an event_recipients row of the %s event of %s: %v", planned.eventType, id, err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read back the event_recipients rows of the %s event of %s: %v", planned.eventType, id, err)
+	}
+	want := make([]recipient, 0, len(planned.sessions))
+	for index, session := range planned.sessions {
+		want = append(want, recipient{
+			kind: model.RecipientKindSession, addressee: session, reason: model.RecipientReasonPublished,
+			place: index + 1, personWords: true, atTheEvent: true,
+		})
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s wrote the event_recipients rows %+v beside the %s event of %s, want %+v", run, got, planned.eventType, id, want)
 	}
 }

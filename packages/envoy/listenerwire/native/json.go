@@ -4,18 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
-// The JSON text every decoder of this package reads, and the JSON string every hand-written encoder
-// writes: the twins of readNativeJson in packages/contracts' src/envoy-native-text.ts and of
-// ECMAScript's JSON.stringify.
+const notWrittenText = "not the one text of what it holds"
 
-// checkJSONText refuses JSON text that a TypeScript decoder reads as other text than
-// encoding/json does: bytes that are not UTF-8, which encoding/json reads as U+FFFD, and a \u escape
-// of a surrogate that is not one half of a pair, which encoding/json reads as U+FFFD where
-// JSON.parse keeps the lone half, which the TypeScript twin refuses. A decoder runs it over the
-// whole text before it reads a field, as the twin refuses such a string wherever it stands.
 func checkJSONText(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("not UTF-8")
@@ -27,8 +22,6 @@ func checkJSONText(raw []byte) error {
 		unit, ok := escapedUnit(raw, i)
 		switch {
 		case !ok:
-			// Another escape, a backslash among them, whose escaped byte the loop passes over; or a
-			// malformed one, which the decoder refuses.
 			i++
 		case unit >= 0xd800 && unit <= 0xdbff:
 			if low, ok := escapedUnit(raw, i+6); !ok || low < 0xdc00 || low > 0xdfff {
@@ -44,8 +37,6 @@ func checkJSONText(raw []byte) error {
 	return nil
 }
 
-// escapedUnit is the UTF-16 code unit of the \uXXXX escape at raw[at:], and false when none stands
-// there.
 func escapedUnit(raw []byte, at int) (rune, bool) {
 	if at+6 > len(raw) || raw[at] != '\\' || raw[at+1] != 'u' {
 		return 0, false
@@ -66,15 +57,102 @@ func escapedUnit(raw []byte, at int) (rune, bool) {
 	return unit, true
 }
 
-// isJSONNull reports whether raw is JSON null, which encoding/json decodes into a Go value as no
-// change at all, where a TypeScript decoder reads it as no number, string or list.
+func skipJSONSpace(raw []byte, i int) int {
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func jsonStringEnd(raw []byte, i int) int {
+	for i++; raw[i] != '"'; i++ {
+		if raw[i] == '\\' {
+			i++
+		}
+	}
+	return i + 1
+}
+
+func jsonName(raw []byte) string {
+	var name string
+	_ = json.Unmarshal(raw, &name)
+	return name
+}
+
+func scanJSONValue(raw []byte, i int) (end int, repeated string, found bool) {
+	switch raw[i] {
+	case '"':
+		return jsonStringEnd(raw, i), "", false
+	case '{', '[':
+	default:
+		for i < len(raw) && strings.IndexByte(",]} \t\n\r", raw[i]) < 0 {
+			i++
+		}
+		return i, "", false
+	}
+	object := raw[i] == '{'
+	closing := byte(']')
+	if object {
+		closing = '}'
+	}
+	names := map[string]bool{}
+	i = skipJSONSpace(raw, i+1)
+	if raw[i] == closing {
+		return i + 1, "", false
+	}
+	for {
+		if object {
+			nameEnd := jsonStringEnd(raw, i)
+			name := jsonName(raw[i:nameEnd])
+			if names[name] && !found {
+				repeated, found = name, true
+			}
+			names[name] = true
+			i = skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
+		}
+		valueEnd, inner, innerFound := scanJSONValue(raw, i)
+		if innerFound && !found {
+			repeated, found = inner, true
+		}
+		i = skipJSONSpace(raw, valueEnd)
+		if raw[i] == closing {
+			return i + 1, repeated, found
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
+}
+
+type jsonMember struct {
+	name string
+	// repeated names a member that the value holds twice, where repeats is true.
+	repeated string
+	repeats  bool
+}
+
+func jsonMembers(raw []byte) []jsonMember {
+	var members []jsonMember
+	i := skipJSONSpace(raw, skipJSONSpace(raw, 0)+1)
+	if raw[i] == '}' {
+		return members
+	}
+	for {
+		nameEnd := jsonStringEnd(raw, i)
+		name := jsonName(raw[i:nameEnd])
+		start := skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
+		end, repeated, repeats := scanJSONValue(raw, start)
+		members = append(members, jsonMember{name: name, repeated: repeated, repeats: repeats})
+		i = skipJSONSpace(raw, end)
+		if raw[i] == '}' {
+			return members
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
+}
+
 func isJSONNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
 }
 
-// wholeNumber is the JSON number raw as a whole number from 0 to max. It is digits alone, as
-// strconv.ParseUint reads them, so a sign, a fraction or an exponent is refused even where it
-// names a whole number (-0, 1.0, 1e3), as the TypeScript twin refuses each.
 func wholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	var number uint64
 	if isJSONNull(raw) || json.Unmarshal(raw, &number) != nil || number > max {
@@ -83,11 +161,6 @@ func wholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	return number, true
 }
 
-// appendJSONString appends s, which is UTF-8, as ECMAScript's JSON.stringify writes a string: a
-// quote and a backslash escaped by a backslash, the five control characters with a short escape
-// by it, every other byte below 0x20 as \u00xx in lowercase hexadecimal, and nothing else escaped,
-// so at most six bytes stand for one byte of s. encoding/json escapes more ('<', '>', '&', U+2028
-// and U+2029), so it is not used.
 func appendJSONString(dst []byte, s string) []byte {
 	const hexDigits = "0123456789abcdef"
 	dst = append(dst, '"')
@@ -114,4 +187,62 @@ func appendJSONString(dst []byte, s string) []byte {
 		}
 	}
 	return append(dst, '"')
+}
+
+type markObject struct {
+	out []byte
+}
+
+func newMarkObject() *markObject {
+	return &markObject{out: []byte{'{'}}
+}
+
+func (o *markObject) key(name string) *markObject {
+	if len(o.out) > 1 {
+		o.out = append(o.out, ',')
+	}
+	o.out = append(appendJSONString(o.out, name), ':')
+	return o
+}
+
+func (o *markObject) text(name, value string) *markObject {
+	o.key(name).out = appendJSONString(o.out, value)
+	return o
+}
+
+func (o *markObject) number(name string, value uint64) *markObject {
+	o.key(name).out = strconv.AppendUint(o.out, value, 10)
+	return o
+}
+
+func (o *markObject) boolean(name string, value bool) *markObject {
+	o.key(name).out = strconv.AppendBool(o.out, value)
+	return o
+}
+
+func (o *markObject) raw(name string, value []byte) *markObject {
+	o.key(name).out = append(o.out, value...)
+	return o
+}
+
+func (o *markObject) bytes() []byte {
+	return append(o.out, '}')
+}
+
+func markList[T any](items []T, write func(T) []byte) []byte {
+	out := []byte{'['}
+	for i, item := range items {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, write(item)...)
+	}
+	return append(out, ']')
+}
+
+func checked[T any](out []byte, decode func([]byte) (T, error)) ([]byte, error) {
+	if _, err := decode(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

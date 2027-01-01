@@ -5,19 +5,6 @@
 code for one kind of caller token: a pod's projected service-account token, a Google identity
 token, a GitHub workflow run's token.
 
-## Where a provider's code goes
-
-Each provider is two things, and nothing else in the module names it:
-
-- **One package, `internal/cipher/identity/<kind>`** (`kubernetes`, `google` and `github` today).
-  It holds the provider's verifier, the token types it adds to the RFC 8693 exchange, its
-  decision, its principals and subjects, and the parsing of its own `BROKER_*` variables, each
-  documented there: cipher-refgen reads that package for the broker's configuration page. Its
-  `contract_test.go` calls `identitytest.Contract`.
-- **One file in `internal/cipher/identity/boot`, `<kind>.go`**, behind
-  `//go:build !cipher_no_<kind>`, which registers the provider. `-tags cipher_no_<kind>` builds the
-  broker without it.
-
 ## Adding a provider
 
 1. Write `internal/cipher/identity/<kind>`.
@@ -35,21 +22,14 @@ Each provider is two things, and nothing else in the module names it:
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
 4. Add a `go_vet_cipher_no_<kind>` target for the kind to `packages/envoy/BUILD.bazel`, beside
    the others: CI runs it as it runs every test target a change reaches, with nothing to add
-   elsewhere. Each of these targets runs
-   `go vet -tags cipher_no_<kind>` over `./cmd/cipherd/`, `./cmd/cipher/`, `./cmd/cipher-helper/`,
+   elsewhere. Each target checks nogo findings from its `cipher_no_<kind>,testhooks` build of `./cmd/cipherd/`,
+   `./cmd/cipher/`, `./cmd/cipher-helper/`,
    `./internal/cipher/...` and `./internal/cipherclient/...`. Such a build reads none of that
    provider's variables, so a value set for one is ignored, and an account of that kind in a
    setting is refused as an account of no form this build reads (`boot.AccountFormError`), which
    lists the forms it does read.
 5. The reference pages are generated: `bun scripts/generate.ts` in `docs/site` must leave no
    diff, and `cipher-refgen` refuses a variable the code reads that no comment documents.
-
-`internal/cipher/config` imports no provider package outside its tests. It holds the registry's
-`boot.Settings` and asks it: `Settings.Serves`, `Settings.Check`, and `boot.ParseAccount` for an
-account a setting names. A setting or a decision that admits only a pod's account (a
-proof-frontier entry of `BROKER_NATS_SERVICES`, in `config` and `natscallout`) asks
-`boot.IsPodKind` of the account's kind, which is false for every kind in a build with no pod
-provider. A test that needs one provider's settings reads them with `boot.ConfigOf`.
 
 ## What holds this
 
@@ -58,3 +38,64 @@ provider. A test that needs one provider's settings reads them with `boot.Config
   identity (`config`, `api`, `enroll` and the others it lists).
 - `boot`'s `TestEachRegisteredProviderRunsTheContract` fails when a registered provider's tests
   call no `identitytest.Contract`.
+
+## Capturing provider claims for tests
+
+`cmd/captureclaims` is an explicit test-only command.
+It reuses the acquisition clients in `internal/cipherclient`.
+It calls `oidc.New` with independently configured trust, then reads the signature-covered payload through `VerifyClaims`.
+It checks the required provider shape before sanitizing or writing anything.
+It adds no recording to normal authentication.
+
+Build the command on the authorized build route, from `packages/envoy`.
+Keep the binary and captures on the operation's scratch volume.
+
+```sh
+go build -o "$CIPHER_CLAIMS_CAPTURE_BINARY" ./internal/cipher/identity/cmd/captureclaims
+```
+
+Select one authorized source.
+These commands use existing inputs and create no new identity, pool, or impersonation grant.
+Never pass a token as an argument or an environment variable.
+
+```sh
+# Inside the pod, read its existing mounted, pod-bound projection.
+"$CIPHER_CLAIMS_CAPTURE_BINARY" kubernetes \
+  --token-file "$CIPHER_CAPTURE_POD_TOKEN_FILE" \
+  --issuer "$CIPHER_CAPTURE_KUBE_ISSUER" --audience "$CIPHER_CAPTURE_KUBE_AUDIENCE" \
+  --out "$CIPHER_CAPTURE_DIR/kubernetes-pod.json"
+
+# On a real Compute Engine VM, use its proxy-free metadata identity endpoint.
+env -u GCE_METADATA_HOST "$CIPHER_CLAIMS_CAPTURE_BINARY" google-compute \
+  --issuer https://accounts.google.com --audience "$CIPHER_CAPTURE_MACHINE_AUDIENCE" \
+  --out "$CIPHER_CAPTURE_DIR/google-compute.json"
+
+# Use an existing authorized pool and service account, with Google's STS/IAM defaults.
+"$CIPHER_CLAIMS_CAPTURE_BINARY" google-pool \
+  --external-token-file "$CIPHER_CAPTURE_EXTERNAL_TOKEN_FILE" \
+  --pool-audience "$CIPHER_CAPTURE_POOL_AUDIENCE" --service-account "$CIPHER_CAPTURE_POOL_ACCOUNT" \
+  --issuer https://accounts.google.com --audience "$CIPHER_CAPTURE_MACHINE_AUDIENCE" \
+  --out "$CIPHER_CAPTURE_DIR/google-noncompute.json"
+
+# Alternatively, use existing per-command IAM impersonation. Keep the token in the pipe.
+(
+  set -o pipefail
+  gcloud auth print-identity-token \
+    --impersonate-service-account="$CIPHER_CAPTURE_READER_ACCOUNT" \
+    --audiences="$CIPHER_CAPTURE_MACHINE_AUDIENCE" --include-email |
+    "$CIPHER_CLAIMS_CAPTURE_BINARY" google-iam --stdin-token \
+      --issuer https://accounts.google.com --audience "$CIPHER_CAPTURE_MACHINE_AUDIENCE" \
+      --out "$CIPHER_CAPTURE_DIR/google-noncompute.json"
+)
+
+# Obtain capture authorization first. This starts a new device-consent flow.
+"$CIPHER_CLAIMS_CAPTURE_BINARY" google-person \
+  --out "$CIPHER_CAPTURE_DIR/google-person.json"
+```
+
+The Kubernetes mode requires the verified `/kubernetes.io/pod/uid` to be a nonempty string.
+An unbound `kubectl create token` token cannot supply this evidence.
+Compute requires string `project_id`, `zone`, `instance_name`, and `instance_id` under `/google/compute_engine`.
+A GKE metadata answer without that object cannot supply VM evidence.
+Follow the deployment's current engineering-login coordination and restoration rules before accessing a VM.
+Pool and IAM modes require email claims without a Compute object.

@@ -1,16 +1,10 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2153,SC2154 # globals set and read across the sourced files, in operator-token-minters.sh's order
-# operator-token-minters/step-code-rbac.sh: the step "code: RBAC". Sourced by
-# operator-token-minters.sh, whose header says what each step checks.
-# --- code: RBAC ---
-# declared_finding PRINCIPAL DETAIL ID: one grant the renders declare (ID, the binding) is a finding;
-# fence_settle (broker-fence.sh) finds the grants the fence would have credited the same way.
 declared_finding() { finding "$1" "$2, declared by $3" "$2" "cluster:$cluster_name" "$2" "$3"; }
 step="code: RBAC"
 if [ "${#RBAC_RENDERS[@]}" -eq 0 ]; then
   unknown "$step" "no --rbac-render: what the cluster's RBAC program declares is not read"
 else
-  # Each render is named by its flag and place (--rbac-render entry 2), never its file.
   readable=true n=0
   for file in "${RBAC_RENDERS[@]}"; do
     n=$((n + 1))
@@ -18,21 +12,6 @@ else
   done
   if [ "$readable" = true ]; then
     mark
-    # Every right the live steps ask, outright or limited by name: the list, the guard rights with
-    # the certificate chain's, the admission rights, the delete of the broker's pod fence when the
-    # renders declare it (broker-fence.sh), and the writes of a binding or a role in each namespace a
-    # render's RoleBinding is in (binding-rights.jq over the renders, as binding_rights reads a
-    # cluster's bindings). A part of the chain goes to csr_part, so a principal is a finding for the
-    # whole chain alone, as on a live cluster. Custom resources are each cluster's own, read live from
-    # its discovery. When the build fails, the binding rights are none and the step reads UNKNOWN
-    # naming them, unless a render is not JSON, which the read below names.
-    # One jq reads the renders once for the fence read (when the fence is guarded), binding-rights.jq
-    # and code-rbac.jq: each program's text is its file's, but for its `include` lines (made once,
-    # first) and `inputs`, which gives the objects the renders hold, read once. It joins the rights as
-    # join_rights does (CODE_BASE_RIGHTS, the binding rights and, when the declared fence is credited,
-    # the fence's writes) and prints each part after a tag, which the loop below splits. When it
-    # fails, or the fence it took as credited is not (its digests differ from the contract's), the
-    # separate reads below run, each printing its own error.
     merged_ok=false assume_fence=false render_ok=true binding_built=true
     printf '[%s,%s]\n' "$CODE_BASE_RIGHTS" "$FENCE_WRITE_RIGHTS" >"$WORK/code-bases.json"
     br_prog="$(<"$LIB/binding-rights.jq")"
@@ -69,7 +48,6 @@ else
     if [ "$merged_ok" = true ] && [ "$FENCE_GUARDED" = true ]; then
       fence_verdict "$WORK/fence-declared.json" "the renders"
       FENCE_DECLARED="$FENCE_DIGEST" FENCE_DECLARED_WHY="$FENCE_WHY"
-      # A digest mismatch makes FENCE_DECLARED empty after code-rbac.jq assumed it held.
       [ "$assume_fence" != true ] || [ -n "$FENCE_DECLARED" ] || merged_ok=false
     fi
     csr_reset
@@ -84,8 +62,6 @@ else
       fi
       join_rights code_rights "$RIGHTS_DB" "$GUARD_RIGHTS" "$ADMISSION_CODE_RIGHTS" "$code_binding"
       [ -z "$FENCE_DECLARED" ] || join_rights code_rights "$code_rights" "$FENCE_WRITE_RIGHTS"
-      # jq reads the renders from its stdin, so an error it prints names no file, and the rights from a
-      # file, never its command line.
       printf '%s' "$code_rights" >"$WORK/code-rights.json"
       fence_declared_json
       if ! renders_jq "$WORK/render.err" -r -n --slurpfile rights "$WORK/code-rights.json" --slurpfile named_rights "$WORK/code-rights.json" \
@@ -106,8 +82,6 @@ else
             declared=$((declared + 1))
             k8s_subject "$kind" "$ns" "$name"
             [ "$SUBJECT_OK" != true ] || continue
-            # A grant whose use on the broker's pods the declared fence refuses waits on the live
-            # step's read of the cluster's fence, which credits it or finds it (fence_settle).
             if [ -n "$policy" ]; then
               CODE_PENDING+=("$SUBJECT$US$detail$US$id$US$policy$US$residual")
             else

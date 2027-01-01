@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The band comes from Dispatch's decision. The reason distinguishes priority inherited
-// through a parent chain from a higher band inherited as a start prerequisite.
 func TestWaitingLineReasonSaysThePriorityThatPlacedTheMember(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -38,7 +36,7 @@ func TestWaitingLineReasonSaysThePriorityThatPlacedTheMember(t *testing.T) {
 				Kind: record.LineReturning, Band: "P2", Priority: record.P2, Part: record.PartReturned, PartPlace: 1},
 			want: "Its work came back. It waits at P2, the priority of LEGION-30, the nearest issue above it in Dispatch that has one. " +
 				"It is 1st of 2 issues at P2 whose work came back, " +
-				"and they take the free slots before the issues at P2 that have not started.",
+				"and it takes a free slot before the issues at P2 that have not started.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

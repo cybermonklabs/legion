@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 
 import { disclosureButtonText, textSecondaryOnCanvas } from "../theme/shell-classes";
 
-/** The fold glyph: a chevron pointing down at rest and up once `expanded`. */
 export function ChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
   return (
     <svg
@@ -22,12 +21,8 @@ export function ChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
   );
 }
 
-/** The one fold control: a labelled chevron button that reveals rows beneath it (the Agents
- * page's `Inactive (N)` sessions and `Show N older` exchanges, a component's `Show N done`
- * issues). `textClassName` is the text tone of the surface it sits on: the canvas by default,
- * `textSecondaryOnSurface` inside a card. `controls` is the id of the element it folds, where
- * that element stays in the page while folded. */
 export function DisclosureToggle({
+  children,
   controls,
   expanded,
   label,
@@ -37,22 +32,30 @@ export function DisclosureToggle({
 }: {
   controls?: string;
   expanded: boolean;
-  label: string;
   onToggle: () => void;
   testId?: string;
   textClassName?: string;
-}): ReactNode {
+} & (
+  | { children?: undefined; label: string }
+  | { children: ReactNode; label?: undefined }
+)): ReactNode {
   return (
     <button
       aria-controls={controls}
       aria-expanded={expanded}
-      className={`flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`}
+      className={
+        children === undefined
+          ? `flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`
+          : `flex min-h-8 w-full items-center gap-2 text-left text-xs ${textClassName}`
+      }
       data-testid={testId}
       onClick={onToggle}
       type="button"
     >
-      {label}
-      <span className={disclosureButtonText}>
+      {children ?? label}
+      <span
+        className={`${children === undefined ? "" : "ml-auto shrink-0 "}${disclosureButtonText}`}
+      >
         <ChevronIcon expanded={expanded} />
       </span>
     </button>

@@ -16,18 +16,15 @@ package api
 // gains `watchedWorkflows` too, never absent (`[]` for none), as `designGateSteps` is, which
 // `legion controller start` names in the controller's prompt and refuses an answer without; no
 // plugin parses that answer. The list never reaches `GET /legion/v1/state`, whose route
-// authenticates nobody (settings_test.go's settingsExcluded). No environment variable carries it:
+// authenticates nobody. No environment variable carries it:
 // the sandbox runtime records it with the controller's addresses, so a daemon restarted with
 // another list relaunches its controller, and the relaunched controller's registration answers the
 // new list. `packages/contracts/src/legion-api.ts` mirrors the key as optional on the
 // registration and as required on the secret's answer.
 //
-// A plugin before this entry is served the controller's registration without the key (the
-// controller's row of shaping.go's shapeAnswer, at `entryNumber(watchedWorkflowsContract)`): its
-// reader did not ask for the list, and a strict reader refuses a key it does not know. placedByPod
-// places the caller of a registration that carries the key by its pod, as one that carries
-// `replaces`. The entry removes no key, adds no value to an enumeration, changes no request and
-// adds no row to a table.
+// A caller that states a contract below this entry gets the controller's registration without
+// the key, which the older reader would refuse. The entry removes no key, adds no value to an
+// enumeration, changes no request and adds no row to a table.
 const watchedWorkflowsContract = 20261127193422
 
 func init() {

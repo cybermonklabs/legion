@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The topology makes the listener state bucket with the listener's age and settings, so the
-// listener's open needs neither a stream create nor an update.
 func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -36,7 +34,7 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if len(row) != 1 {
 		t.Fatalf("topology.Declared() holds %d rows named %s, want 1", len(row), stream)
 	}
-	if _, err := reconcile.Apply(ctx, conn, row, reconcile.FixedNames); err != nil {
+	if _, err := reconcile.Apply(ctx, conn, row); err != nil {
 		t.Fatalf("apply the topology's row of %s: %v", stream, err)
 	}
 	cluster.AwaitStream(t, stream, "$KV."+bus.ListenerStateBucket+".topology-settled")
@@ -56,18 +54,13 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 			t.Fatalf("watch %s: %v", subject, err)
 		}
 	}
-	if err := watch.FlushWithContext(ctx); err != nil {
+	if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("start the stream write watch: %v", err)
 	}
-	if _, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{
-		Bucket: bus.ListenerStateBucket, History: 1, TTL: 20 * time.Minute,
-		Storage: natsgo.FileStorage, Replicas: 3,
-	}); err != nil {
+	if _, err := openListenerState(ctx, conn, 3, untilGiveUp(t)); err != nil {
 		t.Fatalf("open the bucket as the listener does: %v", err)
 	}
-	// Both connections use the same member. It queues the watch's copy of a request before
-	// JetStream answers, so this flush puts every write the completed open sent in writes.
-	if err := watch.FlushWithContext(ctx); err != nil {
+	if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stream write watch: %v", err)
 	}
 	select {

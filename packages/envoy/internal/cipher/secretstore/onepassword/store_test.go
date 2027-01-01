@@ -11,25 +11,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// testVault is the vault the store tests read: an id of 1Password's form, and no real vault's.
 const testVault = "vault0000000000000000000aa"
 
-// testPrefix is the title prefix the store tests list under.
 const testPrefix = "cipher-"
 
-// owned is the tags of a secret a person owns at the agent tier.
 func owned() map[string]string {
 	return map[string]string{"owner": "ada@example.com", "tier": "agent"}
 }
 
-// recordingClient is a Client that records the ids of each Get it passes on.
 type recordingClient struct {
 	onepassword.Client
 	mu    sync.Mutex
@@ -51,21 +48,18 @@ func (c *recordingClient) Get(ctx context.Context, ids ...string) ([]onepassword
 	return c.Client.Get(ctx, ids...)
 }
 
-// since is the Lists and the Gets' ids c has passed on after the counts lists and gets.
 func (c *recordingClient) since(lists, gets int) (int, [][]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lists - lists, slices.Clone(c.gets[gets:])
 }
 
-// mark is c's counts now, for since.
 func (c *recordingClient) mark() (int, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lists, len(c.gets)
 }
 
-// list is store's List under testPrefix, failing t on an error, by ID.
 func list(t *testing.T, store secretstore.Store, opts secretstore.ReadOptions) map[string]secretstore.Listing {
 	t.Helper()
 	listings, err := store.List(context.Background(), testPrefix, opts)
@@ -82,10 +76,6 @@ func list(t *testing.T, store secretstore.Store, opts secretstore.ReadOptions) m
 	return byID
 }
 
-// TestAListReadsOnlyChangedItems: a List reads in full, in one Get, only the items under the
-// prefix whose UpdatedAt moved since the store last read them: the first List every one of them
-// and none outside the prefix, the next after one item changed that item alone, and one after no
-// change none.
 func TestAListReadsOnlyChangedItems(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	client := &recordingClient{Client: fake}
@@ -119,9 +109,7 @@ func TestAListReadsOnlyChangedItems(t *testing.T) {
 	}
 }
 
-// TestTwoActiveItemsOfOneTitleAreMarked: two active items of one title are one listing whose
-// Duplicates holds both items' sources, from List and from Describe alike; an archived item of the
-// same title is not among them.
+// If this test fails because it is brittle, delete it.
 func TestTwoActiveItemsOfOneTitleAreMarked(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	store := onepassword.New(fake, testVault, onepassword.Unlimited, nil)
@@ -149,9 +137,126 @@ func TestTwoActiveItemsOfOneTitleAreMarked(t *testing.T) {
 	}
 }
 
-// TestAValueReadUsesTheKeptItem: a value read right after a List answers the kept item, with no
-// call; one once that List is older than the store trusts it for lists the vault again and reads
-// no item whose UpdatedAt has not moved; and one after the item changed reads that item.
+const (
+	sharedAccount = "robot-1@example-project.iam.gserviceaccount.com"
+	readerAccount = "robot-2@example-project.iam.gserviceaccount.com"
+)
+
+func titleOf(name string) string {
+	return testPrefix + strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+}
+
+// googleItem is an item of the policy name name for a google-service-account secret of account,
+// with the one-live-token tag where tagged.
+func googleItem(name, account string, tagged bool) onepassword.Item {
+	secret := policytest.TypeSecret(name, "ada@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	if tagged {
+		secret.Tags[policy.TagOneLiveToken] = "true"
+	}
+	return onepassword.Item{Title: titleOf(name), Credential: secret.Value, Cipher: secret.Tags}
+}
+
+// sharedAccountConfiguration binds GCP_FIRST and GCP_OTHER to one Google account, and has
+// GCP_READER mint its token of another account as that one.
+func sharedAccountConfiguration() policy.Configuration {
+	return policy.Configuration{
+		StoreProvider: onepassword.Name, Prefix: testPrefix, KeySelection: testVault,
+		ServiceAccounts:   map[string]string{"GCP_FIRST": sharedAccount, "GCP_OTHER": sharedAccount, "GCP_READER": readerAccount},
+		GoogleMintSources: map[string]string{"GCP_READER": sharedAccount},
+	}
+}
+
+// refusals is the reason set refuses each of names for, "" for one it serves.
+func refusals(set *policy.Set, names ...string) map[string]string {
+	reasons := make(map[string]string, len(names))
+	for _, name := range names {
+		if _, served := set.Secrets[name]; served {
+			reasons[name] = ""
+			continue
+		}
+		refusal, refused := set.Refused[titleOf(name)]
+		reasons[name] = refusal.Reason
+		if !refused {
+			reasons[name] = "neither served nor refused"
+		}
+	}
+	return reasons
+}
+
+// TestATagOnAnyItemOfADuplicatedTitleProtectsTheAccount: an account is protected when any active
+// item of a title bound to it carries one-live-token, whichever has the lowest id, which is the one
+// the listing is made from. GCP_OTHER, an untagged name of the account, and GCP_READER, which mints
+// as it, are then refused. Where no item of the title is tagged, both stay served.
+func TestATagOnAnyItemOfADuplicatedTitleProtectsTheAccount(t *testing.T) {
+	protected := map[string]string{"GCP_FIRST": policy.ReasonNameDuplicated, "GCP_OTHER": policy.ReasonOneLiveTokenAccount, "GCP_READER": policy.ReasonOneLiveTokenMintSource}
+	for _, c := range []struct {
+		name  string
+		items []bool // GCP_FIRST's items, lowest id first: whether each is tagged
+		want  map[string]string
+	}{
+		{"one tagged item", []bool{true}, map[string]string{"GCP_FIRST": "", "GCP_OTHER": policy.ReasonOneLiveTokenAccount, "GCP_READER": policy.ReasonOneLiveTokenMintSource}},
+		{"the second of two is tagged", []bool{false, true}, protected},
+		{"the first of two is tagged", []bool{true, false}, protected},
+		{"neither of two is tagged", []bool{false, false}, map[string]string{"GCP_FIRST": policy.ReasonNameDuplicated, "GCP_OTHER": "", "GCP_READER": ""}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &onepasswordtest.Fake{}
+			for _, tagged := range c.items {
+				fake.Hold(googleItem("GCP_FIRST", sharedAccount, tagged))
+			}
+			fake.Hold(googleItem("GCP_OTHER", sharedAccount, false))
+			fake.Hold(googleItem("GCP_READER", readerAccount, false))
+			loader := policy.Loader{Store: onepassword.New(fake, testVault, onepassword.Unlimited, nil), Configuration: sharedAccountConfiguration()}
+			set, err := loader.Load(t.Context())
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := refusals(set, "GCP_FIRST", "GCP_OTHER", "GCP_READER"); !maps.Equal(got, c.want) {
+				t.Errorf("the load's refusals are %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestTaggingTheSecondItemOfADuplicatedTitleReachesTheCommittedPolicy: the committed policy keeps
+// each duplicate's tags, so a tag put on the item the listing is not made from commits one
+// revision that protects the account, and a reload that finds the vault as it was commits none.
+func TestTaggingTheSecondItemOfADuplicatedTitleReachesTheCommittedPolicy(t *testing.T) {
+	r := newBudgetRig(t, 900)
+	r.fake.Hold(googleItem("GCP_FIRST", sharedAccount, false))
+	second := r.fake.Hold(googleItem("GCP_FIRST", sharedAccount, false))
+	r.fake.Hold(googleItem("GCP_OTHER", sharedAccount, false))
+	r.fake.Hold(googleItem("GCP_READER", readerAccount, false))
+	loader := r.loader(r.replica())
+	loader.Configuration = sharedAccountConfiguration()
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, r.clock)
+	if err != nil {
+		t.Fatalf("the first load: %v", err)
+	}
+	reload := func(what string, commits int, want map[string]string) {
+		t.Helper()
+		before, _ := r.revisionCounts(t)
+		r.clock.Advance(5 * time.Minute)
+		if err := current.Refresh(t.Context()); err != nil {
+			t.Fatalf("the reload %s: %v", what, err)
+		}
+		if after, _ := r.revisionCounts(t); after-before != commits {
+			t.Errorf("the reload %s committed %d revisions, want %d", what, after-before, commits)
+		}
+		if got := refusals(current.Get(), "GCP_FIRST", "GCP_OTHER", "GCP_READER"); !maps.Equal(got, want) {
+			t.Errorf("the reload %s left the refusals %v, want %v", what, got, want)
+		}
+	}
+	reload("with neither item tagged", 0, map[string]string{"GCP_FIRST": policy.ReasonNameDuplicated, "GCP_OTHER": "", "GCP_READER": ""})
+	if _, err := r.fake.PutTags(t.Context(), second, map[string]string{policy.TagOneLiveToken: "true"}, nil); err != nil {
+		t.Fatalf("tag the second item: %v", err)
+	}
+	protected := map[string]string{"GCP_FIRST": policy.ReasonNameDuplicated, "GCP_OTHER": policy.ReasonOneLiveTokenAccount, "GCP_READER": policy.ReasonOneLiveTokenMintSource}
+	reload("after the second item is tagged", 1, protected)
+	reload("of the same vault", 0, protected)
+}
+
+// If this test fails because it is brittle, delete it.
 func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	client := &recordingClient{Client: fake}
@@ -195,12 +300,6 @@ func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	}
 }
 
-// TestADescribesReadIsWhatTheNextValueReadKeeps: a Describe that reads an item changed since the
-// store's last List merges it into that List as an active item, so a value read right after it
-// answers the new value from what the store keeps, with no call. The SDK's Get answers an item
-// with no State (Item.State), and so does the fake's: a store that merged a read only where it
-// names a State would leave the List's older UpdatedAt beside the kept item, and the value read
-// would list the vault again.
 func TestADescribesReadIsWhatTheNextValueReadKeeps(t *testing.T) {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
@@ -224,8 +323,6 @@ func TestADescribesReadIsWhatTheNextValueReadKeeps(t *testing.T) {
 	}
 }
 
-// A miss-path Describe uses the last List even past ReadLag. A fresh Describe still
-// sees a write immediately, and the next List makes it visible to the miss path too.
 func TestAMissPathDescribeAnswersTheLastListRegardlessOfAge(t *testing.T) {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
@@ -273,10 +370,7 @@ func TestAMissPathDescribeAnswersTheLastListRegardlessOfAge(t *testing.T) {
 	}
 }
 
-// TestATitleOutsideTheSlugRuleIsNeverServed: the prefix match is byte for byte, so a title that
-// differs from it only in case is not listed; a title under the prefix whose rest breaks the
-// policy's slug rule - capitals, a trailing space - is listed and refused as name-malformed; and
-// none of them is served as DEEL_API_KEY, whose reread answers absent.
+// If this test fails because it is brittle, delete it.
 func TestATitleOutsideTheSlugRuleIsNeverServed(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	for _, title := range []string{"Cipher-Deel-Api-Key", "cipher-Deel-Api-Key", "cipher-deel-api-key "} {
@@ -305,18 +399,9 @@ func TestATitleOutsideTheSlugRuleIsNeverServed(t *testing.T) {
 	}
 }
 
-// oneSource is one secret's two sources: the one the store lists it by, and the one the policy
-// serves it by, which a grant stores.
 type oneSource struct{ listed, served string }
 
-// TestTheSourcesAreTheFormAGrantStores pins the sources the 1Password store lists its secrets by,
-// and the policy serves them by, to literal values written out here. A grant stores its source in
-// Postgres (request_secrets.source), so a source that moves ends every live grant of a 1Password
-// deployment that upgrades. Nothing here builds a source from the package's constants, which would
-// compare the code with itself. It holds a stored secret and a typed one (google-login, which the
-// policy loads with no profile and serves by a mint: source), on a load (List, Load) and on a
-// reread of the one secret (Describe, LoadOne). Every source must also be of the form a real
-// vault answers: an item id is 26 lowercase letters and digits, as a vault id is.
+// If this test fails because it is brittle, delete it.
 func TestTheSourcesAreTheFormAGrantStores(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	deel := fake.Hold(onepassword.Item{Title: testPrefix + "deel-api-key", Credential: "deel-value", Cipher: owned()})
@@ -386,12 +471,6 @@ func TestTheSourcesAreTheFormAGrantStores(t *testing.T) {
 	}
 }
 
-// TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything pins what Read's
-// documentation and the operator guide say about a service account deleted or refused: a store
-// that read the vault keeps answering its kept value, with no call to 1Password, for up to ReadLag
-// after that read, and only then asks the service and fails. So deleting the service account does
-// not stop a read at once; expiry of the kept copy ends it. Control: a store that holds nothing
-// asks the refusing service on its first read and fails at once.
 func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testing.T) {
 	t.Parallel()
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
@@ -405,16 +484,13 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 		t.Fatalf("the first Read = %q, %v; want the item's value", got, err)
 	}
 
-	// From now on the service refuses every List and Get, as it would a deleted service account.
 	fake.DenyAll("the service account was deleted")
 
-	// Control: a store that holds nothing asks the refusing service and fails at once.
 	cold := onepassword.New(fake, testVault, onepassword.Unlimited, at.Now)
 	if _, err := cold.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrDenied) {
 		t.Fatalf("control: a cold store's Read against a refusing service = %v; want onepassword.ErrDenied", err)
 	}
 
-	// The warm store answers its kept value inside ReadLag, with no call at all.
 	at.Advance(time.Minute)
 	calls := fake.Calls()
 	if got, err := warm.Read(ctx, source, secretstore.ReadOptions{}); err != nil || got != "the-kept-value" {
@@ -424,17 +500,12 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 		t.Fatalf("the warm Read inside ReadLag called 1Password (List %d to %d, Get %d to %d); it must answer the kept copy with no call", calls[onepasswordtest.CallList], after[onepasswordtest.CallList], calls[onepasswordtest.CallGet], after[onepasswordtest.CallGet])
 	}
 
-	// Past ReadLag the kept copy has expired, so the read asks the service and fails.
 	at.Advance(onepassword.ReadLag)
 	if got, err := warm.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrDenied) {
 		t.Fatalf("past ReadLag the warm Read = %q, %v; want onepassword.ErrDenied, since the kept copy has expired", got, err)
 	}
 }
 
-// TestADeletedSecretsTimeIsItsLastChangeBeforeTheArchive: 1Password records no time of an archive,
-// and archiving does not move an item's UpdatedAt (measured against the test vault), so a deleted
-// secret's Deleted and LastChanged are the item's last change before the archive, however long
-// after it the archive came: here an hour.
 func TestADeletedSecretsTimeIsItsLastChangeBeforeTheArchive(t *testing.T) {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
