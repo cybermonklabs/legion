@@ -107,6 +107,43 @@ func (tour *RouteTour) WriterSession(request TourRequest) string {
 	return named.Actor.ID
 }
 
+type TourTables struct {
+	all, sessions map[string]string
+	proofs        map[apitest.DpopProof]bool
+	owners        map[string]bool
+}
+
+func (tour *RouteTour) tables(t *testing.T) TourTables {
+	t.Helper()
+	return TourTables{
+		all: apitest.DatabaseFingerprint(t, tour.Database), sessions: apitest.AgentSessionRows(t, tour.Database),
+		proofs: apitest.DpopProofRows(t, tour.Database), owners: apitest.SessionOwnerRows(t, tour.Database),
+	}
+}
+
+func (tour *RouteTour) TablesBeforeRefusal(t *testing.T) TourTables {
+	t.Helper()
+	AwaitBackgroundWrites(t, tour.Served)
+	AwaitRelayAndOutboxIdle(t, tour.Database)
+	if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
+		t.Fatalf("stamp the personal tokens' last use: %v", err)
+	}
+	return tour.tables(t)
+}
+
+func (before TourTables) HoldAfterRefusal(t *testing.T, tour *RouteTour, request TourRequest, sent *http.Request, what string) {
+	t.Helper()
+	AwaitBackgroundWrites(t, tour.Served)
+	AwaitRelayAndOutboxIdle(t, tour.Database)
+	after := tour.tables(t)
+	apitest.AllowTheUseOf(tour.WriterSession(request), before.all, after.all, before.sessions, after.sessions)
+	proof, carried := apitest.DpopProofOf(t, sent)
+	for _, problem := range apitest.RefusedWriteProblems(before.all, after.all, before.proofs, after.proofs, before.owners, after.owners,
+		proof, carried, tour.ExpectedTie(request.As.Token)) {
+		t.Errorf("%s %s", what, problem)
+	}
+}
+
 func (tour *RouteTour) ExpectedTie(token string) string {
 	answer, told := tour.BrokerAnswer(token)
 	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
