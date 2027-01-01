@@ -3834,8 +3834,8 @@ func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string, chec
 	var stands bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if checker {
-			at, status, stopped, found, err := store.IssueStartStandingForShare(ctx, tx, issue)
-			stands = found && !stopped && !record.VerificationParked(record.Issue{Phase: at, Status: status})
+			at, status, stoppedBy, found, err := store.IssueStartStandingForShare(ctx, tx, issue)
+			stands = found && record.CheckerStartsIn(record.Issue{Phase: at, Status: status, StoppedBy: stoppedBy})
 			return err
 		}
 		var err error

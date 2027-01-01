@@ -64,17 +64,22 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	parked.Phase, parked.Status, parked.LingerUntil = phase.Verifying, "backlog", nil
 	halted := looked
 	halted.Key, halted.Tree, halted.Title, halted.Rank = "LEGION-218", "LEGION-218", "a stopped closed root whose production check look is open", "S"
+	haltedOpen := halted
+	haltedOpen.Key, haltedOpen.Tree, haltedOpen.Title, haltedOpen.Rank = "LEGION-219", "LEGION-219", "a stopped root still open whose production check look is open", "R"
+	haltedOpen.Status, haltedOpen.DispatchStatus = "in_progress", "in_progress"
 	putOutboxIssue(t, pool, records, lingering)
 	seeded := map[string]bool{}
-	for _, issue := range []record.Issue{looked, parked, halted} {
+	for _, issue := range []record.Issue{looked, parked, halted, haltedOpen} {
 		putOutboxIssue(t, pool, records, issue)
 		putProductionCheck(t, pool, records, openCheck(issue, "a1b2c3d4"))
 		seeded[issue.Key] = true
 	}
-	if _, err := pool.Exec(ctx, `update issues set stopped_by = $1 where key = $1`, halted.Key); err != nil {
-		t.Fatalf("stop %s: %v", halted.Key, err)
+	for _, issue := range []record.Issue{halted, haltedOpen} {
+		if _, err := pool.Exec(ctx, `update issues set stopped_by = $1 where key = $1`, issue.Key); err != nil {
+			t.Fatalf("stop %s: %v", issue.Key, err)
+		}
 	}
-	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree, looked.Tree, parked.Tree, halted.Tree} {
+	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree, looked.Tree, parked.Tree, halted.Tree, haltedOpen.Tree} {
 		openTree(t, pool, "LEGION", tree)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -86,7 +91,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 		second bool
 		starts bool
 	}{{issue: root, starts: true}, {issue: retro, starts: true}, {issue: closed}, {issue: queued}, {issue: member}, {issue: orphan},
-		{issue: looked, starts: true}, {issue: looked, second: true}, {issue: parked}, {issue: halted}} {
+		{issue: looked, starts: true}, {issue: looked, second: true}, {issue: parked}, {issue: halted, starts: true}, {issue: haltedOpen}} {
 		issue := stopped.issue
 		token, session, what := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key, issue.Title
 		if stopped.second {
@@ -404,18 +409,22 @@ func TestTheNextBootStartsTheCheckerAProjectReleaseStoppedOnAnOpenLookOnlyWhereT
 	for _, tc := range []struct {
 		name                    string
 		parked, stops, noLookID bool
-		starts                  bool
+		stoppedOpen, starts     bool
 	}{
 		{name: "a closed issue's open look", starts: true},
 		{name: "an open look an older daemon opened with no look id", noLookID: true, starts: true},
 		{name: "a look of an issue parked in verification", parked: true},
-		{name: "a look of a stopped issue", stops: true},
+		{name: "a look of a stopped closed issue", stops: true, starts: true},
+		{name: "a look of a stopped issue still open", stops: true, stoppedOpen: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			closed := checkRoot()
 			if tc.parked {
 				closed.Phase, closed.Status, closed.LingerUntil = phase.Verifying, "backlog", nil
+			}
+			if tc.stoppedOpen {
+				closed.Status, closed.DispatchStatus = "in_progress", "in_progress"
 			}
 			r := newRetroOutboxRig(t, []record.Issue{closed})
 			if tc.stops {
@@ -487,6 +496,11 @@ func TestTheNextBootStartsTheCheckerAProjectReleaseStoppedOnAnOpenLookOnlyWhereT
 			}
 			if tc.noLookID && (got.Pending == nil || got.Pending.LookID != start.LookID) {
 				t.Fatalf("the implementer's task after the boot's start = %+v, want the new task of look id %s", got.Pending, start.LookID)
+			}
+			if tc.stops {
+				if issue := readIssue(t, r.pool, closed.Key); issue.StoppedBy != closed.Key {
+					t.Fatalf("checker start left %s stopped by %q, want the original stop", closed.Key, issue.StoppedBy)
+				}
 			}
 		})
 	}

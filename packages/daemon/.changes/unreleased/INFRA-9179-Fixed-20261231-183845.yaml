@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Production checks can finish after a stopped issue closes. Legion recovers an overdue final look
+  even if its bound came due during the stop, while keeping the issue's workflow stopped.
+time: 2026-12-31T18:38:45Z
+custom:
+  Issue: INFRA-9179
