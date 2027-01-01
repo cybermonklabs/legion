@@ -126,8 +126,8 @@ for (const how of ["Open in panel", "Enter on Ask"] as const) {
     ).toHaveCount(1);
     expect(
       ((await drawn.textContent()) ?? "").split("Quasar sightings log").length - 1,
-      "the item's title, drawn once at most"
-    ).toBeLessThanOrEqual(1);
+      "the item's title, drawn once"
+    ).toBe(1);
     const texts = (await page.evaluate(() => Reflect.get(window, "answerTexts"))) as string[];
     const whole = texts.at(-1) ?? "";
     expect(texts.length, "the answer, drawn in more than one piece").toBeGreaterThan(1);
