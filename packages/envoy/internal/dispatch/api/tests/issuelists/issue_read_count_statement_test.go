@@ -250,6 +250,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		t.Fatalf("read the database's time: %v", err)
 	}
 	cut := asof.CutAt(now)
+	probeIssuePlanning(t, database, handler, testserver.WithAsOf(t, "/api/v1/issues/"+issues[0].key, cut))
 	before := refstest.Main1c54deaeStatement(t)
 	twice := doubleCounts(before)
 	for _, issue := range issues {
