@@ -11,11 +11,11 @@ import (
 
 const repoProjectsDropVersion = 20270101133004
 
-// TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForASecondAtMost has the runner drop the table while another
+// TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForHalfASecondAtMost has the runner drop the table while another
 // transaction has read projects and stays open, and reads projects again and again until the table is gone. Each read has
-// twice the second that the migration may wait, and none reaches that bound. The control is the plain drop, which waits
+// twice the half second that the migration may wait, and none reaches that bound. The control is the plain drop, which waits
 // for the open transaction without a bound of its own: a read behind it does reach it.
-func TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForASecondAtMost(t *testing.T) {
+func TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForHalfASecondAtMost(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openMigratedTestStore(t, repoProjectsDropVersion-1)
@@ -31,7 +31,7 @@ func TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForASecondAtMost(t *tes
 		t.Fatal(err)
 	}
 	reader := connectForTest(t, ctx, database)
-	if _, err := reader.Exec(ctx, `set lock_timeout = '2s'`); err != nil {
+	if _, err := reader.Exec(ctx, `set lock_timeout = '1s'`); err != nil {
 		t.Fatal(err)
 	}
 	read := func() (time.Duration, error) {
@@ -73,7 +73,7 @@ func TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForASecondAtMost(t *tes
 			t.Fatalf("a read of projects beside the migration ended after %s with %v", took, err)
 		}
 		reads, longest = reads+1, max(longest, took)
-		if !released && longest > 500*time.Millisecond {
+		if !released && longest > 250*time.Millisecond {
 			if err := open.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}

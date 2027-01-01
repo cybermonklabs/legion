@@ -263,16 +263,17 @@ One that locks several never waits: behind `set local lock_timeout` it opens wit
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
 It may drop tables that point to the busy one, because such a drop locks both.
-It first waits at most 1 s for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
+It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
 
 ```sql
-set local lock_timeout = '1s';
+set local lock_timeout = '500ms';
 lock table public.<busy> in access exclusive mode;
 lock table public.<dropped>, public.<dropped too> in access exclusive mode nowait;
 ```
 
 Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
-While the migration waits, it holds nothing that a save wants, so it closes no circle with one, and a read of the busy table waits at most 1 s for each try.
+While the migration waits, it holds nothing that a save wants, so it closes no circle with one, and a read of the busy table waits at most 500 ms for each try.
+Files that run one after another can hold back one request in turn, and then their waits add up: three of them take up to 1.5 s.
 
 Many functions go into a file of their own ahead of the one that installs their triggers, as `20261229080210` and `20261229080211` do, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.

@@ -20,7 +20,7 @@ import (
 
 const longestLockWait = 3 * time.Second
 
-const longestBusyWait = time.Second
+const longestBusyWait = 500 * time.Millisecond
 
 // A standingRelation is a table or view that a migration finds. root is itself, or the partitioned table that it belongs to.
 type standingRelation struct {
@@ -413,20 +413,20 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"a busy table's reads beside others", `lock table comments, quiet in access exclusive mode nowait; alter table quiet add column b text`, "stops the reads of the busy table comments"},
 		{"a busy table's saves beside others", `lock table comments, quiet in share row exclusive mode nowait`, ""},
 		{"several at once, each of which it drops", `lock table merge_bot_one, merge_bot_two in access exclusive mode nowait; drop table merge_bot_one, merge_bot_two`, ""},
-		{"a busy table, 1 s, beside a table that it drops", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, ""},
-		{"a busy table, 1 s, beside several that it drops", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; lock table marks, marks_too in access exclusive mode nowait; drop table marks; drop table marks_too`, ""},
-		{"a busy table, 1 s, beside several that it drops, each locked by its own statement", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; lock table marks_too in access exclusive mode nowait; drop table marks, marks_too`, ""},
-		{"a busy table, 3 s, beside a table that it drops", `set local lock_timeout = '3s'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "asks for projects under a lock_timeout of 3s, want one above 0 and at most 1s"},
+		{"a busy table, 500 ms, beside a table that it drops", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, ""},
+		{"a busy table, 500 ms, beside several that it drops", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, marks_too in access exclusive mode nowait; drop table marks; drop table marks_too`, ""},
+		{"a busy table, 500 ms, beside several that it drops, each locked by its own statement", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; lock table marks_too in access exclusive mode nowait; drop table marks, marks_too`, ""},
+		{"a busy table, 1 s, beside a table that it drops", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "asks for projects under a lock_timeout of 1s, want one above 0 and at most 500ms"},
 		{"a busy table at once beside a table that it drops", `lock table projects, marks in access exclusive mode nowait; drop table marks`, "stops the reads of the busy table projects beside other relations"},
-		{"a busy table, not waited for, beside a table that it drops", `set local lock_timeout = '1s'; lock table projects in access exclusive mode nowait; lock table marks in access exclusive mode nowait; drop table marks`, "is refused at once while another connection holds projects in access share mode"},
-		{"a busy table beside a table that it drops and waits for", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; drop table marks`, "waits for marks while it holds projects"},
-		{"a busy table beside a table that it drops, with no lock by hand", `set local lock_timeout = '1s'; drop table marks`, "waits for projects while it holds marks"},
-		{"a busy table beside a table that it drops, first weak and then strong", `set local lock_timeout = '1s'; lock table projects in share row exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "waits for projects while it holds marks, projects"},
-		{"a busy table beside a table that it drops, behind a command", `create table fresh (a text); set local lock_timeout = '1s'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "runs a command before it asks for the 2 relations"},
-		{"a busy table beside a table that it drops, a command between the locks", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; create table fresh (a text); lock table marks in access exclusive mode nowait; drop table marks`, "runs a command between its lock of projects and those of the tables that it drops"},
-		{"a busy table beside a table that it drops and one that stays", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; lock table marks, quiet in access exclusive mode nowait; drop table marks; alter table quiet add column b text`, "stops the reads of the busy table projects beside other relations"},
-		{"a busy table beside a table that it drops and that does not point there", `set local lock_timeout = '1s'; lock table comments in access exclusive mode; lock table quiet_too in access exclusive mode nowait; drop table quiet_too`, "stops the reads of comments and leaves it as it was"},
-		{"a table that is not busy, waited for, beside a table that it drops", `set local lock_timeout = '1s'; lock table quiet in access exclusive mode; lock table quiet_too in access exclusive mode nowait; alter table quiet add column b text; drop table quiet_too`, "does not lock quiet_too with its first lock"},
+		{"a busy table, not waited for, beside a table that it drops", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode nowait; lock table marks in access exclusive mode nowait; drop table marks`, "is refused at once while another connection holds projects in access share mode"},
+		{"a busy table beside a table that it drops and waits for", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; drop table marks`, "waits for marks while it holds projects"},
+		{"a busy table beside a table that it drops, with no lock by hand", `set local lock_timeout = '500ms'; drop table marks`, "waits for projects while it holds marks"},
+		{"a busy table beside a table that it drops, first weak and then strong", `set local lock_timeout = '500ms'; lock table projects in share row exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "waits for projects while it holds marks, projects"},
+		{"a busy table beside a table that it drops, behind a command", `create table fresh (a text); set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "runs a command before it asks for the 2 relations"},
+		{"a busy table beside a table that it drops, a command between the locks", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; create table fresh (a text); lock table marks in access exclusive mode nowait; drop table marks`, "runs a command between its lock of projects and those of the tables that it drops"},
+		{"a busy table beside a table that it drops and one that stays", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, quiet in access exclusive mode nowait; drop table marks; alter table quiet add column b text`, "stops the reads of the busy table projects beside other relations"},
+		{"a busy table beside a table that it drops and that does not point there", `set local lock_timeout = '500ms'; lock table comments in access exclusive mode; lock table quiet_too in access exclusive mode nowait; drop table quiet_too`, "stops the reads of comments and leaves it as it was"},
+		{"a table that is not busy, waited for, beside a table that it drops", `set local lock_timeout = '500ms'; lock table quiet in access exclusive mode; lock table quiet_too in access exclusive mode nowait; alter table quiet add column b text; drop table quiet_too`, "does not lock quiet_too with its first lock"},
 		{"a partitioned table at once", `lock table meaning_vectors in access exclusive mode nowait; alter table meaning_vectors add column b text`, ""},
 		{"a partitioned table, waited for", `set local lock_timeout = '3s'; alter table meaning_vectors add column b text`, "waits for meaning_vectors_default while it holds meaning_vectors"},
 	} {
