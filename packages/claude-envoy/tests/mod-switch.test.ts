@@ -1023,7 +1023,10 @@ test.each(ABSENCES)(
     goesOn()
     const own = await startServer()
     await untilItComes(passes, own.connected)
-    await until("the held request at the other server", () => another.sessionId() === STARTED_SESSION)
+    await until(
+      "the held request at the other server",
+      () => another.sessionId() === STARTED_SESSION,
+    )
   },
 )
 

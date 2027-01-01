@@ -36,8 +36,8 @@ import {
   holdRequest,
   issueComment,
   names,
-  reached,
   type RecordedTestHost,
+  reached,
   settlement,
   typedRows,
   WORDS,
@@ -1360,10 +1360,7 @@ const FIRST_LIST = {
   at: { logId: "log-a", listSeq: 1n, write: "write-a" },
 };
 
-function subagentOf(
-  session: string,
-  answer: SubagentTopicTarget["deliver"] = () => undefined
-) {
+function subagentOf(session: string, answer: SubagentTopicTarget["deliver"] = () => undefined) {
   const relay = resolveSubagentTopicRelay(`/sessions/${session}/Scout.jsonl`, "ses_child");
   if (relay === undefined) throw new Error("the session has no relay for its subagents");
   const mail: string[] = [];

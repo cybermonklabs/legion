@@ -74,18 +74,21 @@ test("a session that Legion starts stays on the relay in a program with the nati
 test.each([
   { how: "after a stop", options: { native: { ...NATIVE, path: "legacy" } } },
   { how: "in a program without the native path", options: {} },
-] as const)("a follow made before the list came goes to the relay, a taken back one not, $how", async (row) => {
-  const run = open(THREAD, { signsIn: true, follows: [TEAM_TOPIC] })
-  const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: NATIVE })
-  expect(await run.native.call("wholeList", THREAD)).toBe("not-known")
-  await run.callTool("envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, TEAM_TOPIC] })
-  await run.callTool("envoy_unsubscribe", { topics: [TEAM_TOPIC] })
-  await run.kill()
-  await run.start(journal, row.options)
-  expect(run.firstRegistration()?.topics).toContain(ISSUE_MESSAGE_TOPIC)
-  expect(run.registrations.flatMap(({ topics }) => topics)).not.toContain(TEAM_TOPIC)
-})
+] as const)(
+  "a follow made before the list came goes to the relay, a taken back one not, $how",
+  async (row) => {
+    const run = open(THREAD, { signsIn: true, follows: [TEAM_TOPIC] })
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal, { native: NATIVE })
+    expect(await run.native.call("wholeList", THREAD)).toBe("not-known")
+    await run.callTool("envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, TEAM_TOPIC] })
+    await run.callTool("envoy_unsubscribe", { topics: [TEAM_TOPIC] })
+    await run.kill()
+    await run.start(journal, row.options)
+    expect(run.firstRegistration()?.topics).toContain(ISSUE_MESSAGE_TOPIC)
+    expect(run.registrations.flatMap(({ topics }) => topics)).not.toContain(TEAM_TOPIC)
+  },
+)
 
 test("a topic that the agent named itself stays when it ends the wider form after a restart", async () => {
   const wide = `${TEAM_TOPIC}.>`

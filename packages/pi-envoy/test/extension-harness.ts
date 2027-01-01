@@ -367,7 +367,10 @@ export async function withPacedReads(
 ): Promise<void> {
   const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
   if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
-  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+    configurable: true,
+    get: () => true,
+  });
   if (next !== undefined) {
     Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
   }

@@ -52,18 +52,21 @@ test("a card and a person's message of the native path show once each, also afte
 test.each([
   { what: "a command", body: "/compact", mode: "steer", answer: "command_outcome" },
   { what: "a side question", body: "which file?", mode: "btw", answer: "error" },
-] as const)("$what is answered once on the native path, also when Envoy repeats it", async (row) => {
-  const run = open(THREAD, { signsIn: true })
-  await run.start(run.rollout({ made: 1 }), { native: NATIVE })
-  const raw = run.person(SEND, row.body, { mode: row.mode, issuedAt: Date.now() }).payload
-  expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled")
-  expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled-before")
-  await run.until("the answer to reach Dispatch", () => run.dispatch.replies.length > 0)
-  expect(run.dispatch.replies.map(({ body }) => Object.keys(body))).toEqual([
-    expect.arrayContaining([row.answer]),
-  ])
-  expect(run.queuedRuns()).toBe(0)
-})
+] as const)(
+  "$what is answered once on the native path, also when Envoy repeats it",
+  async (row) => {
+    const run = open(THREAD, { signsIn: true })
+    await run.start(run.rollout({ made: 1 }), { native: NATIVE })
+    const raw = run.person(SEND, row.body, { mode: row.mode, issuedAt: Date.now() }).payload
+    expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled")
+    expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled-before")
+    await run.until("the answer to reach Dispatch", () => run.dispatch.replies.length > 0)
+    expect(run.dispatch.replies.map(({ body }) => Object.keys(body))).toEqual([
+      expect.arrayContaining([row.answer]),
+    ])
+    expect(run.queuedRuns()).toBe(0)
+  },
+)
 
 test("a person's message that Codex holds while its turn is interrupted is read once, and nobody hears of a Stop", async () => {
   const run = open(THREAD, { signsIn: true })
