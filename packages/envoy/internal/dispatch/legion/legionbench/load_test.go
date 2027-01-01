@@ -50,6 +50,7 @@ var migrationsTheLoadNeeds = []string{
 	"20261223090100_event_recipients",
 	"20261229085819_event_delivery_state",
 	"20270101022739_deploys_current_and_receipts",
+	"20270101082900_events_caused_by",
 }
 
 func openBeforeIssueSessions(t *testing.T) *store.Store {

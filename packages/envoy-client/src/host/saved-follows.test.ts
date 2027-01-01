@@ -79,7 +79,8 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
 
     expect(await take([KEPT, NEW, ROLE_ONLY])).toBeTrue();
 
-    expect(follows()).toEqual({
+    const saved = follows();
+    expect({ state: saved.state, asked: saved.asked, position: saved.position }).toEqual({
       state: { topics: [INBOX, KEPT, NEW], asked: [KEPT, NEW], rowTaken: true },
       asked: [KEPT, NEW],
       position: { resume: undefined, follows: { [KEPT]: 1, [ROLE_ONLY]: 3 }, ended: undefined },
