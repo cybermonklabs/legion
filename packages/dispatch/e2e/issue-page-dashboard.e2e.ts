@@ -104,7 +104,7 @@ import {
   phase,
   viewportAt,
 } from "./issue-page";
-import { blockNode, expectOpeningLanded, focusThePage, nodeRow } from "./issue-page-g";
+import { blockNode, focusThePage, nodeRow } from "./issue-page-g";
 import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
@@ -120,6 +120,7 @@ import {
   threadsPath,
 } from "./issue-page-threads";
 import { expectOpenTab, viewPanel } from "./issue-views";
+import { expectPageLanded } from "./one-issue-page-landed";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -360,7 +361,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
 
       await gotoIssue(page, presetPath(key, "conversation"));
       await expectConversation(page, `/conversation ${at}`);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       await pressView(page, "dashboard", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
       await expectDashboard(page, `the Dashboard control ${at}`);
@@ -370,7 +371,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
       await expectConversation(page, `the press that leaves Dashboard ${at}`);
 
-      if (width >= ROW_FROM) await expectOpeningLanded(page);
+      if (width >= ROW_FROM) await expectPageLanded(page);
       await chord(page, "w");
       await expect(page, `t w did not open Dashboard ${at}`).toHaveURL(
         new RegExp(`${presetPath(key, "dashboard")}$`)
@@ -410,7 +411,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       ]) {
         await gotoIssue(page, named.address);
         await expectConversation(page, `the bare address with ${named.what}`);
-        await expectOpeningLanded(page);
+        await expectPageLanded(page);
         await expect
           .poll(() => focusedNodeId(page), {
             message: `the bare address with ${named.what} does not focus the row it names`,
