@@ -48,6 +48,8 @@ func (*openHooks) configure(*pgxpool.Config) {}
 
 func (*openHooks) forStore() storeHooks { return storeHooks{} }
 
+type GeneratorMarks struct{}
+
 type storeHooks struct{}
 
 func (*storeHooks) largeTable(bound int64) int64 { return bound }

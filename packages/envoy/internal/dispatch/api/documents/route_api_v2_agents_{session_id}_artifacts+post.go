@@ -3,7 +3,6 @@ package documents
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -30,9 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: documentkit.UploadPreconditionRefusalAnswers(),
 		},
 		Scope: routing.ScopeSession, SessionPath: "session_id",
-		Replay: core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
-		Refusals: UploadBodyRefusals(core.SessionIDMalformedRefusal, documentkit.DocumentPreconditionRefusal, core.OwnerBusyRefusal,
-			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8}),
-		RefusalForm: routing.RefusalProblem,
+		Replay:   core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
+		Refusals: UploadBodyRefusals(core.SessionIDMalformedRefusal, documentkit.DocumentPreconditionRefusal, core.OwnerBusyRefusal, core.DocumentPastSizeBoundRefusal),
 	}
 })

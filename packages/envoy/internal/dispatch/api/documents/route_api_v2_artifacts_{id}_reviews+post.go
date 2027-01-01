@@ -37,13 +37,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ApproveOnly: true,
 		Scope:       routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		IDs: documentkit.V2DocumentIDs(),
-		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
+		Refusals: core.StoredVersionRefusals(core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.ValuePastBoundRefusal, NoSettledVersionRefusal, reviewInvalidRefusal,
 			core.ReasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
-			documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
-		}...),
-		RefusalForm: routing.RefusalProblem,
+			documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal,
+		}...)...),
 	}
 })
