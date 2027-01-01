@@ -146,6 +146,8 @@ export interface PlanBarInput {
   readonly keyOrTitle: boolean;
   readonly line: FirstLine;
   readonly login: string | undefined;
+  // Hands the words to the panel as a question. The Ask row shows only where this is given.
+  readonly onAsk?: (words: string) => void;
   readonly onReturn: (typed: string) => void;
   readonly opens: OpenPlace;
   readonly place: RunPlace;
@@ -1536,27 +1538,32 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     });
   };
   const words = input.words;
-  const step = (line: RunLine): StepRow | undefined =>
+  const step = (line: RunLine, select: () => void): StepRow | undefined =>
     input.canChange && shown === undefined && words.length >= 2
       ? {
           id: line === "ask" ? ASK_OPTION_ID : DO_OPTION_ID,
           kind: "offer",
           label: `${line === "ask" ? "Ask" : "Do"}: ${words}`,
           line,
-          select: () =>
-            whenDrawn(() => {
-              setDraft("");
-              begin(freshFacts());
-              start({ continues: undefined, earlier: [], line, typed: input.typed, words });
-            }),
+          select,
           step: { verb: line === "ask" ? "Ask" : "Do", words },
           words,
         }
       : undefined;
-  const row = step("do");
+  const row = step("do", () =>
+    whenDrawn(() => {
+      setDraft("");
+      begin(freshFacts());
+      start({ continues: undefined, earlier: [], line: "do", typed: input.typed, words });
+    })
+  );
   const chosen = input.line;
   const doLeads = row !== undefined && chosen === "do";
-  const askRow = !input.asks || input.keyOrTitle ? undefined : step("ask");
+  const onAsk = input.onAsk;
+  const askRow =
+    !input.asks || input.keyOrTitle || onAsk === undefined
+      ? undefined
+      : step("ask", () => onAsk(words));
   const ask = doLeads ? undefined : askRow;
   const onTop = doLeads ? row : (ask ?? (chosen === "ask" ? undefined : row));
   const unread = shown?.opened === true && shown.id !== undefined && run === undefined;

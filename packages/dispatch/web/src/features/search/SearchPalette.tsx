@@ -811,6 +811,7 @@ function PaletteDialog({
     keyOrTitle: named,
     line,
     login,
+    onAsk: (words) => toPanel(words),
     onReturn: setQuery,
     opens: "bar",
     place: scope.place,
@@ -1086,10 +1087,6 @@ function PaletteDialog({
     }
     if (row.kind === "offer") {
       if (row.id === NEW_ISSUE_OPTION_ID && press !== "plain") return;
-      if (row.id === ASK_OPTION_ID) {
-        toPanel(searchText);
-        return;
-      }
       row.select();
       return;
     }
