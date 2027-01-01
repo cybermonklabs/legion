@@ -90,6 +90,28 @@ func RefusedSubscriptionSubject(err error) (string, bool) {
 	return refusal.subject, refused
 }
 
+type notificationInboxKey struct {
+	conn  *nats.Conn
+	inbox string
+}
+
+func (c *Client) watchNotificationInbox(ctx context.Context, conn *nats.Conn, inbox string) (context.Context, func()) {
+	watched, cancel := context.WithCancelCause(ctx)
+	key := notificationInboxKey{conn: conn, inbox: inbox}
+	c.mu.Lock()
+	if c.notificationInboxes == nil {
+		c.notificationInboxes = make(map[notificationInboxKey]context.CancelCauseFunc)
+	}
+	c.notificationInboxes[key] = cancel
+	c.mu.Unlock()
+	return watched, func() {
+		c.mu.Lock()
+		delete(c.notificationInboxes, key)
+		c.mu.Unlock()
+		cancel(nil)
+	}
+}
+
 // ErrPublishUncertain is the outcome of a send on a connection that other sends share when NATS
 // refused a publish to the send's subject while the send was open, and neither a reply nor the
 // stream's acknowledgement came in. The server's refusal names the subject alone, and nats.go keeps
