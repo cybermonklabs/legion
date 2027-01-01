@@ -19,11 +19,12 @@ type searchPipelineInputs struct {
 	KeepWarmIdentity    string        `json:",omitempty"`
 	OneKeywordList      bool          `json:",omitempty"`
 	OneListRestricted   bool          `json:",omitempty"`
+	SkipsCommonWords    bool          `json:",omitempty"`
 }
 
 func SearchPipelineInputsOf(deps core.Deps) searchPipelineInputs {
 	inputs := searchPipelineInputs{BuildCommit: deps.BuildCommit, EmbeddedTextVersion: refs.EmbeddedTextVersion,
-		OneKeywordList: deps.SearchOneKeywordList, OneListRestricted: deps.SearchOneListRestricted}
+		OneKeywordList: deps.SearchOneKeywordList, OneListRestricted: deps.SearchOneListRestricted, SkipsCommonWords: deps.SearchSkipsCommonWords}
 	if deps.Embedder != nil {
 		inputs.EmbedderIdentity = deps.Embedder.Identity()
 	}
