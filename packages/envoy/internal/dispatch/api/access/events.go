@@ -37,6 +37,8 @@ var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or 
 			and ` + access.WorkflowWriterClause(`run.made_by`, liveEventReaderSQL) + `
 		offset 0))`
 
+const notControllerFeedSQL = `e.type <> '` + model.ControllerFeedEventType + `'`
+
 var eventLogSightSQL = `(e.type in ` + workflowRecordTypesSQL + ` or ` +
 	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL) + `)`
 
@@ -80,14 +82,15 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	prefix, args = core.NoRecordVisibility, arguments
+	prefix, condition, args = core.NoRecordVisibility, ` and `+notControllerFeedSQL, arguments
 	if viewer, held := core.ViewerFrom(ctx); caller.Credential != nil || held && !viewer.All {
 		credential, err := access.CredentialArgument(caller)
 		if err != nil {
 			return "", "", nil, err
 		}
 		args = append(args, credential)
-		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
+		prefix = workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args)))
+		condition += ` and ` + workflowRecordVisibleSQL
 		if core.ViewerHidesRows(ctx) {
 			sight := eventLogSightSQL
 			if access.AtOwnSignIn(caller) {
@@ -110,6 +113,8 @@ const directConversationEventsText = "A credential that names a person and lacks
 	"person, as it may not read the conversation itself (GET /api/v1/messages/{id}), unless its own session took part " +
 	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."
+
+const controllerFeedEventsText = " The log leaves out every controller.feed event, for every caller: Dispatch sends those only to the controller role of their project."
 
 const directConversationSessionSQL = `coalesce(nullif(e.payload->>'direct_session_id', ''),
 	substring(coalesce(nullif(e.payload->>'thread_target', ''), e.payload->>'target') from '^session:(.+)$'))`
