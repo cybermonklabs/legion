@@ -83,8 +83,9 @@ func (by CaseChoice) Stated() bool {
 }
 
 // PickCase answers the name of the case that an admitted request is for. viewer reads what the
-// caller sees, once and only where it is called: a choice that looks a thing up asks with it, and
-// answers a thing that the caller does not see with the refusal of one that is not there.
+// caller sees, and for a write by a token for results or a delegated one the project of that token
+// alone. It reads once and only where it is called: a choice that looks a thing up asks with it, and
+// answers a thing that it does not see with the refusal of one that is not there.
 type PickCase func(r *http.Request, sent *CaseFields, viewer func() (model.Viewer, error)) (string, error)
 
 func (by CaseChoice) mounted() CaseChoice {

@@ -318,11 +318,14 @@ func (served *routeSwitch) refusalOfTheLookUp(w http.ResponseWriter, admitted ad
 
 func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, body []byte) (*switchCase, *http.Request, error) {
 	r := admitted.request
-	read, dated := r, served.takers((*switchCase).answersAtACut) != ""
-	if dated && readsAtItsCut(core.ResolvedCredential(r.Context())) {
-		read, dated = withoutAsOf(r), false
+	read, storable, dated := r, r, served.takers((*switchCase).answersAtACut) != ""
+	if dated {
+		storable = withoutAsOf(r)
+		if readsAtItsCut(core.ResolvedCredential(r.Context())) {
+			read, dated = storable, false
+		}
 	}
-	if refusal := apiaccess.UnstorableParameter(read, core.PatternWildcards(served.route.Pattern)); refusal != nil {
+	if refusal := apiaccess.UnstorableParameter(storable, core.PatternWildcards(served.route.Pattern)); refusal != nil {
 		return nil, nil, refusal
 	}
 	query, err := url.ParseQuery(read.URL.RawQuery)
@@ -482,7 +485,7 @@ func (served *routeSwitch) viewer(r *http.Request) (model.Viewer, error) {
 		return viewer, err
 	}
 	sees := []string{}
-	if !tie.Lost() && (token.ResultsOnly || viewer.Reads(tie.Key())) {
+	if tie.Credential(viewer, token).Sees(tie.Key(), true) {
 		sees = append(sees, tie.Key())
 	}
 	viewer.All, viewer.Open, viewer.Restricted, viewer.Sees = false, false, true, sees

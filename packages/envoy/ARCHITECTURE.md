@@ -1277,6 +1277,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Of a rule that is a function, it compares only whether both rows state one.
   The switch asks the gates of the cases before it looks anything up or reads the body.
   Where the choice of the case looks a thing up, it sees what the caller sees, and for a write by a results token or a delegated one the project of that token alone.
+  A delegated token keeps the caller's view where a case that the request can reach states `DelegationRead`.
   A limited token that only some cases admit gets one refusal for each thing that is not for it, whether the thing is missing, hidden or of another kind.
   The limits are those of `RefuseLimitedToken`: a caller whom another rule refuses gets the refusal of that rule once the case is known.
 

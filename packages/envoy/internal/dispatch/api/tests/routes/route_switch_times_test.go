@@ -113,14 +113,14 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "give the token an end", `update agent_tokens set expires_at = now() + interval '1 day' where owner = $1`, apitest.BrokerTestPerson)
 	undecodable := func(t *testing.T, old, here string) {
 		t.Helper()
-		for pair, code := range map[string]string{"as_of=%zz": "INVALID_AS_OF", "as_of=" + cut.String() + ";x": "INVALID_AS_OF", "as_of=%00": "NUL_CHARACTER", "as_of=%ff": "INVALID_UTF8"} {
+		for _, pair := range []string{"as_of=%zz", "as_of=" + cut.String() + ";x", "as_of=%00", "as_of=%ff"} {
 			with := func(target string) string {
 				if strings.Contains(target, "?") {
 					return target + "&" + pair
 				}
 				return target + "?" + pair
 			}
-			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, code)
+			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, "INVALID_AS_OF")
 			if theirs, ours := read(with(old)), read(with(here)); answerOf(ours) != answerOf(theirs) {
 				t.Errorf("%s of a person: the switch answered %s\nthe address of the case %s", pair, answerOf(ours), answerOf(theirs))
 			}

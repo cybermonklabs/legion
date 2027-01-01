@@ -251,7 +251,7 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 		write       write
 		id          string
 	}{
-		{"a full member's token at a thing of its project", named(repeatsOpen, stranger), note, openNote},
+		{"a full member's token at a thing of an open project that it does not name", named(lookedUpThird, third), note, openNote},
 		{"a token for results at a thing of its private project, which its person does not see", results, note, hiddenNote},
 		{"a delegated token at a thing of its project", delegated(lookedUpThird, third), comment, otherNote},
 		{"a delegated token that tries a write in another open project", delegated(lookedUpThird, third), try, openNote},
@@ -270,7 +270,7 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 		{"a token for results at a thing of another hidden project", results, note, otherNote, false},
 		{"a token for results at a thing of an open project", results, note, openNote, false},
 		{"a token for results at a thing of an open project, with a member of another case", results, ofAVote, openNote, false},
-		{"a token for results that lost its project", token(losing, stranger), note, hiddenNote, false},
+		{"a token for results that lost its project, at a thing of an open project", token(losing, stranger), note, openNote, false},
 		{"a delegated token at a thing of another open project", delegated(lookedUpThird, third), comment, openNote, false},
 		{"a delegated token whose person does not see its project", delegated(repeatsHidden, stranger), comment, hiddenNote, false},
 		{"a full member's token that names a hidden project", named(repeatsHidden, stranger), note, hiddenNote, false},

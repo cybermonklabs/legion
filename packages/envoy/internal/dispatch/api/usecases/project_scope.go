@@ -70,8 +70,8 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 	}
 }
 
-// HeldToItsProject reports whether the scope gate holds a write of token at route to the one project that token names,
-// whatever else its person sees.
+// HeldToItsProject reports whether the kind of token alone holds its write at route to the one project that it names,
+// whatever else its person sees. The scope gate asks the route's Scope and OwnProjectOnly beside it.
 func HeldToItsProject(token *model.Credential, route *core.ApiRoute) bool {
 	return token != nil && token.ResultsOnly || writesByDelegation(token, route)
 }

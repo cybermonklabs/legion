@@ -185,9 +185,9 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 				faultUpload
 			}{}
 		}, words: []string{"its switch reads issue from a body that is no JSON"}},
-		{name: "a target in the query and in the form of an upload", row: faultUploads, change: func(row *core.RouteRowForTest) {
+		{name: "a target in the query and, in another spelling, in the form of an upload", row: faultUploads, change: func(row *core.RouteRowForTest) {
 			row.Body.Type = struct {
-				Issue string `json:"issue"`
+				Issue string `json:"Issue"`
 				faultUpload
 			}{}
 			for name := range row.Cases {
