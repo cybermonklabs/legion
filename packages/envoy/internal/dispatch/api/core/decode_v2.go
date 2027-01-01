@@ -45,6 +45,7 @@ var ClosedSets = map[string][]string{
 	"all_or_ask_state": slices.Concat([]string{asks.StateAll}, pmdoc.AskStateChoices),
 	"urgency":          pmdoc.AskUrgencyChoices,
 	"urgency_filter":   slices.Concat(pmdoc.AskUrgencyChoices, []string{QueryNone}),
+	"held_reason":      model.HeldMessageReasons,
 }
 
 type queryFilterParts interface {

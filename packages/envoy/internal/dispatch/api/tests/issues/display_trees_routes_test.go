@@ -292,6 +292,7 @@ var plainTextFields = []plainTextField{
 	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
 	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
+	{core.HeldMessages{}, "Reason", plainFixedWord},
 	{core.GoingActionV2{}, "Description", plainProgramWords},
 	{envoy.Session{}, "MachineLabel", plainProgramWords},
 	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
