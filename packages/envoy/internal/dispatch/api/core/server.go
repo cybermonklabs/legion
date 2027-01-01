@@ -274,7 +274,7 @@ type Deps struct {
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
 	// DashboardAssets is the store of the files every dashboard build published, its source maps
-	// among them, which GET /api/v2/source-maps/{file} reads (getSourceMap). routes.BuildAppContext
+	// among them, which GET /assets/{chunk}.js.map reads (platform.SourceMapRoute). routes.BuildAppContext
 	// adapts the router's asset store to it; nil, as in the Go test rigs that build no store,
 	// answers every map 404.
 	DashboardAssets DashboardAssets

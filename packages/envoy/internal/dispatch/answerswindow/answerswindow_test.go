@@ -92,7 +92,7 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	}
 	since := newest.Add(-answerswindow.Length)
 
-	rows, err := database.Pool.Query(ctx, answerswindow.SessionsQuery, since)
+	rows, err := database.Pool.Query(ctx, answerswindow.SessionsQuery("event_delivery"), since)
 	if err != nil {
 		t.Fatalf("count each session's deliveries: %v", err)
 	}
@@ -123,5 +123,12 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	want := answerswindow.Subjects{Since: since.UTC(), Old: wantCounted[4], Most: wantCounted[3], Fewest: wantCounted[0]}
 	if !reflect.DeepEqual(subjects, want) {
 		t.Errorf("Read answers %+v, want %+v", subjects, want)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `drop view public.event_delivery`); err != nil {
+		t.Fatalf("take the window back to a schema with no view event_delivery: %v", err)
+	}
+	if subjects, err := answerswindow.Read(ctx, database.Pool); err != nil || !reflect.DeepEqual(subjects, want) {
+		t.Errorf("Read answers %+v (%v) over the columns of events, want %+v", subjects, err, want)
 	}
 }
