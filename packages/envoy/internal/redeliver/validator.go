@@ -46,6 +46,10 @@ const (
 	// validatorIndexParts bounds the keys of the index, which names at most validatorPages pages.
 	validatorIndexParts   = (1 + validatorPages*validatorIndexEntryBytes + validatorPartBytes - 1) / validatorPartBytes
 	validatorIndexVersion = 1
+	// validatorRefreshAge is how old a kept answer may be at a Load before the Load saves it again,
+	// the same answer with fresh keys, so that a page GitHub keeps answering 304, which saves
+	// nothing, is not removed by the bucket's TTL, 72 hours (topology/topology.go): a third of it.
+	validatorRefreshAge = 24 * time.Hour
 )
 
 var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps")
@@ -82,14 +86,25 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // sweep that reads P pages and saves S of them makes P+S reads and 2*S writes of these keys. It
 // keeps in memory the IDs of the pages loaded since its last Save, at most validatorPages.
 //
-// Named limits: a page's answer lasts 72 hours from its last full answer, the bucket's TTL, by
-// which time GitHub no longer keeps the deliveries it listed. After a restart the pages the last
+// Refresh: a Load that finds a page's answer saved validatorRefreshAge ago or more saves it again,
+// the same answer under fresh keys, before the client sends the page's conditional read, so that
+// an answer GitHub keeps confirming with 304s, which save nothing (githubapp.KeepDurably), outlives
+// the bucket's TTL as main's memory did. It sends GitHub nothing. A refresh is a Save: typically 1
+// read and 2 writes, at most the Save bounds above; it happens at most once per page per
+// validatorRefreshAge, so a sweep that reads P pages makes at most P refreshes, and a page read
+// every sweep at most one a day. A refresh that fails leaves the answer loaded, and the next Load
+// tries again.
+//
+// Named limits: a page no Load reads in the 48 hours between validatorRefreshAge and the bucket's
+// 72-hour TTL after its last save loses its answer to the TTL, and its next read is answered in
+// full. After a restart the pages the last
 // process loaded since its last Save keep the places its last Save gave them, which matters only
 // past the bounds. Two processes that save at once can each write the index; a page one of them
 // leaves out keeps its keys until the TTL. The handle open answers is kept until a read or write
 // of it fails.
 func ListingValidator(open func(context.Context) (bus.KeyValue, error), hook string) githubapp.DurableRead {
-	return &listingValidator{open: open, key: (&Sweeper{Hook: hook}).key(validatorKey), maxPages: validatorPages, maxBytes: validatorBytes}
+	return &listingValidator{open: open, key: (&Sweeper{Hook: hook}).key(validatorKey), maxPages: validatorPages, maxBytes: validatorBytes,
+		refreshAge: validatorRefreshAge, now: time.Now}
 }
 
 type listingValidator struct {
@@ -97,6 +112,9 @@ type listingValidator struct {
 	key      string
 	maxPages int
 	maxBytes int64
+	// refreshAge is validatorRefreshAge, and now the clock a save's time is read from.
+	refreshAge time.Duration
+	now        func() time.Time
 
 	mu     sync.Mutex
 	kv     bus.KeyValue
@@ -211,9 +229,9 @@ func (v *listingValidator) remove(ctx context.Context, kv bus.KeyValue, key stri
 }
 
 // splitParts splits value into the values of at most limit keys: the first holds read, the count
-// of keys and the SHA-256 of value, then value's first validatorPartBytes; each later key holds
-// value's next validatorPartBytes.
-func splitParts(read string, value []byte, limit int) ([][]byte, error) {
+// of keys, savedAt in Unix milliseconds and the SHA-256 of value, then value's first
+// validatorPartBytes; each later key holds value's next validatorPartBytes.
+func splitParts(read string, value []byte, limit int, savedAt time.Time) ([][]byte, error) {
 	count := max(1, (len(value)+validatorPartBytes-1)/validatorPartBytes)
 	if count > limit {
 		return nil, fmt.Errorf("%w: %d bytes, past %d keys of %d", errValidatorTooLarge, len(value), limit, validatorPartBytes)
@@ -222,6 +240,7 @@ func splitParts(read string, value []byte, limit int) ([][]byte, error) {
 	head := binary.AppendUvarint(nil, uint64(len(read)))
 	head = append(head, read...)
 	head = binary.AppendUvarint(head, uint64(count))
+	head = binary.AppendUvarint(head, uint64(max(savedAt.UnixMilli(), 0)))
 	head = append(head, digest[:]...)
 	parts := make([][]byte, count)
 	for i := range count {
@@ -234,49 +253,62 @@ func splitParts(read string, value []byte, limit int) ([][]byte, error) {
 	return parts, nil
 }
 
-// cutHead reads a first key's value: the read it keeps, its count of keys, the SHA-256 of the
-// whole value and the first key's share of it.
-func cutHead(head []byte, limit int) (read string, count int, digest [sha256.Size]byte, data []byte, ok bool) {
+// cutHead reads a first key's value: the read it keeps, its count of keys, when it was saved, the
+// SHA-256 of the whole value and the first key's share of it.
+func cutHead(head []byte, limit int) (read string, count int, savedAt time.Time, digest [sha256.Size]byte, data []byte, ok bool) {
 	length, n := binary.Uvarint(head)
 	if n <= 0 || length > uint64(len(head)-n) {
-		return "", 0, digest, nil, false
+		return "", 0, savedAt, digest, nil, false
 	}
 	read, head = string(head[n:n+int(length)]), head[n+int(length):]
 	parts, n := binary.Uvarint(head)
-	if n <= 0 || parts < 1 || parts > uint64(limit) || len(head)-n < sha256.Size {
-		return "", 0, digest, nil, false
+	if n <= 0 || parts < 1 || parts > uint64(limit) {
+		return "", 0, savedAt, digest, nil, false
+	}
+	head = head[n:]
+	millis, n := binary.Uvarint(head)
+	if n <= 0 || millis > 1<<50 || len(head)-n < sha256.Size {
+		return "", 0, savedAt, digest, nil, false
 	}
 	head = head[n:]
 	copy(digest[:], head[:sha256.Size])
-	return read, int(parts), digest, slices.Clone(head[sha256.Size:]), true
+	return read, int(parts), time.UnixMilli(int64(millis)), digest, slices.Clone(head[sha256.Size:]), true
 }
 
-// readParts reads the value keys keeps for read: the value, the first key's revision and the count
-// of keys the first key names. The value is nil where none is kept, the value kept is another
-// read's, or its keys do not hold it whole.
-func (v *listingValidator) readParts(ctx context.Context, kv bus.KeyValue, keys func(int) string, read string, limit int) ([]byte, uint64, int, error) {
+// keptValue is what readParts read: the value, nil where none is kept, the value kept is another
+// read's, or its keys do not hold it whole; the first key's revision; the count of keys the first
+// key names; and when the value was saved.
+type keptValue struct {
+	value    []byte
+	revision uint64
+	count    int
+	savedAt  time.Time
+}
+
+// readParts reads the value keys keeps for read.
+func (v *listingValidator) readParts(ctx context.Context, kv bus.KeyValue, keys func(int) string, read string, limit int) (keptValue, error) {
 	head, revision, err := v.get(ctx, kv, keys(0))
 	if err != nil || head == nil {
-		return nil, 0, 0, err
+		return keptValue{}, err
 	}
-	kept, count, digest, value, ok := cutHead(head, limit)
+	kept, count, savedAt, digest, value, ok := cutHead(head, limit)
 	if !ok {
-		return nil, 0, 0, nil
+		return keptValue{}, nil
 	}
 	if kept != read {
-		return nil, 0, count, nil
+		return keptValue{count: count}, nil
 	}
 	for part := 1; part < count; part++ {
 		data, _, err := v.get(ctx, kv, keys(part))
 		if err != nil {
-			return nil, 0, count, err
+			return keptValue{count: count}, err
 		}
 		value = append(value, data...)
 	}
 	if sha256.Sum256(value) != digest {
-		return nil, 0, count, nil
+		return keptValue{count: count}, nil
 	}
-	return value, revision, count, nil
+	return keptValue{value: value, revision: revision, count: count, savedAt: savedAt}, nil
 }
 
 // writeParts writes parts under keys, the later keys first, then deletes the keys past them up to
@@ -363,16 +395,22 @@ func (v *listingValidator) Load(ctx context.Context, read string) ([]byte, uint6
 		return nil, 0, err
 	}
 	page := readID(read)
-	value, revision, _, err := v.readParts(ctx, kv, v.pageKeys(page), read, validatorParts)
-	if err != nil || value == nil {
+	kept, err := v.readParts(ctx, kv, v.pageKeys(page), read, validatorParts)
+	if err != nil || kept.value == nil {
 		return nil, 0, err
 	}
 	v.use(page)
-	return value, revision, nil
+	if v.refreshAge > 0 && v.now().Sub(kept.savedAt) >= v.refreshAge {
+		if revision, err := v.Save(ctx, read, kept.value); err == nil {
+			return kept.value, revision, nil
+		}
+	}
+	return kept.value, kept.revision, nil
 }
 
 func (v *listingValidator) Save(ctx context.Context, read string, value []byte) (uint64, error) {
-	parts, err := splitParts(read, value, validatorParts)
+	now := v.now()
+	parts, err := splitParts(read, value, validatorParts, now)
 	if err != nil {
 		return 0, err
 	}
@@ -380,24 +418,24 @@ func (v *listingValidator) Save(ctx context.Context, read string, value []byte) 
 	if err != nil {
 		return 0, err
 	}
-	raw, _, indexKeys, err := v.readParts(ctx, kv, v.indexKeys, "", validatorIndexParts)
+	index, err := v.readParts(ctx, kv, v.indexKeys, "", validatorIndexParts)
 	if err != nil {
 		return 0, err
 	}
+	raw, indexKeys := index.value, index.count
 	entries := decodeIndex(raw)
 	page := readID(read)
 	surplus := 0
 	if at := slices.IndexFunc(entries, func(entry validatorEntry) bool { return entry.page == page }); at >= 0 {
 		surplus = int(entries[at].parts)
 	}
-	now := time.Now()
 	saved := validatorEntry{page: page, charge: uint32(len(read) + len(value) + validatorEntryBytes), parts: uint8(len(parts)), savedAt: minuteOf(now)}
 	kept, evicted := v.place(entries, saved, v.takeUsed(), minuteOf(now.Add(-retention)))
 	// The index names the page before its keys hold the answer, and drops an evicted page before
 	// its keys go: a Load between finds the page's earlier answer or none, whose head does not
 	// match, and takes nothing.
 	if index := encodeIndex(kept); !bytes.Equal(index, raw) {
-		indexParts, err := splitParts("", index, validatorIndexParts)
+		indexParts, err := splitParts("", index, validatorIndexParts, now)
 		if err != nil {
 			return 0, err
 		}

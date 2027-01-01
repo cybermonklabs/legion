@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -130,5 +131,57 @@ func TestTheListingValidatorsKeepTheMostRecentPagesWithinTheirBounds(t *testing.
 	}
 	if got := keys(); got != 1+3 {
 		t.Errorf("the bucket holds %d validator keys within the charge of 3 one-key pages, want 4", got)
+	}
+}
+
+// D2 past the bucket's TTL: main's Dispatch kept a listing page's answer in memory for the life of
+// its process, and answered each read of an unchanged page with a 304, which saved nothing and
+// counted nothing. The bucket removes a value 72 hours after its write, so a Load that finds a kept
+// answer past its refresh age saves it again under fresh keys. Here the bucket's TTL is 3 seconds
+// and the refresh age 1 second, on the real clock the bucket's TTL runs on, and the page is only
+// loaded, as a page GitHub answers 304 is, for three TTLs: it must load every time, each refresh a
+// new revision, at most one per refresh age. Fails with the control that drops the refresh
+// (controls/round3/validator-no-refresh.patch): the TTL removes the answer, and the next read of
+// the page would go out unconditional, a 200 that counts.
+func TestAListingPageReadUnchangedPastTheBucketsTTLKeepsItsAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	const ttl, refreshAge = 3 * time.Second, time.Second
+	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "validator_ttl", History: 1, TTL: ttl}); err != nil {
+		t.Fatalf("create a bucket with a %s TTL: %v", ttl, err)
+	}
+	kv, err := bus.OpenKeyValue(ctx, conn, js, "validator_ttl")
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	store := &listingValidator{open: func(context.Context) (bus.KeyValue, error) { return kv, nil }, key: validatorKey,
+		maxPages: validatorPages, maxBytes: validatorBytes, refreshAge: refreshAge, now: time.Now}
+	read := "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?per_page=100"
+	if _, err := store.Save(ctx, read, []byte("page")); err != nil {
+		t.Fatalf("save the page: %v", err)
+	}
+	start := time.Now()
+	revisions, loads := map[uint64]bool{}, 0
+	for time.Since(start) < 3*ttl {
+		time.Sleep(700 * time.Millisecond)
+		value, revision, err := store.Load(ctx, read)
+		if err != nil || string(value) != "page" || revision == 0 {
+			t.Fatalf("%s after the page's full answer, with only loads since, it loads %q at revision %d (%v), want the kept answer: the bucket's TTL removed it",
+				time.Since(start).Round(time.Millisecond), value, revision, err)
+		}
+		revisions[revision] = true
+		loads++
+	}
+	refreshes, most := len(revisions)-1, int(time.Since(start)/refreshAge)+1
+	if refreshes < 2 || refreshes > most || refreshes > loads {
+		t.Errorf("%d loads over %s made %d refreshes, want at least 2 and at most one per refresh age, %d",
+			loads, time.Since(start).Round(time.Millisecond), refreshes, most)
 	}
 }

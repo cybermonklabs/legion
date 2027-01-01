@@ -67,8 +67,9 @@ const durableFlate = 1
 // (packDurable) so that any answer memory keeps can be kept there too: before such a read the
 // client loads the read's answer from store and takes it where memory holds none for the read or
 // store holds one saved since the client last loaded or saved it; after GitHub answers the read in
-// full with an ETag, the client saves that answer. A 304 saves nothing. Each such read therefore
-// costs at most one Load and one Save.
+// full with an ETag, the client saves that answer. A 304 saves nothing here: the store keeps an
+// answer GitHub keeps confirming alive itself (redeliver.ListingValidator saves again an answer a
+// Load finds past its refresh age). Each such read therefore costs at most one Load and one Save.
 //
 // Named limit: a Load or Save that fails, times out or finds a value it cannot read is logged and
 // leaves the read to memory alone. So a read whose answer was not kept sends no validator and is
