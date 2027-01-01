@@ -156,6 +156,8 @@ func (*SessionConsumers) requeueHooksNow() requeueHooks { return requeueHooks{} 
 
 func (requeueHooks) afterShortAckWait(short, _ time.Duration) time.Duration { return short }
 
+func (requeueHooks) afterShortUpdate(_ context.Context, err error) error { return err }
+
 func (requeueHooks) aroundWait(_ context.Context, wait func() error) func() error { return wait }
 
 type pullTestHooks struct{}

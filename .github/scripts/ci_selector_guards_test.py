@@ -438,11 +438,13 @@ class RequiredTest(RequiredFixture):
             ('packages/envoy/cmd/dispatch', server), ('packages/envoy/cmd/dispatch/routes', server),
             ('packages/envoy/internal/dispatch', server), ('packages/envoy/internal/dispatch/api', server),
             ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
-            ('packages/envoy/checks/subject-order', set()),
         ):
             with self.subTest(changed=changed):
                 self.assertEqual(expected, selector['related_targets']({changed}, definitions, set(), False))
                 self.assertEqual(bool(expected), selector['changes_envoy_module']({changed}))
+        order = {'packages/envoy/checks/subject-order'}
+        self.assertEqual(set(), selector['related_targets'](order, definitions, set(), False))
+        self.assertTrue(selector['changes_envoy_module'](order))
 
     def test_a_change_of_a_release_list_selects_the_import_checks_alone(self):
         order = 'packages/envoy/checks/subject-order'

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -98,7 +96,7 @@ func TestAProductionBuildReadsNoTestSetting(t *testing.T) {
 		flags[i] = "-X main." + setting + "=unread"
 	}
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-production", Flags: []string{"-ldflags", strings.Join(flags, " ")}})
-	out, err := exec.CommandContext(testwait.Context(t), binary, "settings").CombinedOutput()
+	out, err := dispatchCommand(t, binary, nil, "settings").CombinedOutput()
 	if err != nil || strings.Contains(string(out), "Build=") {
 		t.Fatalf("a production Dispatch given values for the test settings: %v, want it to run and name none of them:\n%.2000s", err, out)
 	}

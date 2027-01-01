@@ -36,6 +36,7 @@ go_library(
         "awareness_limit.go",
         "awareness_relay.go",
         "awareness_room.go",
+        "awareness_seal.go",
         "block_index.go",
         "block_index_roll.go",
         "block_index_testhooks.go",
@@ -184,6 +185,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/envoybus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -461,6 +463,7 @@ go_test(
         "awareness_relay_race_test.go",
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
+        "awareness_seal_test.go",
         "backfill_order_test.go",
         "batch_cost_hooks_test.go",
         "batch_generated_test.go",

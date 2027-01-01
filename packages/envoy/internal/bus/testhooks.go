@@ -3,6 +3,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"runtime"
@@ -594,6 +595,10 @@ type requeueHooks struct {
 	hold  func(ctx context.Context) error
 }
 
+func (s *SessionConsumers) SetRecordFault(fault func(sessionID string) error) {
+	setForTest(s, &s.recordFault, fault)
+}
+
 func (s *SessionConsumers) requeueHooksNow() requeueHooks { return readForTest(s, &s.requeueHooks) }
 
 func (h requeueHooks) afterShortAckWait(short, own time.Duration) time.Duration {
@@ -601,6 +606,13 @@ func (h requeueHooks) afterShortAckWait(short, own time.Duration) time.Duration 
 		return own
 	}
 	return short
+}
+
+func (h requeueHooks) afterShortUpdate(ctx context.Context, err error) error {
+	if h.hold == nil || !errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
+		return err
+	}
+	return cmp.Or(h.hold(ctx), err)
 }
 
 func (h requeueHooks) aroundWait(ctx context.Context, wait func() error) func() error {
