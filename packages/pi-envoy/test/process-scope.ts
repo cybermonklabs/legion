@@ -339,6 +339,7 @@ export function useSimProcesses(
       ...fixture.pi,
       on: (event, handler) =>
         fixture.pi.on(event, async (data, context) => {
+          if ((event as string) === "session_shutdown" && !process.alive()) return;
           if ((event as string) === "message_end") write(writtenLine(data));
           return await handler(data, context);
         }),
