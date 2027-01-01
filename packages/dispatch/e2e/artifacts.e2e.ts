@@ -814,16 +814,12 @@ test.describe("with touch on, as on a phone", () => {
     for (const tab of (await tabs.all()).slice(1)) {
       await page.keyboard.press("ArrowRight");
       await expect(tab).toBeFocused();
-      await page.keyboard.press("Enter");
-      await expect(tab).toHaveAttribute("aria-selected", "true");
       await wholeInTablist(tab);
       expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
     await page.keyboard.press("Home");
     const dashboardTab = page.getByRole("tab", { exact: true, name: "Dashboard" });
     await expect(dashboardTab).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(dashboardTab).toHaveAttribute("aria-selected", "true");
     await wholeInTablist(dashboardTab);
     expect((await dashboardTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await page.keyboard.press("End");

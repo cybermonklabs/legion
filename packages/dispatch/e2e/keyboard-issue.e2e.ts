@@ -194,8 +194,8 @@ test("on an issue, Priorities and a project, an arrow key, Home and End move the
       const tabs = page.getByRole("tablist", { exact: true, name }).getByRole("tab");
       const open = tabs.and(page.locator("[aria-selected=true]"));
       await expect(open).toHaveCount(1);
-      const first = await tabs.evaluateAll((row) =>
-        row.findIndex((tab) => tab.getAttribute("aria-selected") === "true")
+      const first = await open.evaluate((tab) =>
+        [...(tab.parentElement?.children ?? [])].indexOf(tab)
       );
       const last = (await tabs.count()) - 1;
       const before = page.url();

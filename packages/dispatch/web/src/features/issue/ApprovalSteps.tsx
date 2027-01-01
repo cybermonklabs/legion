@@ -84,7 +84,6 @@ function StepState({
   entry,
   primaryArtifactId,
   primaryPageVersion,
-  size,
   versions,
 }: {
   actions: boolean;
@@ -93,7 +92,6 @@ function StepState({
   entry: StepEntry;
   primaryArtifactId: string;
   primaryPageVersion: number | undefined;
-  size: "compact" | "default";
   versions: ApprovalVersions | undefined;
 }): ReactNode {
   const page = usePageWords();
@@ -249,7 +247,6 @@ export function ApprovalSteps({
               entry={entry}
               primaryArtifactId={primaryArtifactId}
               primaryPageVersion={primaryPageVersion}
-              size={size}
               versions={versions}
             />
           </li>
