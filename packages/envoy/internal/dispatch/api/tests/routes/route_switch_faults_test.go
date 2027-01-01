@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -376,5 +377,43 @@ func TestTheCompositionTakesARouteWithCases(t *testing.T) {
 	var index strings.Builder
 	if err := api.WriteRouteIndexOf(&index, 2, composed); err != nil || !strings.Contains(index.String(), route.Pattern()) {
 		t.Errorf("the index of the API does not name %s: %v", route.Pattern(), err)
+	}
+}
+
+// The start holds the grants of each case to the rules for the limited tokens, as it holds those of
+// a route. The address of a case states none, so a start that judged the addresses alone would take
+// any grant.
+func TestTheServerStartsWithNoCaseThatGrantsALimitedTokenTooMuch(t *testing.T) {
+	t.Parallel()
+	for _, stated := range []struct {
+		name, said string
+		change     func(entry *core.RouteRowForTest)
+	}{
+		{name: "no grant", change: func(*core.RouteRowForTest) {}},
+		{name: "states of an approve-only token without the grant",
+			said:   "POST /api/v2/issues/{key}/made-up-notes limits what an approve-only token may do there and does not state ApproveOnly",
+			change: func(entry *core.RouteRowForTest) { entry.ApproveStates = []string{"open"} }},
+		{name: "a state of a delegation-only token without the operation",
+			said:   "POST /api/v2/issues/{key}/made-up-notes names no text answer operation",
+			change: func(entry *core.RouteRowForTest) { entry.DelegationState = "open" }},
+	} {
+		t.Run(stated.name, func(t *testing.T) {
+			t.Parallel()
+			row := faultPosts()
+			changeCase(&row, "note", func(held *core.Case) { stated.change(&held.Entry) })
+			registries := testserver.RegistriesWithRows(func(*core.Server) core.RouteRow { return row })
+			var said string
+			func() {
+				defer func() {
+					if refused := recover(); refused != nil {
+						said = fmt.Sprint(refused)
+					}
+				}()
+				api.RegistryRoutesForTest(core.Deps{}, registries, core.ModuleAPI)
+			}()
+			if stated.said == "" && said != "" || !strings.Contains(said, stated.said) {
+				t.Errorf("the start said %q, want %q", said, stated.said)
+			}
+		})
 	}
 }

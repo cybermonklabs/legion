@@ -136,6 +136,7 @@ func answerOf(answer *httptest.ResponseRecorder) string {
 // A choice that looks a thing up tells nobody more than the address of the case does: who has no
 // credential reaches no look-up, a hidden thing is a missing one, and a token that may write one
 // kind alone reads the same refusal for every id that is not of that kind and for one that is missing.
+// An id that the store can't hold is looked up for nobody.
 func TestALookUpOfTheCaseTellsNoCallerWhatTheAddressOfTheCaseHid(t *testing.T) {
 	t.Parallel()
 	rig := newLookUpRig(t)
@@ -151,6 +152,12 @@ func TestALookUpOfTheCaseTellsNoCallerWhatTheAddressOfTheCaseHid(t *testing.T) {
 	stranger := agentHolding(t, rig.BrokerTokenRig, "an agent of another person", func(says *ciphertoken.Introspection) {
 		says.Person, says.Projects = "stranger@example.com", []string{repeatsOpen}
 	})
+	looked := rig.looked.Load()
+	requireRefused(t, "an id that holds a zero byte", stranger.send(t, address, map[string]any{"id": "note\x00", "text": "Hello."}, uuid.NewString()),
+		http.StatusBadRequest, "NUL_CHARACTER", "id")
+	if rig.looked.Load() != looked {
+		t.Error("an id that holds a zero byte was looked up")
+	}
 	missing := stranger.send(t, address, map[string]any{"id": "note-missing", "text": "Hello."}, uuid.NewString())
 	requireRefused(t, "a missing thing", missing, http.StatusNotFound, "ISSUE_NOT_FOUND")
 	for _, id := range []string{hiddenNote, hiddenVote} {
