@@ -227,9 +227,13 @@ func runGuardedOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envo
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	worker := &startupState{ctx: ctx, natsClient: shared, database: database,
-		env:  envGetter(map[string]string{"NATS_NKEY_SEED": seed}),
-		boot: bootConfig{Roles: dispatchroles.All, ControllerDeliveryGate: true}}
+	env := envGetter(map[string]string{"NATS_NKEY_SEED": seed})
+	credential, _, credentialErr := resolveNATSCredential(env)
+	if credentialErr != nil {
+		t.Fatalf("resolve the worker's NATS credential: %v", credentialErr)
+	}
+	worker := &startupState{ctx: ctx, natsClient: shared, database: database, env: env,
+		boot: bootConfig{Roles: dispatchroles.All, ControllerDeliveryGate: true, NATSCredential: credential}}
 	stop, err := worker.startControllerDeliveryService("guarded-outbox", []string{url})
 	if err != nil {
 		t.Fatalf("start the worker's controller delivery service: %v", err)

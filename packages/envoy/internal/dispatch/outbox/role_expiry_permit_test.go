@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -29,7 +30,7 @@ func TestAnExpirySendHeldAtBrokerCommitCannotReachANewController(t *testing.T) {
 		beforeHold int
 	}{
 		{name: "original"},
-		{name: "synchronous stand-in", clientCap: 2048},
+		{name: "synchronous stand-in", clientCap: native.OriginHeaderRoomBytes + 2048},
 		{name: "asynchronous stand-in", streamCap: 2048, beforeHold: 1},
 	} {
 		t.Run(trial.name, func(t *testing.T) {
