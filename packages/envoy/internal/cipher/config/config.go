@@ -3578,9 +3578,8 @@ func load(getenv func(string) string, options loadOptions) (Config, error) {
 	if cfg.SessionHandovers, err = ParseSessionHandovers(getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
-	const moveLegacySetting = "BROKER_LEGACY_SESSION_MOVE_ACCOUNT"
-	if account := getenv(moveLegacySetting); account != "" {
-		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(moveLegacySetting, account, account); err != nil {
+	if account := getenv(sessionMoveLegacyAccountSetting); account != "" {
+		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(sessionMoveLegacyAccountSetting, account, account); err != nil {
 			return Config{}, err
 		}
 	}

@@ -374,7 +374,7 @@ func TestAccessDigestTracksSessionAuthority(t *testing.T) {
 		setting, before, after string
 		values                 func() map[string]string
 	}{
-		{"BROKER_SESSION_MOVE_LEGACY_ACCOUNT", "system:serviceaccount:example-legacy:old-session", "system:serviceaccount:example-legacy:new-session", personPodsEnv},
+		{"BROKER_LEGACY_SESSION_MOVE_ACCOUNT", "system:serviceaccount:example-legacy:old-session", "system:serviceaccount:example-legacy:new-session", personPodsEnv},
 		{"BROKER_GOOGLE_SESSION_SECRETS", key + "1", key + "2", validEnv},
 	} {
 		t.Run(row.setting, func(t *testing.T) {
@@ -386,6 +386,20 @@ func TestAccessDigestTracksSessionAuthority(t *testing.T) {
 				t.Errorf("changing %s from %q to %q left the loaded access digest unchanged", row.setting, row.before, row.after)
 			}
 		})
+	}
+}
+
+func TestAccessDigestIgnoresTheRemovedLegacySessionMoveSetting(t *testing.T) {
+	values := personPodsEnv()
+	values["BROKER_LEGACY_SESSION_MOVE_ACCOUNT"] = "system:serviceaccount:example-legacy:live"
+	before := loadAccessDigestConfig(t, values).AccessDigest
+	values["BROKER_SESSION_MOVE_LEGACY_ACCOUNT"] = "system:serviceaccount:example-legacy:ignored"
+	if after := loadAccessDigestConfig(t, values).AccessDigest; after != before {
+		t.Error("setting the removed legacy account changed the access digest")
+	}
+	values["BROKER_LEGACY_SESSION_MOVE_ACCOUNT"] = "system:serviceaccount:example-legacy:other"
+	if after := loadAccessDigestConfig(t, values).AccessDigest; after == before {
+		t.Error("setting the removed name hid a change to the live legacy account from the access digest")
 	}
 }
 

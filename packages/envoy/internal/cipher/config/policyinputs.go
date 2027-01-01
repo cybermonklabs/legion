@@ -16,6 +16,7 @@ import (
 )
 
 const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"
+const sessionMoveLegacyAccountSetting = "BROKER_LEGACY_SESSION_MOVE_ACCOUNT"
 
 var optionalPolicySettings = []string{
 	"BROKER_SECRETS_STORE", secretstore.SecondPrefixVariable,
@@ -75,7 +76,7 @@ var accessSettings = []string{
 	"BROKER_POD_OPERATORS", "BROKER_POD_REGISTRARS", "BROKER_RESTRICTED_POD_SERVICES",
 	ordinaryGradeSetting,
 	requesterPlacementsSetting,
-	"BROKER_SERVICE_ACCOUNT_MINT_SOURCES", "BROKER_SESSION_ACCOUNT_PAIRS", "BROKER_SESSION_HANDOVERS", "BROKER_SESSION_MOVE_LEGACY_ACCOUNT",
+	"BROKER_SERVICE_ACCOUNT_MINT_SOURCES", "BROKER_SESSION_ACCOUNT_PAIRS", "BROKER_SESSION_HANDOVERS", sessionMoveLegacyAccountSetting,
 	"BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_VM_INSTANCES", "BROKER_VM_PROJECTS",
 	// Who is in a group, whose pods act for a person, and who decides for one.
 	"BROKER_DIRECTORY_ACCOUNT", "BROKER_DIRECTORY_URL",

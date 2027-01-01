@@ -1384,7 +1384,7 @@ go_test_part(
         ":go_files",
         "//packages/envoy/internal/cipher/requests:go_files",
         "//packages/envoy/internal/cipher/store:go_files",
-    ] + [":broker-" + fault for fault in _ROLLOUT_FAULTS],
+    ] + ["testdata/rollout/%s.patch" % fault for fault in _ROLLOUT_FAULTS] + [":broker-" + fault for fault in _ROLLOUT_FAULTS],
     deadline = 60,
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
