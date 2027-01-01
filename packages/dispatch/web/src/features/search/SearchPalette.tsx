@@ -102,7 +102,6 @@ import {
   kindLabel,
   optionId,
   searchOperators,
-  searchResultKind,
   searchResultProse,
   snippetCut,
   stepActive,
