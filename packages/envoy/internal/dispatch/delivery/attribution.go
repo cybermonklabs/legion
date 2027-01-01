@@ -94,7 +94,10 @@ import (
 // read of its own, so a verdict reached before both are known says nothing about the stored issue,
 // and applying it would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
-// hold an issue. The rule a head write stores follows from the issue the row ends with
+// hold an issue. A row whose ids stay unknown, as one written before Dispatch kept them, keeps its
+// issue by its name alone. A results read that crosses names takes no row without an id (api/core's
+// mergedIn, workflowstore's sameRepository), and one that does not takes its walk's rows by name, as
+// main does, so neither tells a repository that took the name from the one that had it by such a row. The rule a head write stores follows from the issue the row ends with
 // (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
 // A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
 // issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
@@ -585,6 +588,21 @@ func RepositoryIDHeld(ctx context.Context, q store.Queryer, issue string, reposi
 		return false, "", fmt.Errorf("read why %s's project holds no GitHub repository id %d: %w", issue, repositoryID, err)
 	}
 	return false, cmp.Or(reasons[issue], "the issue "+issue+" is not stored"), nil
+}
+
+// IssueRepositoryID is GitHub's id that issue's project recorded for the repository the issue
+// resolves to (project_repository_ids, recordProjectRepositoryIDs), the id attributionHeld holds
+// the issue's pull requests by, and 0 where it recorded none or the issue resolves to none.
+func IssueRepositoryID(ctx context.Context, q store.Queryer, issue string) (int64, error) {
+	var id int64
+	err := q.QueryRow(ctx, `with recursive subjects as (select $1::text as key), `+refs.IssueRepoTerms+`
+		select coalesce((select b.repository_id from project_repository_ids b
+			where not `+refs.IssueRepoTooDeep+` and b.project = i.project_key and b.repo = lower(`+refs.IssueRepoResolved+`)), 0)
+		from issues i `+refs.IssueRepoJoin+` where i.key = $1`, issue).Scan(&id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("read the GitHub repository id %s's project recorded: %w", issue, err)
+	}
+	return id, nil
 }
 
 var attributionOneColumns = attributionColumns{
