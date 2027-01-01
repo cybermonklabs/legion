@@ -757,10 +757,13 @@ queues the issue comment and its deduplication marker in one transaction, keyed 
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. A pull request without an issue gets the comment on the pull request, from
 Dispatch's GitHub App with a token of `pull_requests: write`, and a marker with a null comment ID.
-That comment leaves out the log line and the cause details, which stay in Dispatch, since the
-repository can be public. The bot sends that comment with no transaction open, and commits the marker
-once GitHub took the comment. So no comment is lost. A comment can repeat after a lost answer, after a
-bot that stops between the two, or where two bot processes take the same step at one time. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
+That comment leaves out the log line, the cause details and the name of an unproven check of the layer
+below it, which stay in Dispatch, since the repository can be public and the check belongs to that
+layer's issue. The bot sends that comment with no transaction open, and commits the marker
+once GitHub took the comment. So no comment is lost. Before it sends, the bot looks on the pull
+request for its own comment that ends with the notice's marker, so a lost answer, or a bot that stops
+between the two, sends no second comment. A comment can repeat where two bot processes take the same
+step at one time. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
 and does not send it again. An `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 
