@@ -632,7 +632,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
 
   const views = (
     <section
-      className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : "min-h-dvh"}
+      className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
       ref={page}
     >
       <IssueHeader
