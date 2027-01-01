@@ -14,6 +14,7 @@ import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import type { AgentConversation } from "./conversation";
+import type { AgentHistoryView } from "./useAgentStream";
 
 const NO_ANSWER = "The session did not answer. The message may still be taken back.";
 
@@ -35,6 +36,7 @@ const newest = (applied: AgentConversation["applied"]) => Math.max(...Object.val
 export function useTakeBack(
   sessionId: string,
   { applied, messages }: Pick<AgentConversation, "applied" | "messages">,
+  gaps: AgentHistoryView["gaps"],
   say: (text: string) => void
 ): { readonly ask: (cursor: string) => void; readonly dialog: ReactNode } {
   const [question, setQuestion] = useState<{ cursor: string; seq?: number } | null>(null);
@@ -88,8 +90,12 @@ export function useTakeBack(
   const place = messages.findIndex(({ takeBackCursor }) => takeBackCursor === cursor);
   if (place === -1) return { ask, dialog: null };
   const later = messages.slice(place + 1).filter(({ author }) => author?.kind === "user").length;
-  const also =
-    later === 0
+  const unloaded = gaps.some(
+    ({ beforeMessageId }) => messages.findIndex(({ id }) => id === beforeMessageId) > place
+  );
+  const also = unloaded
+    ? ", also later messages that this page has not loaded"
+    : later === 0
       ? ""
       : later === 1
         ? ", also 1 later message from a person"
@@ -100,7 +106,6 @@ export function useTakeBack(
     ask,
     dialog: (
       <ConfirmDialog
-        body={`This message and everything after it leave the conversation${also}. The turn stops. What the agent has changed or sent stays.`}
         busyLabel={isPending ? "Taking back…" : undefined}
         confirmLabel="Take back"
         onCancel={() => {
@@ -121,7 +126,9 @@ export function useTakeBack(
         }}
         problem={isPending ? undefined : problem}
         title="Take this message back?"
-      />
+      >
+        {`This message and everything after it leave the conversation${also}. The turn stops. What the agent has changed or sent stays.`}
+      </ConfirmDialog>
     ),
   };
 }

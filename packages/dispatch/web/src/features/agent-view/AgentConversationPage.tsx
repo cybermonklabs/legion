@@ -499,7 +499,12 @@ export function AgentConversationPage({
   const switchPending =
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
-  const { ask: takeBack, dialog: takeBackDialog } = useTakeBack(sessionId, conversation, say);
+  const { ask: takeBack, dialog: takeBackDialog } = useTakeBack(
+    sessionId,
+    conversation,
+    history.gaps,
+    say
+  );
   const presence = shown === undefined ? undefined : STATUS[shown];
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   const footerRef = useRef<HTMLDivElement>(null);

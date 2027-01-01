@@ -7591,6 +7591,26 @@ test("a person takes a message back after the page has said what goes with it", 
   );
 });
 
+test("the question says when later messages are not loaded", async () => {
+  const user = userEvent.setup();
+  renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await replayAfterDrop([acpUserFrame(40, "And the branch of the test", "before:40", "ana")]);
+  await screen.findByTestId("agent-history-gap");
+  const question = async (button: number) => {
+    await user.click(takeBackButtons()[button] as HTMLElement);
+    const words = takeBackDialog().textContent;
+    await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+    return words;
+  };
+  expect(await question(0)).toContain(
+    "everything after it leave the conversation, also later messages that this page has not loaded. The turn stops."
+  );
+  expect(await question(2)).toContain(
+    "everything after it leave the conversation. The turn stops."
+  );
+});
+
 test("a message that comes while the question is open is taken back only after a refusal named it", async () => {
   const user = userEvent.setup();
   const answers = [

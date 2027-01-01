@@ -150,19 +150,14 @@ func TestARequestWithoutAPlaceTakesNothingBack(t *testing.T) {
 		words string
 	}{
 		{map[string]any{"take_back_turn": nil}, "take_back_turn must be an object"},
-		{map[string]any{"take_back_turn": "before:1"}, "take_back_turn must be an object"},
-		{map[string]any{"take_back_turn": []any{place}}, "take_back_turn must be an object"},
 		{map[string]any{"take_back_turn": map[string]any{}}, "cursor must be"},
 		{map[string]any{"take_back_turn": map[string]any{"seq": 1}}, "cursor must be"},
 		{backFrom("", 1), "cursor must be"},
 		{backFrom(nil, 1), "cursor must be"},
-		{backFrom(1, 1), "cursor must be"},
 		{backFrom(strings.Repeat("x", 257), 1), "cursor must be"},
 		{map[string]any{"take_back_turn": map[string]any{"cursor": "before:1"}}, "seq must be"},
 		{backFrom("before:1", 0), "seq must be"},
 		{backFrom("before:1", -1), "seq must be"},
-		{backFrom("before:1", "1"), "seq must be"},
-		{backFrom("before:1", 1.5), "seq must be"},
 		{json.RawMessage(`{"take_back_turn":{"cursor":"before:1","seq":1,"seq":null}}`), "seq must be"},
 		{json.RawMessage(`{"take_back_turn":{"cursor":"before:1","seq":1},"take_back_turn":null}`), "take_back_turn must be an object"},
 		{map[string]any{"take_back_turn": map[string]any{"cursor": "before:1", "seq": 1, "turn_id": "turn-1"}}, `take_back_turn names "turn_id"`},
@@ -174,6 +169,15 @@ func TestARequestWithoutAPlaceTakesNothingBack(t *testing.T) {
 		{map[string]any{"take_back_turn": nil, "model": ""}, "more than one change: model, take_back_turn."},
 	} {
 		expectSettingRefusal(t, takeBack(t, handler, row.body), http.StatusBadRequest, "INVALID_BODY", row.words)
+	}
+	for _, body := range []any{
+		map[string]any{"take_back_turn": "before:1"},
+		map[string]any{"take_back_turn": []any{place}},
+		backFrom(1, 1),
+		backFrom("before:1", "1"),
+		backFrom("before:1", 1.5),
+	} {
+		expectSettingRefusal(t, takeBack(t, handler, body), http.StatusBadRequest, "INVALID_JSON", "take_back_turn")
 	}
 	if got := stream.Sets(apitest.InterruptTestSession); len(got) != 0 {
 		t.Errorf("the agent was asked for %+v", got)

@@ -547,6 +547,36 @@ result subagent:kid ok:`)
 	partsGiveTheWhole(t, l, 1)
 }
 
+// Codex starts a subagent without a title, and can give the title later.
+func TestASubagentThatStartsWithoutATitleHasALine(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	kid := func(rest string) string {
+		return `{"sessionUpdate":"subagent_update","sessionId":"kid",` + rest + `}`
+	}
+	l.say(programSession, turnStarted("t1"), person("d1", "Start one."),
+		kid(`"capabilities":{}`),
+		fmt.Sprintf(`{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":%q,"recipientSessionId":"kid","content":[{"type":"text","text":"Count to two."}]}`, programSession),
+		kid(`"cwd":"/work/run"`), kid(`"state":{"state":"running"}`), kid(`"capabilities":{"cancel":{}}`), said("m1", "It runs."))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	shown := newScreen(t).apply(v.replay().Frames)
+	shown.want(`
+user (message d1) (user ana@example.com)
+  text: Start one.
+assistant
+  Agent { "prompt": "Count to two." }
+assistant (streaming)
+  text: It runs.`)
+	l.say(programSession, kid(`"title":"Count"`))
+	v.waitFor("the title that came later", shown, func() bool { return strings.Contains(shown.text(), `"Count to two." } "Count"`) })
+	l.say(programSession, kid(`"state":{"state":"idle","stopReason":"end_turn"}`), kid(`"capabilities":{"cancel":null}`), turnEnded("t1", "end_turn"))
+	v.waitFor("the end of the subagent", shown, func() bool { return strings.Contains(shown.text(), "result subagent:kid ok:") })
+	l.mu.Lock()
+	l.state = []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","state":{"state":"idle","stopReason":"end_turn"},"capabilities":{"cancel":null}},"_meta":{"dev.theorem.legion/line":11}}`, programSession))}
+	l.mu.Unlock()
+	partsGiveTheWhole(t, l, 1)
+}
+
 func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)

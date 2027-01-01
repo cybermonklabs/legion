@@ -98,6 +98,9 @@ func (s *Server) takeBackAgentTurn(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	gone, err := s.Deps.AgentStream.TakeBack(wait, sessionID, place.Cursor, place.Seq, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
+	if err == nil {
+		core.OutsideWriteMayStand(ctx)
+	}
 	recorded, recordErr := s.recordTakenBack(ctx, actor, sessionID, gone, press)
 	outcome, cause := s.writeAgentAnswer(ctx, w, r, sessionID, err, "taken_back", func(outcome, reason string) any {
 		if recordErr != nil {

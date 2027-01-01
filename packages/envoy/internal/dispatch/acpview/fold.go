@@ -228,7 +228,7 @@ func (f *fold) add(l line) {
 		f.endTurn(l, true)
 		f.stale = f.stale || l.number > f.log.takenBack
 	case legionacp.UpdateCursor:
-		if r := f.sent[u.Meta.DeliveryID]; r != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
+		if r := f.sent[u.Meta.DeliveryID]; r != nil && u.Capabilities != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
 			r.takeBack = u.Cursor
 			r.touch(l)
 		}
@@ -238,7 +238,7 @@ func (f *fold) add(l line) {
 		}
 		f.setState(l)
 	case "subagent_update":
-		starts := f.kid(u.SessionID) == nil && u.Title != ""
+		starts := f.kid(u.SessionID) == nil && u.startsSubagent()
 		f.setState(l)
 		f.subagentCall(l, starts)
 	default:
@@ -580,6 +580,16 @@ func (u update) ends() bool {
 	return u.Status == "completed" || u.Status == "failed" || u.Meta.Exit != nil
 }
 
+// startsSubagent says whether the first line that a reading has of a subagent is its start. A reading can begin
+// after the start, and then that line holds a new state, the title alone, or whether the subagent can be stopped.
+// Codex starts a subagent with empty capabilities, and can give the title later.
+func (u update) startsSubagent() bool {
+	if u.Capabilities != nil && u.Capabilities.Cancel == nil {
+		return true
+	}
+	return u.Title != "" && (u.Capabilities != nil || len(u.State) > 0)
+}
+
 func (u update) endsTurn() bool {
 	return u.Kind == legionacp.UpdateTurnComplete || u.Kind == legionacp.UpdateSessionEnded
 }
@@ -800,7 +810,9 @@ func (f *fold) subagentUpdate(l line) {
 
 func (f *fold) subagentCall(l line, starts bool) {
 	kid := f.kid(l.update.SessionID)
-	if !starts && !kid.ended() {
+	c := f.calls[kid.call]
+	named := c != nil && c.row != nil && c.title == "" && kid.title != ""
+	if !starts && !named && !kid.ended() {
 		return
 	}
 	l.update = update{ToolCallID: kid.call, Name: "Agent", Title: kid.title}
@@ -808,7 +820,7 @@ func (f *fold) subagentCall(l line, starts bool) {
 		l.update.Status = "completed"
 	}
 	f.toolCall(l, starts)
-	c := f.calls[kid.call]
+	c = f.calls[kid.call]
 	c.failed, c.stopped, c.cut = kid.state == "failed" || kid.state == incomplete, kid.state == incomplete, false
 }
 
