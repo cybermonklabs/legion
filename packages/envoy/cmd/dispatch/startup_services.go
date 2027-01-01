@@ -261,6 +261,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxDocConnections = boot.MaxDocConnections
+	built.OpenDocumentsLimit = boot.OpenDocumentsLimit
 	documentTestHooks(boot, &built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built

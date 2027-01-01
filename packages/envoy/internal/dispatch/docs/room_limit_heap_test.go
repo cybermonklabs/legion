@@ -63,6 +63,47 @@ func alternateRows(writers, n int) [][]byte {
 	return rows
 }
 
+func mergedRow(t *testing.T, rows [][]byte) [][]byte {
+	t.Helper()
+	merged, err := mergeUpdates(rows)
+	if err != nil {
+		t.Fatalf("merge the rows of a document: %v", err)
+	}
+	return [][]byte{merged}
+}
+
+func interleavedRow(t *testing.T, n int) [][]byte {
+	t.Helper()
+	first := crdt.New()
+	rows := [][]byte{docspeer.Transact(first, func(txn *crdt.Transaction) { pasteParagraph(txn, strings.Repeat("a", n)) })}
+	second := first.Clone(crdt.WithClientID(first.ClientID() + 1))
+	run := documentTexts(second)[0]
+	rows = append(rows, docspeer.Transact(second, func(txn *crdt.Transaction) {
+		for index := n - 1; index > 0; index-- {
+			run.Insert(txn, index, "b", nil)
+		}
+	}))
+	return mergedRow(t, rows)
+}
+
+func attributeRow(elements int, value func(int) any) [][]byte {
+	return [][]byte{docspeer.Transact(crdt.New(), func(txn *crdt.Transaction) {
+		for index := range elements {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+			paragraph.SetAttributeValue(txn, "blockId", value(index))
+		}
+	})}
+}
+
+func smallObjects(int) any {
+	objects := make([]any, 1_000)
+	for index := range objects {
+		objects[index] = map[string]any{"a": nil}
+	}
+	return objects
+}
+
 func openQuietPage(t *testing.T, serverURL, id string) *gws.Conn {
 	t.Helper()
 	page := admitSocket(t, serverURL, id, "a page on the document")
@@ -203,6 +244,11 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		}, ""},
 		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(1, 500_000) }, ""},
 		{"150 writers of 126 characters each, every other one deleted", func() [][]byte { return alternateRows(150, 126) }, ""},
+		{"20,000 writers of 4 characters each, every other one deleted", func() [][]byte { return mergedRow(t, alternateRows(20_000, 4)) }, ""},
+		{"40,000 characters, each one an item of its own", func() [][]byte { return interleavedRow(t, 20_000) }, ""},
+		{"10,000 elements of one attribute each", func() [][]byte { return attributeRow(10_000, func(index int) any { return fmt.Sprint(index) }) }, ""},
+		{"100,000 objects of one name each", func() [][]byte { return attributeRow(100, smallObjects) }, ""},
+		{"1 MB of edits from many sessions", func() [][]byte { return [][]byte{editedHistory(t, 1_000_000)} }, ""},
 		{"an empty document", func() [][]byte { return markdownRows(t, "") }, ""},
 		{"a document whose history was replaced, with 115,000 earlier clients", func() [][]byte { return markdownRows(t, "") }, retiredClientRows},
 		{"a document that refuses 115,000 clients", func() [][]byte { return markdownRows(t, "") }, refusedClientRows},

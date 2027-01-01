@@ -37,6 +37,8 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_sockets":                       false,
 	"envoy_dispatch_document_editors":              false,
 	"envoy_dispatch_room_resident_bytes":           false,
+	"envoy_dispatch_room_charged_bytes":            false,
+	"envoy_dispatch_live_heap_bytes":               false,
 	"envoy_dispatch_room_append_queue_max_updates": false,
 	"envoy_dispatch_room_sync_sends_total":         false,
 	"envoy_dispatch_room_sync_drops_total":         false,

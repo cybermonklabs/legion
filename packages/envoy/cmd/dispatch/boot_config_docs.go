@@ -9,7 +9,8 @@ import (
 type docsBootConfig struct {
 	// kept for one release: decisions-step
 	readiness.DecisionsStepHold
-	MaxDocConnections int
+	MaxDocConnections  int
+	OpenDocumentsLimit int64
 	// kept for one release: decisions-step
 	DecisionsStepInterval time.Duration
 }
@@ -18,5 +19,7 @@ func collectBootDocsCore(env settingValues, boot bootConfig, problems *settingPr
 	maxDocConnections, _, err := integerSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
 	boot.MaxDocConnections = int(maxDocConnections)
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
+	boot.OpenDocumentsLimit, _, err = integerSetting(env, "DISPATCH_OPEN_DOCUMENTS_LIMIT")
+	problems.invalid("DISPATCH_OPEN_DOCUMENTS_LIMIT", err)
 	return boot
 }

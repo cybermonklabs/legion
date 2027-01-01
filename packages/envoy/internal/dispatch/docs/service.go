@@ -92,6 +92,7 @@ type Deps struct {
 	MarkWait               time.Duration
 	UnrecordedMarkTTL      time.Duration
 	MaxDocConnections      int
+	OpenDocumentsLimit     int64
 	DeferBlockIndexBlocks  int
 	TestHooks              TestHooks
 	Rooms                  roombus.Transport
@@ -558,7 +559,7 @@ func New(deps Deps) *Service {
 	if deps.Events == nil {
 		deps.Events = events.NewBroker()
 	}
-	roomLimit := roomLimitFor(memorybudget.Limit())
+	roomLimit := cmp.Or(deps.OpenDocumentsLimit, roomLimitFor(memorybudget.Limit()))
 	connectionCap := deps.MaxDocConnections
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
@@ -619,7 +620,9 @@ func New(deps Deps) *Service {
 		historySizeLimit:  historySizeLimit,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
-		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
+		"open_documents_limit_bytes", roomLimit, "open_documents_limit_set", deps.OpenDocumentsLimit > 0,
+		"charge_per_stored_byte_before_load", roomHeapPerStoredByte, "charge_per_loaded_piece", roomHeapPerPiece,
+		"charge_per_loaded_text_byte", roomHeapPerTextByte, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	service.scopes.register(deps.Metrics)
 	transport := deps.Rooms
