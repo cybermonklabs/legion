@@ -764,11 +764,14 @@ func TestARefusedCreatesRecordDecidesWhetherItsConflictRunsAgain(t *testing.T) {
 			}, 2, http.StatusConflict},
 		{"its commit had no answer", holdCommit, `select pg_advisory_xact_lock(7304, 1)`,
 			func(t *testing.T, database *store.Store) func() {
-				testwait.Eventually(t, "the refusal record's commit to wait", func() bool {
+				commits := func() int64 {
 					return apitest.CountRows(t, database, `select count(*) from pg_locks where locktype = 'advisory' and not granted
-						and database = (select oid from pg_database where datname = current_database())`) == 1
-				})
-				return func() {}
+						and database = (select oid from pg_database where datname = current_database())`)
+				}
+				testwait.Eventually(t, "the refusal record's commit to wait", func() bool { return commits() == 1 })
+				return func() {
+					testwait.Eventually(t, "the refusal record's commit to end", func() bool { return commits() == 0 })
+				}
 			}, 1, http.StatusServiceUnavailable},
 	} {
 		t.Run(record.name, func(t *testing.T) {
