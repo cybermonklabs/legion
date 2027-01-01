@@ -212,7 +212,11 @@ It takes such a seed only where a *replay-\*.json* file beside this one names it
 Give that prepare `--before-multiply-sql seed-live-checks.sql` too, or the copy holds no deploy of its held day and a live check on every worked issue.
 The file leaves a live check on 35 open issues and writes the 819 deploys, by 43 pairs of repository and program, that production recorded on 29 December 2026, so that a day's deploys tell about as many issues as production's did.
 It deletes and changes rows of `check_results`, adds rows to `deploys`, prints counts alone, and stops where the seed holds fewer than 35 such issues.
-A campaign on a seed gives it to each prepare itself.
+Give it `--before-multiply-sql seed-derived-rows.sql` as well, for every seed that a server migrated from before `legion-envoy-v51.5.9`: that server's one-time fills of older rows are gone, so the older documents stand in no keyword answer, and a meaning search reads past their blocks.
+The file writes what those fills wrote: the missing rows of `document_search`, `issue_sessions` and `session_titles`, and the missing project of rows of `embeddings` and `embedding_queue`.
+It prints counts, and gives the repaired seed a name of its own, *replay-2026-12-31+rows1* for the manifest *replay-2026-12-31.json*, in `loadtest_restore.source`.
+*copy.json* (`source.seed_name`), *report.json* (`seed`) and the second paragraph of *REPORT.md* give that name; a run on the seed as it was dumped gives the manifest's name alone.
+A campaign on a seed gives both files to each prepare itself.
 `loadgen` carries those files, so add a new seed's manifest here, run `bazel run //:gazelle`, and build the loadtest image from that commit.
 
 `stack.sh --help` gives the procedure to compare two Dispatch builds with replay, and `replay-get --from-dir` for parts you already have.
