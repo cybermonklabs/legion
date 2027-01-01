@@ -10,7 +10,8 @@ export function useHeldThread(
   opened: IssueThreadOpening | undefined
 ): boolean {
   const navigate = useNavigate();
-  const { search } = useLocation();
+  const { search, state } = useLocation();
+  const entry = (state as { readonly threadEntry?: unknown } | null)?.threadEntry;
   const passed = useRef<readonly string[]>([]);
   const [looped, setLooped] = useState<string | undefined>(undefined);
   const kind = opened?.kind;
@@ -31,7 +32,8 @@ export function useHeldThread(
     if (passed.current.at(-1) !== record) passed.current = [...passed.current, record];
     navigate(`${buildIssuePath({ key: issueKey, kind: "threads", record: heldIn })}${search}`, {
       replace: true,
+      state: { threadEntry: typeof entry === "string" ? entry : record },
     });
-  }, [heldIn, issueKey, kind, navigate, record, search]);
+  }, [entry, heldIn, issueKey, kind, navigate, record, search]);
   return looped !== undefined && looped === record;
 }

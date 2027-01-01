@@ -1096,7 +1096,15 @@ function InboxBody({
     }
     navigate(restoredPath, { state });
   }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
-  const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
+  /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
+   *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
+   *  reaches into the page under it, and the Inbox's own hand-off owns the focus lost in it
+   *  (`useInboxHandOff`). */
+  const regionRef = useRef<HTMLElement>(null);
+  const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(
+    pane,
+    regionRef
+  );
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const [barItemControlsHost, setBarItemControlsHost] = useState<HTMLSpanElement | null>(null);
@@ -1178,11 +1186,6 @@ function InboxBody({
     clearPressed
   );
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
-  /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
-   *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
-   *  reaches into the page under it, and the Inbox's own hand-off owns the focus lost in it
-   *  (`useInboxHandOff`). */
-  const regionRef = useRef<HTMLElement>(null);
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);

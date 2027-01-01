@@ -37,12 +37,7 @@ import {
   type ReadingViewTarget,
 } from "../../components/list-pane/ReadingView";
 import { rowPaneKeys } from "../../components/list-pane/row-pane-keys";
-import {
-  columnTemplate,
-  LIST_MIN_WIDTH,
-  PANE_MIN_WIDTH,
-  useListWidth,
-} from "../../components/list-pane/useInboxLayout";
+import { columnTemplate, useListWidth, useSplit } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -98,28 +93,6 @@ import {
   useIssueThread,
   useIssueThreads,
 } from "./useIssueThreads";
-
-const DIVIDER_ROOM = 32;
-
-export const SPLIT_WIDTH = LIST_MIN_WIDTH + PANE_MIN_WIDTH + DIVIDER_ROOM;
-
-function useBox(): [
-  HTMLDivElement | null,
-  (box: HTMLDivElement | null) => void,
-  number | undefined,
-] {
-  const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const [width, setWidth] = useState<number | undefined>(undefined);
-  useLayoutEffect(() => {
-    if (box === null) return;
-    const measure = () => setWidth(box.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [box]);
-  return [box, setBox, width];
-}
 
 const LIST_SCROLLER = "[data-issue-threads-scroller]";
 
@@ -699,7 +672,7 @@ export default function ThreadsTab({
   }, [record]);
   const turnActions = useThreadActions(issueKey, openedRow);
   const looped = useHeldThread(issueKey, record, opened);
-  const [box, boxRef, width] = useBox();
+  const [box, boxRef] = useState<HTMLDivElement | null>(null);
   const [listElement, setListElement] = useState<HTMLUListElement | null>(null);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [away, setAway] = useAwayFromTop(box);
@@ -764,8 +737,8 @@ export default function ThreadsTab({
     resized.observe(listElement);
     return () => resized.disconnect();
   }, [heights, listElement]);
-  const columns = width !== undefined && width >= SPLIT_WIDTH;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const columns = useSplit(box);
   const entryOf = new Map(list.rows.map((entry) => [threadsRowId(entry.row), entry]));
   const recordOf = (id: string) => {
     const entry = entryOf.get(id);

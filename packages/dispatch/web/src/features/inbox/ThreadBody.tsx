@@ -189,6 +189,8 @@ export const ColumnThread = createContext(false);
 
 export const HeadedThread = createContext<MyReplyRow | undefined>(undefined);
 
+export const LandingTurn = createContext<string | undefined>(undefined);
+
 export function SubjectHeading(): ReactNode {
   const thread = useContext(HeadedThread);
   return thread === undefined ? null : (
@@ -493,16 +495,20 @@ function ThreadTurns({
     stopUnlessPressed(left, turns.current?.querySelector<HTMLElement>("[data-inbox-thread-turn]"))
   );
   const firstUnread = useRef<HTMLDivElement>(null);
+  const landing = useContext(LandingTurn);
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
     order,
     replies,
-    unread,
+    unread: landing === undefined ? unread : new Set([...unread, landing]),
   });
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
   const openAt =
-    opening === undefined && openAtFirstUnread && openedIn.current.order === "oldest"
+    opening === undefined &&
+    openAtFirstUnread &&
+    landing === undefined &&
+    openedIn.current.order === "oldest"
       ? threadId
       : undefined;
   useEffect(() => {
@@ -510,12 +516,25 @@ function ThreadTurns({
     const unreadFrom = firstUnread.current;
     if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
   }, [openAt]);
+  const landed = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const at = landing === undefined ? undefined : `${threadId} ${landing}`;
+    if (landing === undefined || landed.current === at) return;
+    const turn = turns.current?.querySelector<HTMLElement>(
+      `[data-inbox-reply="${CSS.escape(landing)}"]`
+    );
+    if (turn == null) return;
+    landed.current = at;
+    turn.focus({ preventScroll: true });
+    placeInView(turn, { block: "center" });
+  });
   const firstUnreadId = [root, ...shown].find((turn) => unread.has(turn.id))?.id;
   const turnView = (turn: RootTurn): ReactNode => (
     <div
       data-inbox-reply={turn.id}
       key={turn.id}
       ref={turn.id === firstUnreadId ? firstUnread : undefined}
+      tabIndex={turn.id === landing ? -1 : undefined}
     >
       <div ref={turn.id === marked.id ? marked.ref : undefined}>
         <ThreadTurnView

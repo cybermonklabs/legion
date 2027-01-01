@@ -5,6 +5,8 @@ import { Navigate, useLocation } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { isItemRoute, useItemLanding } from "../issue/useItemLanding";
+import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -67,6 +69,15 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);
+  const { search } = useLocation();
+  const turnRoute = route.kind === "ask" || route.kind === "comment";
+  const landing = useItemLanding(turnRoute ? route : { key: route.key, kind: "issue" }, issue.data);
+  const threadsLanding = useThreadsLanding(
+    route,
+    landing?.kind === "turn" ? landing : undefined,
+    turnRoute,
+    search
+  );
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
@@ -87,8 +98,17 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       />
     );
   }
-  if (issue.data === undefined) {
+  if (issue.data === undefined || landing?.kind === "pending") {
     return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
+  }
+  if (threadsLanding !== undefined) {
+    return (
+      <Navigate
+        replace
+        state={isItemRoute(route) ? { threadEntry: route.id } : undefined}
+        to={threadsLanding}
+      />
+    );
   }
 
   // The slots, each given the same props: the header and the view row across the page; then the

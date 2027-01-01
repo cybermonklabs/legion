@@ -1,6 +1,8 @@
 /**
- * The Inbox page's two layouts, split at one window width (`INBOX_PHONE_VIEWPORT_QUERY`): from
- * 1024 px the list and the reading pane stand side by side (`columns`), and below it the phone
+ * The two layouts of a list beside its reading pane, on the Inbox page and in an issue's
+ * Threads: the list and the pane stand side by side (`columns`) where the window is at least
+ * 1024 px wide (`INBOX_PHONE_VIEWPORT_QUERY`) and the box they share holds the list's and the
+ * pane's least widths with the divider between them (`SPLIT_BOX_WIDTH`); elsewhere the phone
  * layout draws the list, or an opened item in the list's place (`PhoneReadingView`). The drawer
  * is neither: its list is a list of cards at every width.
  *
@@ -11,7 +13,7 @@
  * `PANE_MIN_WIDTH`: the grid holds both at every width from the split (`columnTemplate`).
  */
 
-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { putTheBoxAt } from "../../features/doc/readers-place";
 import {
@@ -29,6 +31,49 @@ export const DEFAULT_LIST_WIDTH = 520;
 /** The narrowest the list and the reading pane may be. */
 export const LIST_MIN_WIDTH = 320;
 export const PANE_MIN_WIDTH = 480;
+
+const DIVIDER_ROOM = 32;
+
+export const SPLIT_BOX_WIDTH = LIST_MIN_WIDTH + DIVIDER_ROOM + PANE_MIN_WIDTH;
+
+export function useSplit(box: HTMLElement | null): boolean {
+  const wide = !useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const [width, setWidth] = useState<number>();
+  useLayoutEffect(() => {
+    if (box === null) {
+      setWidth(undefined);
+      return;
+    }
+    const measure = () => setWidth(box.clientWidth === 0 ? undefined : box.clientWidth);
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [box]);
+  return wide && (width === undefined || width >= SPLIT_BOX_WIDTH);
+}
+
+let pageSplit: boolean | undefined;
+const pageSplitWatchers = new Set<() => void>();
+
+function setPageSplit(split: boolean | undefined): void {
+  pageSplit = split;
+  for (const watcher of pageSplitWatchers) watcher();
+}
+
+function watchPageSplit(watcher: () => void): () => void {
+  pageSplitWatchers.add(watcher);
+  return () => pageSplitWatchers.delete(watcher);
+}
+
+export function useInboxPageSplit(): boolean | undefined {
+  return useSyncExternalStore(
+    watchPageSplit,
+    () => pageSplit,
+    () => undefined
+  );
+}
 
 export const BAR_STEPS_LIST_WIDTH = 420;
 
@@ -83,16 +128,26 @@ export function useListWidth(): [number, (next: number) => void] {
 }
 
 /** The layout of an Inbox that draws a reading pane (`pane`, the page) or none (the drawer). */
-export function useInboxLayout(pane: boolean): InboxLayout {
-  const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+export function useInboxLayout(pane: boolean, region: RefObject<HTMLElement | null>): InboxLayout {
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const parent = region.current?.parentElement;
+    if (parent != null && parent !== box) setBox(parent);
+  });
+  const split = useSplit(box);
+  useLayoutEffect(() => {
+    if (!pane) return;
+    setPageSplit(split);
+    return () => setPageSplit(undefined);
+  }, [pane, split]);
   const middle = useMediaQuery(INBOX_TIGHT_HEAD_QUERY);
   const [listWidth, setListWidth] = useListWidth();
   return {
-    columns: pane && !phone,
+    columns: pane && split,
     listWidth,
-    phonePage: pane && phone,
+    phonePage: pane && !split,
     setListWidth,
-    tightHead: pane && middle,
+    tightHead: pane && split && middle,
   };
 }
 

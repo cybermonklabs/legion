@@ -1,3 +1,4 @@
+import { THREADS_TAB_WORDS } from "../issue-threads/threads-words";
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
 
@@ -25,7 +26,7 @@ export const THREADS_WORDS = freeze({
   message_box: "Message",
 } as const);
 
-const UNASKED: readonly unknown[] = [THREADS_WORDS];
+const UNASKED: readonly unknown[] = [THREADS_WORDS, THREADS_TAB_WORDS];
 const ANSWERS: readonly unknown[] = [];
 
 export default {

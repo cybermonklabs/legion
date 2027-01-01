@@ -11,7 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { api, isMissingOrForbidden } from "../../api/client";
+import { api, isMissingOrForbidden, isNotOfferedYet } from "../../api/client";
 import {
   handoffQuery,
   handoffsQuery,
@@ -151,6 +151,7 @@ export interface IssueThreadList {
   readonly detailFailed: boolean;
   readonly partFailed: boolean;
   readonly error: boolean;
+  readonly olderBuild: boolean;
   readonly left: number | undefined;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
@@ -493,6 +494,7 @@ export function useIssueThreads(
     left: olderUnread ? undefined : drawnLeft,
     loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
+    olderBuild: reads.some((read) => isNotOfferedYet(read.error)),
     more:
       (olderUnread || drawnLeft > 0) && (!paged.wanting || moreFailed) ? paged.showMore : undefined,
     partFailed: !failed && lost > 0,
