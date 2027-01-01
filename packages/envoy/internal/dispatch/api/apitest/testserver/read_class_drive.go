@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -218,10 +217,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 			{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
 			{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
 		}},
-<<<<<<< refs/x/p316f
-	"GET " + going.GoingCataloguePathForTest:   {Target: going.GoingCataloguePathForTest, FromMemory: "the catalogue is built from the table when it is registered"},
-=======
->>>>>>> refs/x/c2real10
 	"GET /api/v1/related-checks":               {Target: "/api/v1/related-checks", Statement: apitest.StatementOf(`\bfrom\s+related_checks\b`)},
 	"GET /api/v1/going/capability":             {Target: "/api/v1/going/capability", FromMemory: "it answers whether the deployment configured a model"},
 	"GET /api/v1/agents":                       {Target: "/api/v1/agents", Statement: apitest.StatementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},

@@ -8,11 +8,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
-<<<<<<< refs/x/p316f:packages/envoy/internal/dispatch/api/asks/route_api_v1_asks_{id}_followers_{session_id}+put.go
-var RoutePutV1AsksIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
-=======
 var _ = core.DeclareRoute(core.RouteDecl{
->>>>>>> refs/x/c2real10:packages/envoy/internal/dispatch/api/route_api_v1_asks_{id}_followers_{session_id}+put.go
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Caller:      core.CallerRule{Kind: core.CallerFollowerForAPI},

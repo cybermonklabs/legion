@@ -24,18 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-<<<<<<< refs/x/p316f
-func withThrowawayToolRoutes(t *testing.T, tool string, rows ...going.GoingToolRouteForTest) {
-	t.Helper()
-	if _, held := going.GoingToolRoutesForTest[tool]; held {
-		t.Fatalf("%q already names rows; name a tool the catalogue does not hold", tool)
-	}
-	going.GoingToolRoutesForTest[tool] = rows
-	testcleanup.Add(t, func() { delete(going.GoingToolRoutesForTest, tool) })
-=======
 func servedRoutes() []core.ApiRouteForTest {
 	return api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
->>>>>>> refs/x/c2real10
 }
 
 func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...goingtools.Route) error {
@@ -48,46 +38,6 @@ func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...going
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	t.Parallel()
 	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
-<<<<<<< refs/x/p316f
-	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", going.GoingToolRouteForTest{Path: map[string]string{"id": "widget"}})
-		_, err := going.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: its row 1 names no route the table serves at /api/v1") {
-			t.Fatalf("the build answered %v, want the row named as naming no route of the table", err)
-		}
-	})
-
-	t.Run("a tool naming a read row fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", going.GoingToolRouteForTest{
-			Route: servedRef(t, routes, "GET /api/v1/projects"), Path: map[string]string{},
-		})
-		_, err := going.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: GET /api/v1/projects is no write of the route table") {
-			t.Fatalf("the build answered %v, want the row named as no write", err)
-		}
-	})
-
-	t.Run("rows named for a tool that does not exist fail the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_paint_widget", going.GoingToolRouteForTest{
-			Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{},
-		})
-		_, err := going.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_paint_widget: no dispatch tool of that name") {
-			t.Fatalf("the build answered %v, want the tool name refused", err)
-		}
-	})
-
-	t.Run("a placeholder no argument of the tool fills fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", going.GoingToolRouteForTest{
-			Route: servedRef(t, routes, "POST /api/v1/issues/{key}/claim"),
-			Path:  map[string]string{"key": "issue"},
-		})
-		_, err := going.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
-		if err == nil || !strings.Contains(err.Error(), `dispatch_whoami: {key} is bound to "issue", which is no argument of the tool`) {
-			t.Fatalf("the build answered %v, want the binding refused", err)
-		}
-	})
-=======
 	for _, build := range []struct {
 		name, tool string
 		row        goingtools.Route
@@ -112,7 +62,6 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 			}
 		})
 	}
->>>>>>> refs/x/c2real10
 }
 
 // TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: the schema of each tool of the
@@ -120,15 +69,6 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 // carries, and refuses that call with any one required argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
-<<<<<<< refs/x/p316f
-	catalogue, err := going.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
-	if err != nil {
-		t.Fatalf("build the catalogue: %v", err)
-	}
-	for _, action := range catalogue.Actions() {
-		t.Run(action.Action, func(t *testing.T) {
-			example, err := goingtools.DecodeArguments(action.Example)
-=======
 	table := goingtools.WritesV2()
 	for _, tool := range toolspec.DispatchTools {
 		if _, writes := table[tool.Name]; !writes {
@@ -136,7 +76,6 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 		}
 		t.Run(tool.Name, func(t *testing.T) {
 			example, err := goingtools.DecodeArguments(tool.Example)
->>>>>>> refs/x/c2real10
 			if err != nil {
 				t.Fatalf("decode the example call: %v", err)
 			}
@@ -160,11 +99,7 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 
 func goingCatalogue(t *testing.T) core.GoingCatalogue {
 	t.Helper()
-<<<<<<< refs/x/p316f
-	catalogue, err := going.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), version)
-=======
 	catalogue, err := going.BuildGoingCatalogueWithForTest(servedRoutes(), goingtools.WritesV2())
->>>>>>> refs/x/c2real10
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -262,13 +197,8 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	}), ""); chosen {
 		t.Fatalf("the project form takes %s %s, want no row", route.Method, route.Pattern)
 	}
-<<<<<<< refs/x/p316f
 	reason := going.GoingNoRouteReason(entry)
-	if !strings.Contains(reason, "POST /api/v1/issues/{key}/results needs issue") {
-=======
-	reason := core.GoingNoRouteReason(entry)
 	if !strings.Contains(reason, "POST /api/v2/issues/{key}/results needs issue") {
->>>>>>> refs/x/c2real10
 		t.Fatalf("the reason is %q, want what the issue row needs named", reason)
 	}
 	if strings.Contains(reason, "<nil>") || !strings.Contains(reason, "POST /api/v2/issues/{key}/result-carries needs issue with carried_from") {
@@ -353,18 +283,10 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
-<<<<<<< refs/x/p316f
-	withThrowawayToolRoutes(t, "dispatch_whoami", going.GoingToolRouteForTest{
-		Route: servedRef(t, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), "POST /api/v1/projects"), Path: map[string]string{},
-		Relations: []string{"mentions", "reminds_of"},
-	})
-	_, err := going.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
-=======
 	err := buildWithToolRows(servedRoutes(), "dispatch_whoami", goingtools.Route{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
->>>>>>> refs/x/c2real10
 	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
 		t.Fatalf("the build answered %v, want the relation in neither family named", err)
 	}
@@ -429,50 +351,6 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // run decides by.
 func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 	t.Parallel()
-<<<<<<< refs/x/p316f
-	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		sent, err := testserver.GoingCallOf(goingCatalogueAt(t, version), "dispatch_issue_update", map[string]any{"issue": "TEST-1", "status": "done"}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := core.VersionPrefixForTest(version) + "/issues/TEST-1"
-		if sent.Route.Method != http.MethodPatch || sent.Path != want || !reflect.DeepEqual(sent.Body, map[string]any{"status": "done"}) {
-			t.Fatalf("the close at v%d is %s %s %v, want PATCH %s with only status done", version, sent.Route.Method, sent.Path, sent.Body, want)
-		}
-		body, err := json.Marshal(sent.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, refusal := range []struct {
-			code apicode.Code
-			text string
-		}{
-			{apicode.IssueChecksNotPassing, "The release check failed."},
-			{apicode.IssueCloseBasisChanged, "Save the links first."},
-			{apicode.IssueChecksUnreadable, "Dispatch could not read the release check."},
-			{apicode.IssueChecksChanged, "The release check changed; retry the close."},
-		} {
-			t.Run(fmt.Sprintf("v%d %s", version, refusal.code.Name()), func(t *testing.T) {
-				refused := core.ErrorBodyForTest{Code: refusal.code.Name(), Error: refusal.text}
-				var writes []map[string]any
-				refusing := http.NewServeMux()
-				refusing.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-					written := map[string]any{}
-					if err := json.NewDecoder(r.Body).Decode(&written); err != nil {
-						t.Errorf("read the close's body: %v", err)
-					}
-					if r.Method != http.MethodPatch || r.URL.Path != want {
-						t.Errorf("the close sent %s %s, want PATCH %s", r.Method, r.URL.Path, want)
-					}
-					writes = append(writes, written)
-					core.WriteErrorForTest(w, r, refusal.code, refusal.text)
-				})
-				server := &core.Server{}
-				server.GoingWrites = refusing
-				answer, code, busy := going.Of(server).ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
-				if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
-					t.Fatalf("the close wrote %v, want one write of only status done", writes)
-=======
 	sent, err := testserver.GoingCallOf(goingCatalogue(t), "dispatch_issue_update", map[string]any{"issue": "TEST-1", "status": "done"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -502,7 +380,6 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 				written := map[string]any{}
 				if err := json.NewDecoder(r.Body).Decode(&written); err != nil {
 					t.Errorf("read the close's body: %v", err)
->>>>>>> refs/x/c2real10
 				}
 				if r.Method != http.MethodPatch || r.URL.Path != want {
 					t.Errorf("the close sent %s %s, want PATCH %s", r.Method, r.URL.Path, want)
@@ -512,7 +389,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 			})
 			server := &core.Server{}
 			server.GoingWrites = refusing
-			answer, code, busy := server.ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
+			answer, code, busy := going.Of(server).ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
 			if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
 				t.Fatalf("the close wrote %v, want one write of only status done", writes)
 			}

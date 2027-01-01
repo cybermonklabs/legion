@@ -96,13 +96,8 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 			t.Fatalf("row %d = %+v, want %+v (all rows %+v)", index, got[index], expected[index], got)
 		}
 	}
-<<<<<<< refs/x/p316f
-	for index, check := range page.Checks {
-		if check.ReadMS == nil || *check.ReadMS < 0 || core.DerefForTest(check.ReadStage) != graphkit.NearCopyStageScoreForTest {
-=======
 	for index, check := range page.Items {
-		if check.ReadMS == nil || *check.ReadMS < 0 || core.DerefForTest(check.ReadStage) != core.NearCopyStageScoreForTest {
->>>>>>> refs/x/c2real10
+		if check.ReadMS == nil || *check.ReadMS < 0 || core.DerefForTest(check.ReadStage) != graphkit.NearCopyStageScoreForTest {
 			t.Fatalf("row %d holds read_ms set %t, read_stage %q, want a read time and %q",
 				index, check.ReadMS != nil, core.DerefForTest(check.ReadStage), graphkit.NearCopyStageScoreForTest)
 		}
@@ -155,13 +150,8 @@ func TestNearCopyChecksRecordANudge(t *testing.T) {
 	if len(page.Items) == 0 {
 		t.Fatalf("project %s holds no near-copy check rows, want the nudged create's last", fixture.Project)
 	}
-<<<<<<< refs/x/p316f
-	last := page.Checks[len(page.Checks)-1]
-	if last.Outcome != graphkit.NearCopyNudgedForTest || last.Issue == nil || *last.Issue != nudged.Key {
-=======
 	last := page.Items[len(page.Items)-1]
-	if last.Outcome != core.NearCopyNudgedForTest || last.Issue == nil || *last.Issue != nudged.Key {
->>>>>>> refs/x/c2real10
+	if last.Outcome != graphkit.NearCopyNudgedForTest || last.Issue == nil || *last.Issue != nudged.Key {
 		t.Fatalf("last row = %+v, want %s nudged", last, nudged.Key)
 	}
 	if len(last.Candidates) == 0 || last.Candidates[0].Key != fixture.Candidate.Key ||
@@ -202,13 +192,8 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 	if len(page.Items) != 2 {
 		t.Fatalf("rows = %+v, want the first create's and the unchecked one's, none for the external create", page.Items)
 	}
-<<<<<<< refs/x/p316f
-	row := page.Checks[1]
-	if row.Outcome != graphkit.NearCopyNotMadeForTest || row.Reason == nil || *row.Reason != graphkit.NearCopyNotMadeBoundForTest ||
-=======
 	row := page.Items[1]
-	if row.Outcome != core.NearCopyNotMadeForTest || row.Reason == nil || *row.Reason != core.NearCopyNotMadeBoundForTest ||
->>>>>>> refs/x/c2real10
+	if row.Outcome != graphkit.NearCopyNotMadeForTest || row.Reason == nil || *row.Reason != graphkit.NearCopyNotMadeBoundForTest ||
 		!row.Force || row.Issue == nil || *row.Issue != unchecked.Key || len(row.Candidates) != 0 {
 		t.Fatalf("unchecked row = %+v", row)
 	}
@@ -280,15 +265,9 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	if len(page.Items) != 1 {
 		t.Fatalf("rows = %+v, want the one create's", page.Items)
 	}
-<<<<<<< refs/x/p316f
-	row := page.Checks[0]
+	row := page.Items[0]
 	if row.Outcome != graphkit.NearCopyNotMadeForTest || core.DerefForTest(row.Reason) != graphkit.NearCopyNotMadeBoundForTest || core.DerefForTest(row.Issue) != created.Key ||
 		core.DerefForTest(row.ReadStage) != graphkit.NearCopyStageTermsForTest || row.ReadMS == nil {
-=======
-	row := page.Items[0]
-	if row.Outcome != core.NearCopyNotMadeForTest || core.DerefForTest(row.Reason) != core.NearCopyNotMadeBoundForTest || core.DerefForTest(row.Issue) != created.Key ||
-		core.DerefForTest(row.ReadStage) != core.NearCopyStageTermsForTest || row.ReadMS == nil {
->>>>>>> refs/x/c2real10
 		t.Fatalf("row = %+v (reason %q, read_stage %q, read_ms set %t), want %s not made, bound, at %q with a read time",
 			row, core.DerefForTest(row.Reason), core.DerefForTest(row.ReadStage), row.ReadMS != nil, created.Key, graphkit.NearCopyStageTermsForTest)
 	}
@@ -361,13 +340,8 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 		t.Fatalf("an unforced create carries a forced record")
 	}
 	var rows []model.NearCopyCheck
-<<<<<<< refs/x/p316f
-	for _, row := range nearCopyChecksOf(t, handler, url.Values{"project": {"TEST"}}).Checks {
-		if row.Outcome == graphkit.NearCopyRefusedForTest {
-=======
 	for _, row := range nearCopyChecksOf(t, handler, "TEST", nil).Items {
-		if row.Outcome == core.NearCopyRefusedForTest {
->>>>>>> refs/x/c2real10
+		if row.Outcome == graphkit.NearCopyRefusedForTest {
 			t.Fatalf("a refused row was written for a create that went in: %+v", row)
 		}
 		if row.Issue != nil && *row.Issue == created.Key {
@@ -399,13 +373,8 @@ func TestNearCopyChecksARefusalRowTheServerCannotConfirmGivesWayToTheCreate(t *t
 	}))
 
 	var rows []model.NearCopyCheck
-<<<<<<< refs/x/p316f
-	for _, row := range nearCopyChecksOf(t, handler, url.Values{"project": {"TEST"}}).Checks {
-		if row.Outcome == graphkit.NearCopyRefusedForTest {
-=======
 	for _, row := range nearCopyChecksOf(t, handler, "TEST", nil).Items {
-		if row.Outcome == core.NearCopyRefusedForTest {
->>>>>>> refs/x/c2real10
+		if row.Outcome == graphkit.NearCopyRefusedForTest {
 			t.Fatalf("a refused row stands beside the create it did not stop: %+v", row)
 		}
 		if row.ID == id {

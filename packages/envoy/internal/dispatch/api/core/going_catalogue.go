@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-<<<<<<< refs/x/p316f
-=======
-var GoingCLIOnly = struct {
-	Action, Argument string `json:"-" dispatch:"private"`
-}{
-	Action: "dispatch_issue_update", Argument: "remove_external_link",
-}
-
->>>>>>> refs/x/c2real10
 const (
 	GoingWriteNoToolYet = "no dispatch tool performs it yet"
 

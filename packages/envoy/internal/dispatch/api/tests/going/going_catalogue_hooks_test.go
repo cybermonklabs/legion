@@ -150,13 +150,8 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 	} {
 		t.Run("v2 "+call.name, func(t *testing.T) {
 			call.arguments["issue"] = issue
-<<<<<<< refs/x/p316f
-			response := perform(t, api.ServerGoingV2ForTest(tour.Served), http.StatusCreated, call.action, call.arguments)
-			if stored := call.stored(apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
-=======
 			response := perform(t, http.StatusCreated, call.action, call.arguments)
-			if stored := call.stored(apitest.DecodeBody[core.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
->>>>>>> refs/x/c2real10
+			if stored := call.stored(apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
 				t.Errorf("the stored comment holds no %q; the call answered %s", call.want, response.Body.String())
 			}
 		})

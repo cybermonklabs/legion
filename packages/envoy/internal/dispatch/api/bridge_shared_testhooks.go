@@ -63,27 +63,7 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-<<<<<<< refs/x/p316f
 const BackgroundExitWarningForTest = backgroundExitWarning
-=======
-var AllowedStepForTest = allowedStep
-
-type AskRewriteRunForTest = askRewriteRun
-
-const AuthSecondsMetricForTest = authSecondsMetric
-
-const BodyNoneForTest = bodyNone
-
-var CallerHeaderValueForTest = callerHeaderValue
-
-var CallerRuleAuthForTest = callerRuleAuth
-
-var CallerRuleScopesForTest = callerRuleScopes
-
-type CapabilityCheckAnswerForTest = capabilityCheckAnswer
-
-func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
->>>>>>> refs/x/c2real10
 
 type CommentRelayFieldsForTest struct {
 	Actor   model.Actor

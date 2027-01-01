@@ -29,26 +29,8 @@ func AgentListenerSForTest(v *apigoing.AgentListener) *server {
 	}(v.S)
 }
 
-<<<<<<< refs/x/p316f
 func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
 
-=======
-type GoingRunRefusedFieldsForTest struct {
-	Key   string
-	Login string
-}
-
-type GoingRunRefusedKeyForTest = goingRunRefusedKey
-
-func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
-
-func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused {
-	return &goingRunRefused{key: f.Key, login: f.Login}
-}
-
-func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
-
->>>>>>> refs/x/c2real10
 func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
 
 var ServerConfirmGoingSignInOnForTest = func(s *server, ctx context.Context, q core.Queryer, grant core.GoingGrant) error {

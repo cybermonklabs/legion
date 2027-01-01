@@ -15,11 +15,7 @@ import (
 
 func theGoingTableHoldsOnlyRowsItCanCall(t *testing.T, routes []core.ApiRouteForTest) {
 	v2 := goingtools.WritesV2()
-<<<<<<< refs/x/p316f
-	if _, err := going.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest); err != nil {
-=======
 	if _, err := going.BuildGoingCatalogueWithForTest(routes, v2); err != nil {
->>>>>>> refs/x/c2real10
 		t.Fatalf("build the /api/v2 catalogue of the served table: %v", err)
 	}
 

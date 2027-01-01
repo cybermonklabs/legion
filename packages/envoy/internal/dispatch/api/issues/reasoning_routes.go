@@ -192,17 +192,10 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
-<<<<<<< refs/x/p316f
-func LensInvocationRefusal(kind, on string, findings []string, version core.ApiVersion) error {
+func LensInvocationRefusal(kind, on string, findings []string) error {
 	if issuekit.BlankText(kind) {
 		return core.InputErrorf("kind", apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", issuekit.LensCatalogueRead(version))
-=======
-func LensInvocationRefusal(kind, on string, findings []string) error {
-	if core.BlankText(kind) {
-		return core.InputErrorf("kind", apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", core.LensCatalogueRead)
->>>>>>> refs/x/c2real10
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", issuekit.LensCatalogueRead)
 	}
 	if issuekit.BlankText(on) {
 		return core.InputErrorf("on", apicode.LensInput,

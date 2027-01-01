@@ -10,11 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-<<<<<<< refs/x/p316f:packages/envoy/internal/dispatch/api/asks/route_api_v1_issues_{key}_asks+post.go
-var RoutePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
-=======
 var _ = core.DeclareRoute(core.RouteDecl{
->>>>>>> refs/x/c2real10:packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_asks+post.go
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/asks",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},

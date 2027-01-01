@@ -12,11 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-<<<<<<< refs/x/p316f:packages/envoy/internal/dispatch/api/asks/route_api_v1_asks_{id}+patch.go
-var RoutePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
-=======
 var _ = core.DeclareRoute(core.RouteDecl{
->>>>>>> refs/x/c2real10:packages/envoy/internal/dispatch/api/route_api_v1_asks_{id}+patch.go
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/asks/{id}",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},

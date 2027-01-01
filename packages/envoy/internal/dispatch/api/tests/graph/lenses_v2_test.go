@@ -18,13 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-<<<<<<< refs/x/p316f
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-=======
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
->>>>>>> refs/x/c2real10
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
