@@ -229,16 +229,6 @@ export function queuedParts(session: AgentPart): AgentPart[] {
   return ["Queued: ", session, ` ${queuedWait}`];
 }
 
-export function unacceptedParts(
-  session: AgentPart,
-  mode: MessageDeliveryMode,
-  state: "pending" | "sent"
-): AgentPart[] {
-  return state === "pending"
-    ? ["Sending to ", session, ` (${MODE_LABELS[mode]})`]
-    : ["Sent to ", session, ` (${MODE_LABELS[mode]}), not yet accepted`];
-}
-
 export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): AgentPart[] {
   return [
     "Accepted by ",
@@ -267,6 +257,16 @@ export function answeredErrorText(error: string | null | undefined): string {
 
 export const withdrawnText = "A stop withdrew this message before it ran.";
 
+export function takenFailureText(attempt: {
+  readonly acceptedAs?: string | null;
+  readonly answeredWithError?: boolean;
+  readonly error?: string | null;
+}): string | undefined {
+  if (attempt.answeredWithError === true) return answeredErrorText(attempt.error);
+  if (attempt.acceptedAs !== "user_turn") return undefined;
+  return `${acceptedTurn}. The attempt failed${attempt.error == null ? "." : `: ${attempt.error}`}`;
+}
+
 export function acceptedAttemptFailure(row: {
   readonly accepted_as?: string | null;
   readonly envelope_id: string | null;
@@ -275,9 +275,11 @@ export function acceptedAttemptFailure(row: {
   readonly withdrawn_at?: string | null;
 }): string | undefined {
   if (row.state !== "failed" || row.withdrawn_at != null) return undefined;
-  if (rowAnsweredWithError(row)) return answeredErrorText(row.error);
-  if (row.accepted_as !== "user_turn") return undefined;
-  return `${acceptedTurn}. The attempt failed${row.error === null ? "." : `: ${row.error}`}`;
+  return takenFailureText({
+    acceptedAs: row.accepted_as,
+    answeredWithError: rowAnsweredWithError(row),
+    error: row.error,
+  });
 }
 
 export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;
@@ -314,10 +316,9 @@ export function safeRetryGuidance(surface: "card" | "mention", cause?: string | 
 }
 
 export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
-  const answered = "The session answered with an error";
   return surface === "card"
-    ? `${answered}; send it in another mode instead.`
-    : `${answered}; mention it in a new comment to send it again.`;
+    ? "Send it in another mode instead."
+    : "The session answered with an error; mention it in a new comment to send it again.";
 }
 
 export function failureGuidance(

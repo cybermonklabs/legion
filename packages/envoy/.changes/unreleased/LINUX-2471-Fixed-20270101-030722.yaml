@@ -3,7 +3,10 @@ body: |-
   The live agent view now says when a live session has not accepted a Send yet. 30 seconds after
   the Send, its row reads "Sent to this session (Send), not yet accepted", until the session
   accepts it or a row of the conversation carries it. Until now the row showed nothing. A Send
-  that failed before the session accepted it now shows its error there too.
+  that failed before the session accepted it now shows its error there too. The message's card and
+  the live view now use the same words for the same attempt: a card whose message the session
+  accepted and then failed reads "The session answered: …" or "Accepted as a turn of the live
+  conversation. The attempt failed: …" instead of "Failed: …".
 time: 2027-01-01T03:07:22.872187402Z
 custom:
   Issue: LINUX-2471

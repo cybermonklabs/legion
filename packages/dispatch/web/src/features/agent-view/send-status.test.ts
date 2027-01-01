@@ -355,6 +355,16 @@ test("an attempt on its way that names no session yet, sent to this session, say
   expect(line([pending], WAITED)).toEqual({ sendStatus: "Sending to this session (Send)" });
 });
 
+test("an attempt in a mode this page does not know still says that it is queued or why it failed", () => {
+  const unknown = { delivery: "later" };
+  expect(line([attempt({ ...unknown, state: "queued" })], ended)).toEqual({ sendStatus: QUEUED });
+  const error = "no receipt";
+  const failed = attempt({ ...unknown, envelope_id: null, error, state: "failed" });
+  expect(line([failed])).toEqual({ sendStatus: "Failed: no receipt" });
+  expect(line([attempt(unknown)], WAITED)).toEqual({});
+  expect(line([attempt({ ...accepted, ...unknown })])).toEqual({});
+});
+
 test("another agent's message, which no session accepts as a turn, gets no line", () => {
   const author = { id: "reviewer-session", kind: "session" } as const;
   expect(line([attempt()], WAITED, { author })).toEqual({});

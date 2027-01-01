@@ -13,7 +13,7 @@ import {
   failureGuidance,
   MODE_LABELS,
   queuedAttemptParts,
-  unacceptedParts,
+  takenFailureText,
   withdrawnText,
   withGuidance,
 } from "./delivery";
@@ -35,14 +35,40 @@ export interface TargetedMessageAttempt {
   readonly withdrawnAt?: string | null;
 }
 
+type AttemptWords = Omit<TargetedMessageAttempt, "attempt" | "createdAt"> & {
+  readonly awaitsAccept?: boolean;
+};
+
 export function failedText(
-  attempt: Pick<TargetedMessageAttempt, "error" | "firstTriedAt" | "stoppedAt">
+  attempt: Pick<
+    TargetedMessageAttempt,
+    "acceptedAs" | "answeredWithError" | "error" | "firstTriedAt" | "stoppedAt"
+  >
 ): string {
   if (attempt.error === DELETED_POST_DELIVERY_ERROR) return endedByDeleteText;
-  return `Failed: ${failedSendWords(attempt.error ?? "delivery failed", {
-    first_tried_at: attempt.firstTriedAt,
-    stopped_at: attempt.stoppedAt,
-  })}`;
+  return (
+    takenFailureText(attempt) ??
+    `Failed: ${failedSendWords(attempt.error ?? "delivery failed", {
+      first_tried_at: attempt.firstTriedAt,
+      stopped_at: attempt.stoppedAt,
+    })}`
+  );
+}
+
+export function attemptParts(attempt: AttemptWords, targetName: AgentPart): AgentPart[] {
+  if (attempt.withdrawnAt != null) return [withdrawnText];
+  if (attempt.state === "failed") return [failedText(attempt)];
+  if (attempt.acceptedAs === "user_turn") return acceptedParts(targetName, attempt.delivery);
+  if (attempt.state === "queued")
+    return queuedAttemptParts(targetName, attempt.keptForRole === true);
+  if (attempt.state === "sent" && attempt.duplicate === true) return [duplicateText];
+  const verb = attempt.state === "pending" ? "Sending" : "Sent";
+  const waits = attempt.state === "sent" && attempt.awaitsAccept === true;
+  return [
+    `${verb} to `,
+    targetName,
+    ` (${MODE_LABELS[attempt.delivery]})${waits ? ", not yet accepted" : ""}`,
+  ];
 }
 
 export function deliveryHeadline(
@@ -53,32 +79,23 @@ export function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
-  if (delivery?.withdrawnAt != null) return { parts: [withdrawnText], asking: false };
-  if (delivery?.acceptedAs === "user_turn" && delivery.state !== "failed") {
-    return { parts: acceptedParts(targetName, delivery.delivery), asking: false };
-  }
-  if (delivery?.state === "failed") {
-    const cause = failedText(delivery);
-    const guidance = retryRow ? failureGuidance(delivery, "card") : undefined;
-    return {
-      parts: [guidance === undefined ? cause : withGuidance(cause, guidance)],
-      asking: false,
-    };
-  }
-  if (delivery?.state === "queued") {
-    return {
-      parts: queuedAttemptParts(targetName, delivery.keptForRole === true),
-      asking: false,
-    };
-  }
-  const mode = delivery?.delivery ?? "steer";
-  if (delivery?.state === "pending")
-    return { parts: unacceptedParts(targetName, mode, "pending"), asking: false };
-  if (mode === "btw") {
+  if (delivery === undefined)
+    return { parts: attemptParts({ delivery: "steer", state: "sent" }, targetName), asking: false };
+  const stands = delivery.withdrawnAt == null;
+  if (stands && delivery.state === "sent" && delivery.delivery === "btw") {
     return { parts: ["Asking ", targetName, ` (${MODE_LABELS.btw}) ·`], asking: true };
   }
-  if (delivery?.duplicate === true) return { parts: [duplicateText], asking: false };
-  return { parts: ["Sent to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
+  const guidance =
+    stands && retryRow && delivery.state === "failed"
+      ? failureGuidance(delivery, "card")
+      : undefined;
+  return {
+    parts:
+      guidance === undefined
+        ? attemptParts(delivery, targetName)
+        : [withGuidance(failedText(delivery), guidance)],
+    asking: false,
+  };
 }
 
 export function unsentParts(

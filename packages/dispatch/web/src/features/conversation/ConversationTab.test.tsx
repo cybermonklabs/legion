@@ -755,7 +755,9 @@ test("a targeted message its session answered with an error offers a mode change
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(`Failed: side turn failed. ${answeredWithErrorGuidance("card")}`);
+    await screen.findByText(
+      `The session answered: side turn failed. ${answeredWithErrorGuidance("card")}`
+    );
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use Send instead" })).toBeTruthy();
   } finally {
