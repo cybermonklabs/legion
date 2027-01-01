@@ -653,8 +653,8 @@ func TestADefinitePullTakesTheReplySubjectOfAFetch(t *testing.T) {
 // TestADefiniteAskThroughAPlainDialGetsTheRefusalOfItsReplySubscription dials with plain nats.Connect
 // and DefiniteOn's settings last, as a DefiniteDial may, and asks on a grant that admits the request's
 // publish and refuses its reply subscription. The ask ends with that refusal. It catches DefiniteOn
-// settings that leave nats.PermissionErrOnSubscribe to DialWith, so that the ask through another dial
-// waits out its whole budget and answers nothing.
+// settings that do not hear the refusals of the connection's subscriptions themselves, so that the ask
+// through a dial that hears none waits out its whole budget and answers nothing.
 func TestADefiniteAskThroughAPlainDialGetsTheRefusalOfItsReplySubscription(t *testing.T) {
 	t.Parallel()
 	seed, user := testnats.User(t)

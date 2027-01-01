@@ -650,8 +650,8 @@ func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err 
 // publish (refusalOn), also where the error callback reported it first: the server answers one
 // connection's commands in order, writes a refusal's log line before it reads the connection's next
 // command, and nats.go keeps the refusal as the connection's last error before the flush returns. The
-// connection begins to close when call ends, and nothing waits for the close. A ctx with no deadline
-// waits the client's request wait (Client.confirmedWait); no wait runs past ctx.
+// connection closes when call ends. A ctx with no deadline waits the client's request wait
+// (Client.confirmedWait); no wait runs past ctx.
 func definiteCall[T any](ctx context.Context, owner *Client, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
@@ -675,7 +675,7 @@ type DefiniteDial func(ctx context.Context, settings nats.Option) (*nats.Conn, e
 func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	refused := make(chan error, 1)
-	refusals := &askRefusals{refused: map[string]error{}, asked: map[string]struct{}{}, published: map[string]error{}, sent: map[string]int{}, flushed: map[string]struct{}{}, ended: make(chan struct{})}
+	refusals := newAskRefusals()
 	nc, err := dialWithin(ctx, dial, definiteSettings(refused, refusals))
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
@@ -728,7 +728,7 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 	flushed := make(chan flush, 1)
 	startFlush := sync.OnceFunc(func() {
 		go func() {
-			if denial := refusalOn(ctx, nc); denial != nil {
+			if denial := refusalOn(ctx, nc, refusals); denial != nil {
 				flushed <- flush{denial: denial}
 				return
 			}
@@ -753,8 +753,6 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 			got = &a
 			startFlush()
 		case <-refused:
-			// The call's own verdict, where it gives one (askDefinitely reads the refusal after its own
-			// flush), and the verdict of a flush of nc's own each stand; a reply that came first wins.
 			publishRefused = true
 			startFlush()
 		case f := <-flushed:
@@ -806,15 +804,18 @@ func endedUnanswered(err error) bool {
 // refusalOn is the refusal of a publish on nc, a connection of definiteCall, that a flush within ctx
 // shows. The server answers the flush's PING after it wrote the refusal's log line, and nats.go keeps
 // the refusal as nc's last error before the flush returns.
-func refusalOn(ctx context.Context, nc *nats.Conn) error {
+func refusalOn(ctx context.Context, nc *nats.Conn, refusals *askRefusals) error {
+	behind := refusals.sentSubjects()
 	if nc.FlushWithContext(ctx) != nil {
 		return nil
 	}
+	refusals.flushedBehind(behind...)
+	afterDefiniteFlush(nc)
 	last := nc.LastError()
 	if subject, ok := publishRefusalOf(last); ok {
 		return deniedPublishError(subject, last)
 	}
-	return nil
+	return refusals.confirmedOnceHeard(ctx, nc, behind)
 }
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
@@ -849,6 +850,10 @@ func definiteSettings(refused chan<- error, refusals *askRefusals) nats.Option {
 
 var definiteReplies sync.Map
 
+var errNotDefinite = errors.New("bus: the connection is not one that DefiniteOn opened")
+
+const askReplyBuffer = 16
+
 type askRefusals struct {
 	mu        sync.Mutex
 	refused   map[string]error
@@ -856,7 +861,15 @@ type askRefusals struct {
 	published map[string]error
 	sent      map[string]int
 	flushed   map[string]struct{}
+	changed   chan struct{}
 	ended     chan struct{}
+}
+
+func newAskRefusals() *askRefusals {
+	return &askRefusals{
+		refused: map[string]error{}, asked: map[string]struct{}{}, published: map[string]error{}, sent: map[string]int{}, flushed: map[string]struct{}{},
+		changed: make(chan struct{}), ended: make(chan struct{}),
+	}
 }
 
 func askRefusalsOf(nc *nats.Conn) *askRefusals {
@@ -864,6 +877,17 @@ func askRefusalsOf(nc *nats.Conn) *askRefusals {
 		return refusals.(*askRefusals)
 	}
 	return nil
+}
+
+func (r *askRefusals) changedLocked() {
+	close(r.changed)
+	r.changed = make(chan struct{})
+}
+
+func (r *askRefusals) changes() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.changed
 }
 
 func (r *askRefusals) refuse(err error) {
@@ -875,6 +899,7 @@ func (r *askRefusals) refuse(err error) {
 	defer r.mu.Unlock()
 	if _, seen := r.refused[refusal.subject]; !seen {
 		r.refused[refusal.subject] = err
+		r.changedLocked()
 	}
 }
 
@@ -883,34 +908,39 @@ func (r *askRefusals) refusePublish(subject string, err error) {
 	defer r.mu.Unlock()
 	if _, seen := r.published[subject]; !seen {
 		r.published[subject] = err
+		r.changedLocked()
 	}
 }
 
 func (r *askRefusals) ask(reply string) {
-	if r == nil {
-		return
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked[reply] = struct{}{}
 }
 
-func (r *askRefusals) publishing(subject string) {
-	if r == nil {
-		return
-	}
+func (r *askRefusals) sentTo(subject string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sent[subject]++
 }
 
-func (r *askRefusals) flushedBehind(subject string) {
-	if r == nil {
-		return
-	}
+func (r *askRefusals) sentSubjects() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.flushed[subject] = struct{}{}
+	subjects := make([]string, 0, len(r.sent))
+	for subject := range r.sent {
+		subjects = append(subjects, subject)
+	}
+	return subjects
+}
+
+func (r *askRefusals) flushedBehind(subjects ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, subject := range subjects {
+		r.flushed[subject] = struct{}{}
+	}
+	r.changedLocked()
 }
 
 func (r *askRefusals) confirmedLocked(subject string) error {
@@ -921,6 +951,18 @@ func (r *askRefusals) confirmedLocked(subject string) error {
 		return deniedPublishError(subject, violation)
 	}
 	return nil
+}
+
+func (r *askRefusals) confirmed(subject string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.confirmedLocked(subject)
+}
+
+func (r *askRefusals) replyRefusal(reply string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refused[reply]
 }
 
 func (r *askRefusals) ofAsked() error {
@@ -939,16 +981,33 @@ func (r *askRefusals) ofAsked() error {
 	return nil
 }
 
-func (r *askRefusals) orRefusal(ctx context.Context, nc *nats.Conn, reply, subject string, err error) error {
-	if r == nil || !endedUnanswered(err) {
-		return err
+func (r *askRefusals) heardAll(ctx context.Context, nc *nats.Conn) {
+	if nc.IsConnected() {
+		return
 	}
-	if nc.IsClosed() {
-		select {
-		case <-r.ended:
-		case <-ctx.Done():
+	select {
+	case <-r.ended:
+	case <-ctx.Done():
+	}
+}
+
+func (r *askRefusals) confirmedOnceHeard(ctx context.Context, nc *nats.Conn, subjects []string) error {
+	r.heardAll(ctx, nc)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, subject := range subjects {
+		if denial := r.confirmedLocked(subject); denial != nil {
+			return denial
 		}
 	}
+	return nil
+}
+
+func (r *askRefusals) orRefusal(ctx context.Context, nc *nats.Conn, reply, subject string, err error) error {
+	if !endedUnanswered(err) {
+		return err
+	}
+	r.heardAll(ctx, nc)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if denial := r.confirmedLocked(subject); denial != nil {
@@ -984,25 +1043,26 @@ func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix rep
 // askAdmitted subscribes a reply subject on nc, publishes msg to it and flushes. The server answers a
 // connection's commands in order, and nc carries this publish alone, so a refusal of a publish before
 // the flush's answer is msg's own, and nats.go has kept it as nc's last error when the flush returns.
-// Where nc is lost after the flush's answer, the refusal that nc's error callback recorded stands in for
-// that last error, which the loss replaces. Otherwise it waits for the first reply; the no-responders
-// answer is nats.ErrNoResponders. A reply, and the no-responders answer, is the answer also before the
-// read of the last error, which waits for nats.go's connection lock: the server answers no publish that
-// it refused. It publishes nothing once ctx has ended, or where admit, the admission of a window's
-// write (window.admit), refuses the write as the publish is about to go out; either ends it with no
-// answer (errNoDefiniteAnswer).
+// Otherwise it waits for the first reply; the no-responders answer is nats.ErrNoResponders. It
+// publishes nothing once ctx has ended, or where admit, the admission of a window's write
+// (window.admit), refuses the write as the publish is about to go out; either ends it with no answer
+// (errNoDefiniteAnswer).
 func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix, admit func() (written func(), err error)) (*nats.Msg, error) {
 	reply := nc.NewInbox()
 	if prefix != nil {
 		reply = prefix(nc) + rand.Text()
 	}
 	refusals := askRefusalsOf(nc)
+	if refusals == nil {
+		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, errNotDefinite)
+	}
 	refusals.ask(reply)
-	replies, err := nc.SubscribeSync(reply)
+	replies := make(chan *nats.Msg, askReplyBuffer)
+	sub, err := nc.ChanSubscribe(reply, replies)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { go func() { _ = replies.Unsubscribe() }() }()
+	defer func() { go func() { _ = sub.Unsubscribe() }() }()
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
@@ -1012,56 +1072,78 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 		}
 	}
-	refusals.publishing(msg.Subject)
 	err = nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data})
 	written()
 	if err != nil {
 		return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, err)
 	}
+	refusals.sentTo(msg.Subject)
+	beforeDefiniteAskFlush(nc)
 	if err := nc.FlushWithContext(ctx); err != nil {
+		if answer, ok := replyIn(replies, reply); ok {
+			return replyAnswer(answer)
+		}
 		return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, err)
 	}
 	refusals.flushedBehind(msg.Subject)
 	afterDefiniteAskFlush(nc)
 	checked := make(chan error, 1)
 	go func() { checked <- nc.LastError() }()
-	type read struct {
-		answer *nats.Msg
-		err    error
-	}
-	answered := make(chan read, 1)
-	go func() {
-		for {
-			answer, err := replies.NextMsgWithContext(ctx)
-			if err != nil || answer.Subject == reply {
-				answered <- read{answer: answer, err: err}
-				return
-			}
-		}
-	}()
+	var replyRefused error
 	for {
+		changed := refusals.changes()
+		if denial := refusals.confirmed(msg.Subject); denial != nil {
+			return nil, denial
+		}
+		if replyRefused == nil {
+			replyRefused = refusals.replyRefusal(reply)
+		}
+		if replyRefused != nil && checked == nil {
+			return nil, replyRefused
+		}
 		select {
+		case answer := <-replies:
+			if answer.Subject == reply {
+				return replyAnswer(answer)
+			}
 		case last := <-checked:
+			checked = nil
 			if subject, ok := publishRefusalOf(last); ok {
 				return nil, deniedPublishError(subject, last)
 			}
-			checked = nil
-		case got := <-answered:
-			if got.err == nil || errors.Is(got.err, nats.ErrNoResponders) {
-				return got.answer, got.err
+		case <-changed:
+		case <-refusals.ended:
+			if answer, ok := replyIn(replies, reply); ok {
+				return replyAnswer(answer)
 			}
-			if checked != nil {
-				select {
-				case last := <-checked:
-					if subject, ok := publishRefusalOf(last); ok {
-						return nil, deniedPublishError(subject, last)
-					}
-				case <-ctx.Done():
-				}
+			return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, nats.ErrConnectionClosed)
+		case <-ctx.Done():
+			if answer, ok := replyIn(replies, reply); ok {
+				return replyAnswer(answer)
 			}
-			return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, got.err)
+			return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, ctx.Err())
 		}
 	}
+}
+
+func replyIn(replies <-chan *nats.Msg, reply string) (*nats.Msg, bool) {
+	for {
+		select {
+		case answer := <-replies:
+			if answer.Subject == reply {
+				return answer, true
+			}
+		default:
+			return nil, false
+		}
+	}
+}
+
+func replyAnswer(answer *nats.Msg) (*nats.Msg, error) {
+	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+		return nil, nats.ErrNoResponders
+	}
+	return answer, nil
 }
 
 // publishDefinitely sends msg, a publish that a stream stores, on nc as nc's only publish and returns

@@ -20,6 +20,10 @@ func beforeHeldStateRead(*nats.Conn) {}
 
 func afterDefiniteAskFlush(*nats.Conn) {}
 
+func beforeDefiniteAskFlush(*nats.Conn) {}
+
+func afterDefiniteFlush(*nats.Conn) {}
+
 type testHooks struct{}
 
 func (testHooks) ofClient() clientTestHooks { return clientTestHooks{} }

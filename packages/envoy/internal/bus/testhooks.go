@@ -78,6 +78,22 @@ func afterDefiniteAskFlush(conn *nats.Conn) {
 	}
 }
 
+var definiteAskFlushBegins atomic.Pointer[func(conn *nats.Conn)]
+
+func beforeDefiniteAskFlush(conn *nats.Conn) {
+	if begins := definiteAskFlushBegins.Load(); begins != nil {
+		(*begins)(conn)
+	}
+}
+
+var definiteFlushed atomic.Pointer[func(conn *nats.Conn)]
+
+func afterDefiniteFlush(conn *nats.Conn) {
+	if flushed := definiteFlushed.Load(); flushed != nil {
+		(*flushed)(conn)
+	}
+}
+
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)
