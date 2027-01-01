@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -40,7 +41,7 @@ func TestARequestManagesASessionMoveAsTheOwner(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
+		routing.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson,
 			"key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof),
 		})
@@ -92,7 +93,7 @@ func TestARequestAssignsALegacyMoveAsTheOwner(t *testing.T) {
 			return
 		}
 		reads.Add(1)
-		core.WriteJSON(w, http.StatusOK, listenerwire.StoppedMoveRegistration{
+		routing.WriteJSON(w, http.StatusOK, listenerwire.StoppedMoveRegistration{
 			SessionID: apitest.BrokerTestSession, Principal: "service:" + account, KeyThumbprint: "old-key",
 		})
 	}))

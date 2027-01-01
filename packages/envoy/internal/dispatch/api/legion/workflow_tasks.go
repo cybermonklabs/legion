@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
@@ -120,7 +121,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		core.WriteTreesJSON(w, r, read)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 // A take may acquire the executing issue's native plan in the same transaction.
@@ -259,7 +260,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	s.Publish(ctx, appending...)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {

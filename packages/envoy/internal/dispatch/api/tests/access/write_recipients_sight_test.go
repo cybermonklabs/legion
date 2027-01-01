@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -349,7 +350,7 @@ func TestAWriteNamesNoRecipientByTheProjectThatItsTokenNamesAlone(t *testing.T) 
 		w.Rig.Broker.Says(token, says)
 		method, path, body, status := row.write(says.Session)
 		request := caller.Presenting(t, method, path, token, body)
-		request.Header.Set("Prefer", core.RecipientPreference)
+		request.Header.Set("Prefer", routing.RecipientPreference)
 		recipients := recipientsAnswered(t, w.Rig.Serve(request), status)
 		named := make([]string, 0, len(recipients.Items))
 		for _, item := range recipients.Items {
@@ -402,7 +403,7 @@ func TestAWriteTellsAnAgentWhatOfItReachedItself(t *testing.T) {
 	write := func() *httptest.ResponseRecorder {
 		request := caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", token,
 			map[string]any{"body": "A note to myself.", "mentions": []map[string]any{{"target": "role:" + role}}, "delivery": "steer"})
-		request.Header.Set("Prefer", core.RecipientPreference)
+		request.Header.Set("Prefer", routing.RecipientPreference)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		return w.Rig.Serve(request)
 	}

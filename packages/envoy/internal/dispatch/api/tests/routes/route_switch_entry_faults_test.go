@@ -28,14 +28,14 @@ type faultTarget struct {
 
 func faultUploads() core.RouteRowForTest {
 	row := core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-files", Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/made-up-files", Versions: routing.OnlyV2,
 		Query: faultTarget{}, Shape: testserver.MadeUpRow().Shape, By: core.CaseChoice{Sent: []string{"issue", "project"}},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: faultUpload{}},
+		Body:  routing.RequestBody{Kind: routing.BodyUpload, Type: faultUpload{}},
 		Cases: core.Cases{},
 	}
 	for name, pattern := range map[string]string{"issue": "/issues/{key}/made-up-files", "project": "/projects/{key}/made-up-files"} {
 		entry := faultEntry(http.MethodPost, pattern, nil)
-		entry.Body, entry.ProjectOf = row.Body, core.ProjectPathNoneForAPI
+		entry.Body, entry.ProjectOf = row.Body, routing.ProjectPathNone
 		row.Cases[name] = core.Case{Entry: entry, Path: map[string]string{"key": name}}
 	}
 	return row
@@ -101,7 +101,7 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 		}, words: []string{"no request is for its case poll"}},
 		{name: "a try alone for a field that it never gets", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.By = core.CaseChoice{Sent: []string{"issue", "project"}}
-			row.Body = core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: struct {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: struct {
 				Issue   *string `json:"issue"`
 				Project *string `json:"project"`
 				faultNote
@@ -111,7 +111,7 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 		}, words: []string{"its case project is for a request that sends that field", "the dry run of project never gets it"}},
 		{name: "a try for a field that its write gets and it never gets", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.By = core.CaseChoice{Sent: []string{"project"}}
-			row.Body = core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: struct {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: struct {
 				Project *string `json:"project"`
 				faultNote
 			}{}}
@@ -123,7 +123,7 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 			words: []string{"Body.Optional"}},
 		{name: "a look-up between a past and a present answer", row: faultList, change: func(row *core.RouteRowForTest) {
 			row.By = picks([]string{"issue"}, "all", "issue")
-			changeCase(row, "issue", func(stated *core.Case) { stated.Entry.Read.AsOf = core.AsOfAnswersForAPI })
+			changeCase(row, "issue", func(stated *core.Case) { stated.Entry.Read.AsOf = routing.AsOfAnswers })
 		}, words: []string{"its By looks a thing up", "the entry of issue answers at a past time and the entry of all does not"}},
 
 		{name: "a query that no decoder reads", row: faultList, change: func(row *core.RouteRowForTest) {
@@ -152,7 +152,7 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 			words: []string{"the case vote: its entry has no name"}},
 		{name: "an entry with cases of its own", row: faultPosts, change: ofEntry("vote", func(entry *core.RouteRow) { entry.Cases = faultPosts().Cases }),
 			words: []string{"its entry states Cases of its own"}},
-		{name: "a read behind a write", row: faultPosts, change: ofEntry("vote", func(entry *core.RouteRow) { entry.Method, entry.Body = http.MethodGet, core.RequestBodyForAPI{} }),
+		{name: "a read behind a write", row: faultPosts, change: ofEntry("vote", func(entry *core.RouteRow) { entry.Method, entry.Body = http.MethodGet, routing.RequestBody{} }),
 			words: []string{"are not both reads or both writes"}},
 		{name: "a write behind a read", row: faultList, change: ofEntry("issue", func(entry *core.RouteRow) { entry.Method = http.MethodPost }),
 			words: []string{"are not both reads or both writes"}},
@@ -236,7 +236,7 @@ func TestAnEntryIsJudgedAsAnyOtherRoute(t *testing.T) {
 	}
 	behind := func(entry core.RouteRowForTest) core.RouteRowForTest {
 		return core.RouteRowForTest{
-			Method: http.MethodPatch, Pattern: "/issues/{key}/made-up-notes", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, Body: entry.Body,
+			Method: http.MethodPatch, Pattern: "/issues/{key}/made-up-notes", Versions: routing.OnlyV2, Shape: entry.Shape, Body: entry.Body,
 			Cases: core.Cases{"note": {Entry: entry}},
 		}
 	}

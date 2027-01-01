@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var lookUps = map[string]func(id string) string{
@@ -63,14 +64,14 @@ func artifactsOfSwitch(t *testing.T, rig *switchRig, removed *sync.Map) {
 	}
 	refusals := []apicode.Refusal{core.DocumentMissingRefusal}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-artifacts", Versions: core.OnlyV2ForAPI, Shape: list.Shape, List: list.List,
+		Method: http.MethodGet, Pattern: "/made-up-artifacts", Versions: routing.OnlyV2, Shape: list.Shape, List: list.List,
 		Query: testserver.WithParameters(list.Query, "issue"), By: core.CaseChoice{Sent: []string{"issue"}, None: "none"},
 		Cases: core.Cases{"issue": {Entry: list, Path: map[string]string{"key": "issue"}}, "none": {Entry: none}},
 	}, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-artifacts/{id}", Versions: core.OnlyV2ForAPI, Shape: one.Shape, List: one.List, Query: one.Query,
+		Method: http.MethodGet, Pattern: "/made-up-artifacts/{id}", Versions: routing.OnlyV2, Shape: one.Shape, List: one.List, Query: one.Query,
 		Refusals: refusals, By: lookedUpFrom("id"), Cases: core.Cases{"artifact": {Entry: one}},
 	}, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-artifact", Versions: core.OnlyV2ForAPI, Shape: one.Shape, List: one.List,
+		Method: http.MethodGet, Pattern: "/made-up-artifact", Versions: routing.OnlyV2, Shape: one.Shape, List: one.List,
 		Query: testserver.WithParameters(one.Query, "artifact"), Refusals: refusals, By: lookedUpFrom("artifact"),
 		Cases: core.Cases{"artifact": {Entry: one, Path: map[string]string{"id": "artifact"}}},
 	})
@@ -179,7 +180,7 @@ func TestALookUpByThePathTellsNothingThatIsHidden(t *testing.T) {
 	note.Handler, vote.Handler = echoed, echoed
 	found := map[string]string{"key": "key"}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-things/{id}", Versions: core.OnlyV2ForAPI, Shape: note.Shape,
+		Method: http.MethodGet, Pattern: "/made-up-things/{id}", Versions: routing.OnlyV2, Shape: note.Shape,
 		Refusals: []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}},
 		By: core.CaseChoice{Fields: []string{"id"}, Finds: []string{"key"}, Names: []string{"note", "vote"},
 			Pick: func(_ *http.Request, sent *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {

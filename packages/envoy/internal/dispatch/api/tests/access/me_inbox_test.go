@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -314,7 +315,7 @@ func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 		return response
 	}
 	want := httptest.NewRecorder()
-	core.WriteJSON(want, http.StatusOK, body)
+	routing.WriteJSON(want, http.StatusOK, body)
 	first := write(body, "")
 	tag := first.Header().Get("ETag")
 	if first.Code != http.StatusOK || first.Body.String() != want.Body.String() || !apitest.StrongETag(tag) {

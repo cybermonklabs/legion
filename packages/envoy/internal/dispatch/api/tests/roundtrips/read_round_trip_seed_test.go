@@ -24,11 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,7 +44,7 @@ type threadCorpus struct {
 
 // roundTripItems is one row more than a page holds, so a count over it covers a list that is cut to
 // its page and the reads that take every row.
-const roundTripItems = issues.DefaultListLimitForTest + 1
+const roundTripItems = routing.DefaultListLimit + 1
 
 // fillRoundTripCorpus writes the asks, their replies and answers and the comments by their handlers: a
 // read that sends a statement for each row of some table shows it only on items that have all the rows
