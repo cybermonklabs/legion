@@ -30,7 +30,9 @@ func TestTheEventLogHoldsNoDeliveryColumn(t *testing.T) {
 			and (proname in ('event_delivery_from_legacy', 'dispatch_person_words_event_keys') or prosrc ~ 'event_delivery_rollout|legacy_writes')`, nil},
 		{"rollout tables", `select relname::text from pg_class where relnamespace = 'public'::regnamespace and relname = 'event_delivery_rollout'`, nil},
 	} {
-		if got := readNames(t, database.Pool, row.query); !slices.Equal(got, row.want) {
+		got := catalogList(t, t.Context(), database, row.query)
+		slices.Sort(got)
+		if !slices.Equal(got, row.want) {
 			t.Errorf("the %s are %q, want %q", row.what, got, row.want)
 		}
 	}
