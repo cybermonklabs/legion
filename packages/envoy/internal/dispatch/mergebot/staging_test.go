@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -484,6 +485,197 @@ func (r *stagingRig) first(t *testing.T) mergebot.Staging {
 		t.Fatal("no staging was recorded")
 	}
 	return all[0]
+}
+
+func TestMergeBotWaitsForAStagedMembersUnreadDraftState(t *testing.T) {
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			const repo = mergewindowtest.Repo
+			w := newBotWindow(t, mode)
+			h, bot := w.h, w.bot
+			base := h.Origin.SHA("main")
+			members := []mergebot.Member{{Number: 1, Head: w.head}}
+			builder := &stagingBuilder{runs: &stagingPushRuns{}}
+			jobs := greenStagingJobs()
+			jobs[0].Status, jobs[0].Conclusion = "in_progress", ""
+			reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: jobs}, pull: map[int]mergebot.PullRequestState{}}
+			var testerReads int
+			reads.onJobs = func(int64) { testerReads++ }
+			bot.Builder, bot.Tokens, bot.StagingGitHub, bot.Stagings = builder, &stagingTokens{}, reads, w.store
+			h.Evaluator.Bot = mergebot.View{Bot: bot, Store: w.store}
+			load := h.Evaluator.Load
+			h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+				s, err := load(ctx, repo, now)
+				s.Producer = mergebot.CheckProducer()
+				s.Producer.DispatchApp = mergewindowtest.DispatchApp
+				s.Admission, s.BotRoute = mergewindow.RequireHeadCIOK, true
+				return s, err
+			}
+			forward := h.Evaluator.OnEvaluation
+			var admitted mergewindow.Admission
+			var state mergewindow.PullRequest
+			h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+				state = mergewindow.PullRequest{}
+				for _, p := range s.PullRequests {
+					if p.Number == 1 && p.Head == w.head {
+						state = p
+					}
+				}
+				for _, a := range e.Admissions {
+					if a.Number == 1 && a.Head == w.head && a.Kind == mergewindow.Free {
+						admitted = a
+					}
+				}
+				if mode == mergebot.ModeStage && state.Draft && slices.Contains(state.Unread, mergewindow.UnreadState) &&
+					!slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 }) {
+					if admitted.Number == 0 {
+						t.Fatal("control: the real window did not previously offer #1 for staging")
+					}
+					e.Admissions = append(slices.Clone(e.Admissions), admitted)
+				}
+				forward(ctx, repo, s, e)
+			}
+
+			tester := mergebot.TesterGitHub
+			var g *landingGitHub
+			var finish func(mergebot.Staging, *mergebot.FailedTargetsFile)
+			if mode == mergebot.ModeLand {
+				tester = mergebot.TesterBuild
+				h.PinChecks(mergewindow.MergeBotApp, checknames.MergeBotCheck)
+				h.RequireChecks("ci-ok", checknames.MergeBotCheck)
+				h.Reconcile()
+				g = wireLandingGitHub(&stagingRig{b: bot, p: h.Store.Pool, g: reads, builder: builder, group: mergebot.Group{Members: members}})
+				g.commits[base] = g.commits[g.main]
+				g.main = base
+				bot.BuildTester, finish = mergebot.NewBuildLandingRigForTest(t, w.store, nil, "//pkg:core_test")
+				bot.NewStagingTester = tester
+				bot.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+			}
+			id := uuid.Must(uuid.NewV7())
+			started, err := w.store.StartStaging(ctx, mergebot.Staging{
+				Repo: repo, ID: id, Group: uuid.Must(uuid.NewV7()), BaseSHA: base, Members: members, StartedMode: mode, Tester: tester,
+			}, nil)
+			if err != nil || !started {
+				t.Fatalf("start staging: started=%t err=%v", started, err)
+			}
+			staging := func() mergebot.Staging {
+				t.Helper()
+				s, found, err := w.store.Staging(ctx, repo, id)
+				if err != nil || !found {
+					t.Fatalf("read staging %s: found=%t err=%v", id, found, err)
+				}
+				return s
+			}
+			advance := func() {
+				h.Pass()
+				bot.Step(ctx)
+				mergebot.StagingStepForTest(ctx, bot, repo)
+			}
+			advance()
+			before := staging()
+			if len(before.Pushes) != 1 || before.Pushes[0].SentAt.IsZero() || !before.EndedAt.IsZero() {
+				t.Fatalf("control: want the staged head to have a sent test, got %+v", before)
+			}
+			if g != nil {
+				finish(before, nil)
+				advance()
+				if s := staging(); s.Verdict != mergebot.StagingPassed || !s.EndedAt.IsZero() {
+					t.Fatalf("control: want a tested staging awaiting landing, got %+v", s)
+				}
+				bot.WindowLease = landingLease(h.Store.Pool)
+			}
+
+			h.Draft(1, true)
+			h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Draft = false })
+			h.GitHub.RefusePullState(1, true)
+			if err := h.TryReconcile(); err == nil || !strings.Contains(err.Error(), "FORBIDDEN: Resource not accessible by integration") {
+				t.Fatalf("the reconcile returned %v, want GitHub's state refusal", err)
+			}
+			readsBefore := testerReads
+			advance()
+			if state.Head != w.head || !state.Draft || !slices.Contains(state.Unread, mergewindow.UnreadState) {
+				t.Fatalf("the window fed the bot head=%s draft=%t unread=%q; want %s with the old draft flag and unread state",
+					state.Head, state.Draft, state.Unread, w.head)
+			}
+			t.Logf("window fed the bot head=%s draft=%t unread=%q", state.Head, state.Draft, state.Unread)
+			group, found, err := w.store.LastGroup(ctx, repo)
+			if err != nil || !found {
+				t.Fatalf("read the merge bot's group: found=%t err=%v", found, err)
+			}
+			i := slices.IndexFunc(group.LeftOut, func(l mergebot.LeftOut) bool { return l.Number == 1 && l.Head == w.head })
+			var left mergebot.LeftOut
+			if i >= 0 {
+				left = group.LeftOut[i]
+			}
+			after := staging()
+			failure, err := w.store.LandingFailure(ctx, repo, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var departures []string
+			if err := h.Store.Pool.QueryRow(ctx, `select coalesce(array_agg(reason || '/' || test), '{}') from merge_bot_staging_left where repo=$1 and staging=$2`,
+				repo, id).Scan(&departures); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s: group leaves #1 out reason=%q fact=%q; staged verdict=%q ended=%t failure=%q departures=%v testerReads=%d",
+				mode, left.Reason, left.Fact, after.Verdict, !after.EndedAt.IsZero(), failure, departures, testerReads-readsBefore)
+			if g != nil {
+				t.Logf("landing writes during refusal: posts=%v merges=%v", g.posts(), g.merges())
+				if after.Verdict != mergebot.StagingPassed || failure != "" || len(g.posts()) != 0 || len(g.merges()) != 0 {
+					t.Error("want the tested staging to wait without any GitHub writes or landing failure")
+				}
+			} else if after.Verdict != "" || testerReads == readsBefore {
+				t.Error("want the active staging to read its in-progress test and keep waiting")
+			}
+			if !after.EndedAt.IsZero() || len(departures) != 0 ||
+				mode == mergebot.ModeStage && (left.Reason != mergebot.LeftOutFactNotRead || left.Fact != mergebot.LeftOutFactState) {
+				t.Fatal("want the same staging to continue, with #1's state unread and no departures")
+			}
+
+			h.GitHub.RefusePullState(1, false)
+			h.Reconcile()
+			if g != nil {
+				observations, err := w.store.LandingObservations(ctx, repo, []int{1})
+				if err != nil || observations[1].GitHub == nil || observations[1].GitHub.Head != w.head ||
+					!mergewindow.SameGitHubEvidence(observations[1].GitHub, state.GitHubReadiness) {
+					t.Fatalf("reconcile did not restore the landing guard's matching observation at %s: %+v, %v", w.head, observations, err)
+				}
+				callsBefore := len(g.calls)
+				mergebot.StagingStepForTest(ctx, bot, repo)
+				if calls := g.calls[callsBefore:]; !slices.Contains(calls, "read main") {
+					t.Errorf("landing returned before the main read that follows member readiness: calls=%v", calls)
+				}
+				after = staging()
+				failure, err = w.store.LandingFailure(ctx, repo, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("landing after reconcile and before a fresh judgment: verdict=%q ended=%t failure=%q posts=%v merges=%v",
+					after.Verdict, !after.EndedAt.IsZero(), failure, g.posts(), g.merges())
+				if after.Verdict != mergebot.StagingPassed || !after.EndedAt.IsZero() || failure != "" ||
+					len(g.posts()) != 0 || len(g.merges()) != 0 {
+					t.Fatal("want the landing to wait until it sees a judgment of the recovered state")
+				}
+			}
+			reads.jobs[100] = greenStagingJobs()
+			advance()
+			if state.Head != w.head || state.Draft || slices.Contains(state.Unread, mergewindow.UnreadState) {
+				t.Fatalf("the recovered window fed the bot head=%s draft=%t unread=%q", state.Head, state.Draft, state.Unread)
+			}
+			after = staging()
+			t.Logf("%s after a successful state read: verdict=%q ended=%t", mode, after.Verdict, !after.EndedAt.IsZero())
+			if after.Verdict != mergebot.StagingPassed || after.EndedAt.IsZero() {
+				t.Fatalf("control: the same staging did not finish after the state was read: %+v", after)
+			}
+			if g != nil {
+				t.Logf("landing writes after recovery: posts=%v merges=%v", g.posts(), g.merges())
+				if want := []string{"merge #1 " + w.head}; !slices.Equal(g.merges(), want) {
+					t.Fatalf("control: the staging wrote merges=%v, want %v", g.merges(), want)
+				}
+			}
+		})
+	}
 }
 
 func TestPassedLandStagingRemainsInFlightUntilLandingEnds(t *testing.T) {

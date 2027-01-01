@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -240,7 +240,7 @@
+@@ -244,7 +244,7 @@
  	return true
  }
  

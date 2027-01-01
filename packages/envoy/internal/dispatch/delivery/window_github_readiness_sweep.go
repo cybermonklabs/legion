@@ -722,9 +722,22 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			return false, tx.Commit(ctx)
 		}
 	}
+	// The task readiness keeps the tip of the base branch that this read saw. The facts' base is an
+	// older commit where GitHub answered with a test merge there (githubReadiness).
+	var baseTip string
+	var baseTipAt time.Time
+	if o != nil {
+		baseTip, baseTipAt = o.Base, o.ReadAt
+		if p.ReadinessBase != nil && p.ReadinessBase.Target.OID != "" {
+			baseTip = p.ReadinessBase.Target.OID
+		}
+	}
 	newerHeld := held != nil && held.ReadAt.After(started)
 	if newerHeld {
-		if o == nil || held.Head != o.Head || held.BaseRef != o.BaseRef || held.Base != o.Base {
+		// A newer read stands for this one where both answer the same base, or where the newer
+		// one was read at the tip that this read saw, though this one got an older test merge.
+		if o == nil || held.Head != o.Head || held.BaseRef != o.BaseRef ||
+			held.Base != o.Base && (held.BaseBehindRead || held.Base != baseTip) {
 			return false, tx.Commit(ctx)
 		}
 		o = held
@@ -774,8 +787,8 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			fence.Retries, fence.RetryAt = 0, time.Time{}
 		}
 	}
-	if p.State == "OPEN" && o != nil && o.BaseRef != "" && o.Base != "" {
-		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
+	if p.State == "OPEN" && o != nil && o.BaseRef != "" && baseTip != "" {
+		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, baseTip, baseTipAt)
 		if err != nil {
 			return false, err
 		}
