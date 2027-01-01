@@ -669,7 +669,7 @@ func TestARefusalHandledAfterTheConfirmationEndsTheHandOvers(t *testing.T) {
 				return nil
 			})
 			release()
-			testwait.Eventually(t, "the listener to say that it takes no hand-over", func() bool {
+			testwait.Eventually(t, "planted wrong listener failure", func() bool {
 				return !pass.stands.Load() && len(logLines(logs.String(), `"msg":"role pass refused`)) == 1
 			})
 		})
