@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectNothingActsAtOnce, expectReplaced, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskSnoozes } from "../../__tests__/send-answers";
@@ -16,6 +17,7 @@ import { askThreadQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { ConversationPin } from "../issue-threads/ThreadActions";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -190,7 +192,10 @@ interface Pane {
   readonly unmount: () => void;
 }
 
-function drawPane(client = newClient()): Pane {
+function drawPane(
+  client = newClient(),
+  page: (pane: ReactNode) => ReactNode = (pane) => pane
+): Pane {
   const ask = openAsk({ issue_key: "CORE-1" });
   const attempts: ReturnType<typeof Promise.withResolvers<AskRead>>[] = [];
   const restores = [
@@ -210,7 +215,7 @@ function drawPane(client = newClient()): Pane {
           <AskSnoozeWritesProvider>
             <AskAssignWritesProvider>
               <ListedAskContext value={readOf(ask)}>
-                <AskThreadPane thread={paneRow(ask)} />
+                {page(<AskThreadPane thread={paneRow(ask)} />)}
               </ListedAskContext>
             </AskAssignWritesProvider>
           </AskSnoozeWritesProvider>
@@ -404,6 +409,119 @@ test("a listed question whose read fails while the connection is down stays read
     pane.unmount();
   }
 });
+
+const inInbox = (pane: ReactNode) => (
+  <main aria-label="Main content">
+    <button type="button">Filter</button>
+    {pane}
+  </main>
+);
+
+async function typedInListedCard(retry: number | false) {
+  const user = userEvent.setup();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry, retryDelay: 10 } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const pane = drawPane(client, inInbox);
+  const page = within(pane.container);
+  await waitFor(() => expect(pane.attempts).toHaveLength(1));
+  const box = () => page.getByRole("textbox", { name: "Ask a question back" });
+  await user.click(box());
+  await user.paste("Which region?");
+  const refuse = async (error: Error) => {
+    await act(async () => pane.attempts.at(-1)?.reject(error));
+    await afterFrameAndTasks();
+  };
+  return { box, page, pane, refuse, user };
+}
+
+test("a read with no answer leaves the focus in the box of a card drawn from the list, and a pressed Retry hands its own on once the read lands", async () => {
+  const stopFixup = emulateChromiumFocusFixup();
+  const { box, page, pane, refuse, user } = await typedInListedCard(false);
+  try {
+    const typed = box();
+    await refuse(noAnswer());
+    expect(page.getByText("Could not load this thread.")).toBeVisible();
+    expect(box()).toBe(typed);
+    expect(typed).toHaveFocus();
+    expect(typed).toHaveValue("Which region?");
+
+    const retry = page.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(pane.attempts).toHaveLength(2));
+    expect(retry).toHaveFocus();
+    expect(box()).toBe(typed);
+    await pane.land();
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expectNothingActsAtOnce();
+    expect(page.getByRole("main").contains(document.activeElement)).toBe(true);
+    expect(box()).toHaveValue("Which region?");
+  } finally {
+    pane.unmount();
+    stopFixup();
+  }
+});
+
+test("a pressed Retry of a listed question that Dispatch then refuses leaves the focus at the error's place, and in the page once a later read draws the question", async () => {
+  const stopFixup = emulateChromiumFocusFixup();
+  const { box, page, pane, refuse, user } = await typedInListedCard(false);
+  try {
+    await refuse(noAnswer());
+    act(() => page.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(pane.attempts).toHaveLength(2));
+    await refuse(new ApiError(403, { error: "refused" }));
+    expect(drawnCard(pane.container)).toBeNull();
+    expectReplaced("Could not load this thread.");
+
+    await act(async () => void pane.client.refetchQueries({ queryKey: KEY }));
+    await waitFor(() => expect(pane.attempts).toHaveLength(3));
+    await pane.land();
+    await waitFor(() => expect(box()).toHaveValue("Which region?"));
+    await afterFrameAndTasks();
+    expectNothingActsAtOnce();
+    expect(page.getByRole("main").contains(document.activeElement)).toBe(true);
+  } finally {
+    pane.unmount();
+    stopFixup();
+  }
+});
+
+test.each([
+  [403, 0],
+  [404, 0],
+  [403, 2],
+  [404, 2],
+])(
+  "a %i of a listed question's read, read again %i times by the client, takes the box with the focus away, gives the focus to the error's place, and keeps the typed words for the card that a later read draws",
+  async (status, retries) => {
+    const stopFixup = emulateChromiumFocusFixup();
+    const { box, page, pane, refuse } = await typedInListedCard(retries);
+    try {
+      for (let attempt = 1; attempt <= retries + 1; attempt += 1) {
+        await waitFor(() => expect(pane.attempts).toHaveLength(attempt));
+        await refuse(new ApiError(status, { error: "refused" }));
+        expect(drawnCard(pane.container), `after refusal ${attempt}`).toBeNull();
+        expectNothingActsAtOnce();
+        expect(page.getByRole("main").contains(document.activeElement)).toBe(true);
+      }
+      expectReplaced("Could not load this thread.");
+
+      await act(async () => void pane.client.refetchQueries({ queryKey: KEY }));
+      await waitFor(() => expect(pane.attempts).toHaveLength(retries + 2));
+      expect(drawnCard(pane.container)).toBeNull();
+      await pane.land();
+      await waitFor(() => expect(box()).toHaveValue("Which region?"));
+      expectNothingActsAtOnce();
+    } finally {
+      pane.unmount();
+      stopFixup();
+    }
+  }
+);
 
 test("an Inbox Snooze of a question whose read is pending in Threads is sent, as on main", async () => {
   const pane = drawPane();

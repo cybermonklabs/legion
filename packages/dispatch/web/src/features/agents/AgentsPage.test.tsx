@@ -33,7 +33,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
-import { noAnswer, refusal } from "../../__tests__/kept-page";
+import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -6384,7 +6384,7 @@ test.each([
   ["the messages", ["agents", "planner-session", "messages"]],
   ["the reader's own state", ["user-agent-state"]],
 ] as const)(
-  "an agent's exchanges hand the focus to their error's Retry when Dispatch refuses %s after a save",
+  "an agent's exchanges hand the focus to their error's place when Dispatch refuses %s after a save",
   async (_what, queryKey) => {
     const user = userEvent.setup();
     const root = message("Can this ship?", { deliveries: [failedAttempt("message-1", "btw")] });
@@ -6403,12 +6403,8 @@ test.each([
       page.listAgentMessages.mockRejectedValue(refusal());
       page.getMyAgentState.mockRejectedValue(refusal());
       await act(() => page.queryClient.invalidateQueries({ queryKey }));
-      const words = await within(planner).findByText("Could not load this conversation.");
-      const error = words.closest<HTMLElement>('[role="alert"]');
-      if (error === null) throw new Error("the refused conversation stands in no alert");
-      await waitFor(() =>
-        expect(within(error).getByRole("button", { name: "Retry" })).toHaveFocus()
-      );
+      await within(planner).findByText("Could not load this conversation.");
+      await waitFor(() => expectReplaced("Could not load this conversation."));
     } finally {
       stopFixup();
       page.view.unmount();

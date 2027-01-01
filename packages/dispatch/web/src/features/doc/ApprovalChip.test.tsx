@@ -47,8 +47,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import {
-  errorControlOf,
-  focusAt,
+  expectFocusAtError,
   openWholePage,
   pressFromKeys,
   projectDocument,
@@ -2814,7 +2813,7 @@ async function approveOnIssuePage(user: ReturnType<typeof userEvent.setup>) {
   return { issueRead, restore };
 }
 
-test("Approve gives the focus to the approval while the issue's own read is out, and to the error's Retry when Dispatch refuses it", async () => {
+test("Approve gives the focus to the approval while the issue's own read is out, and to the error's place when Dispatch refuses it", async () => {
   const { issueRead, restore } = await approveOnIssuePage(userEvent.setup());
   try {
     expect(screen.getByRole("button", { name: "Approved v3" })).toHaveFocus();
@@ -2909,9 +2908,7 @@ test.each(
       await REVIEW_PRESSES[control](user);
       await landing.land();
       await whole.refuseRereads(status);
-      const error = await errorControlOf(page, "page", status);
-      await afterFrameAndTasks();
-      expect(focusAt(error, "the error's control")).toBe("the error's control");
+      await expectFocusAtError(page, "page", status);
     } finally {
       whole.restore();
       stopFocusFixup();
@@ -2920,7 +2917,7 @@ test.each(
   }
 );
 
-test("the Reviews dialog hands the focus of a link in it to its error's Retry when Dispatch refuses the reviews after a save", async () => {
+test("the Reviews dialog hands the focus of a link in it to its error's place when Dispatch refuses the reviews after a save", async () => {
   const user = userEvent.setup();
   const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([
     { ...approvedReview, reason: "See [the example](https://example.com/a)." },
@@ -2943,8 +2940,8 @@ test("the Reviews dialog hands the focus of a link in it to its error's Retry wh
     await savePriority(client);
     reviews.mockRejectedValue(refusal());
     await act(() => client.invalidateQueries({ queryKey: ["artifact-reviews"] }));
-    const retry = await within(dialog).findByRole("button", { name: "Retry" });
-    await waitFor(() => expect(retry).toHaveFocus());
+    await within(dialog).findByText("Could not load reviews.");
+    await waitFor(() => expectReplaced("Could not load reviews."));
   } finally {
     view.unmount();
     client.clear();

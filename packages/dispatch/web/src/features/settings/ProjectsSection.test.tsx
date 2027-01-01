@@ -748,7 +748,7 @@ const PRESSES_READ_AFTER: readonly (readonly [string, number, ReachPress])[] = [
 ];
 
 test.each(PRESSES_READ_AFTER)(
-  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i",
+  "%s hands the focus to the error's place when Dispatch answers the read after it with %i",
   async (_press, status, reach) => {
     const user = userEvent.setup();
     const read = Promise.withResolvers<Project[]>();

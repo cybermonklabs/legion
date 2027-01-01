@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
-import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -525,7 +525,7 @@ test("Add source keeps the focus, and its form, through its own refresh that get
   }
 });
 
-test("Refresh of a source keeps the focus, and the list, when its own refresh of the list gets no answer, and hands it to Retry when Dispatch refuses the next one", async () => {
+test("Refresh of a source keeps the focus, and the list, when its own refresh of the list gets no answer, and hands it to the error's place when Dispatch refuses the next one", async () => {
   const user = userEvent.setup();
   const read = Promise.withResolvers<ArchitectureSource[]>();
   const list = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([architectureSource]);
@@ -566,7 +566,7 @@ test("Refresh of a source keeps the focus, and the list, when its own refresh of
     );
     await waitFor(() => expect(refresh).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    expectReplaced("Couldn't load architecture sources.");
   } finally {
     read.resolve([]);
     cleanup();

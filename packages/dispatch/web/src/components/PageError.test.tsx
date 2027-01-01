@@ -382,7 +382,7 @@ function PlacedPage({
   place,
   read,
 }: {
-  readonly place: (error: ReactNode) => ReactNode;
+  readonly place: (drawn: ReactNode, replaced: boolean) => ReactNode;
   readonly read: () => Promise<string>;
 }): ReactNode {
   const client = useQueryClient();
@@ -402,7 +402,8 @@ function PlacedPage({
       <button {...heldPress(save.isPending, () => save.mutate())} type="button">
         Save
       </button>
-    )
+    ),
+    page.replaced
   );
 }
 
@@ -459,3 +460,113 @@ test.each(
     }
   }
 );
+
+test.each(["Save", "Retry"] as const)(
+  "the focus that a refused read after %s gave to the error's own part goes on when the page comes back with that part drawn anew",
+  async (press) => {
+    jest.useFakeTimers();
+    const stopFixup = emulateChromiumFocusFixup();
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const reads: ReturnType<typeof Promise.withResolvers<string>>[] = [];
+    const end = async (how: (out: (typeof reads)[number] | undefined) => void) => {
+      await act(async () => how(reads.at(-1)));
+      await tick(300, 100);
+    };
+    const view = render(
+      <QueryClientProvider client={client}>
+        <PlacedPage
+          place={(drawn, replaced) => (
+            <main aria-label="Main content">
+              <button type="button">Pin</button>
+              <section aria-label="Tokens" key={String(replaced)}>
+                {drawn}
+              </section>
+            </main>
+          )}
+          read={() => {
+            const out = Promise.withResolvers<string>();
+            reads.push(out);
+            return out.promise;
+          }}
+        />
+      </QueryClientProvider>
+    );
+    try {
+      await tick(0);
+      await end((out) => (press === "Retry" ? out?.reject(noAnswer()) : out?.resolve("Loaded")));
+      act(() => screen.getByRole("button", { name: press }).focus());
+      await userOnFakeClock().keyboard("{Enter}");
+      await tick(300, 100);
+      await end((out) => out?.reject(refusal()));
+      const part = screen.getByRole("region", { name: "Tokens" });
+      expect(part).toHaveFocus();
+      await act(async () => void client.invalidateQueries({ queryKey: KEY }));
+      await tick(300, 100);
+      await end((out) => out?.resolve("Loaded again"));
+      expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
+      expect(part).not.toBeInTheDocument();
+      expect(focused()).toBe("Pin");
+    } finally {
+      disarm();
+      endPressOnLeaving();
+      endSavesOfPage();
+      view.unmount();
+      client.clear();
+      stopFixup();
+      realClock();
+    }
+  }
+);
+
+test("a refused page offers Retry again once a later read gets no answer, with its words and its place kept and the focus where it was, until a later read is refused", async () => {
+  jest.useFakeTimers();
+  const stopFixup = emulateChromiumFocusFixup();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  let read = () => Promise.resolve("Loaded");
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Page read={() => read()} />
+    </QueryClientProvider>
+  );
+  const readAgain = async (next: () => Promise<string>) => {
+    read = next;
+    await act(async () => void client.refetchQueries({ queryKey: KEY }));
+    await tick(300, 100);
+  };
+  const retry = () => screen.queryByRole("button", { name: "Retry" });
+  try {
+    await tick(300, 100);
+    act(() => screen.getByRole("button", { name: "Pin" }).focus());
+    await readAgain(() => Promise.reject(refusal()));
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Could not load this page.");
+    expect(retry()).toBeNull();
+
+    for (const again of [1, 2]) {
+      await readAgain(() => Promise.reject(noAnswer()));
+      expect(screen.getByRole("alert"), `no answer ${again}`).toBe(alert);
+      expect(alert).toHaveTextContent("Could not load this page.");
+      expect(retry()).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      expect(focused()).toBe("Pin");
+
+      await readAgain(() => Promise.reject(refusal()));
+      expect(retry()).toBeNull();
+      expect(focused()).toBe("Pin");
+    }
+    await readAgain(() => Promise.resolve("Loaded again"));
+    expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(focused()).toBe("Pin");
+  } finally {
+    disarm();
+    endPressOnLeaving();
+    endSavesOfPage();
+    view.unmount();
+    client.clear();
+    stopFixup();
+    realClock();
+  }
+});

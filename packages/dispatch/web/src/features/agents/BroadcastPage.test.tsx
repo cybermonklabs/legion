@@ -8,7 +8,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
-import { noAnswer, refusal } from "../../__tests__/kept-page";
+import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -531,7 +531,7 @@ test.each([
   ["its own read", 1],
   ["a later read", 2],
 ] as const)(
-  "Retry of a delivery hands the focus to the broadcast's error when Dispatch refuses %s after it",
+  "Retry of a delivery hands the focus to the place of the broadcast's error when Dispatch refuses %s after it",
   async (_which, refused) => {
     const user = userEvent.setup();
     const first = attempt({ error: "no live session", state: "failed" });
@@ -554,11 +554,9 @@ test.each([
         page.getBroadcast.mockRejectedValue(refusal());
         await act(() => page.queryClient.invalidateQueries({ queryKey: ["broadcast"] }));
       }
-      const error = await screen.findByRole("alert");
-      expect(error).toHaveTextContent("Could not load this broadcast");
-      await waitFor(() =>
-        expect(within(error).getByRole("button", { name: "Retry" })).toHaveFocus()
-      );
+      const words = "Could not load this broadcast: You cannot read this";
+      await screen.findByText(words);
+      await waitFor(() => expectReplaced(words));
     } finally {
       stopFixup();
       page.view.unmount();

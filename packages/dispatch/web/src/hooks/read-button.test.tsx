@@ -447,12 +447,12 @@ async function focusOfRetry(
 }
 
 const PLACES = [
-  ["the button's own place", true, "Named"],
-  ["a control nearby", false, "Row"],
+  ["the button's own place", true, "Named", [403, 404, 503]],
+  ["a control nearby", false, "Row", [500, 503]],
 ] as const;
 
-for (const [where, landing, name] of PLACES) {
-  test.each([403, 404, 503])(
+for (const [where, landing, name, endings] of PLACES) {
+  test.each(endings)(
     `Retry of a page whose read had ended with %i hands the focus to ${where}, however long its read is out`,
     async (status) => {
       expect(await focusOfRetry(status, landing, ["press", { after: 2_000 }, "the answer"])).toBe(
@@ -463,7 +463,7 @@ for (const [where, landing, name] of PLACES) {
     }
   );
 
-  test.each([403, 404, 503])(
+  test.each(endings)(
     `Retry of a page whose read had ended with %i, once it gets no answer, hands the focus to ${where} when the page's next read answers`,
     async (status) => {
       const steps = ["press", "no answer", { after: 20_000 }] as const;

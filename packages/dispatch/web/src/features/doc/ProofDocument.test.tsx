@@ -830,16 +830,21 @@ test.each([
       if (fails !== undefined) {
         getArtifactText.mockClear();
         getArtifactText.mockReturnValue(answer.promise);
-        await pressHeld(userEvent.setup(), page.getByRole("button", { name: "Retry" }), {
-          name: "Retry",
-          sent: () => getArtifactText.mock.calls.length,
-        });
+        if (fails === refusal) {
+          expect(page.queryByRole("button", { name: "Retry" })).toBeNull();
+          act(() => void queryClient.refetchQueries({ queryKey: textKey }));
+        } else {
+          await pressHeld(userEvent.setup(), page.getByRole("button", { name: "Retry" }), {
+            name: "Retry",
+            sent: () => getArtifactText.mock.calls.length,
+          });
+        }
         expect(notes()).toEqual([says]);
       }
       await act(async () => answer.resolve(current("Use MySQL")));
       await waitFor(() => expect(comparison()).toBe("Use SQLiteMySQL"));
       expect(notes()).toEqual([]);
-      if (fails === undefined) return;
+      if (fails !== noAnswer) return;
       await afterFrameAndTasks();
       expectNothingActsAtOnce();
     } finally {

@@ -34,7 +34,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { errorGoes, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { refusedFor, useHeldThroughAnswer } from "../../components/held-press";
 import { focusGoesTo } from "../../components/press-focus";
 import { QueryError, type QueryErrorProps, RETRYING } from "../../components/QueryError";
@@ -502,8 +502,15 @@ function OutlineRefusal({
 }: Pick<QueryErrorProps, "message" | "onRetry" | "reads" | "retrying"> & {
   readonly retryLabel: string;
 }): ReactNode {
+  const line = useRef<HTMLDivElement>(null);
+  const withheld = useRef(false);
+  withheld.current = onRetry === undefined;
   const retry = useReadButton({
     reads: reads ?? [ownRead(retrying)],
+    ref: (control) =>
+      control === null || reads === undefined
+        ? undefined
+        : () => errorGoes(control, withheld.current ? line.current : null),
     start: () => onRetry?.(),
     words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
   });
@@ -511,6 +518,7 @@ function OutlineRefusal({
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
       onMouseDown={keepFocusOnPress}
+      ref={line}
       role="alert"
     >
       <p>{message}</p>

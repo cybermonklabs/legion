@@ -32,7 +32,7 @@ function askVersion(
 }
 
 export function useListedRead(
-  read: UseQueryResult<AskRead, Error>,
+  read: Pick<UseQueryResult<AskRead, Error>, "data" | "error" | "failureReason">,
   listed: AskRead | undefined
 ): ListedRead {
   const refusedIds = askRefusals(useQueryClient());

@@ -785,7 +785,7 @@ test("Choose file keeps the focus, and the page, when the read after it gets no 
   }
 });
 
-test("Choose file hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+test("Choose file hands the focus to the error's place when Dispatch refuses the read after it", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([summary()]);
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());

@@ -215,12 +215,14 @@ function landAtError(line: HTMLElement, region: HTMLElement): HTMLElement | null
   const drawn = drawnIn(region);
   const before = drawn.slice(0, countBefore(drawn, line)).reverse();
   const clips = new Map<Element, boolean>();
-  return (
+  const landing =
     before.find(
       (control) =>
         part.contains(control) && isIdle(control) && inSightNow(control, clips) && handTo(control)
-    ) ?? stopOn(part, region)
-  );
+    ) ?? stopOn(part, region);
+  if (landing !== null) standsForError.add(landing);
+  if (landing === part && part !== region) errorGoes(part);
+  return landing;
 }
 
 function regionAround(element: Element): HTMLElement | null {
@@ -1107,6 +1109,8 @@ interface FocusGiven {
 let focusGiven: FocusGiven | null = null;
 const wayBackOfError = new WeakMap<Element, "part" | "search" | HTMLElement>();
 
+const standsForError = new WeakSet<Element>();
+
 export function errorGoes(control: Element, line: HTMLElement | null = null): void {
   if (line !== null) wayBackOfError.set(control, line);
   else if (!wayBackOfError.has(control)) wayBackOfError.set(control, "search");
@@ -1144,6 +1148,7 @@ function noteFocusGiven(control: HTMLElement, until: () => number): void {
     until,
     watching,
   };
+  if (standsForError.has(control)) passOnWhenGone(focusGiven);
 }
 
 function boundAfter(press: ArmedPress): () => number {
@@ -2229,10 +2234,12 @@ export function giveFocusOnWhenGone(
   otherwise: () => void
 ): void {
   pressOf(press)?.follow(control);
-  const from = focusGiven;
-  if (from?.control !== control) return;
+  if (focusGiven?.control === control) passOnWhenGone(focusGiven, otherwise);
+}
+
+function passOnWhenGone(from: FocusGiven, otherwise?: () => void): void {
   const watcher = new MutationObserver(() => {
-    if (control.isConnected) return;
+    if (from.control.isConnected) return;
     dropFocusGiven();
     if (Date.now() <= from.until()) giveFocusOn(from, otherwise);
   });

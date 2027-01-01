@@ -90,6 +90,10 @@ export function readOut(read: Pick<ButtonRead, "fetchStatus">): boolean {
   return read.fetchStatus !== "idle";
 }
 
+export function lastErrorOf({ ended, error }: ButtonRead): unknown {
+  return ended?.error ?? error;
+}
+
 function unanswered({ ended, error }: ButtonRead): boolean {
   const last = ended === undefined ? error : ended.error;
   return last != null && !isReadRefusal(last);

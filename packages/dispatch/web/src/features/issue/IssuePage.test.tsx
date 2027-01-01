@@ -1404,7 +1404,7 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
   }
 });
 
-test("an unsubscribe on the old issue page whose list Dispatch refuses after it hands the focus to that error's Retry", async () => {
+test("an unsubscribe on the old issue page whose list Dispatch refuses after it hands the focus to that error's place", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);

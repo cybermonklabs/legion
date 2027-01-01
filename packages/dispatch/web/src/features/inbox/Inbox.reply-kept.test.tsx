@@ -1704,7 +1704,7 @@ test("reply access: a refused loaded row cannot survive the pointer press that h
 });
 
 test.each([
-  ["Blocked on you", "button", /^Blocked on you/, ["Retry", "All"]],
+  ["Blocked on you", "button", /^Blocked on you/, ["a later read", "All"]],
   ["one agent's questions", "link", "One agent", ["Every agent"]],
   ["Done", "button", "Done", ["Done"]],
 ] as const)(
@@ -1748,7 +1748,10 @@ test.each([
       await afterFrameAndTasks();
       expect(drawn()).toEqual({ box: 0, send: 0, text: 0 });
 
-      for (const name of back) await user.click(await screen.findByRole(role, { name }));
+      for (const name of back) {
+        if (name !== "a later read") await user.click(await screen.findByRole(role, { name }));
+        else await act(() => client.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
+      }
       const again = await reads.open(user);
       expect(drawn()).toEqual({ box: 1, send: 1, text: 1 });
       expect(again).toHaveValue("Raise it");
@@ -1955,6 +1958,15 @@ function inlineReplies({
       width?.();
       for (const mock of mocks) mock.mockRestore();
     },
+    readAgainInVain: async (words: string) => {
+      const line = replyFailureLine(words);
+      expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
+      const { activeElement } = document;
+      await act(() => client.refetchQueries({ queryKey: ["ask-thread", ask.id] }));
+      await settled();
+      expect(within(line).getByRole("button", { name: "Retry" })).toBeVisible();
+      expect(document.activeElement).toBe(activeElement);
+    },
     retryInVain: async (user: UserEvent, words: string) => {
       const retry = within(replyFailureLine(words)).getByRole("button", { name: "Retry" });
       const before = getAsk.mock.calls.length;
@@ -2001,7 +2013,7 @@ test.each(
     ])
   )
 )(
-  "inline replies: $place with $held says so in one line with a Retry when the read after a send $ends, until a read answers",
+  "inline replies: $place with $held says so in one line when the read after a send $ends, with a Retry once a read has got no answer, until a read answers",
   async ({ box, earlier, ending, of, pane, send }) => {
     const user = userEvent.setup();
     const page = inlineReplies({ earlier, of, pane });
@@ -2022,6 +2034,7 @@ test.each(
       const words =
         ending === refusal ? "Could not load the replies." : "Could not refresh the replies.";
       page.failWith(noAnswer);
+      if (ending === refusal) await page.readAgainInVain(words);
       await page.retryInVain(user, words);
       expect(page.drawn()).toEqual(failed);
 
@@ -2036,7 +2049,7 @@ test.each(
 test.each(
   INLINE_REPLIES.flatMap((inline) => INLINE_REPLY_ENDINGS.map((read) => ({ ...inline, ...read })))
 )(
-  "inline replies: $place whose first read $ends shows the error with a Retry in place of its replies, until a read answers",
+  "inline replies: $place whose first read $ends shows the error in place of its replies, with a Retry once a read has got no answer, until a read answers",
   async ({ ending, of, pane }) => {
     const user = userEvent.setup();
     const page = inlineReplies({ earlier: [EARLIER_REPLY], of, pane, readAtOnce: true });
@@ -2045,6 +2058,10 @@ test.each(
       const place = await page.open();
       await page.settled();
       expect(page.drawn()).toEqual({ earlier: 0, failed: 1, old: 0, sent: 0 });
+      if (ending === refusal) {
+        page.failWith(noAnswer);
+        await page.readAgainInVain("Could not load the replies.");
+      }
       await page.retryUntilRead(user, place, "Could not load the replies.", [EARLIER_REPLY]);
       expect(page.drawn()).toEqual({ earlier: 1, failed: 0, old: 0, sent: 0 });
     } finally {

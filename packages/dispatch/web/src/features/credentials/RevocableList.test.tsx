@@ -308,7 +308,7 @@ for (const section of sections) {
   });
 
   test.each([403, 404])(
-    `${section.heading}: Revoke hands the focus to the error's Retry when Dispatch answers the read after it with %i, and Retry to no Revoke of a row once the list answers`,
+    `${section.heading}: Revoke hands the focus to the error's place when Dispatch answers the read after it with %i, and to nothing that acts at once when the list answers`,
     async (status) => {
       const user = userEvent.setup();
       const write = Promise.withResolvers<void>();

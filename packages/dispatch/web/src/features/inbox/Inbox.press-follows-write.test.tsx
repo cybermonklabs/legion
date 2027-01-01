@@ -5,7 +5,13 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
+import {
+  expectKept,
+  expectNothingActsAtOnce,
+  expectReplaced,
+  noAnswer,
+  refusal,
+} from "../../__tests__/kept-page";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
@@ -20,7 +26,7 @@ import {
   answerIssueComments,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
-import { ApiError, answerAskRequest, api } from "../../api/client";
+import { ApiError, answerAskRequest, api, notOfferedYetError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, Comment, InboxRow, Issue } from "../../api/types";
@@ -634,11 +640,11 @@ for (const [width, widen] of [
   ["the page with its reading pane", widenToReadingPane],
 ] as const) {
   test.each([
-    ["the next read answers", false, "a control of the Inbox"],
-    ["another person then takes the open question away", true, "a control of the Inbox"],
+    ["the next read answers", false],
+    ["another person then takes the open question away", true],
   ])(
-    `on ${width}, the Inbox's error gives the focus back when %s`,
-    async (_how, removed, expected) => {
+    `on ${width}, the Inbox's error leaves the focus in the page when %s`,
+    async (_how, removed) => {
       const user = userEvent.setup();
       const narrow = widen();
       const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
@@ -667,10 +673,8 @@ for (const [width, widen] of [
         await act(async () => client.refetchQueries({ queryKey: inboxQuery().queryKey }));
         for (const _ of [0, 1, 2]) await afterFrameAndTasks();
         expect(screen.queryByText("Could not load your inbox.")).toBeNull();
-        const inbox = screen.getByRole("region", { name: "Inbox" });
-        expect(inbox.contains(document.activeElement) ? "a control of the Inbox" : landed()).toBe(
-          expected
-        );
+        expectNothingActsAtOnce();
+        expect(screen.getByRole("main").contains(document.activeElement)).toBe(true);
       } finally {
         unmount();
         client.clear();
@@ -790,10 +794,10 @@ for (const [turn, from, to] of [
         await user.keyboard("P2");
         await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
         await turnAt("before the refusal");
-        await act(async () => read.reject(refusal()));
+        await act(async () => read.reject(notOfferedYetError()));
         await screen.findByText("Could not load your inbox.");
         await afterFrameAndTasks();
-        expectReplaced("Could not load your inbox.");
+        expectReplaced("Could not load your inbox.", { again: true });
 
         const again = Promise.withResolvers<InboxRow[]>();
         getInbox.mockReturnValue(again.promise);
@@ -816,7 +820,7 @@ for (const [turn, from, to] of [
   }
 }
 
-test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch refuses the read after it", async () => {
+test("a Priority pick hands the focus to the place of the Inbox's error when Dispatch refuses the read after it", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
@@ -1042,7 +1046,7 @@ test.each([
   ["Assign to me", "the reading column", "answered"],
   ["Assign to me", "the reading view", "answered"],
 ] as const)(
-  "%s in %s, %s, hands the focus to the Inbox error's Retry when Dispatch refuses the read after it",
+  "%s in %s, %s, hands the focus to the place of the Inbox's error when Dispatch refuses the read after it",
   async (control, layout, end) => {
     const user = userEvent.setup();
     const restoreWidth = setInboxViewport({ width: INBOX_LAYOUTS[layout] });

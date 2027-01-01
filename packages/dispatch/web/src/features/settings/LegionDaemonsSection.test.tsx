@@ -324,7 +324,7 @@ const PRESSES_READ_AFTER: readonly (readonly [string, number, ReachPress])[] = [
 ];
 
 test.each(PRESSES_READ_AFTER)(
-  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, and Retry to no Remove of a row once the list answers",
+  "%s hands the focus to the error's place when Dispatch answers the read after it with %i, and to nothing that acts at once when the list answers",
   async (_press, status, reach) => {
     const user = userEvent.setup();
     const server = legionServer([setting, { ...setting, project: "CORE" }]);

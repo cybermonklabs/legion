@@ -156,19 +156,21 @@ interface PaneFocusProps {
 
 interface PaneFocus {
   readonly around: ParentNode;
-  readonly scroller: Element;
+  readonly column: Element;
 }
+
+const PANE_COLUMN = `${PANE_SCROLLER_SELECTOR}, [data-held-foot-slot]`;
 
 export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus | null> {
   getSnapshotBeforeUpdate(before: Readonly<PaneFocusProps>): PaneFocus | null {
-    const scroller = document.activeElement?.closest(PANE_SCROLLER_SELECTOR);
-    const around = scroller?.closest("#inbox-pane")?.parentNode;
-    if (scroller == null || around == null || before.item !== this.props.item) return null;
-    return { around, scroller };
+    const column = document.activeElement?.closest(PANE_COLUMN);
+    const around = column?.closest("#inbox-pane")?.parentNode;
+    if (column == null || around == null || before.item !== this.props.item) return null;
+    return { around, column };
   }
 
   componentDidUpdate(_before: PaneFocusProps, _state: object, held: PaneFocus | null): void {
-    if (held === null || held.scroller.isConnected || !focusLost()) return;
+    if (held === null || held.column.isConnected || !focusLost()) return;
     const scroller = held.around.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
     if (scroller !== null) focusNoScroll(scroller);
   }

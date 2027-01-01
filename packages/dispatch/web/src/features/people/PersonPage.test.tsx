@@ -7,7 +7,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
-import { noAnswer, refusal } from "../../__tests__/kept-page";
+import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -330,7 +330,7 @@ test("the page stays, under its line, when a later read gets no answer, and goes
   }
 });
 
-test("Show more that Dispatch refuses hands the focus to the Retry of the error in the page's place", async () => {
+test("Show more that Dispatch refuses hands the focus to the place of the error that replaces the page", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const more = Promise.withResolvers<never>();
@@ -361,8 +361,8 @@ test("Show more that Dispatch refuses hands the focus to the Retry of the error 
     act(() => pressed.focus());
     await user.keyboard("{Enter}");
     await act(async () => more.reject(refusal()));
-    await view.findByText(/^Could not load this page:/);
-    await waitFor(() => expect(view.getByRole("button", { name: "Retry" })).toHaveFocus());
+    const error = await view.findByText(/^Could not load this page:/);
+    await waitFor(() => expectReplaced(error.textContent ?? ""));
   } finally {
     stopFocusFixup();
     view.unmount();

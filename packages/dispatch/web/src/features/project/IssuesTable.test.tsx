@@ -3154,15 +3154,15 @@ async function startNextSavedBefore(
 }
 
 test.each(["before", "after"] as const)(
-  "Start next, saved before, hands the focus to the error's Retry when Dispatch refuses the reader's marks %s it answers the list",
+  "Start next, saved before, hands the focus to the error's place when Dispatch refuses the reader's marks %s it answers the list",
   async (order) => {
     await startNextSavedBefore(order, "getMyState");
-    await screen.findByRole("button", { name: "Retry loading issues" });
-    expect(focusedName()).toBe("Retry loading issues");
+    await screen.findByText("Could not load issues.");
+    expectReplaced("Could not load issues.");
   }
 );
 
-test("on the project's page, Start next, saved before, hands the focus to the error's Retry when Dispatch refuses the projects read after it", async () => {
+test("on the project's page, Start next, saved before, hands the focus to the error's place when Dispatch refuses the projects read after it", async () => {
   const project = {
     created_at: "2026-09-10T00:00:00Z",
     gated_steps: [],
@@ -3178,7 +3178,7 @@ test("on the project's page, Start next, saved before, hands the focus to the er
     () => sources.mockRestore()
   );
   await startNextSavedBefore("before", "listProjects", <ProjectPage />);
-  await screen.findByRole("button", { name: "Retry" });
+  await screen.findByText("Could not load this project.");
   expectReplaced("Could not load this project.");
 });
 

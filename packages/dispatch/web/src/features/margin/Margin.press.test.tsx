@@ -366,7 +366,7 @@ const PRESSED_LISTS = {
 };
 
 test.each(Object.keys(PRESSED_LISTS) as (keyof typeof PRESSED_LISTS)[])(
-  "the margin's %s, refused after a save while the reader still presses one of them, go at once, and their error's Retry takes the focus",
+  "the margin's %s, refused after a save while the reader still presses one of them, go at once, and their error's place takes the focus",
   async (list) => {
     const { control, message, stays } = PRESSED_LISTS[list];
     const { client, user, view } = drawMargin([first]);

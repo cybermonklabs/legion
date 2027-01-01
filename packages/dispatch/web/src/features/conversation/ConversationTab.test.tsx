@@ -2836,7 +2836,7 @@ test.each(CONVERSATION_READS)(
 );
 
 test.each(CONVERSATION_READS)(
-  "a refused read of the $what draws none of them and says they could not be loaded, also after a later failure, until a read brings them",
+  "a refused read of the $what draws none of them and says they could not be loaded, also after a later failure, which offers Retry, until a read brings them",
   async ({ answer, list, queryKey, what, words }) => {
     const stub = stubLists();
     const read = api[list] as Mock<() => Promise<unknown>>;
@@ -2851,7 +2851,7 @@ test.each(CONVERSATION_READS)(
       read.mockRejectedValue(refusal());
       await readAgain();
       await waitFor(() => expect(screen.queryByText(words.kept)).toBeNull());
-      expect(lines()).toEqual([`${failedLoad(what)}Retry`]);
+      expect(lines()).toEqual([failedLoad(what)]);
       expect(screen.queryByText("No conversations yet.")).toBeNull();
 
       read.mockRejectedValue(noAnswer());
@@ -2958,8 +2958,7 @@ test("a refresh of the comments that failed is still told once a later page of t
   }
 });
 
-test("a page of older comments that Dispatch refuses takes the comments away, and Retry brings them back", async () => {
-  const user = userEvent.setup();
+test("a page of older comments that Dispatch refuses takes the comments away, and a later read brings them back", async () => {
   const stub = stubLists();
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   let refuses = true;
@@ -2979,7 +2978,9 @@ test("a page of older comments that Dispatch refuses takes the comments away, an
     expect(screen.queryByText("Loading older comments…")).toBeNull();
 
     refuses = false;
-    await user.click(screen.getByRole("button", { name: "Retry loading the comments" }));
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+    const { queryKey } = conversationCommentsQuery("CORE-1");
+    await act(() => client.invalidateQueries({ exact: true, queryKey }));
     await screen.findByText(BODY_WORDS.kept);
     await screen.findByText(BODY_WORDS.late);
     expect(screen.queryByText(failedLoad("comments"))).toBeNull();

@@ -182,7 +182,7 @@ test.each([
   ["gets no answer", noAnswer, "Could not refresh this issue. Showing what was last loaded."],
   ["is refused", refusal, "Couldn't load this issue."],
 ] as const)(
-  "Approve of a stale document on the Dashboard sends nothing once a read of the issue %s, and is free again once Retry has answered",
+  "Approve of a stale document on the Dashboard sends nothing once a read of the issue %s, and is free again once a later read has answered",
   async (_how, failure, words) => {
     const user = userEvent.setup();
     const [document] = issueDetails().artifacts ?? [];
@@ -221,7 +221,12 @@ test.each([
       page.getIssue.mockResolvedValue(of);
       const alert = line.closest<HTMLElement>('[role="alert"]');
       if (alert === null) throw new Error("the line stands in no alert");
-      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      if (failure === noAnswer) {
+        await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      } else {
+        expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+        await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
+      }
       await waitFor(() => expect(line).not.toBeInTheDocument());
       await screen.findByTestId(item);
       expect(approve()).not.toHaveAttribute("aria-disabled");
@@ -840,7 +845,7 @@ async function pressRetryWithNoNetwork(retry: HTMLElement, reads: () => number):
 
 test.each([
   ["answers", async () => issue, "a control of the page"],
-  ["is refused with a 403", () => Promise.reject(refusal()), "Retry"],
+  ["is refused with a 403", () => Promise.reject(refusal()), "Back to inbox"],
   [
     "is refused with a 404",
     () => Promise.reject(new ApiError(404, { error: "Issue not found" })),

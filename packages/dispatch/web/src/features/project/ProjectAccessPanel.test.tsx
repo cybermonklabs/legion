@@ -265,7 +265,7 @@ test.each(
       ] as const
   )
 )(
-  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s, and Retry to no switch and no row once the page answers",
+  "%s hands the focus to the error's place when Dispatch answers the read after it with %i, its write %s, and to nothing that acts at once when the page answers",
   (name, status, answer) =>
     pressBeforeRefusal(name, answer, new ApiError(status, { error: "not yours" }), () =>
       expectReplaced("not yours")

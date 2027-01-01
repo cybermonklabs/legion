@@ -674,7 +674,7 @@ test("Upload keeps the focus, and the page, when the read after it gets no answe
   }
 });
 
-test("Upload hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+test("Upload hands the focus to the error's place when Dispatch refuses the read after it", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], undefined, {
     queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),

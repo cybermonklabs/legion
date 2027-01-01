@@ -271,7 +271,7 @@ test.each([
   ["Next members", "fresh"],
   ["Next members", "stale"],
 ] as const)(
-  "%s holds its read of a %s cached page while paused and fetching past the press bound, and hands focus to refusal Retry",
+  "%s holds its read of a %s cached page while paused and fetching past the press bound, and hands the focus to the refusal's place",
   async (name, age) => {
     const button = await cachedPage(name, age);
     const read = Promise.withResolvers<typeof PAGE>();
@@ -337,14 +337,9 @@ test.each([
       realClock();
     }
     await act(async () => read.reject(refusal()));
-    const retry = await screen.findByRole("button", { name: "Retry" });
+    await screen.findByText("You cannot read this");
     await afterFrameAndTasks();
-    expect(
-      screen.queryByText("You cannot read this")?.closest('[role="alert"]')?.contains(retry) ===
-        true,
-      "the refusal alert contains its Retry"
-    ).toBe(true);
-    expect(document.activeElement === retry, "the refused step hands focus to Retry").toBe(true);
+    expectReplaced("You cannot read this");
     expect(button.isConnected, "the refusal removes the pager control").toBe(false);
     expect(screen.queryByText(EMAIL) === null, "the refusal removes the cached member").toBe(true);
   }
@@ -433,11 +428,8 @@ test("a background refresh after a cached page step answers neither holds its pa
     realClock();
   }
   await act(async () => background.reject(refusal()));
-  const retry = await screen.findByRole("button", { name: "Retry" });
+  await screen.findByText("You cannot read this");
   await afterFrameAndTasks();
-  expect(document.activeElement === retry, "the background refusal acquires no Retry focus").toBe(
-    false
-  );
   expect(button.isConnected, "the background refusal removes the pager").toBe(false);
   expect(document.activeElement === document.body, "the ended press grants no focus handoff").toBe(
     true
@@ -486,11 +478,8 @@ test("a fresh cached members step that starts no read stays idle and gains no pr
     realClock();
   }
   await act(async () => background.reject(refusal()));
-  const retry = await screen.findByRole("button", { name: "Retry" });
+  await screen.findByText("You cannot read this");
   await afterFrameAndTasks();
-  expect(document.activeElement === retry, "the fresh step grants no later Retry focus").toBe(
-    false
-  );
   expect(document.activeElement === document.body, "the fresh step's press is not revived").toBe(
     true
   );
@@ -522,24 +511,14 @@ test("a no-answer ending of a cached members step keeps its press for a refusal 
     act(() => void client.invalidateQueries({ queryKey: ["members"] }));
     await act(async () => refresh.reject(refusal()));
     await tick(300, 100);
-    const retry = screen.queryByRole("button", { name: "Retry" });
-    expect(
-      retry !== null &&
-        screen.queryByText("You cannot read this")?.closest('[role="alert"]')?.contains(retry) ===
-          true,
-      "the refusal alert contains its Retry during the unanswered grace"
-    ).toBe(true);
-    expect(
-      document.activeElement === retry,
-      "the unanswered grace hands focus to refusal Retry"
-    ).toBe(true);
+    expectReplaced("You cannot read this");
   } finally {
     realClock();
   }
 });
 
 test.each(["leaves", "leaves and comes back"])(
-  "a cached members step hands no focus to refusal Retry when the reader %s while its read is out",
+  "a cached members step hands no focus to the refusal's place when the reader %s while its read is out",
   async (departure) => {
     const button = await cachedPage("Previous members");
     const read = Promise.withResolvers<typeof PAGE>();
@@ -555,11 +534,8 @@ test.each(["leaves", "leaves and comes back"])(
       realClock();
     }
     await act(async () => read.reject(refusal()));
-    const retry = await screen.findByRole("button", { name: "Retry" });
+    await screen.findByText("You cannot read this");
     await afterFrameAndTasks();
-    expect(document.activeElement === retry, "a departed press grants no refusal Retry focus").toBe(
-      false
-    );
     if (departure === "leaves") {
       expect(
         document.activeElement === elsewhere,
@@ -602,7 +578,7 @@ test.each(PICK_WAYS)(
 );
 
 test.each(PICK_WAYS)(
-  "a member's kind hands the focus to the error's Retry when Dispatch refuses the read after it, picked %s",
+  "a member's kind hands the focus to the error's place when Dispatch refuses the read after it, picked %s",
   async (how) => {
     putMember.mockImplementation(async () => {
       await frameAndTasks();

@@ -18,7 +18,12 @@ import {
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
-import { expectNothingActsAtOnce, noAnswer, refusal } from "../../__tests__/kept-page";
+import {
+  expectNothingActsAtOnce,
+  expectReplaced,
+  noAnswer,
+  refusal,
+} from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { answerRequests } from "../../__tests__/network";
@@ -33,7 +38,7 @@ import {
 } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { ApiError, api, commentBodyRequest, notOfferedYetError } from "../../api/client";
 import { readState } from "../../api/page-error";
 import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -85,7 +90,7 @@ import {
   stubViewport,
 } from "./margin-fixture";
 import { issueMarginCommentsKey } from "./useMarginItems";
-import { errorControlOf, focusAt, openWholePage, pressFromKeys } from "./whole-page-fixture";
+import { expectFocusAtError, focusAt, openWholePage, pressFromKeys } from "./whole-page-fixture";
 
 pressEachControlAtItsOwnPlace();
 
@@ -4597,9 +4602,7 @@ test.each(
       await press(user, () => screen.findByTestId(`margin-comment-${root.id}`));
       await landing.land();
       await whole.refuseRereads(status);
-      const error = await errorControlOf(page, of, status);
-      await afterFrameAndTasks();
-      expect(focusAt(error, "the error's control")).toBe("the error's control");
+      await expectFocusAtError(page, of, status);
     } finally {
       whole.restore();
       stopFocusFixup();
@@ -4623,7 +4626,7 @@ test.each(["comments", "asks"] as const)(
     const answers = Promise.withResolvers<never[]>();
     try {
       await screen.findByTestId(`ask-${open.id}`);
-      read.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+      read.mockRejectedValue(notOfferedYetError());
       await act(() =>
         margin.queryClient.refetchQueries({ queryKey: ["artifact", documentArtifact.id, of] })
       );
@@ -4659,12 +4662,6 @@ test.each(["comments", "asks"] as const)(
     }
   }
 );
-
-function retryBeside(message: string): HTMLElement {
-  const alert = screen.getByText(message).closest<HTMLElement>('[role="alert"]');
-  if (alert === null) throw new Error(`"${message}" stands in no alert`);
-  return within(alert).getByRole("button", { name: "Retry" });
-}
 
 const PINNED_EVENT = {
   actor: { id: "alice", kind: "user" },
@@ -4718,7 +4715,7 @@ const MARGIN_LISTS = {
 >;
 
 test.each(Object.keys(MARGIN_LISTS) as (keyof typeof MARGIN_LISTS)[])(
-  "the margin's %s, refused after a save while the reader is on one of them, hand the focus to their error's Retry, and that to the error of the page refused next",
+  "the margin's %s, refused after a save while the reader is on one of them, hand the focus to their error's place, and that to the error of the page refused next",
   async (list) => {
     const user = userEvent.setup();
     const { control, message, pin, read } = MARGIN_LISTS[list];
@@ -4754,16 +4751,14 @@ test.each(Object.keys(MARGIN_LISTS) as (keyof typeof MARGIN_LISTS)[])(
 
       for (const each of reads) each.mockRejectedValue(new ApiError(404, { error: "not yours" }));
       await readAgain(read);
-      expect(focusAt(retryBeside(message), "Retry")).toBe("Retry");
+      expectReplaced(message);
       expect(screen.queryByText("No pinned items.")).toBeNull();
 
       whole.holdRereads("page");
       const pageRead = readAgain("issue");
       await whole.refuseRereads(404);
       await pageRead;
-      const back = await errorControlOf("the old issue page", "page", 404);
-      await afterFrameAndTasks();
-      expect(focusAt(back, "Back to inbox")).toBe("Back to inbox");
+      await expectFocusAtError("the old issue page", "page", 404);
     } finally {
       whole.restore();
       ownRead.mockRestore();
@@ -4825,7 +4820,7 @@ async function openPinnedComments(user: UserEvent, pinned: readonly string[]) {
 const PINNED_ERROR = "Could not load the pinned items.";
 
 test.each(["the comment's own read is refused too", "another pinned read has no answer"] as const)(
-  "the Retry of the pinned comments gives the focus back to a button of the margin that sends nothing once they answer, also while %s",
+  "the error of the pinned comments leaves the focus on a button of the margin that sends nothing once they answer, also while %s",
   async (beside) => {
     const page = await openPinnedComments(userEvent.setup(), [`comment:${comment.id}`, "event:7"]);
     try {
@@ -4836,7 +4831,7 @@ test.each(["the comment's own read is refused too", "another pinned read has no 
       }
       await page.refuseComments();
       expect(held).not.toBeInTheDocument();
-      expect(focusAt(retryBeside(PINNED_ERROR), "Retry")).toBe("Retry");
+      expectReplaced(PINNED_ERROR);
 
       await page.answerComments();
       expect(screen.queryByText(PINNED_ERROR)).toBeNull();
@@ -4862,7 +4857,7 @@ test("a pinned comment that goes beside the standing error of another one moves 
   try {
     const held = await page.open(0);
     expect(held).toHaveFocus();
-    expect(retryBeside(PINNED_ERROR)).toBeInTheDocument();
+    expect(screen.getByText(PINNED_ERROR)).toBeVisible();
     spyOn(api, "getMyState").mockResolvedValue({
       [issue.key]: {
         dismissed: [`pinned_items:comment:${second}`],
@@ -4879,7 +4874,7 @@ test("a pinned comment that goes beside the standing error of another one moves 
   }
 });
 
-test("a pinned comment of another document, refused after the comments, hands the focus to the Retry that stands by then", async () => {
+test("a pinned comment of another document, refused after the comments, hands the focus to the place of the error that stands by then", async () => {
   const elsewhere = { ...comment, id: "comment-elsewhere" };
   const page = await openPinnedComments(userEvent.setup(), [
     `comment:${comment.id}`,
@@ -4897,7 +4892,7 @@ test("a pinned comment of another document, refused after the comments, hands th
     page.ownRead.mockRejectedValue(new ApiError(404, { error: "not yours" }));
     await page.readAgain(["comment"]);
     expect(held).not.toBeInTheDocument();
-    expect(focusAt(retryBeside(PINNED_ERROR), "Retry")).toBe("Retry");
+    expectReplaced(PINNED_ERROR);
   } finally {
     page.restore();
   }
@@ -4974,7 +4969,7 @@ test.each(
     ] as const,
   ])
 )(
-  "%s of the margin, whose two reads Dispatch refuses one after the other, %s, hands the focus to the error's Retry once its card goes",
+  "%s of the margin, whose two reads Dispatch refuses one after the other, %s, hands the focus to the error's place once its card goes",
   async (_what, order, message, drawnFrom, pinned) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -4984,9 +4979,8 @@ test.each(
       const steps = ONE_AFTER_THE_OTHER[order] ?? [];
       const answering = new Set<string>(drawnFrom);
       for (const [at, [of, status]] of steps.entries()) {
-        expect(document.activeElement, `before step ${at}`).toBe(
-          answering.size === 0 ? retryBeside(message) : held
-        );
+        if (answering.size === 0) expectReplaced(message);
+        else expect(document.activeElement, `before step ${at}`).toBe(held);
         if (status === 404) answering.delete(of);
         answers[of] = () => {
           throw new ApiError(status, { error: "not yours" });
@@ -4994,7 +4988,7 @@ test.each(
         await readAgain(ASK_READS[of]);
       }
       expect(held).not.toBeInTheDocument();
-      expect(focusAt(retryBeside(message), "Retry")).toBe("Retry");
+      expectReplaced(message);
     } finally {
       whole.restore();
       stopFocusFixup();
@@ -5015,13 +5009,15 @@ test("the error of a pinned question gives the focus back when the read of all q
       };
       await readAgain(ASK_READS[of]);
     }
-    expect(focusAt(retryBeside(message), "Retry")).toBe("Retry");
+    expectReplaced(message);
 
     answers.issue = () => [askRow(anchoredAsk)];
     await readAgain(ASK_READS.issue);
     const unpin = await screen.findByRole("button", { name: "Unpin" });
     expect(screen.queryByText(message)).toBeNull();
-    expect(unpin.closest("article")).toContainElement(document.activeElement as HTMLElement);
+    expect(unpin).toBeVisible();
+    expectNothingActsAtOnce();
+    expect(document.activeElement?.closest("aside")).not.toBeNull();
   } finally {
     whole.restore();
     stopFocusFixup();
@@ -5036,7 +5032,7 @@ test("a pinned question that another person takes away beside the error of the p
   try {
     events.mockRejectedValue(new ApiError(404, { error: "not yours" }));
     await readAgain(["events", issue.key, "margin-pinned", ["7"]]);
-    retryBeside("Could not load the pinned items.");
+    expect(screen.getByText(PINNED_ERROR)).toBeVisible();
     expect(document.activeElement).toBe(held);
 
     answers.document = () => [];
@@ -5057,7 +5053,7 @@ function PlacedDocument(): ReactNode {
   return <RegisterDocument />;
 }
 
-test("the margin's decisions, refused after a save while the reader is on one of them, hand the focus to their error's Retry", async () => {
+test("the margin's decisions, refused after a save while the reader is on one of them, hand the focus to their error's place", async () => {
   const client = marginClient([]);
   const link = shaped(`${specArtifact.ref_key}#p1`);
   const links = [{ ...link, to: { ...link.to, block_id: "p1" } }];
@@ -5087,7 +5083,7 @@ test("the margin's decisions, refused after a save while the reader is on one of
     await act(() => client.invalidateQueries({ queryKey: ["decisions"] }));
     await afterFrameAndTasks();
     expect(held).not.toBeInTheDocument();
-    expect(focusAt(retryBeside("Could not load this issue's decisions."), "Retry")).toBe("Retry");
+    expectReplaced("Could not load this issue's decisions.");
   } finally {
     view.unmount();
     stopFocusFixup();
@@ -5117,10 +5113,8 @@ test.each(Object.keys(OWNER_READS) as (keyof typeof OWNER_READS)[])(
       whole.holdRereads("page");
       await whole.refuseRereads(404);
       await act(() => whole.client.invalidateQueries({ queryKey: [OWNER_READS[page]] }));
-      const error = await errorControlOf(page, "page", 404);
-      await afterFrameAndTasks();
+      await expectFocusAtError(page, "page", 404);
       expect(card).not.toBeInTheDocument();
-      expect(focusAt(error, "the error's control")).toBe("the error's control");
     } finally {
       whole.restore();
       stopFocusFixup();
@@ -5219,9 +5213,7 @@ test.each(
       await ASK_PRESSES[control](user, await marginAskCard(ask.id, "needs-you"));
       await landing.land();
       await whole.refuseRereads(status);
-      const error = await errorControlOf(page, "page", status);
-      await afterFrameAndTasks();
-      expect(focusAt(error, "the error's control")).toBe("the error's control");
+      await expectFocusAtError(page, "page", status);
     } finally {
       whole.restore();
       stopFocusFixup();

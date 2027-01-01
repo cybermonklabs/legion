@@ -237,7 +237,7 @@ test.each([
   ["that may have been made", 404, new SendStoppedError()],
   ["answered while an earlier read is out", 403, unlinked],
 ] as const)(
-  "Disconnect GitHub %s hands the focus to the error's Retry when Dispatch answers the read after it with %i",
+  "Disconnect GitHub %s hands the focus to the error's place when Dispatch answers the read after it with %i",
   async (_end, status, end) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();

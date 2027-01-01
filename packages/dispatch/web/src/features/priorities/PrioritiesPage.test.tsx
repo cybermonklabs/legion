@@ -1101,7 +1101,7 @@ test.each([
   }
 );
 
-test("Enter in the New priority form hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+test("Enter in the New priority form hands the focus to the error's place when Dispatch refuses the read after it", async () => {
   const user = userEvent.setup();
   restores.push(emulateChromiumFocusFixup());
   const { create, priorities } = page(FIFTEEN);
@@ -1442,7 +1442,7 @@ test.each([
   ["Use my text over a row's description", 404, "saved now"],
   ["Use my text over the description of a row the search hides", 403, "saved now"],
 ] as const)(
-  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s",
+  "%s hands the focus to the error's place when Dispatch answers the read after it with %i, its write %s",
   async (name, status, answer) => {
     const user = userEvent.setup();
     restores.push(emulateChromiumFocusFixup());
@@ -1468,7 +1468,6 @@ test.each([
     expect(document.activeElement).not.toBe(document.body);
     await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
     await screen.findByText("Could not load the priorities.");
-    await screen.findByRole("button", { name: "Retry" });
     await afterFrameAndTasks();
     expectReplaced("Could not load the priorities.");
   }

@@ -3956,8 +3956,9 @@ test("a token's Edit dialog closes when Dispatch refuses the tokens, and stays c
     expect(dialog).not.toBeInTheDocument();
     expect(screen.getByText("Couldn't load agent tokens.")).toBeInTheDocument();
 
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     listAgentTokens.mockResolvedValue([token]);
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await readTokens();
     await screen.findByRole("button", { name: "Edit architect" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
@@ -4121,7 +4122,7 @@ const LIST_PRESSES: readonly (readonly [string, number, boolean, ReachPress])[] 
 ];
 
 test.each(LIST_PRESSES)(
-  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i",
+  "%s hands the focus to the error's place when Dispatch answers the read after it with %i",
   async (_press, status, earlier, reach) => {
     const user = userEvent.setup();
     const page = await renderBeforeRefusal();
@@ -4191,7 +4192,7 @@ test.each([
   ["Revoke it and mint another", ["lost"], 403],
   ["Revoke the one created", ["first", "second"], 404],
 ] as const)(
-  "%s, answered with nothing for %j, hands the focus to the error's Retry when Dispatch answers the read after it with %i",
+  "%s, answered with nothing for %j, hands the focus to the error's place when Dispatch answers the read after it with %i",
   async (name, made, status) => {
     const listed = made.map((id, index) => madeAt(id, "reviewer", 60_000 * (index + 1)));
     const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
