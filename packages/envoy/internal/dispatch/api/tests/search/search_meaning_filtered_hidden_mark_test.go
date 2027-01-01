@@ -249,6 +249,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 		{name: "a private project's", add: func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, login: filteredAuthor},
 		{name: "deleted", add: func(t *testing.T, w *filteredWorld) {
 			comments, documents := w.addNearestRows(t)
+			comments, documents = nil, nil
 			w.settle(t)
 			for _, comment := range comments {
 				apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, filteredAuthor)
@@ -264,7 +265,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 func TestAPrivateProjectsRowsChangeTheFilteredSearchMarksOfItsOwner(t *testing.T) {
 	t.Parallel()
 	requireFilteredMarksOfRows(t, []filteredMarksRow{
-		{name: "control: a private project's, as its owner", add: func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, login: "alice", seen: true},
+		{name: "control: a private project's, as its owner", add: func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, login: filteredAuthor, seen: true},
 	})
 }
 
@@ -272,7 +273,7 @@ func TestAFilteredSearchsMarksTellNothingOfAStatusCommentsHiddenLines(t *testing
 	t.Parallel()
 	requireFilteredMarksOfRows(t, []filteredMarksRow{
 		{name: "a status comment's hidden lines",
-			add:   func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, 0) },
+			add:   func(t *testing.T, w *filteredWorld) { w.addNearestRows(t) },
 			twin:  func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, filteredAddedFar) },
 			login: filteredAuthor},
 		{name: "a status comment's hidden lines, with the copies of the release before",
