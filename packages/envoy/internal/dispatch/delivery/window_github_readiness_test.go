@@ -558,7 +558,7 @@ func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 		if s.GitHubReadinessCompleteAt == nil || len(s.PullRequests) != 1 || s.PullRequests[0].GitHubReadiness == nil {
 			t.Fatalf("the snapshot does not carry both readiness clocks: %+v", s)
 		}
-		e.Pass(ctx)
+		e.PassUnder(ctx, r.pool, 2*time.Second)
 		var fingerprint string
 		if err := r.pool.QueryRow(ctx, `select completed from merge_window_passes where repo = $1`, repo).Scan(&fingerprint); err != nil || fingerprint == "" {
 			t.Fatalf("the evaluator did not complete the input: %q (%v)", fingerprint, err)
@@ -1162,12 +1162,12 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	}
 	fake.direct[7] = fresh
 	idle := make(chan struct{}, 1)
-	r.waitingReadiness = func() {
+	setWaitingReadiness(t, r, func() {
 		select {
 		case idle <- struct{}{}:
 		default:
 		}
-	}
+	})
 	hub := &pglisten.Hub{Owner: "readiness-held-census-test", Dial: r.pool.Listener}
 	notifications := hub.Wake(MergeWindowRefreshChannel)
 	hubDone := make(chan struct{})
@@ -1379,9 +1379,9 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	due, more, err := r.windowRepairsDue(ctx, repo, false)
-	if err != nil || more || len(due) != 0 {
-		t.Fatalf("one push to main created per-head repairs: %v, %v, %v", due, more, err)
+	due, err := r.windowRepairsDue(ctx, repo, false)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("one push to main created per-head repairs: %v, %v", due, err)
 	}
 }
 
@@ -1528,6 +1528,7 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	ctx := t.Context()
 	const repo = "acme/widgets"
 	const member = 900
+	const backlog = 41
 	r, fake := newReadinessTestReconcile(t)
 	pull := func(n int, base string) map[string]any {
 		p := readinessTestPull("UNKNOWN", base)
@@ -1545,17 +1546,17 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
 		select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1,$2::integer) n on conflict do nothing`,
-		repo, windowRepairReads+1); err != nil {
+		repo, backlog); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_invalidated_at)
 		select $1, n, 'head-' || n, jsonb_build_object('head','head-' || n,'read_at',now() - interval '1 minute'), now()
 		from generate_series(1,$2::integer) n on conflict (repo, number) do update
 		set github_readiness=excluded.github_readiness, github_readiness_invalidated_at=excluded.github_readiness_invalidated_at`,
-		repo, windowRepairReads+1); err != nil {
+		repo, backlog); err != nil {
 		t.Fatal(err)
 	}
-	for n := 1; n <= windowRepairReads+1; n++ {
+	for n := 1; n <= backlog; n++ {
 		fake.direct[n] = pull(n, "base-2")
 	}
 	fake.direct[member] = pull(member, "base-2")
@@ -1572,6 +1573,15 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select github_readiness->>'base' from pull_request_window_facts
 		where repo=$1 and number=$2`, repo, member).Scan(&base); err != nil || base != "base-2" {
 		t.Fatalf("the staging member waited behind older repairs: base %q, %v", base, err)
+	}
+	var refreshed, total int
+	if err := r.pool.QueryRow(ctx, `select count(*) filter (where github_readiness->>'base' = 'base-2'), count(*)
+		from pull_request_window_facts where repo = $1 and (number between 1 and $2 or number = $3)`,
+		repo, backlog, member).Scan(&refreshed, &total); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed != 40 || total != backlog+1 {
+		t.Fatalf("readiness sweep refreshed %d of %d fixture heads, want 40 of %d", refreshed, total, backlog+1)
 	}
 }
 

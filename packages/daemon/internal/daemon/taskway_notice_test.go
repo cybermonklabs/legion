@@ -24,6 +24,9 @@ type taskNoticeRig struct {
 	sent      []notify.Message
 	authority *startTaskAuthority
 	at        time.Time
+	told      []string
+	early     int
+	workflow  *workflowRuntime
 }
 
 func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWorkHold, error),

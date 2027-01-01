@@ -157,16 +157,20 @@ func (r *rig) wantOldest(when string, seconds int) {
 	}
 }
 
-func (r *rig) failureLines() (ages []int64) {
+func (r *rig) failureLines() (lines []string) {
 	for _, record := range r.logs.Records() {
+		var fields []string
 		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "oldest_seconds" {
-				ages = append(ages, attr.Value.Int64())
+			if attr.Key != "site" {
+				fields = append(fields, attr.String())
 			}
 			return true
 		})
+		if line := strings.Join(fields, " "); strings.HasPrefix(line, "oldest_seconds=") {
+			lines = append(lines, line)
+		}
 	}
-	return ages
+	return lines
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
@@ -223,8 +227,9 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.wantAsked("the request after a 404", first, second)
 	r.answered(http.StatusInternalServerError)
 	r.wantKept("after a 500", first, second)
-	if ages := r.failureLines(); !slices.Equal(ages, []int64{0}) {
-		t.Errorf("two failures within a minute wrote lines with the ages %v, want one line with 0", ages)
+	refused := "oldest_seconds=0 error_types=[*cipher.Error] upstream_status=404"
+	if lines := r.failureLines(); !slices.Equal(lines, []string{refused}) {
+		t.Errorf("two failures within a minute wrote %q, want only %q", lines, refused)
 	}
 
 	r.clock.Advance(time.Minute - time.Second)
@@ -232,8 +237,9 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.wantOldest("a minute after the loss", 60)
 	r.answered(http.StatusOK)
 	r.wantKept("after a 200 with a page, which is no yes", first, second)
-	if ages := r.failureLines(); !slices.Equal(ages, []int64{0, 60}) {
-		t.Errorf("the failures of a minute wrote lines with the ages %v, want 0 and 60", ages)
+	noYes := "oldest_seconds=60 error_types=[*cipher.Error] upstream_status=200"
+	if lines := r.failureLines(); !slices.Equal(lines, []string{refused, noYes}) {
+		t.Errorf("the failures of a minute wrote %q, want %q and %q", lines, refused, noYes)
 	}
 
 	r.clock.Advance(time.Second)

@@ -79,7 +79,7 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			lower:     nodes[1],
 			firstRow:  "insert into asks (",
 			rowLabel:  "the asks row of " + first.ID,
-			holdRow:   `insert into asks (id, issue_key, author, question, options, multiple, urgency, state, created_at, kind) values ($1::uuid, $2, $3::jsonb, 'held', '[]'::jsonb, false, 'med', 'open', $4, 'question')`,
+			holdRow:   `insert into asks (id, issue_key, author, question, options, multiple, urgency, state, created_at, kind, node_kind) values ($1::uuid, $2, $3::jsonb, 'held', '[]'::jsonb, false, 'med', 'open', $4, 'question', null)`,
 			rowArgs:   []any{first.ID, seedLockIssue, seedActor, first.CreatedAt},
 			write:     f.run.writeAsks,
 			keyColumn: "id",

@@ -1,0 +1,20 @@
+# nats-session-path-hold-by-the-machines-entry-of-now: a name taken in a pane's trade is judged by whom the machine's entry names now, not by the person of its registration.
+# package: ./internal/cipher/oauth/
+# must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-names-another-person
+# must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-names-nobody
+# must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-is-gone
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -1196,7 +1196,11 @@
+ 	if enrollment == "" {
+ 		return "", "", nil
+ 	}
+-	person := p.holdingPerson(held)
++	listing, _ := p.exchange.Registry.Policy().Listed(holder)
++	person := listing.Person
++	if person == "" {
++		_, person = oauthstore.KindOf(holder)
++	}
+ 	if person == "" {
+ 		return holder, "", nil
+ 	}

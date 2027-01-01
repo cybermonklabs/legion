@@ -127,6 +127,7 @@ type session struct {
 	apalache string
 	leanEnv  checker.Env
 
+	unfiltered  manifest.Model
 	slots       *slots
 	tla         *tlaCache
 	server      *apalacheServer
@@ -144,6 +145,7 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 	s.slots, s.tla = newSlots(s.options.Jobs), &tlaCache{}
 	s.apalacheServer()
 	m := model.Model
+	s.unfiltered = model.Unfiltered
 	profile := s.options.Depth
 	if profile == "sim" {
 		profile = "ci"

@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -45,22 +47,6 @@ type gatePublishDispatch struct {
 	puts    []gatePublished
 	answers []error
 	t       testing.TB
-}
-
-func (d *gatePublishDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
 }
 
 func (d *gatePublishDispatch) PutDesignGates(_ context.Context, key string, gates []dispatch.DesignGateDocument, open *bool) error {
@@ -114,14 +100,11 @@ func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *gatePublishDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (d *gatePublishDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *gatePublishDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *gatePublishDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
@@ -306,7 +289,11 @@ func TestApprovalPublishesGateOpening(t *testing.T) {
 		gatePublished{Issue: child, Gates: wire(), Open: new(true)})
 	r.apply("new-version", intake.DispatchArtifact{Key: root, ArtifactID: spec,
 		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 9}})
-	r.wantPublished("new version", r.published(),
+	r.wantPublished("new version", r.published())
+	r.apply("withdraw-approval", intake.DispatchArtifact{Key: root, ArtifactID: spec,
+		Kind: intake.DispatchArtifactChangesRequested, Version: 1, Mark: record.EventMark{Seq: 10},
+		Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	r.wantPublished("withdrawn approval", r.published(),
 		gatePublished{Issue: root, Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}), Open: new(false)},
 		gatePublished{Issue: child, Gates: wire(), Open: new(false)})
 }

@@ -2,9 +2,18 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "preview",
-    srcs = ["preview.go"],
+    srcs = [
+        "preview.go",
+        "request.go",
+    ],
     importpath = "github.com/sjawhar/legion/atefake/internal/fork/preview",
     visibility = ["//packages/atefake:__subpackages__"],
+    deps = [
+        "//packages/atefake/internal/fork/apierror",
+        "@io_k8s_apimachinery//pkg/api/operation",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//metadata",
+    ],
 )
 
 filegroup(

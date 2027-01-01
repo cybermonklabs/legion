@@ -280,5 +280,21 @@
     "topic": "notifications.agent.ses_a",
     "refusal": "",
     "stored_role": ""
+  },
+  {
+    "name": "legacy_agent_forward_role_alias",
+    "subject": "notifications.agent.ses_a",
+    "topic": "notifications.role.INFRA.legion-infra-reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.legion-infra-reviewer"
+  },
+  {
+    "name": "agent_mark_role_alias",
+    "subject": "notifications.agent.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "mark": "INFRA.legion-infra-reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.legion-infra-reviewer",
+    "marked": true
   }
 ]

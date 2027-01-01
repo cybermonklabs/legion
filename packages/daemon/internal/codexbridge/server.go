@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -26,6 +27,9 @@ const (
 	queueRemoteEnv = "LEGION_CODEX_QUEUE_REMOTE"
 	claimFileEnv   = "LEGION_CODEX_CLAIM_FILE"
 )
+
+// MaxRefusalMessageBytes bounds the part of Codex's own message that a refused startup call shows.
+const MaxRefusalMessageBytes = 4 << 10
 
 // Config is a single launch's native command, private thread binding, and registration callback.
 type Config struct {
@@ -382,7 +386,7 @@ func (b *bridge) callStartup(ctx context.Context, method string, params any) (js
 			}
 			if m.Error != nil {
 				if m.Error.Message != "" {
-					return nil, fmt.Errorf("Codex %s refused with error code %d: %q", method, m.Error.Code, m.Error.Message)
+					return nil, fmt.Errorf("Codex %s refused with error code %d: %q", method, m.Error.Code, redact.Ends(m.Error.Message, MaxRefusalMessageBytes))
 				}
 				return nil, fmt.Errorf("Codex %s refused with error code %d", method, m.Error.Code)
 			}

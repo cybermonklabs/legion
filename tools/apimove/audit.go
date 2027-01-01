@@ -53,7 +53,7 @@ func auditMove(p *pkg, fset *token.FileSet, dest map[*decl]string) (diagnostics 
 	a.collectBindings()
 	moving := false
 	for _, name := range dest {
-		moving = moving || name != "api"
+		moving = moving || name != p.home()
 	}
 	for _, f := range p.files {
 		ast.PreorderStack(f.ast, nil, func(n ast.Node, parents []ast.Node) bool {
@@ -486,12 +486,12 @@ func (a *moveAudit) projectedPackage(obj types.Object) *types.Package {
 		return obj.Pkg()
 	}
 	where := a.dest[a.p.at(origin(obj).Pos())]
-	if where == "api" || where == "" {
+	if where == a.p.home() || where == "" {
 		return obj.Pkg()
 	}
 	path := a.packagePath(where)
 	if a.packages[path] == nil {
-		a.packages[path] = types.NewPackage(path, where)
+		a.packages[path] = types.NewPackage(path, packageName(where))
 	}
 	return a.packages[path]
 }

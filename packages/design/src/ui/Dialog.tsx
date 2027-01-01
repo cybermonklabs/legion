@@ -3,8 +3,14 @@ import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { createContext, type RefObject, useContext, useState } from "react";
 import { buttonLook } from "./Button";
 import {
+  type DialogBackdrop,
+  type DialogPlacement,
+  type DialogWidth,
+  dialogBackdropLook,
+  dialogLook,
+} from "./dialog-look";
+import {
   isInputMethodKey,
-  MODAL_LAYER,
   ModalPortal,
   PANEL_MARKER,
   type PortalContainer,
@@ -128,39 +134,32 @@ export function AlertDialogTrigger<Payload = unknown>({
   );
 }
 
-export type DialogPlacement = "center" | "left" | "right" | "bottom";
-const PLACEMENTS: Record<DialogPlacement, string> = {
-  center:
-    "left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] max-w-md -translate-x-1/2 -translate-y-1/2",
-  left: "inset-y-0 left-0 w-full max-w-md rounded-none",
-  right: "inset-y-0 right-0 w-full max-w-md rounded-none",
-  bottom: "inset-x-0 bottom-0 rounded-b-none",
-};
-
 export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
+  backdrop?: DialogBackdrop;
   className?: string;
   container?: PortalContainer;
   keepMounted?: boolean;
   placement?: DialogPlacement;
+  width?: DialogWidth;
 };
 
 export function DialogPopup({
+  backdrop,
   className,
   container,
   keepMounted,
-  placement = "center",
+  placement,
+  width,
   children,
   onKeyDown,
   ref,
   ...props
 }: DialogPopupProps) {
   const { modal, open, finalFocus } = useContext(DialogContext);
-  const modalElement = useModalElement(modal && open);
+  const popupRef = useModalElement(modal && open, ref);
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
-      {modal && (
-        <BaseDialog.Backdrop className={`fixed inset-0 ${MODAL_LAYER} bg-text/25 dark:bg-bg/50`} />
-      )}
+      {modal && <BaseDialog.Backdrop className={dialogBackdropLook(backdrop)} forceRender />}
       <BaseDialog.Popup
         {...props}
         {...PANEL_MARKER}
@@ -170,12 +169,8 @@ export function DialogPopup({
           onKeyDown?.(event);
           if (!modal) stopPopupKey(event);
         }}
-        ref={(node) => {
-          modalElement(node);
-          if (typeof ref === "function") return ref(node);
-          if (ref != null) ref.current = node;
-        }}
-        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} max-h-dvh overflow-y-auto rounded-lg border border-border bg-surface p-4 text-text shadow-lg ${className ?? ""}`}
+        ref={popupRef}
+        className={`${dialogLook(placement, width)} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>
