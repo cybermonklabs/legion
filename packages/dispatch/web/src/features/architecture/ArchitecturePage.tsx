@@ -1,4 +1,4 @@
-import { Button, CONTROL_WRAP, Chip, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
+import { Button, Chip, CONTROL_WRAP, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
