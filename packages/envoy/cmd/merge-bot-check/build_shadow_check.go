@@ -80,7 +80,8 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	}
 	group, planted := r.stagingsAt(r.Group)[0], r.stagingsAt(r.Planted)[0]
 	// Rule 1: the build service tested each staging, and Dispatch's groups give its group stage
-	// mode. A staging another tester tested is judged by rules 1 and 6 alone.
+	// mode. The rules that need the build service's runs judge only a staging it tested; the
+	// others judge both.
 	var build []shadowStaging
 	groupOf := map[string]*shadowGroup{}
 	for _, s := range []shadowStaging{group, planted} {
@@ -122,7 +123,7 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	checkShadowRuns(&out, r, build, queries)
 	// Rules 3 to 5, and the rules of each staging.
 	said := map[string]bool{}
-	for _, s := range build {
+	for _, s := range []shadowStaging{group, planted} {
 		base := readShadowBase(&out, r, s, said)
 		a := analyzeShadowStaging(&out, r, s, base)
 		switch s.ID {
@@ -967,6 +968,22 @@ func joinedOrNone(labels []string) string {
 	return strings.Join(labels, ", ")
 }
 
+// shadowVerdict is the bot's verdict on a staging's group, passed or failed, or "" where it is
+// not recorded or is neither.
+func shadowVerdict(out *result, s shadowStaging) string {
+	switch {
+	case s.EndedAt == nil || s.Verdict == "":
+		out.unread("staging %s has not ended; the bot's verdict is not recorded", s.ID)
+	case s.Verdict == string(mergebot.StagingPassed) || s.Verdict == string(mergebot.StagingLands):
+		return "passed"
+	case s.Verdict == string(mergebot.StagingLeaves) || s.Verdict == string(mergebot.StagingSplits):
+		return "failed"
+	default:
+		out.unread("staging %s ended with verdict %s, which is neither a pass nor a failure of its group", s.ID, s.Verdict)
+	}
+	return ""
+}
+
 // analyzeShadowStaging applies rules 3 to 5 to a staging: the bot's verdict, the first run, its
 // target set and the second run. A rule whose evidence was not read gives way, and the others run.
 func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, base shadowBase) *shadowAnalysis {
@@ -1002,20 +1019,17 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			firsts = append(firsts, p)
 		}
 	}
-	// Rule 5: the bot's verdict is the staging's.
+	// Rule 5: the bot's verdict is the staging's. Rule 1 says why the runs of a staging another
+	// tester tested are not judged.
 	switch {
+	case s.Tester != "build":
+		a.verdict = shadowVerdict(out, s)
+		return a
 	case len(accepted) == 0 && s.EndedAt != nil:
 		out.fail("staging %s ended with no result", s.ID)
 		return a
-	case s.EndedAt == nil || s.Verdict == "":
-		out.unread("staging %s has not ended; the bot's verdict is not recorded", s.ID)
-	case s.Verdict == string(mergebot.StagingPassed) || s.Verdict == string(mergebot.StagingLands):
-		a.verdict = "passed"
-	case s.Verdict == string(mergebot.StagingLeaves) || s.Verdict == string(mergebot.StagingSplits):
-		a.verdict = "failed"
-	default:
-		out.unread("staging %s ended with verdict %s, which is neither a pass nor a failure of its group", s.ID, s.Verdict)
 	}
+	a.verdict = shadowVerdict(out, s)
 	if len(accepted) == 0 {
 		return a
 	}

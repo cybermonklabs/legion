@@ -80,13 +80,13 @@ func (c *apiClient) shadowStagingDay(ctx context.Context, repo, date string) ([]
 	return rows, nil
 }
 
-// shadowMainRuns reads the runs of main at the base of each kept staging the build service
-// tested. A staging lists the runs of main it launched after its landing, and it ends at or after
-// the merge that made the base, so on or after the day of the base commit's committer date. For
-// each base, the check reads that date from GitHub and Dispatch's stagings that ended on each UTC
-// day from that date's through the read's. It keeps every run of main at a base that those
-// stagings or the listed ones list, each staging once. A read that fails is recorded with its
-// error, and the check reads that base's runs as unread.
+// shadowMainRuns reads the runs of main at the base of each kept staging. A staging lists the
+// runs of main it launched after its landing, and it ends at or after the merge that made the
+// base, so on or after the day of the base commit's committer date. For each base, the check reads
+// that date from GitHub and Dispatch's stagings that ended on each UTC day from that date's
+// through the read's. It keeps every run of main at a base that those stagings or the listed ones
+// list, each staging once. A read that fails is recorded with its error, and the check reads that
+// base's runs as unread.
 func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, listed []shadowStaging) {
 	r.BaseCommits, r.MainRuns = []shadowBaseCommitRead{}, []shadowMainRun{}
 	listed = slices.Clone(listed)
@@ -94,7 +94,7 @@ func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, li
 	for _, s := range listed {
 		seen[s.ID] = true
 	}
-	for _, s := range r.buildStagings() {
+	for _, s := range r.Stagings {
 		// A base that is no full commit names no commit to read; the check says so once.
 		if bases[s.BaseSHA] || !stagingCommit(s.BaseSHA) {
 			continue

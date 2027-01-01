@@ -401,7 +401,7 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 			}
 		}
 	}
-	r.BaseRuns = readShadowBases(ctx, cmd, o, r, stagings)
+	r.BaseRuns = readShadowBases(ctx, cmd, o, r, r.Stagings)
 	if r.WindowActionsRuns, err = c.windowActionsRuns(ctx, r.Repo, earliest, r.ReadAt); err != nil {
 		r.WindowActionsError, r.WindowActionsRuns = err.Error(), nil
 	} else if r.WindowActionsRuns == nil {
