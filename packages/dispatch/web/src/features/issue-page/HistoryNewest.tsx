@@ -66,7 +66,13 @@ export function HistoryNewest({
         messages: undefined,
         runs: undefined,
         today,
-      }).flatMap((day) => day.entries),
+      })
+        .flatMap((day) => day.entries)
+        .filter(
+          (entry, index, all) =>
+            all.slice(0, index + 1).filter((each) => each.kind !== "unread").length <=
+            HISTORY_NEWEST
+        ),
     [events, issue.artifacts, issue.created_at, issueState.last_read_seq, today]
   );
   const togglePin = (eventId: number) =>
@@ -93,7 +99,7 @@ export function HistoryNewest({
           className="flex min-w-0 flex-col"
           {...authorText}
         >
-          {entries.slice(0, HISTORY_NEWEST).map((entry) => (
+          {entries.map((entry) => (
             <Entry
               addressed={undefined}
               bodies={bodies.value}
