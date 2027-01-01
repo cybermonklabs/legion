@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -19,30 +18,7 @@ func RoutesOnRequests(t *testing.T, database *store.Store, served *api.ServerFor
 	t.Helper()
 	deps := served.Deps
 	deps.Store = storetest.Request(t, database)
-	answering := DirectServer(deps)
-	answering.GoingRunEvents = served.GoingRunEvents
-	return RoutesUnderViewer(t, served, answering, names...)
-}
-
-// KeyedWritesOnRequests is handler with each keyed write of served answered as RoutesOnRequests answers the routes that it
-// names: the keyed layer and the others in front stay on the store of served, and the route's handler, whose transactions
-// mark and bind the request's key, works on a request store of database. The routes that onSystem names, as their method
-// and pattern, keep their handler on the store of served.
-func KeyedWritesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, handler http.Handler, onSystem ...string) http.Handler {
-	t.Helper()
-	var keyed []string
-	for _, route := range api.ServerRoutesForTest(served) {
-		if name := route.Method + " " + route.Pattern; usecases.KeyedMethodForTest(route) && !slices.Contains(onSystem, name) {
-			keyed = append(keyed, name)
-		}
-	}
-	requests := RoutesOnRequests(t, database, served, keyed...)
-	mux := http.NewServeMux()
-	mux.Handle("/", handler)
-	for _, name := range keyed {
-		mux.Handle(name, requests)
-	}
-	return mux
+	return RoutesUnderViewer(t, served, DirectServer(deps), names...)
 }
 
 // RoutesUnderViewer mounts the named routes of served with the handlers of answering, whose request pools need the viewer

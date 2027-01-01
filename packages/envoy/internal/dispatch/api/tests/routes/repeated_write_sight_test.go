@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -125,23 +127,6 @@ var stepsKeepingTheirAnswer = map[string]string{
 	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
 }
 
-var keyedWritesOnTheSystemStore = map[string]string{
-	"DELETE /api/v2/comments/{id}":                         "comment_list_mark",
-	"DELETE /api/v2/projects/{key}/access/persons/{email}": "projects",
-	"PATCH /api/v2/asks/{id}":                              "comment_list_mark",
-	"PATCH /api/v2/comments/{id}":                          "comment_list_mark",
-	"PATCH /api/v2/issues/{key}":                           "delivery_rank_order_projects",
-	"POST /api/v2/artifacts/{id}/edits":                    "comment_list_mark",
-	"POST /api/v2/issues/{key}/status-writes":              "delivery_rank_order_projects",
-	"PUT /api/v2/asks/{id}/state":                          "comment_list_mark",
-	"PUT /api/v2/comments/{id}/body":                       "comment_list_mark",
-}
-
-func keyedWritesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, handler http.Handler) http.Handler {
-	t.Helper()
-	return testserver.KeyedWritesOnRequests(t, database, served, handler, slices.Collect(maps.Keys(keyedWritesOnTheSystemStore))...)
-}
-
 var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
@@ -182,7 +167,6 @@ func repeatHiddenPart(t *testing.T) {
 		t.Fatalf("repeatHiddenParts does not list %s, so nothing says which steps it walks", t.Name())
 	}
 	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
-	tour.Handler = keyedWritesOnRequests(t, tour.Database, tour.Served, tour.Handler)
 	var walked []testserver.TourStep
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
 	for index, step := range testserver.TourSteps() {
@@ -395,18 +379,11 @@ func agentHolding(t *testing.T, rig *testserver.BrokerTokenRig, name string, sha
 	}}
 }
 
-func repeatRig(t *testing.T, serving testserver.TestServerOptions) *testserver.BrokerTokenRig {
-	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, serving)
-	rig.Handler = keyedWritesOnRequests(t, rig.Database, rig.Served, rig.Handler)
-	return rig
-}
-
 func TestAKeptAnswerGoesOnlyToWhoSeesWhatItNames(t *testing.T) {
 	for at, write := range repeatedWrites(apitest.ProjectFixture{}) {
 		t.Run(write.name, func(t *testing.T) {
 			t.Parallel()
-			rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 			hidden := repeatedWrites(testserver.SeedProject(t, rig, repeatsHidden, "Hidden"))[at]
 			open := repeatedWrites(testserver.SeedProject(t, rig, repeatsOpen, "Open"))[at]
@@ -504,8 +481,7 @@ func TestAKeptAnswerGoesOnlyToWhoSeesWhatItNames(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "the person has the project again", `update projects set owner = $2 where key = $1`, repeatsHidden, apitest.BrokerTestPerson)
 			gets(person, hidden, byPerson)
 			gets(own, hidden, byOwn)
-			restarted, _, _, again := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Store: rig.Database})
-			restarted = keyedWritesOnRequests(t, rig.Database, again, restarted)
+			restarted, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Store: rig.Database})
 			gets(personAtSignIn(restarted), hidden, byPerson)
 			if after := countWritten(t, rig.Database); after != written {
 				t.Errorf("the repeats wrote: %s, before them %s", after, written)
@@ -528,7 +504,7 @@ func holderOfAPersonalToken(t *testing.T, rig *testserver.BrokerTokenRig, name s
 
 func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 	t.Parallel()
-	rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
@@ -618,7 +594,7 @@ func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 
 func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 	t.Parallel()
-	rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	hidden := testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
@@ -655,7 +631,7 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	t.Parallel()
 	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
-	rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules, EnvoyURL: listener.URL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, EnvoyURL: listener.URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
@@ -707,7 +683,7 @@ func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 
 func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := repeatRig(t, testserver.TestServerOptions{
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 	})
@@ -753,8 +729,6 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 	}
 }
 
-// TestARepeatReadsAsBeforeWhileNoProjectIsPrivate counts the statements of a repeat on the system store, with row security
-// off, as a server runs while nothing is private.
 func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
@@ -875,5 +849,45 @@ func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	requestkit.Of(requests.Server).ReleaseRequestKey(store.WithViewer(t.Context(), store.Viewer{Person: apitest.BrokerTestPerson, Open: true}), claim)
 	if left := apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1`, released); left != 0 {
 		t.Errorf("the release left %d rows of its key, want none", left)
+	}
+}
+
+// TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool runs, with no handler, the statements that a keyed write's
+// own transaction sends on request_keys, in one transaction of a request pool: the hold of the key until its recovery
+// point is bound, the bind of that point, and the commit mark.
+func TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	requests := storetest.Request(t, database)
+	var claim core.RequestKeyClaim
+	if err := database.Pool.QueryRow(t.Context(), `insert into request_keys (login, idempotency_key, request_digest, method, path)
+		values ('alice', $1, 'digest', 'POST', '/api/v2/issues/{key}/comments') returning login, idempotency_key, attempt, created_at`,
+		uuid.NewString()).Scan(&claim.Login, &claim.Key, &claim.Attempt, &claim.CreatedAt); err != nil {
+		t.Fatalf("claim a key: %v", err)
+	}
+	var running atomic.Bool
+	running.Store(true)
+	ctx := context.WithValue(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}), core.RequestKeyClaimKey{}, claim)
+	ctx = store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return "" }))
+	tx, err := requests.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := conversations.HoldRequestKeyUntilBound(ctx, tx); err != nil {
+		t.Fatalf("hold the key: %v", err)
+	}
+	if err := core.BindRequestKeyRecovery(ctx, tx, core.CommentRecovery{CommentID: uuid.NewString()}); err != nil {
+		t.Fatalf("bind the recovery point: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `update issues set title = title where false`); err != nil {
+		t.Fatalf("write as the request: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit under the key's mark: %v", err)
+	}
+	if marked := apitest.CountRows(t, database, `select count(*) from request_keys
+		where idempotency_key = $1 and recovery is not null and committed_at is not null`, claim.Key); marked != 1 {
+		t.Errorf("the transaction bound and marked %d keys, want its own", marked)
 	}
 }
