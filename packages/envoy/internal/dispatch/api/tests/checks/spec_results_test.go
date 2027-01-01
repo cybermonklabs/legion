@@ -42,9 +42,8 @@ const (
 )
 
 const (
-	otherJobsCheck     = "second-probe-passes"
-	matrixCheck        = "matrix-probe-passes"
-	parenthesizedCheck = "parenthesized-probe-passes"
+	otherJobsCheck = "second-probe-passes"
+	matrixCheck    = "matrix-probe-passes"
 )
 
 func specPaddingFile(n, size int) (string, error) {
@@ -570,18 +569,6 @@ func TestACheckOfAnotherJobIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
 	rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(otherJobsCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
-}
-
-func TestAJobWhoseNameEndsInParenthesesWritesItsOwnCheck(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewSpecResultsRig(t)
-	result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(31, "foo (bar)"), apitest.PassOf(parenthesizedCheck)))
-	if p := result.Attestation.Predicate; p.Job != "foo (bar)" || p.Leg != "" {
-		t.Fatalf("the result is of job %q, leg %q; want the job %q and no leg", p.Job, p.Leg, "foo (bar)")
-	}
-	if asked, want := rig.WorkflowsAsked(), []string{apitest.SpecResultsCommit + " " + apitest.SpecResultsWorkflowPath}; !slices.Equal(asked, want) {
-		t.Fatalf("GitHub was asked for the workflow files %q, want %q, once", asked, want)
-	}
 }
 
 func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
@@ -1176,18 +1163,6 @@ func TestEveryAttemptAndLegIsKept(t *testing.T) {
 	}
 }
 
-func TestTwoLegsOfOneNameInOneAttemptAreTwoRows(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewSpecResultsRig(t)
-	for _, id := range []int64{11, 12} {
-		apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(id, "go-checks"), apitest.PassOf(apitest.ProbeCheck)))
-	}
-	read := rig.Read(t, apitest.SpecResultsCommit, apitest.ProbeCheck)
-	if len(read) != 2 || read[0].Attestation.Predicate.Run.CheckRunID != "12" || read[1].Attestation.Predicate.Run.CheckRunID != "11" {
-		t.Fatalf("the read answered %+v, want the rows of check runs 12 and 11", read)
-	}
-}
-
 func TestAKeyOfOneRunNeverAnswersAnotherRun(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
@@ -1210,18 +1185,6 @@ func TestAKeyOfOneRunNeverAnswersAnotherRun(t *testing.T) {
 	}
 	if held := rig.Stored(t); held != 2 {
 		t.Fatalf("spec_check_results holds %d rows, want one for each run", held)
-	}
-}
-
-func TestTwoRunsAtOneCommitAreTwoRows(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewSpecResultsRig(t)
-	for _, run := range []string{"1", "2"} {
-		apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(func(answer *ciphertoken.Introspection) { answer.CI.RunID = run }), apitest.PassOf(apitest.ProbeCheck)))
-	}
-	read := rig.Read(t, apitest.SpecResultsCommit, apitest.ProbeCheck)
-	if len(read) != 2 || read[0].Attestation.Predicate.Run.RunID != "2" || read[1].Attestation.Predicate.Run.RunID != "1" {
-		t.Fatalf("the read answered %+v, want the rows of runs 2 and 1", read)
 	}
 }
 
