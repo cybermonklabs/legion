@@ -1499,6 +1499,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       setWaitShown(true);
       return;
     }
+    const place = waited?.place ?? (input.followsPage === true ? input.place : shown.place);
     if (shown.id === undefined) {
       if (shown.error === undefined && !shown.stopped) return;
       setDraft("");
@@ -1510,7 +1511,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           back: words,
           carries: shown.stopped,
           choices: shown.choices,
-          place: shown.place,
+          place,
           continues: shown.ticket.continues,
           earlier: shown.earlier,
           from: shown.ticket,
@@ -1524,7 +1525,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     }
     const { ticket } = shown;
     if (!atWork) setDraft("");
-    const place = waited?.place ?? (input.followsPage === true ? input.place : shown.place);
     if (phase === "working" && !gone && !stopOwed(shown.id) && !runIsGone(shown.id)) {
       setQueued((now) => ({
         lines: withLine(now?.ticket === ticket ? now.lines : [], { place, words }),
