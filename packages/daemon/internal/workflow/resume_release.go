@@ -81,7 +81,7 @@ func (e *Engine) resumeReleasedInWorkflow(ctx context.Context, tx pgx.Tx, owners
 	held := make(map[claim.Token]record.SuspendedClaim, len(stopped))
 	for _, c := range stopped {
 		issue, ok := byKey[c.Issue]
-		if !ok || issue.Project != e.cfg.Project || !record.InWorkflow(issue) || record.HeldAcceptanceArchitect(issue, c.Role) {
+		if !ok || issue.Project != e.cfg.Project || record.HeldAcceptanceArchitect(issue, c.Role) {
 			continue
 		}
 		if _, runs := owners.running[issue.Tree]; !runs {
