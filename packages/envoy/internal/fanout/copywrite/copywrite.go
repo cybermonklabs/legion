@@ -71,7 +71,7 @@ var (
 type damagedEntry struct{ seq uint64 }
 
 func (e *damagedEntry) Error() string {
-	return fmt.Sprintf("copywrite: entry %d stands, and the leader never gives it out", e.seq)
+	return fmt.Sprintf("copywrite: entry %d stands, and nobody can read it", e.seq)
 }
 
 func (e *damagedEntry) Unwrap() error { return nats.ErrMsgNotFound }
@@ -675,7 +675,7 @@ func (w *Writer) readCause(err error) Cause {
 	switch {
 	case err == nil:
 		return NoCause
-	case errors.As(err, &lower):
+	case errors.As(err, &lower), errors.Is(err, errAboveEnd):
 		return LowerNumber
 	case w.ctx.Err() != nil || errors.Is(err, nats.ErrConnectionClosed):
 		return NoAnswer
@@ -819,15 +819,24 @@ func (w *Writer) standing(req request, pos *position, toTheEnd bool) (entries, e
 	return read, err
 }
 
+func (w *Writer) parsed(raw *nats.RawStreamMsg) (Result, error) {
+	entry, err := storedResult(raw)
+	if err != nil {
+		w.Missing(raw.Sequence)
+		err = fmt.Errorf("%w: %w", &damagedEntry{seq: raw.Sequence}, err)
+	}
+	return entry, err
+}
+
 func (w *Writer) down(session string, from *nats.RawStreamMsg, on func(*Result) (bool, error)) (entries, error) {
 	var read entries
 	for raw := from; ; {
 		if !inMailbox(raw, session) {
 			return nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
 		}
-		entry, err := storedResult(raw)
+		entry, err := w.parsed(raw)
 		if err != nil {
-			return nil, err
+			return read, err
 		}
 		read = append(read, entry)
 		further, err := on(&entry)
