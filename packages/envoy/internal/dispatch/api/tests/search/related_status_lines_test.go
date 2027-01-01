@@ -109,7 +109,20 @@ func (w statusLinesWorld) countsOnRequests(t *testing.T, requests *store.Store, 
 	ctx := roles.Watch(store.WithViewer(t.Context(), store.Viewer{
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
 	}), "the count of "+name)
-	return w.countsOn(t, ctx, requests, viewer, lexemes)
+	onPool := w.countsOn(t, ctx, requests, viewer, lexemes)
+	snapshot, err := requests.Pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("begin a snapshot of the request pool for %s: %v", name, err)
+	}
+	defer func() { _ = snapshot.Rollback(context.WithoutCancel(ctx)) }()
+	_, inSnapshot, err := searchkit.ReadRelatedTermCountsForTest(ctx, snapshot, apitest.BrokerTestProject, lexemes, searchkit.RelatedExclusionForTest{}, viewer)
+	if err != nil {
+		t.Fatalf("count %v in a snapshot of the request pool: %v", lexemes, err)
+	}
+	if !maps.Equal(inSnapshot, onPool) {
+		t.Errorf("%s counts %v in a snapshot of the request pool, as the routes read, and %v on the request pool, want one answer", name, inSnapshot, onPool)
+	}
+	return onPool
 }
 
 func (w statusLinesWorld) picks(t *testing.T, viewer model.Viewer, title, text string) string {
@@ -134,7 +147,8 @@ func (w statusLinesWorld) picks(t *testing.T, viewer model.Viewer, title, text s
 // and "issue" in none. Each path holds: on the kept counts and on the live count of a listed project,
 // where the private project's key makes a word (PRIV) and where it makes none (THE, an English stop
 // word). The owner and the other reader get the same counts from a request store, where the row
-// policies hide the private project, and its transactions run as the request role.
+// policies hide the private project, on its pool and in a snapshot transaction as the routes read, and
+// its transactions run as the request role.
 func TestAStatusLineOfAHiddenIssueCountsAsAMissingLine(t *testing.T) {
 	t.Parallel()
 	lexemes := []string{"lantern", "gristmoor", "tallowmer", "issu"}
