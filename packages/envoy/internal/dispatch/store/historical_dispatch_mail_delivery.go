@@ -39,6 +39,12 @@ type HistoricalDispatchMailDelivery struct {
 	AuthorizationKind    string
 	AuthorizationRef     string
 	Operator             string
+	// RoleHolder, where set, names the live session that holds a kept role copy's role at the first
+	// attempt, or "" for none. The copy then goes to that session's direct mailbox, where its
+	// listener reports the session's take; with no holder it goes to the role's kept subject and
+	// stays kept until its own keep time ends. A retry sends to the destination the first attempt
+	// recorded.
+	RoleHolder func(ctx context.Context, role string) (string, error)
 }
 
 // HistoricalDispatchMailDeliveryResult reports the replacement's permanent terminal state.
@@ -154,9 +160,21 @@ func (g *ControllerDeliveryGate) bindHistoricalMailAttempt(ctx context.Context, 
 			return ErrHistoricalDispatchMailDenied
 		}
 		target := attempt.original.Subject
-		if kept {
+		switch {
+		case kept && destination != "":
+			target = destination
+		case kept:
 			target = bus.KeptRoleSubject(role)
-		} else if in.DestinationSessionID != "" && in.DestinationSessionID != previous {
+			if in.RoleHolder != nil {
+				holder, err := in.RoleHolder(ctx, role)
+				if err != nil {
+					return err
+				}
+				if holder != "" {
+					target = contracts.LegacyAgentSubject(holder)
+				}
+			}
+		case in.DestinationSessionID != "" && in.DestinationSessionID != previous:
 			target = contracts.LegacyAgentSubject(in.DestinationSessionID)
 		}
 		if attempt.permit.ID != "" && (kind != in.AuthorizationKind || ref != in.AuthorizationRef || destination != target) {
@@ -165,9 +183,13 @@ func (g *ControllerDeliveryGate) bindHistoricalMailAttempt(ctx context.Context, 
 		if attempt.delivered != 0 {
 			return nil
 		}
-		if kept {
+		holder, toHolder := bus.HistoricalDirectMailboxSession(target)
+		switch {
+		case kept && toHolder:
+			attempt.effect, err = bus.HistoricalKeptMailToHolder(attempt.original, holder)
+		case kept:
 			attempt.effect, err = bus.HistoricalKeptMailReplacement(attempt.original)
-		} else {
+		default:
 			attempt.effect, err = bus.HistoricalMailReplacement(target, attempt.original.Data, attempt.original.HeaderBlock)
 		}
 		if err != nil {
