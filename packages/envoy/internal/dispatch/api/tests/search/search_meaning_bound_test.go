@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -542,7 +543,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		end $$;
 		alter table public.search_text_versions_fill rename to search_text_versions_fill_held;
 		create view public.search_text_versions_fill as
-			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
+			select f.id, f.rules, f.reach, f.ends_written, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
 		requireEnded(path+plain, &cut)
 	}
@@ -588,7 +589,7 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 		t.Fatalf("no statement of the search came back ended by the server, so its client never left: the search "+
 			"answered %d %s", answer.Code, answer.Body.String())
 	}
-	if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
+	if answer.Code == http.StatusServiceUnavailable || apitest.GateRefusalOf(answer).Code == apicode.SearchTimeout.V1Name() {
 		t.Fatalf("a search whose client had left when Postgres's %s came back answered %d %s, want no 503 "+
 			"SEARCH_TIMEOUT: nobody waited on the bound", pgerrcode.QueryCanceled, answer.Code, answer.Body.String())
 	}
@@ -701,7 +702,7 @@ func requireTheFallbacksCallerReported(t *testing.T, hedgeAfter time.Duration) {
 			requireRecord(t, row.words, row.status, row.httpStatus)
 			if row.status == core.SearchOutcomeTimedOutForTest {
 				apitest.RequireSearchTimedOut(t, answer, bound, w.Issue)
-			} else if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
+			} else if answer.Code == http.StatusServiceUnavailable || apitest.GateRefusalOf(answer).Code == apicode.SearchTimeout.V1Name() {
 				t.Errorf("the search whose client left during its keyword fallback answered %d %s, want no 503 SEARCH_TIMEOUT",
 					answer.Code, answer.Body.String())
 			}
@@ -857,7 +858,7 @@ func TestASearchOutOfTimeWhoseClientLeavesDuringItsRollbackIsNotATimeout(t *test
 			api.ServerDetachedForTest(w.Served).Wait()
 			if !row.leaves {
 				apitest.RequireSearchTimedOut(t, answer, bound, w.Issue)
-			} else if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
+			} else if answer.Code == http.StatusServiceUnavailable || apitest.GateRefusalOf(answer).Code == apicode.SearchTimeout.V1Name() {
 				t.Errorf("the search whose client left during its rollback answered %d %s, want no 503 SEARCH_TIMEOUT", answer.Code, answer.Body)
 			}
 			record := oneSearchRecord(t, w.Database, "words = $1", row.query.Get("q"))
@@ -1035,7 +1036,10 @@ func searchKindsAsked(set searchkit.SearchKindsForTest) []string {
 	return asked
 }
 
-const searchReadName = "the bm25 read"
+const (
+	searchReadName = "the bm25 read"
+	searchPageName = "the page statement"
+)
 
 func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
@@ -1225,7 +1229,7 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 			}
 			seen := on.statements.Statements()
 			ran := map[string]int{}
-			readAt, countAt := -1, -1
+			readAt, countAt, pageAt := -1, -1, -1
 			opensWithTimeLeft := shape.degraded || !keywordTexts[shape.statement]
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].Sql]
@@ -1246,20 +1250,15 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 					covered[name] = true
 					coveredMu.Unlock()
 				}
-				firstAt, first, thenAt, then := readAt, searchReadName, countAt, searchCountName
-				second := counts[seen[at].Sql] != ""
-				if countsFirst[shape.read] {
-					firstAt, first, thenAt, then = countAt, searchCountName, readAt, searchReadName
-					second = reads[seen[at].Sql] != ""
-				}
 				var why string
-				switch {
-				case second:
-					why = boundLeftBetween(seen, firstAt, at, first)
-				case seen[at].Sql == shape.statement && countOf[shape.read] == "":
+				switch sql := seen[at].Sql; {
+				case sql == shape.statement:
+					pageAt = at
 					why = boundLeftBetween(seen, readAt, at, searchReadName)
-				case seen[at].Sql == shape.statement:
-					why = boundLeftBetween(seen, thenAt, at, then)
+				case reads[sql] != "" && countsFirst[shape.read]:
+					why = boundLeftBetween(seen, countAt, at, searchCountName)
+				case counts[sql] != "" && !countsFirst[shape.read]:
+					why = boundLeftBetween(seen, pageAt, at, searchPageName)
 				}
 				if why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)

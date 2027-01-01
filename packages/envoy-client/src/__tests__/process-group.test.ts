@@ -51,7 +51,7 @@ console.log("caller survived");
 `;
   const run = Bun.spawn([process.execPath, "-e", caller], {
     cwd: scratch,
-    env: { PATH: process.env.PATH ?? "", LEGION_PROOF_DEADLINE_MS: proofDeadline },
+    env: { PATH: process.env["PATH"] ?? "", LEGION_PROOF_DEADLINE_MS: proofDeadline },
     stdout: "pipe",
     stderr: "pipe",
     detached: true,

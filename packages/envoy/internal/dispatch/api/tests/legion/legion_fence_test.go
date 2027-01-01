@@ -241,10 +241,7 @@ func personRaise(t *testing.T, project string, epoch int64, login string) *http.
 
 func (rig *fenceRig) publishRequest(t *testing.T, project string, epoch int64, session, key string) *http.Request {
 	t.Helper()
-	path := "/api/v1/issues/" + rig.issues[project] + "/role-holders"
-	if key != "" {
-		path = "/api/v2/issues/" + rig.issues[project] + "/role-holder-set"
-	}
+	path := "/api/v2/issues/" + rig.issues[project] + "/role-holder-set"
 	request := rig.caller.Presenting(t, http.MethodPut, path, fenceDaemonTokenOf(project), map[string]any{
 		"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: session}},
 	})
@@ -323,7 +320,7 @@ func (rig *fenceRig) tester(t *testing.T, project string) string {
 	t.Helper()
 	var session string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select coalesce((select session from issue_role_holders where issue_key = $1 and role = 'tester'), '')
+		select coalesce((select session from issue_role_session_holders where issue_key = $1 and role = 'tester'), '')
 	`, rig.issues[project]).Scan(&session); err != nil {
 		t.Fatalf("read the tester of %s: %v", rig.issues[project], err)
 	}
@@ -633,7 +630,7 @@ func TestAnEarlyCallerRefusalComesBeforeTheFence(t *testing.T) {
 			t.Errorf("at epoch %d under fence 2: %d %s, want 403 %s", epoch, response.Code, response.Body.String(), apicode.RoleHolderForbidden.Name())
 		}
 	}
-	if stored := apitest.CountRows(t, rig.Database, `select count(*) from issue_role_holders where issue_key = $1`, issue); stored != 0 {
+	if stored := apitest.CountRows(t, rig.Database, `select count(*) from issue_role_session_holders where issue_key = $1`, issue); stored != 0 {
 		t.Errorf("the refused writes stored %d role holders of %s, want none", stored, issue)
 	}
 	if after := rig.checkCounts(t); !maps.Equal(before, after) {
@@ -1420,15 +1417,14 @@ func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, mov
 }
 
 type fenceRouteWrite struct {
-	route          string
-	also           string
-	before         func(t *testing.T)
-	request        func(t *testing.T) *http.Request
-	key            string
-	file           []byte
-	reads          bool
-	refusedAtLeast int64
-	admitted       func(t *testing.T, response *httptest.ResponseRecorder)
+	route    string
+	also     string
+	before   func(t *testing.T)
+	request  func(t *testing.T) *http.Request
+	key      string
+	file     []byte
+	reads    bool
+	admitted func(t *testing.T, response *httptest.ResponseRecorder)
 }
 
 // TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write that the table here lists, a
@@ -1437,15 +1433,14 @@ type fenceRouteWrite struct {
 // FENCEA's fence is raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of
 // its own: every row DatabaseFingerprint reads, request_keys among them, is as it stood once the
 // raise had answered.
-// The extra scenarios retain the per-role publication at /api/v1, reply in a comment's thread
+// The other scenarios retain the per-role publication, reply in a comment's thread
 // (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
 // an open outage and end it, its document settled first so that the end is one transaction, beside
 // the primary's join that opens one, send an acceptance PATCH at /api/v1, the by-session
 // publication and a message POST at /api/v2 under keys that keep no row, write a new text of a
 // document whose approval is asked, and upload a file, which leaves at most its object in the file
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
-// write_id and the issue's current sequence. The outage join and the handoff write also run under
-// an Idempotency-Key, which keeps no row either. The delivery rank's
+// write_id and the issue's current sequence. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each other write moves the request
 // counter's passed by one, and the transaction counter's stale_epoch by one for each of its
@@ -1578,7 +1573,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "POST /api/v2/issues/{key}/status-writes", request: func(t *testing.T) *http.Request {
 			current := apitest.ReadMarkedIssueState(t, rig.Database, issue.Key)
 			writeID := uuid.NewString()
-			request := rig.daemonWrite(t, http.MethodPost, apitest.MarkedStatusWritePath("v2", issue.Key), 2, map[string]any{
+			request := rig.daemonWrite(t, http.MethodPost, apitest.MarkedStatusWritePath(issue.Key), 2, map[string]any{
 				"status": "in_progress", "expected_sequence": current.LastSeq, "write_id": writeID, "actor": daemon,
 			})
 			request.Header.Set(contracts.IdempotencyKeyHeader, apitest.MarkedStatusWriteKey(writeID, current.LastSeq, 0))
@@ -1599,7 +1594,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", request: publishSessionSet},
 		{route: "POST /api/v2/issues/{key}/role-failures", request: write(http.MethodPost, issuePathV2+"/role-failures",
 			map[string]any{"kind": "process_lost", "role": "implementer", "cause": "died", "launch": 1, "at": "2026-12-01T10:00:00Z", "actor": daemon})},
-		{route: "PUT /api/v1/issues/{key}/role-holders", also: "the per-role v1 publication", request: write(http.MethodPut, issuePath+"/role-holders",
+		{route: "PUT /api/v2/issues/{key}/role-holder-set", request: write(http.MethodPut, "/api/v2/issues/"+issue.Key+"/role-holder-set",
 			map[string]any{"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a-deposed-tester"}}, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString(), apitest.ImplementerStart(daemon))},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}/rating", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString()+"/rating",
@@ -1768,9 +1763,6 @@ func (rig *fenceRig) requireARaiseRefusesWrite(t *testing.T, memory *filestest.M
 	moved := map[string]int64{"request/passed": 1}
 	if !write.reads {
 		moved[refusals] = 1
-		if write.refusedAtLeast > 0 {
-			moved[refusals] = max(write.refusedAtLeast, rig.checkCounts(t)[refusals]-checks[refusals])
-		}
 	}
 	rig.requireChecksCounted(t, name, checks, moved)
 	if write.admitted == nil || t.Failed() {
@@ -1899,7 +1891,7 @@ func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
 		}
 	}
 	want := map[string]any{
-		"route": "PUT /api/v1/issues/{key}/role-holders", "project": fenceTestProject, "epoch": float64(2), "named": true,
+		"route": "PUT /api/v2/issues/{key}/role-holder-set", "project": fenceTestProject, "epoch": float64(2), "named": true,
 		"fence": float64(3), "code": contracts.StaleEpochCode, "check": requestkit.FenceCheckTransactionForTest,
 	}
 	if len(refusals) != 1 || refusals[0]["level"] != "INFO" {
@@ -2485,7 +2477,7 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 // pool hands out once the rig has filed its issues, since an issue's create runs triggers that take
 // only READ COMMITTED), with FENCEA's fence at 2 and every write at FENCEA/2:
 //
-//   - a write whose transaction names no level and writes (PUT /api/v1/issues/{key}/role-holders)
+//   - a write whose transaction names no level and writes (PUT /api/v2/issues/{key}/role-holder-set)
 //     is refused at its step: 500, counted isolation, and nothing of it stored;
 //   - a write whose transaction names no level and only reads (the release of a claim the issue
 //     does not hold, which commits a transaction that changed nothing) commits as it would with no
@@ -2549,6 +2541,7 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 		t.Helper()
 		return rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", epoch, map[string]any{
 			"name": "notes.md", "content": content, "actor": apitest.DaemonSessionOf(fenceTestProject),
+			"precondition": apitest.UploadBase(t, rig.Handler, notes),
 		})
 	}
 
@@ -2564,10 +2557,11 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	peer.Barrier(t)
 	browserText := apitest.RenderDocument(t, peer.Doc)
 
+	deposed := upload(t, 2, "Uploaded by a deposed daemon.\n")
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	checks := rig.checkCounts(t)
 	reached, release := rig.check.arm(t)
-	refused := rig.sent(upload(t, 2, "Uploaded by a deposed daemon.\n"))
+	refused := rig.sent(deposed)
 	testwait.Receive(t, "the upload to pass the first check", reached)
 	requireFenceAnswer(t, "the raise to 3 while the upload is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 	release()

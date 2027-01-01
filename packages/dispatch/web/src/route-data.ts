@@ -79,16 +79,17 @@ export const ROUTES = [
   {
     id: "agent-artifact",
     paths: ["/agents/:sessionId/artifacts/:slug"],
-    module: "features/artifacts/AgentArtifactPage.tsx",
-    component: "AgentArtifactPage",
+    module: "features/document/AgentFilePage.tsx",
+    component: "AgentFilePage",
     load: "lazy",
   },
   {
     id: "machines",
     paths: ["/machines"],
-    module: "features/machines/MachinesPage.tsx",
-    component: "MachinesPage",
-    load: "lazy",
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: "/agents?by=machine",
   },
   {
     id: "machine",

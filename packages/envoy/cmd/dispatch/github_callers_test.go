@@ -19,13 +19,11 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -231,9 +229,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -241,8 +240,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		Broker:     broker,
 		Pushes:     appCtx.Architecture(),
 		Attributor: attributor,
-	},
-		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	})
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -463,8 +461,20 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return *at
 			}
 			before := synced()
-			if err := importer.Pushed(t.Context(), "acme/arch", "main"); err != nil {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the push's transaction: %v", err)
+			}
+			start, err := importer.Pushed(t.Context(), tx, "acme/arch", "main")
+			if err != nil {
+				_ = tx.Rollback(t.Context())
 				t.Fatalf("hand the push to the importer: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the push's mark: %v", err)
+			}
+			if start != nil {
+				start()
 			}
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()
@@ -646,7 +656,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 		}},
 		{"merge_bot_results", func(t *testing.T) {
-			reader := apiMoveDelivery.NewGateReader(appCtx.APIDeps(), nil)
+			reader := apidelivery.NewGateReader(appCtx.APIDeps(), nil)
 			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
 			answer, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4)
 			if err != nil || !answer.Read || len(answer.Failing) != 1 || answer.Failing[0] != "c2" {

@@ -92,15 +92,8 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 		*token = w.mintToken(t, w.member, "the personal token that lists "+lists[at].name, lists[at].projects...)
 	}
 	for _, list := range lists {
-		caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
-		says := apitest.LiveNamedToken(caller.Jkt)
-		says.Person, says.Session = apitest.ListedPerson, "ses-"+uuid.NewString()
-		says.ProjectScope, says.Projects = ciphertoken.ProjectScopePerson, list.projects
-		rig.Broker.Says(token, says)
-		w.agents = append(w.agents, goingCaller{"the agent whose token lists " + list.name, func(t *testing.T, method, path string, body any) *http.Request {
-			t.Helper()
-			return caller.Presenting(t, method, path, token, body)
-		}})
+		agent, _ := w.agentThatCanLoseProjects(t, "the agent whose token lists "+list.name, list.projects)
+		w.agents = append(w.agents, agent)
 	}
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
 	if err != nil {
@@ -109,6 +102,25 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	w.client = agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	return w
+}
+
+func (w goingWorld) agentThatCanLoseProjects(t *testing.T, name string, projects []string) (agent goingCaller, lose func(left ...string)) {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := apitest.LiveNamedToken(caller.Jkt)
+	says.Person, says.Session = apitest.ListedPerson, "ses-"+uuid.NewString()
+	says.ProjectScope, says.Projects = ciphertoken.ProjectScopePerson, projects
+	w.rig.Broker.Says(token, says)
+	agent = goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
+	}}
+	return agent, func(left ...string) {
+		notYetAsked := "token-" + uuid.NewString()
+		token = notYetAsked
+		says.Projects, says.IssuedProjects = append([]string{}, left...), projects
+		w.rig.Broker.Says(token, says)
+	}
 }
 
 func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, projects ...string) goingCaller {
@@ -122,6 +134,18 @@ func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, pro
 		request := apitest.NewDispatchRequest(t, method, path, body, "")
 		request.Header.Set("Authorization", "Bearer "+plaintext)
 		return request
+	}}
+}
+
+func (w goingWorld) daemonOf(t *testing.T, name, person, project string) goingCaller {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := testserver.LiveDaemonTokenOf(caller.Jkt, project)
+	says.Person = person
+	w.rig.Broker.Says(token, says)
+	return goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
 	}}
 }
 

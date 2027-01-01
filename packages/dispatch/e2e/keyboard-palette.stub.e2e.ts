@@ -262,15 +262,15 @@ inboxTest(
       name: "Actions",
     });
     await expect(
-      actions.getByRole("option", { name: "Open the row's ask or thread on its own page" })
+      actions.getByRole("option", { name: "Open its document at this item, or its issue" })
     ).toHaveCount(1);
     await expect(actions.getByRole("option", { name: "Next row" })).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Previous row" })).toHaveCount(0);
 
     const input = page.getByRole("combobox", { name: "Search" });
-    await input.fill("open the row");
+    await input.fill("open its document");
     const open = actions.getByRole("option", {
-      name: "Open the row's ask or thread on its own page",
+      name: "Open its document at this item, or its issue",
     });
     await expect(open).toHaveCount(1);
 

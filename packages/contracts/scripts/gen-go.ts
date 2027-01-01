@@ -80,11 +80,11 @@ import {
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
+  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_BOUNDARIES,
   HISTORICAL_TREE_CONTENTS,
   HISTORICAL_TREE_MEMBER_CLASSES,
   HISTORICAL_TREE_MEMBERSHIPS,
-  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_PARTS,
   HISTORICAL_TREE_REASONS,
   HISTORICAL_TREE_SHAPES,
@@ -297,6 +297,7 @@ import {
   NO_PROJECT,
   PRIVATE_PREFIX,
   roleSubject,
+  SHORT_TOPIC_NAMESPACES,
   SUBJECT_MAX_BYTES,
   SUBJECT_SEGMENT_REPLACED,
   uncapturedTopicWarning,
@@ -328,6 +329,7 @@ import { renderEnvoyNativeRoleServiceGo } from "./gen-go-envoy-native-role-servi
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSessionListGo } from "./gen-go-envoy-native-session-list";
 import { renderEnvoyNativeSessionMailGo } from "./gen-go-envoy-native-session-mail";
+import { renderEnvoyNativeSessionReadGo } from "./gen-go-envoy-native-session-read";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
@@ -541,6 +543,10 @@ func validateWireNonEmpty(fields map[string]json.RawMessage, field, path string)
 const AgentTopicPrefix = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
 const RoleTopicPrefix = "notifications.role."
 
+// ShortTopicNamespaces are the first words of a topic that an agent may name without "notifications.".
+// Generated from SHORT_TOPIC_NAMESPACES in packages/contracts.
+var ShortTopicNamespaces = []string{${SHORT_TOPIC_NAMESPACES.map((name) => JSON.stringify(name)).join(", ")}}
+
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
@@ -717,7 +723,8 @@ const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
 // no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
 // total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
-// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// may exceed the cap. A count that runs out of the search's time also sets total_capped, and total is
+// then the reachable hits. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
 // and the \`dispatch search\` command's account of it cannot drift apart.
 const SearchTotalCap = ${SEARCH_TOTAL_CAP}
 
@@ -2690,6 +2697,11 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_mail_generated.go"),
     rendered: renderEnvoyNativeSessionMailGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_read_generated.go"),
+    rendered: renderEnvoyNativeSessionReadGo(),
     language: "go",
   },
   {

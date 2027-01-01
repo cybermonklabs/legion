@@ -91,16 +91,34 @@ func TestAStopDoesNotWaitForTheAnswerToAReport(t *testing.T) {
 	}
 }
 
-func TestAnAgentThatEndedDoesNotWaitForASavedWait(t *testing.T) {
+func TestAnAgentThatEndedWaitsForTheAnswerToItsWait(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		r.daemon.down = true
-		r.save(wait())
-		r.host.die()
-		pass(20 * time.Second)
-		if r.goesOn() {
-			t.Fatal("the agent has ended, and the launcher waits for the answer to a request that is no report")
-		}
-	})
+	for name, tc := range map[string]struct {
+		saved func() launcherwire.SavedWait
+		waits bool
+	}{
+		"for something outside its pod":               {saved: wait, waits: true},
+		"for a job of its own, which is gone with it": {saved: func() launcherwire.SavedWait { w := wait(); w.OwnJob = true; return w }},
+		"that is over": {saved: func() launcherwire.SavedWait { return waitFor(time.Second) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.mayStart(firstLaunch)
+				r.daemon.dispatchAway(true)
+				r.save(tc.saved())
+				r.host.die()
+				pass(20 * time.Second)
+				if r.goesOn() != tc.waits {
+					t.Fatalf("the agent has ended, and the launcher waits for the answer to its wait: %t, want %t", !tc.waits, tc.waits)
+				}
+				r.daemon.dispatchAway(false)
+				pass(time.Hour)
+				if r.goesOn() {
+					t.Fatal("Dispatch has answered, and the launcher does not say that the agent has ended")
+				}
+			})
+		})
+	}
 }

@@ -27,8 +27,8 @@ func ReadMarkedIssueState(t *testing.T, database *store.Store, key string) Marke
 	return state
 }
 
-func MarkedStatusWritePath(version, key string) string {
-	return "/api/" + version + "/issues/" + key + "/status-writes"
+func MarkedStatusWritePath(key string) string {
+	return "/api/v2/issues/" + key + "/status-writes"
 }
 
 func MarkedStatusWriteKey(writeID string, sequence, round int) string {

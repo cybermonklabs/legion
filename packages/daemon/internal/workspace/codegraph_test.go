@@ -1071,7 +1071,7 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; exec sleep 86400", procgroup.NoReaper, nil)
 		r.reached("the stub's init to print its line", "printed")
 		r.endTheBound()
-		r.answered("timed out after 1s: parsing 512 files")
+		r.answered("timed out after " + (codegraphLockWait + codegraphTimeout).String() + ": parsing 512 files")
 	})
 	t.Run("a build a signal ended before its bound, its pipes held past it: the signal named", func(t *testing.T) {
 		grace := codegraphStopGrace
@@ -1140,10 +1140,12 @@ func (r *boundRow) reached(what, name string) {
 	testwait.Eventually(r.t, what, func() bool { _, err := os.Stat(filepath.Join(r.marks, name)); return err == nil })
 }
 
+// endTheBound ends the build's bound: codegraphLockWait and codegraphTimeout in one, as the stand-ins write no child
+// file.
 func (r *boundRow) endTheBound() {
 	r.t.Helper()
 	r.c.AwaitArmed(r.t, "the build's bound", 1)
-	r.c.Advance(codegraphTimeout)
+	r.c.Advance(codegraphLockWait + codegraphTimeout)
 }
 
 func (r *boundRow) settle() {
