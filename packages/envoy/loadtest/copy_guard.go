@@ -141,6 +141,7 @@ func openCopyStore(ctx context.Context, dsn string) (*store.Store, error) {
 func quietSearchWrites(ctx context.Context, database *store.Store) (*store.Store, error) {
 	config := database.Pool.Config()
 	config.ConnConfig.RuntimeParams["dispatch.search_write_stamps"] = "off"
+	noteIndexWorkers(config.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("open the copy's sessions: %w", err)

@@ -370,6 +370,7 @@ go_library(
         "copy_empty_columns.go",
         "copy_fills.go",
         "copy_guard.go",
+        "copy_index_workers.go",
         "copy_indexes.go",
         "copy_largest.go",
         "copy_multiple.go",

@@ -28,7 +28,7 @@ const (
 	copyStepSearchFillStored = copyStepSearchFill + " stored words"
 )
 
-var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed, copyStepFileLeftOut}
+var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed, copyStepFileLeftOut, copyStepIndexWorkers}
 
 const copySearchFillDDL = `create schema if not exists loadtest_fills;
 create table if not exists loadtest_fills.search_items_fill (
@@ -85,7 +85,8 @@ type copySearchFillRecord struct {
 	RowsPerSecond       float64            `json:"rows_per_second"`
 	RowsPerSecondByKind map[string]float64 `json:"rows_per_second_by_kind"`
 	// FilesLeftOut counts the text files that PostgreSQL refused to index. Expected counts none of them.
-	FilesLeftOut int64 `json:"files_left_out,omitempty"`
+	FilesLeftOut int64              `json:"files_left_out,omitempty"`
+	IndexWorkers []copyIndexWorkers `json:"index_workers,omitempty"`
 }
 
 func runCopyFills(args []string) error {
@@ -296,6 +297,9 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 		}
 	} else {
 		if err := mp.buildIndexesLeft(ctx, logger, time.Time{}, indexes); err != nil {
+			return err
+		}
+		if record.IndexWorkers, err = progress.indexWorkers(ctx); err != nil {
 			return err
 		}
 		if err := db.Pool.QueryRow(ctx, `select started_at from loadtest_fills.search_items_fill`).Scan(&record.StartedAt); err != nil {

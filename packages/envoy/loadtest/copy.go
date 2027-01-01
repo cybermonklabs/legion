@@ -76,6 +76,7 @@ type copyRecord struct {
 	TitleCheck        *copyTitleCheckResult `json:"title_check,omitempty"`
 	DumpCounts        *dumpCounts           `json:"dump_counts,omitempty"`
 	Builds            copyBuilds            `json:"builds,omitzero"`
+	IndexWorkers      []copyIndexWorkers    `json:"index_workers,omitempty"`
 }
 
 type copyOneSourceSeed struct {

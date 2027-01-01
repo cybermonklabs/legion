@@ -14,6 +14,7 @@ prepare.json records each step of the copy with its time, whether each `--before
 A file that fails ends `prepare` before the copy is ready; one that leaves documents without a row does not.
 `prepare` also waits, at most 30 minutes, until the copy's `search_items_unwritten` is empty, and refuses a copy on which it is not.
 Where a Dispatch server of the copy runs the job `search index write-out`, which sets `compaction = manual` on the keyword indexes of `search_items`, `prepare` waits at most 90 minutes for it on all of them, because production's indexes have it; otherwise it waits for nothing. prepare.json's `keyword_index_option` records which.
+copy.json's or copy-fills.json's `index_workers` gives for each keyword index the parallel workers that the server started for its build, such as `5 of 5`, or `none`.
 `loadgen restore` empties that table of the rows that came with a dump or a seed: they carry the source server's transaction numbers, so the copy's worker might never clear them, and the restore builds the keyword indexes after their rows.
 shape.json records the same settings and the measured warm-up, which lasts at least 30 minutes on every shape.
 The warm-up ends at the first minute whose last 10 minutes' mean disk reads are under 5% of the highest minute since load began, and whose mean CPU is within 5 percentage points of the preceding 10 minutes.
