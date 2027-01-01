@@ -23,8 +23,8 @@ type mergeBotStagingsV2 struct {
 }
 
 // mergeBotStagingV2 is one staging. TestedAt is merge_bot_stagings.tested_at as stored: the
-// database time at which the bot stored a passed verdict, null where it stored none, including a
-// passed staging that an earlier build ended without it.
+// database time at which the bot stored a passed or lands verdict, null where it stored none,
+// including a passed or lands staging that an earlier build ended without it.
 type mergeBotStagingV2 struct {
 	ID        string                    `json:"id"`
 	GroupID   string                    `json:"group_id"`
