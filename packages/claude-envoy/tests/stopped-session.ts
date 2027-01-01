@@ -279,7 +279,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     prepareCard: unless(reads, records.prepareCard),
     findChangedRow: unless(reads, records.findChangedRow),
     findNamedRow: unless(reads, records.findNamedRow),
-    isEmpty: unless(reads, records.isEmpty),
+    isFirstStart: unless(reads, records.isFirstStart),
     append: unless(saves, async (...[binding, batch]: Parameters<DeliveryRecords["append"]>) => {
       await opening.beforeSave?.(batch)
       return await records.append(binding, batch)
@@ -852,6 +852,7 @@ export async function claudeProcess(
     readonly command?: () => Promise<string>
     readonly claudeVersion?: string
     readonly lateRowMs?: number
+    readonly claudeStartedAt?: number
     readonly clockOffset?: () => number
     readonly keepsRecords?: boolean
     readonly plugin?: Claude["nextPlugin"]
@@ -973,6 +974,7 @@ export async function claudeProcess(
               const { configDir } = machine
               const records = createClaudeHostRecords({
                 binding,
+                claudeStartedAt: options.claudeStartedAt,
                 configDir,
                 steps: {
                   ...steps,

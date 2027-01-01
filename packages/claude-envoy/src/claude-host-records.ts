@@ -62,6 +62,7 @@ export interface ClaudeHostRecordsOptions {
   readonly configDir: string
   readonly transcriptPath?: string
   readonly keeper?: ClaudeKeeper
+  readonly claudeStartedAt?: number | undefined
   readonly now?: () => number
   readonly steps?: HostFileSteps | undefined
 }
@@ -92,7 +93,7 @@ export interface ClaudeHostRecords extends HostFileRecords {
     olderPosts: ReadonlyMap<string, string>,
   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   takenLines(olderPosts?: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
-  isEmpty(): Promise<HostRead<boolean>>
+  isFirstStart(): Promise<HostRead<boolean>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
@@ -710,12 +711,15 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       }
       return { kind: "found", value: { named, namedAttempts, unnamed, unread } }
     },
-    async isEmpty() {
+    async isFirstStart() {
       const snapshot = await scanner.read()
       if (snapshot.kind === "unavailable") return snapshot
+      const { claudeStartedAt = Infinity } = options
+      const isOfThisStart = ({ at = -Infinity, isCopy }: ClaudeRecordRow): boolean =>
+        isCopy !== true && at >= claudeStartedAt
       return {
         kind: "found",
-        value: snapshot.kind === "absent" || snapshot.value.rows.length === 0,
+        value: snapshot.kind === "absent" || snapshot.value.rows.every(isOfThisStart),
       }
     },
     async listCards(olderPosts) {

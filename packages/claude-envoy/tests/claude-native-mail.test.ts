@@ -470,6 +470,26 @@ test("a session whose record file is gone hears that once, and what comes again 
   expect(texts.filter((text) => text.includes("messages that it handled was lost"))).toHaveLength(1)
 })
 
+test.each([
+  { row: "a prompt typed as Claude Code started", isNew: true, wholeList: [] },
+  { row: "a line from before", writtenMs: -1, isNew: false, wholeList: "not-known" },
+  { row: "a line of its parent", forkedFrom: {}, isNew: false, wholeList: "not-known" },
+])(
+  "a conversation with no record and $row is a new session: $isNew",
+  async ({ writtenMs = 1, forkedFrom, isNew, wholeList }) => {
+    const machine = await new Machine().create()
+    const claudeStartedAt = Date.now()
+    const timestamp = new Date(claudeStartedAt + writtenMs).toISOString()
+    await appendRow(machine, { type: "user", uuid: "first", parentUuid: null, timestamp, forkedFrom })
+
+    const { envoy } = await startNative({ machine, claudeStartedAt })
+
+    const { host, isNew: startsNew } = envoy.library.options
+    expect(startsNew).toBe(isNew)
+    expect(await host.wholeList()).toEqual(wholeList)
+  },
+)
+
 test("a person's message that is given again on purpose shows again", async () => {
   const { envoy, machine } = await startNative()
   const raw = personMail()
