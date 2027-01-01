@@ -33,8 +33,6 @@ const DrainLimit = 25 * time.Second
 
 const closeLimit = time.Second
 
-var errNoSlices = errors.New("this build runs no slice, so it copies nothing")
-
 // Service is one replica of fan-out. New makes it and Run runs it, once.
 type Service struct {
 	logger     *slog.Logger
@@ -70,7 +68,7 @@ type Service struct {
 	refusals  map[string]error
 }
 
-// New is a replica that Run has not started. One without take claims no slice and is never ready.
+// New is a replica that Run has not started. take starts the slice that the replica has claimed.
 func New(settings Values, logger *slog.Logger, c clock.Clock, take Take) *Service {
 	s := &Service{
 		logger: logger, clock: c, registry: metrics.New(), take: take,
@@ -144,9 +142,6 @@ func (s *Service) health() listenerwire.Health {
 		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "stopping"}
 	}
 	err := s.Ready()
-	if err == nil && s.take == nil {
-		err = errNoSlices
-	}
 	if err == nil {
 		err = s.unlisted()
 	}

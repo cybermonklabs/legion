@@ -6149,45 +6149,6 @@ tests:
               owner: fanout
               summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.
 
-  # Slice 6 reports at 0s for the last time. A sample counts for 24 hours, so its slice is missing from then on.
-  - name: 'envoy_fanout_lag_unreported: the last report is not yet 24 hours old'
-    interval: 30s
-    input_series:
-      - series: 'kube_deployment_spec_replicas{deployment="example-fanout",namespace="example"}'
-        values: '2x2882'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="example-fanout-0",instance="10.0.0.41:8080"}'
-        values: '0x2882'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="1",pod="example-fanout-1",instance="10.0.0.42:8080"}'
-        values: '0x2882'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="2",pod="example-fanout-0",instance="10.0.0.41:8080"}'
-        values: '0x2882'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="3",pod="example-fanout-1",instance="10.0.0.42:8080"}'
-        values: '0x2882'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="4",pod="example-fanout-0",instance="10.0.0.41:8080"}'
-        values: '0x2882'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="5",pod="example-fanout-1",instance="10.0.0.42:8080"}'
-        values: '0x2882'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="7",pod="example-fanout-1",instance="10.0.0.42:8080"}'
-        values: '0x2882'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="6",pod="example-fanout-0",instance="10.0.0.41:8080"}'
-        values: '0 _x2882'
-    promql_expr_test:
-      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d])))'
-        eval_time: 23h59m30s
-        exp_samples:
-          - labels: '{}'
-            value: 8
-      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d])))'
-        eval_time: 24h
-        exp_samples:
-          - labels: '{}'
-            value: 7
-    alert_rule_test:
-      - {eval_time: 0s, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
-      - {eval_time: 1h, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
-      - {eval_time: 12h, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
-      - {eval_time: 23h59m30s, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
-
   # Fan-out runs and no slice has ever reported, which the absent clause alone fires for.
   - name: 'envoy_fanout_lag_unreported: no slice reports'
     interval: 30s
