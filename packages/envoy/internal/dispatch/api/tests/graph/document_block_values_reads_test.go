@@ -35,7 +35,7 @@ const statedDocumentBlocks = `
 	from graph_nodes b
 	join lateral (
 		select at, who, source_event from graph_tuples
-		where from_kind = b.kind and from_id = b.id and kind = 'state' and to_kind = 'value'
+		where from_kind = b.kind and from_id = b.id and kind = 'part_of' and to_kind <> 'value'
 		order by at, source_event, seq limit 1
 	) made on true
 	join graph_nodes d on d.kind = 'artifact' and d.id = split_part(b.id, '#', 1)
@@ -248,6 +248,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
+	storetest.StoreRowsWhole(t, database)
 	apitest.SeedExec(t, database, "a later join of each block r1", `
 		with late as (
 			update document_blocks set created_at = created_at + interval '1 millisecond' where block_id = 'r1' returning node_address
