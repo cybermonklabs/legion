@@ -1072,8 +1072,11 @@ func TestADatabaseSilentAfterTheDrainDoesNotHoldTheExitPastItsDeadline(t *testin
 	})
 	reached := time.Now()
 	fake.Set(exitDeadline)
-	testwait.Eventually(t, "the close of the pool to begin, or the shutdown to return", func() bool { return closedButHealth(pool) || isClosed(done) })
-	fake.Set(exitDeadline.Add(poolClosePastExit))
+	closeBy := exitDeadline.Add(poolClosePastExit)
+	testwait.Eventually(t, "the pool's close to arm its bound beside the late report's timer, or the shutdown to return", func() bool {
+		return len(slices.DeleteFunc(fake.Armed(), func(at time.Time) bool { return !at.Equal(closeBy) })) > 1 || isClosed(done)
+	})
+	fake.Set(closeBy)
 	testwait.Receive(t, "the shutdown to return at its exit deadline", done)
 	testwait.OnTimeWithin(t, meter, "the shutdown whose exit deadline had come", reached, 0, pgxClosesACutOffConnectionIn/2)
 	for _, line := range []string{"dispatch: stopped with commit times unsent", "dispatch: deregister this server process"} {
