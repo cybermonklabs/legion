@@ -773,3 +773,128 @@ func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts(t 
 		})
 	}
 }
+
+func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStartsWhenTheLaterEditOnlyChangesTheTitle(t *testing.T) {
+	t.Parallel()
+	const root, child, bySeq = "LEGION-380", "LEGION-381", 9
+	const result, head = "7ac44e3d-ff55-4eab-918b-336a1ab25c99", "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	labelled := []string{dispatch.LegionLabel}
+	closedAt := time.Date(2026, 10, 23, 17, 0, 2, 0, time.UTC)
+	move := func(seq int64, kind, status string, labels, changed []string, fields map[string]any) json.RawMessage {
+		payload := map[string]any{"key": child, "title": child, "status": status, "rank": "V", "labels": labels, "parent": root,
+			"resolved_repo": "acme/widgets", "changed": changed}
+		for name, value := range fields {
+			payload[name] = value
+		}
+		return issueEvent(child, seq, kind, person, payload)
+	}
+	log := []json.RawMessage{
+		move(1, "issue.updated", "in_progress", labelled, []string{"title"}, nil),
+		move(2, "issue.closed", record.DoneStatus, labelled, []string{"status", "closed_at"}, map[string]any{"closed_at": closedAt,
+			"close": map[string]any{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}),
+		issueEvent(child, 3, "result.recorded", person, map[string]any{"issue": child, "check_issue": child, "result_id": result,
+			"check_block_id": "verify-doc", "verdict": "fail", "commit_sha": head}),
+		move(4, "issue.updated", "todo", labelled, []string{"status", "closed_at"}, map[string]any{"closed_at": nil}),
+		issueEvent(child, 5, intake.StopReachedEventType, person, map[string]any{"by": root, "by_seq": bySeq, "cause": "backlog"}),
+		move(6, "issue.updated", "todo", labelled, []string{"title"}, nil),
+	}
+	var reopened struct {
+		CreatedAt time.Time `json:"created_at"`
+	}
+	if err := json.Unmarshal(log[3], &reopened); err != nil {
+		t.Fatal(err)
+	}
+	stored := make(map[int64]json.RawMessage, len(log))
+	for i, raw := range log {
+		stored[int64(1001+i)] = raw
+	}
+
+	for _, tc := range []struct {
+		name    string
+		listing bool
+	}{
+		{name: "the worker's own reopen after its read"},
+		{name: "a listing pass's reopen between the notice and the worker's next read of the child", listing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, bare := isolatedOutboxPool(t), record.NewStore()
+			records := &reopenBeforeTheReadAfterAMissedEvent{Store: bare, key: child}
+			under := root
+			putOutboxIssue(t, pool, bare, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: root, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true})
+			holdSlot(t, pool, root)
+			openTree(t, pool, "LEGION", root)
+			putOutboxIssue(t, pool, bare, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: root, Parent: &under, Title: child, Phase: phase.Done, Generation: 1, Status: record.DoneStatus,
+				DispatchStatus: record.DoneStatus, Rank: "V", LastDispatchSeq: 2, HandedOver: true, ClosedOnChecksAt: &closedAt})
+			notice := intake.DispatchEventID(1005)
+			applied := func() bool {
+				t.Helper()
+				taken, err := intake.Applied(ctx, pool, "dispatch", []string{notice})
+				if err != nil {
+					t.Fatalf("read whether the notice at 5 is applied: %v", err)
+				}
+				return taken[notice]
+			}
+			receipt := func() int64 {
+				t.Helper()
+				seen, err := store.ReadOnly(ctx, pool, "read the receipts of "+child, func(ctx context.Context, tx pgx.Tx) (map[string]record.StopSeen, error) {
+					return bare.StopsSeen(ctx, tx, child)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return seen[root].BySeq
+			}
+			if got := readIssue(t, pool, child); got.Phase != phase.Done || got.Status != record.DoneStatus || got.LastDispatchSeq != 2 ||
+				got.Generation != 1 || got.StoppedBy != "" || applied() {
+				t.Fatalf("premise: %s stands at %s/%s at %d, generation %d, stopped by %q, the notice at 5 applied: %t; want it closed at 2, generation 1, unheld, the notice not applied",
+					child, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, applied())
+			}
+
+			snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 6,
+				Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"},
+				People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: "todo", IssueRevision: 6,
+					Changed: &dispatch.WorkflowPeopleSource{EventID: 1004, Sequence: 4, At: reopened.CreatedAt, Actor: person}}}}
+			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: stored}, log: map[string][]json.RawMessage{child: log}, snapshot: &snapshot}
+			engine := workflow.New(bare, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			queue := nativeStopQueue(t, pool, records, board, engine)
+			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+			if tc.listing {
+				records.reopen = func() {
+					if got := readIssue(t, pool, child); got.Phase != phase.Done || got.Generation != 1 || applied() {
+						t.Errorf("premise: before the listing's reopen %s stands at %s/%s, generation %d, the notice at 5 applied: %t; want it closed, generation 1, the notice left unspent",
+							child, got.Phase, got.Status, got.Generation, applied())
+					}
+					if _, err := queue.recoverTaskChildTodo(ctx, snapshot, queue.reconcileEventReader().read); err != nil {
+						t.Errorf("the listing's reopen of %s: %v", child, err)
+					}
+					if got := readIssue(t, pool, child); got.Generation != 2 {
+						t.Errorf("premise: after the listing's reopen %s stands at %s/%s at %d, generation %d; want generation 2",
+							child, got.Phase, got.Status, got.LastDispatchSeq, got.Generation)
+					}
+				}
+			}
+
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: child, Revision: 6, Reload: true}); err != nil {
+				t.Fatalf("the worker's reload of %s at 6: %v", child, err)
+			}
+			if tc.listing && !records.fired.Load() {
+				t.Fatalf("premise: the listing's reopen of %s did not run between the notice at 5 and the worker's next read of the child", child)
+			}
+			got := readIssue(t, pool, child)
+			if got.Generation != 2 {
+				t.Fatalf("premise: %s after the reload stands at %s/%s at %d, generation %d; want generation 2, re-entered on the reopen at 4 that its failed check at 3 proves",
+					child, got.Phase, got.Status, got.LastDispatchSeq, got.Generation)
+			}
+			if got.StoppedBy != root || receipt() != bySeq {
+				t.Fatalf("%s after the reload stands at %s/%s, stopped by %q, receipt %d of %s's stop, the notice at 5 applied: %t; want it stopped by %s with receipt %d: the notice at 5 came after the reopen at 4 that began its run",
+					child, got.Phase, got.Status, got.StoppedBy, receipt(), root, applied(), root, bySeq)
+			}
+		})
+	}
+}
