@@ -285,6 +285,9 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
 		}
 	}
+	if !boot {
+		w.readOrderForPass(ctx, listingOrderLimit)
+	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	ctx, err = w.readTaskGrantChecks(ctx)
 	if err != nil {
@@ -307,9 +310,6 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	}
 	if err := w.recordPriorities(ctx, changed); err != nil {
 		return err
-	}
-	if !boot {
-		w.readOrderForPass(ctx, listingOrderLimit)
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		mirrored := summaries
