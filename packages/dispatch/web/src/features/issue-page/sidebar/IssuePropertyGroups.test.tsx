@@ -515,7 +515,7 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith(
         "CORE-1",
-        { blocked_by: ["CORE-3"], needs: ["CORE-3"] },
+        { blocked_by: ["CORE-3"] },
         keyedAttempt
       )
     );
