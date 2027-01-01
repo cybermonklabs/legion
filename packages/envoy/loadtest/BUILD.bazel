@@ -529,6 +529,7 @@ go_library(
         "mix_lists.go",
         "mix_logging.go",
         "mix_one_project.go",
+        "mix_person_claims.go",
         "mix_plan.go",
         "mix_pools.go",
         "mix_read_forms.go",
@@ -3325,6 +3326,7 @@ go_test(
 # gazelle:exclude mix_id_reads_test.go
 # gazelle:exclude mix_one_project_test.go
 # gazelle:exclude mix_open_writes_test.go
+# gazelle:exclude mix_person_claims_test.go
 # gazelle:exclude mix_phase_replicas_test.go
 # gazelle:exclude mix_plan_messages_test.go
 # gazelle:exclude mix_plan_test.go
@@ -3398,6 +3400,7 @@ go_test(
         "mix_id_reads_test.go",
         "mix_one_project_test.go",
         "mix_open_writes_test.go",
+        "mix_person_claims_test.go",
         "mix_phase_replicas_test.go",
         "mix_plan_messages_test.go",
         "mix_plan_test.go",

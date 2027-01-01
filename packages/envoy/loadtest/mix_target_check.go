@@ -179,13 +179,14 @@ func (s *mixSetup) targetNeeds(warmup, window time.Duration, more func(*mixTarge
 }
 
 type mixTargetCheck struct {
-	MixSHA256  string          `json:"mix_sha256"`
-	CopySHA256 string          `json:"copy_sha256"`
-	WarmupS    float64         `json:"warmup_s"`
-	DurationS  float64         `json:"duration_s"`
-	Limit      float64         `json:"unserved_share_limit"`
-	Needs      []mixTargetNeed `json:"needs"`
-	LeftOut    []mixLeftOut    `json:"left_out,omitempty"`
+	MixSHA256    string           `json:"mix_sha256"`
+	CopySHA256   string           `json:"copy_sha256"`
+	WarmupS      float64          `json:"warmup_s"`
+	DurationS    float64          `json:"duration_s"`
+	Limit        float64          `json:"unserved_share_limit"`
+	Needs        []mixTargetNeed  `json:"needs"`
+	LeftOut      []mixLeftOut     `json:"left_out,omitempty"`
+	PersonClaims *mixPersonClaims `json:"person_claims,omitempty"`
 
 	EditDocuments *editDocumentsRecord `json:"edit_documents,omitempty"`
 }
@@ -227,6 +228,11 @@ func checkMixTargets(ctx context.Context, dsn string, s *mixSetup, warmup, windo
 	if err := conn.QueryRow(ctx, mixCredentialOwnerSQL).Scan(&pools.personalOwner); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return mixTargetCheck{}, fmt.Errorf("read the personal token's owner: %w", err)
 	}
+	claims, err := s.choosePersonClaims(ctx, conn, &pools)
+	if err != nil {
+		return mixTargetCheck{}, fmt.Errorf("choose the issues that the run claims as a person: %w", err)
+	}
+	pools.assumePersonClaims(claims)
 	planned, err := planMixSetup(s.opt, s.doc, s.mixSHA, s.copy, s.copySHA, pools)
 	if err != nil {
 		return mixTargetCheck{}, err
@@ -241,7 +247,7 @@ func checkMixTargets(ctx context.Context, dsn string, s *mixSetup, warmup, windo
 		return p.refill(rows), nil
 	})
 	return mixTargetCheck{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, WarmupS: warmup.Seconds(), DurationS: window.Seconds(),
-		Limit: mixUnservedShare, Needs: needs, LeftOut: planned.leftOut, EditDocuments: planned.editDocuments()}, err
+		Limit: mixUnservedShare, Needs: needs, LeftOut: planned.leftOut, PersonClaims: pools.personClaims, EditDocuments: planned.editDocuments()}, err
 }
 
 func runMixTargets(args []string) error { return mixTargetsCommand(args, os.Stdout) }
