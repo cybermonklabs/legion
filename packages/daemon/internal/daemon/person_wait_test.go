@@ -6,8 +6,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -174,8 +176,20 @@ func TestArchitectPersonWait(t *testing.T) {
 		})
 		return ask
 	}
-	takeOrdinaryWake := func(ask dispatch.WorkflowAsk) {
+	retireDelivery := func(deliveryID string) {
 		t.Helper()
+		testwait.Eventually(t, "retire the architect delivery "+deliveryID, func() bool {
+			var held bool
+			if err := r.pool.QueryRow(ctx, `select exists (select 1 from pending_task_deliveries where claim_token=$1 and delivery_id=$2)`,
+				string(claim), deliveryID).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			return !held
+		})
+	}
+	takeOrdinaryWake := func(ask dispatch.WorkflowAsk, cause string) {
+		t.Helper()
+		t.Logf("waiting for the ordinary %s wake for ask %s", cause, ask.ID)
 		prompt := sh.prompt()
 		if prompt.DeliveryID == "" || !strings.Contains(prompt.Message, ask.ID) {
 			t.Fatalf("prompt %q did not deliver the ordinary wake for ask %s", prompt.Message, ask.ID)
@@ -186,14 +200,7 @@ func TestArchitectPersonWait(t *testing.T) {
 			t.Fatalf("ordinary wake delivery %s for ask %s has wait binding %q, error %v", prompt.DeliveryID, ask.ID, waitID, err)
 		}
 		take(prompt)
-		testwait.Eventually(t, "retire the ordinary wake delivery "+prompt.DeliveryID, func() bool {
-			var held bool
-			if err := r.pool.QueryRow(ctx, `select exists (select 1 from pending_task_deliveries where claim_token=$1 and delivery_id=$2)`,
-				string(claim), prompt.DeliveryID).Scan(&held); err != nil {
-				t.Fatal(err)
-			}
-			return !held
-		})
+		retireDelivery(prompt.DeliveryID)
 		t.Logf("ordinary wake for ask %s reached architect %s as delivery %s", ask.ID, owner.session, prompt.DeliveryID)
 	}
 	readWait := func(id string) dispatch.WorkflowWait {
@@ -218,6 +225,64 @@ func TestArchitectPersonWait(t *testing.T) {
 		}
 		return w
 	}
+	editAsk := func(ask dispatch.WorkflowAsk, question string) dispatch.WorkflowAsk {
+		t.Helper()
+		if status, raw := asOwner(http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{"question": question}); status != http.StatusOK {
+			t.Fatalf("edit the open ask %s = %d %s", ask.ID, status, raw)
+		}
+		revision := r.newestEvent(issue, "ask.edited", nil).Seq
+		if revision <= ask.Revision {
+			t.Fatalf("edit of ask %s kept revision %d, want a revision after %d", ask.ID, revision, ask.Revision)
+		}
+		ask.Revision = revision
+		return ask
+	}
+	noExtraDelivery := func(identity string, row int64) {
+		t.Helper()
+		var extra int64
+		var pending string
+		if err := r.pool.QueryRow(ctx, `select
+			coalesce((select id from outbox_written where issue=$1 and id>$2 and kind='supervise'
+				and payload->>'op'='start' and payload->>'role'='architect' and payload->>'task'<>''
+				order by id limit 1), 0),
+			coalesce((select delivery_id from pending_task_deliveries where claim_token=$3 order by delivery_id limit 1), '')`,
+			issue, row, string(claim)).Scan(&extra, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if extra != 0 || pending != "" {
+			t.Fatalf("unexpected extra architect delivery after %s for claim %s: outbox row %d, pending %q", identity, claim, extra, pending)
+		}
+	}
+	noExtraPrompt := func(identity string) {
+		t.Helper()
+		if err := sh.conn.SetReadDeadline(time.Now().Add(min(time.Second, testwait.Remaining(t)))); err != nil {
+			t.Fatalf("set the shim read deadline after %s: %v", identity, err)
+		}
+		for {
+			line, err := sh.lines.ReadBytes('\n')
+			if errors.Is(err, os.ErrDeadlineExceeded) && len(line) == 0 {
+				return
+			}
+			if err != nil {
+				t.Fatalf("read the shim after %s: %v, partial frame %q", identity, err, line)
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				t.Fatalf("decode the shim frame after %s: %v", identity, err)
+			}
+			switch f := frame.(type) {
+			case shimwire.NegotiateProtocol:
+				sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+			case shimwire.GetState:
+				sh.answerState(f.ID, sh.inTurn.Load())
+			case shimwire.Prompt:
+				t.Fatalf("unexpected extra architect prompt after %s for claim %s: delivery %s, prompt %s, body %q",
+					identity, claim, f.DeliveryID, f.ID, f.Message)
+			default:
+				t.Fatalf("unexpected shim frame after %s: %#v", identity, f)
+			}
+		}
+	}
 	confirm := func(w dispatch.WorkflowWait, kind string, source int64) {
 		t.Helper()
 		identity := fmt.Sprintf("person/%s/%d/%s/%d", w.ID, w.Declared.EventID, kind, source)
@@ -226,17 +291,24 @@ func TestArchitectPersonWait(t *testing.T) {
 			t.Fatalf("missing wait resolution by reconciliation for %s (ask %s revision %d, %s %d)", w.ID, w.AskID, w.AskRevision, kind, source)
 		}
 		var count int
+		var row int64
 		var saved string
-		if err := r.pool.QueryRow(ctx, `select count(*), coalesce(max(payload->>'task'), '') from outbox_written
-			where issue=$1 and kind='supervise' and payload->>'role'='architect' and payload->>'waitId'=$2`, issue, identity).Scan(&count, &saved); err != nil {
+		var queuedAt *time.Time
+		if err := r.pool.QueryRow(ctx, `select count(*), coalesce(max(id), 0), coalesce(max(payload->>'task'), ''), max(next_at) from outbox_written
+			where issue=$1 and kind='supervise' and payload->>'role'='architect' and payload->>'waitId'=$2`,
+			issue, identity).Scan(&count, &row, &saved, &queuedAt); err != nil {
 			t.Fatal(err)
 		}
 		if count != 1 || !strings.Contains(saved, w.ID) || !strings.Contains(saved, w.Link) || !strings.Contains(saved, fmt.Sprintf("revision %d", w.AskRevision)) || !strings.Contains(saved, fmt.Sprintf("%s_event_id=%d", kind, source)) {
 			t.Fatalf("saved %d architect tasks for %s: %q", count, identity, saved)
 		}
+		if kind == "deadline" && (queuedAt == nil || queuedAt.Before(*w.Deadline)) {
+			t.Fatalf("queued the deadline wake %s at %v before %s", identity, queuedAt, *w.Deadline)
+		}
 		prompt := sh.prompt()
-		if prompt.DeliveryID == "" || !strings.Contains(prompt.Message, saved) {
-			t.Fatalf("prompt %q did not deliver the saved task %q", prompt.Message, saved)
+		if prompt.DeliveryID != fmt.Sprintf("%s%d", outboxDeliveryPrefix, row) || !strings.Contains(prompt.Message, saved) {
+			t.Fatalf("prompt delivery %s with body %q did not deliver outbox row %d for %s with task %q",
+				prompt.DeliveryID, prompt.Message, row, identity, saved)
 		}
 		var body, binding string
 		if err := r.pool.QueryRow(ctx, `select task, wait_id from pending_task_deliveries where claim_token=$1 and delivery_id=$2`,
@@ -257,11 +329,25 @@ func TestArchitectPersonWait(t *testing.T) {
 		if ack.ID != *got.AcknowledgedEventID || json.Unmarshal(ack.Payload, &fields) != nil || fields["wait_id"] != w.ID || fields[kind+"_event_id"] != float64(source) {
 			t.Fatalf("acknowledgement does not name %s: %s", identity, ack.Payload)
 		}
+		acknowledged(ack, 1)
+		retireDelivery(prompt.DeliveryID)
+		testwait.Eventually(t, "finish the outbox work for "+identity, func() bool {
+			var finished bool
+			if err := r.pool.QueryRow(ctx, `select not exists (select 1 from outbox where id=$1
+				or (issue=$2 and kind='wait_due' and payload->>'id'=$3 and payload->>'declarationEvent'=$4))`,
+				row, issue, w.ID, fmt.Sprint(w.Declared.EventID)).Scan(&finished); err != nil {
+				t.Fatal(err)
+			}
+			return finished
+		})
+		noExtraDelivery(identity, row)
+		noExtraPrompt(identity)
+		noExtraDelivery(identity, row)
 		t.Logf("%s %s ask=%s revision=%d declaration=%d source=person-wait-reconciliation %s=%d delivery=%s architect=%s ack=%d body=%q", issue, w.ID, w.AskID, w.AskRevision, w.Declared.EventID, kind, source, prompt.DeliveryID, owner.session, ack.ID, saved)
 	}
 	first := openForOrdinaryWake()
 	event := answer(first)
-	takeOrdinaryWake(first)
+	takeOrdinaryWake(first, "answer")
 	seq := acknowledged(event, 2)
 	t.Logf("answer %d on %s acknowledged at stream sequence %d before registration", event.ID, first.ID, seq)
 	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
@@ -284,7 +370,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+other+"/asks", map[string]string{"question": "Who should release?"}, &foreign, asSession)
 	closed := openForOrdinaryWake()
 	r.resolveAsk(closed.ID, asPerson)
-	takeOrdinaryWake(closed)
+	takeOrdinaryWake(closed, "resolution")
 	for _, invalid := range []dispatch.WorkflowAsk{
 		{ID: uuid.NewString(), Revision: 1}, {ID: foreign.ID, Revision: r.newestEvent(other, "ask.opened", nil).Seq}, closed,
 	} {
@@ -325,37 +411,66 @@ func TestArchitectPersonWait(t *testing.T) {
 	sideAnswer := answer(side)
 	acknowledged(sideAnswer, 2)
 	unresolved(fmt.Sprintf("the status move of %s and the answer %d to ask %s", other, sideAnswer.ID, side.ID))
-	takeOrdinaryWake(side)
+	takeOrdinaryWake(side, "answer")
 	unresolved("the ordinary wake for ask " + side.ID)
 	t.Logf("wait %s stayed unresolved after %s moved to %s at %d and ask %s's answer %d woke architect %s", old.ID, other, moved.Status, moved.LastSeq, side.ID, sideAnswer.ID, owner.session)
-	if status, raw := asOwner(http.MethodPatch, "/api/v1/asks/"+standing.ID, map[string]any{"question": "Which revised release should ship?"}); status != http.StatusOK {
-		t.Fatalf("edit the open ask = %d %s", status, raw)
-	}
-	standing.Revision = r.newestEvent(issue, "ask.edited", nil).Seq
-	next := declare(standing, uuid.NewString(), time.Now().UTC().Add(2*time.Second).Truncate(time.Microsecond))
+	standing = editAsk(standing, "Which revised release should ship?")
+	rearmed := declare(standing, uuid.NewString(), deadline)
 	if old = readWait(old.ID); old.Current || old.Acknowledged != nil {
 		t.Fatalf("retired wait still stands: %+v", old)
 	}
 	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil), 1)
-	if tag, err := r.pool.Exec(ctx, `update outbox set next_at=now() where issue=$1 and kind='wait_due' and payload->>'id' in ($2,$3)`, issue, old.ID, next.ID); err != nil || tag.RowsAffected() != 2 {
+	if tag, err := r.pool.Exec(ctx, `update outbox set next_at=now() where issue=$1 and kind='wait_due' and payload->>'id' in ($2,$3)`, issue, old.ID, rearmed.ID); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("early and retired timers = %v, %v", tag, err)
 	}
-	testwait.Eventually(t, "consume the retired timer and return the early timer to its deadline", func() bool {
-		var ok bool
-		if err := r.pool.QueryRow(ctx, `select not exists(select 1 from outbox where issue=$1 and kind='wait_due' and payload->>'id'=$2)
-			and exists(select 1 from outbox where issue=$1 and kind='wait_due' and payload->>'id'=$3 and next_at >= $4)`, issue, old.ID, next.ID, next.Deadline).Scan(&ok); err != nil {
+	deadlineWoke := func(w dispatch.WorkflowWait) bool {
+		return r.processed("person-wait-reconciliation", fmt.Sprintf("%s/person/%s/%d/deadline/%d", issue, w.ID, w.Declared.EventID, w.Declared.EventID))
+	}
+	noPrematureWake := func(w dispatch.WorkflowWait) {
+		t.Helper()
+		if deadlineWoke(w) {
+			t.Fatalf("unexpected deadline wake for wait %s on ask %s revision %d due %s", w.ID, w.AskID, w.AskRevision, *w.Deadline)
+		}
+	}
+	testwait.Eventually(t, "consume retired timer "+old.ID+" and rearm early timer "+rearmed.ID+" at its declared deadline", func() bool {
+		var retired, current, retried bool
+		if err := r.pool.QueryRow(ctx, `with timers as (
+			select payload, next_at, attempts, last_error from outbox where issue=$1 and kind='wait_due'
+		)
+		select not exists (select 1 from timers where payload->>'id'=$2),
+			exists (select 1 from timers where payload->>'id'=$3 and payload->>'declarationEvent'=$4),
+			exists (select 1 from timers where payload->>'id'=$3 and payload->>'declarationEvent'=$4
+				and attempts>0 and next_at=$5 and last_error='the person wait deadline has not arrived')`,
+			issue, old.ID, rearmed.ID, fmt.Sprint(rearmed.Declared.EventID), *rearmed.Deadline).Scan(&retired, &current, &retried); err != nil {
 			t.Fatal(err)
 		}
-		return ok
+		if !current {
+			t.Fatalf("early timer %s for ask %s revision %d disappeared before its rearm at %s was observed (retired timer %s absent: %t)",
+				rearmed.ID, rearmed.AskID, rearmed.AskRevision, *rearmed.Deadline, old.ID, retired)
+		}
+		noPrematureWake(old)
+		noPrematureWake(rearmed)
+		return retired && retried
 	})
-	t.Logf("retired %s revision=%d, replaced by %s revision=%d", old.ID, old.AskRevision, next.ID, next.AskRevision)
-	testwait.Eventually(t, "a wake for the exact deadline", func() bool {
-		return r.processed("person-wait-reconciliation", fmt.Sprintf("%s/person/%s/%d/deadline/%d", issue, next.ID, next.Declared.EventID, next.Declared.EventID))
+	if got := readWait(rearmed.ID); !got.Current || got.AskID != standing.ID || got.AskRevision != standing.Revision {
+		t.Fatalf("rearmed wait %+v does not stand on ask %s revision %d", got, standing.ID, standing.Revision)
+	}
+	t.Logf("retired %s revision=%d, replaced by %s revision=%d", old.ID, old.AskRevision, rearmed.ID, rearmed.AskRevision)
+
+	standing = editAsk(standing, "Which release should ship by the deadline?")
+	if got := readWait(rearmed.ID); got.Current || got.Acknowledged != nil {
+		t.Fatalf("retired wait still stands: %+v", got)
+	}
+	next := declare(standing, uuid.NewString(), time.Now().UTC().Add(2*time.Second).Truncate(time.Microsecond))
+	testwait.Eventually(t, "a wake for the exact deadline of wait "+next.ID, func() bool {
+		return deadlineWoke(next)
 	})
 	if time.Now().Before(*next.Deadline) {
 		t.Fatal("deadline woke the architect early")
 	}
 	confirm(next, "deadline", next.Declared.EventID)
+	noPrematureWake(old)
+	noPrematureWake(rearmed)
 	if got := slot(); got != original || launches != r.launches(string(claim)) || r.d.state().Issues[issue].Slot == nil || len(r.asks(issue)) != opened {
 		t.Fatalf("wait changed slot %s to %s, restarted the architect, or created an ask", original, got)
 	}

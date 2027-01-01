@@ -1,0 +1,14 @@
+# nats-lists-last-entry-asked-for-after-the-first-group: the leader is asked for a session's last entry although only the sessions without a copy were compared.
+# package: ./internal/catchup/lists/
+# must fail: TestTheLastEntryIsAskedForByTheRule
+--- a/packages/envoy/internal/catchup/lists/last.go
++++ b/packages/envoy/internal/catchup/lists/last.go
+@@ -107,7 +107,7 @@
+ 		number = r.row.LogSeq
+ 	}
+ 	if !c.holder {
+-		if !duty.done {
++		if !duty.done && !duty.uncopiedDone {
+ 			if row := r.byRow(); row != nil && r.fanout.LogID == r.Log.Name && r.fanout.LogSeq >= above {
+ 				return row, nil
+ 			}

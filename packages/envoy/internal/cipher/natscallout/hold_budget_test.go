@@ -62,6 +62,12 @@ func personAnswerStore(t *testing.T) *store.Store {
 			person text primary key check (person <> '' and person = btrim(person) and person !~ '[A-Z]'),
 			member_kind text,
 			as_of timestamptz not null
+		)
+		create table access_counts (
+			kind text not null,
+			name text not null,
+			count bigint not null,
+			primary key (kind, name)
 		)`)
 	require.NoError(t, err, "create the Dispatch person answer fixture tables")
 	return st
@@ -163,7 +169,7 @@ func TestTheHubAdmitsAKeptFullTwoHoursIntoADispatchOutage(t *testing.T) {
 			s := newSession(t, "ses_outage", 15*time.Minute).saysMember(t, native.TokenMemberFull)
 			s.answer.Person = row.person
 			if row.kind != "" {
-				require.NoError(t, st.KeepPersonAnswer(t.Context(), s.answer.Person, row.kind, &row.held, asOf, nil))
+				require.NoError(t, st.KeepPersonAnswer(t.Context(), s.answer.Person, row.kind, &row.held, asOf, nil, 0))
 			}
 			dispatch := projectaccesstest.NewServer(t, nil, nil)
 			dispatch.SetDown(true)

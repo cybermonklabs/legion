@@ -610,8 +610,8 @@ func TestARemovedMembersFeedNamesNothingOfTheProject(t *testing.T) {
 				return err
 			})
 			apitest.RenameIssue(t, rig.Handler, rig.vault, "A title after the removal")
-			apitest.RequireTaken(t, "give VAULT a repository", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
-				"/api/v1/projects/VAULT/default-repository", map[string]any{"repo": "acme/works"}, "alice"), http.StatusOK)
+			apitest.RequireTaken(t, "give VAULT a repository", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
+				"/api/v2/projects/VAULT", map[string]any{"default_repository": "acme/works"}, "alice"), http.StatusOK)
 			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 			if tc.away {
 				open(&since)

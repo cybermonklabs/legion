@@ -145,9 +145,9 @@ test("revoking a machine login refreshes Live grants", async () => {
   };
   let grants = [grant];
   const getMachineLogins = spyOn(api, "getMachineLogins").mockImplementation(async () => logins);
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockImplementation(async () => ({
-    grants,
-  }));
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockImplementation(
+    async () => grants
+  );
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockImplementation(async () => {
     logins = [];
     grants = [];

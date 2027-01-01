@@ -321,8 +321,8 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	})
 
 	t.Run("a question handed on keeps its person when the project's default moves", func(t *testing.T) {
-		if moved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/WAITS/default-assignee",
-			map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
+		if moved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/WAITS",
+			map[string]any{"default_assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
 			t.Fatalf("move WAITS's default to bob: status=%d body=%s", moved.Code, moved.Body.String())
 		}
 		if named := personTheInboxNames(t, handler, documentUnhanded); named != "bob" {

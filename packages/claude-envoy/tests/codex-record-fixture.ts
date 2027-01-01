@@ -22,6 +22,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -345,6 +346,11 @@ interface HeldRequest {
   readonly answer: () => Promise<void>
 }
 
+interface CodexFixtureRemoval {
+  readonly topics: readonly string[]
+  readonly left: readonly string[]
+}
+
 interface CodexFixtureRegistration {
   readonly instance: string
   readonly topics: readonly string[]
@@ -353,7 +359,7 @@ interface CodexFixtureRegistration {
 
 export interface ToolAnswer {
   readonly id?: number
-  readonly result?: unknown
+  readonly result?: { readonly content: readonly { readonly text?: string }[] } | null
   readonly error?: { readonly message: string }
 }
 
@@ -374,6 +380,7 @@ export function codexConversations() {
     thread: string,
     options: {
       readonly follows?: readonly string[]
+      readonly listener?: FollowListener
       readonly managed?: boolean
       readonly podSession?: string
     } = {},
@@ -403,6 +410,13 @@ export function codexConversations() {
     const unsubscribes: UnsubscribeRequest[] = []
     const unsubscribeReports: string[] = []
     const releases: string[] = []
+    const removals: CodexFixtureRemoval[] = []
+    const listed = new Map<string, Set<string>>()
+    const listedFor = (id: string): Set<string> => {
+      const topics = listed.get(id) ?? new Set<string>()
+      listed.set(id, topics)
+      return topics
+    }
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     const sends: { readonly from: unknown; readonly to: unknown; readonly message: unknown }[] = []
     let gap: EnvoyGapKey | undefined
@@ -434,10 +448,19 @@ export function codexConversations() {
           if (refusesReleases) {
             return Response.json({ error: "the listener ends no follow" }, { status: 503 })
           }
+          const isLeaving = request.method === "DELETE"
+          if (isLeaving) await options.listener?.leave()
+          const failure = isLeaving ? undefined : options.listener?.failure()
+          if (failure !== undefined) return failure
           const ended = read.body["topics"]
           const removed: readonly string[] = Array.isArray(ended) ? ended : []
           for (const topic of removed) interests.delete(topic)
-          if (request.method !== "DELETE") return Response.json({ removed })
+          if (!isLeaving) {
+            const row = listedFor(read.body["session_id"] as string)
+            for (const topic of removed) row.delete(topic)
+            removals.push({ topics: removed, left: [...row] })
+            return Response.json({ removed })
+          }
         }
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
@@ -475,8 +498,11 @@ export function codexConversations() {
           const asking = read.body["session_id"] as string
           const delivery = read.body["delivery"] as DeliveryRequest
           const topics = read.body["topics"] as string[]
+          const failure = options.listener?.failure(topics)
+          if (failure !== undefined) return failure
           const instance = read.body["client_instance_id"] as string
           registrations.push({ instance, topics, delivery })
+          for (const topic of topics) listedFor(asking).add(topic)
           const confirmed = delivery.confirmed_gap
           if (
             gap !== undefined &&
@@ -492,6 +518,7 @@ export function codexConversations() {
             ...interest,
             session_id: asking,
             topics: read.body["topics"],
+            ...options.listener?.warnings(asking),
             delivery: {
               ...consumerDelivery(asking),
               ...(gap === undefined ? withoutKey : { gap: true, gap_key: gap }),
@@ -731,6 +758,7 @@ exit "$(cat "$call/exit")"
         if (child.exitCode !== null || child.signalCode !== null) {
           throw new Error("the Codex Envoy server exited while starting")
         }
+        if (launch.env?.["ENVOY_NATS_URL"] === "") return true
         return (subscribed() && registrations.length > before) || takesNoMail()
       })
     }
@@ -758,13 +786,19 @@ exit "$(cat "$call/exit")"
           .find((answer) => answer.id === id),
       )
     }
+    const askServer = async (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+    ): Promise<ToolAnswer> => {
+      if (server === undefined) throw new Error("no Codex Envoy server runs")
+      return await callOnce(server, stdout, name, args)
+    }
     const callTool = async (
       name: string,
       args: Readonly<Record<string, unknown>>,
     ): Promise<NonNullable<ToolAnswer["result"]>> => {
       const answered = await waitUntil(`a result of ${name}`, async () => {
-        if (server === undefined) throw new Error("no Codex Envoy server runs")
-        const { result } = await callOnce(server, stdout, name, args)
+        const { result } = await askServer(name, args)
         return result == null ? undefined : { result }
       })
       return answered.result
@@ -832,13 +866,17 @@ exit "$(cat "$call/exit")"
       )
     }
 
-    const relay = async (frame: RelayedFrame): Promise<Fate> => {
+    const relayUntilTaken = async (frame: RelayedFrame): Promise<Fate> => {
       for (;;) {
         const fate = await relayOnce(frame)
-        if (fate === "nak") continue
-        if (fate === "queued") (await nextRun()).end()
-        return fate
+        if (fate !== "nak") return fate
       }
+    }
+
+    const relay = async (frame: RelayedFrame): Promise<Fate> => {
+      const fate = await relayUntilTaken(frame)
+      if (fate === "queued") (await nextRun()).end()
+      return fate
     }
 
     const holdStep = (step: DispatchStep): Promise<HeldRequest> => {
@@ -1166,6 +1204,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       },
       unsubscribes,
       unsubscribeReports,
+      removals,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {
@@ -1199,15 +1238,19 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       nativeQueue,
       relay,
       relayOnce,
+      relayUntilTaken,
       killAt,
       fates,
       queuedRuns,
       waiting,
       postToolUse,
       prompt,
+      askServer,
       callTool,
       startWaiting,
       sends,
+      terminate: (): void => server?.kill("SIGTERM"),
+      listed: (): readonly string[] => [...listedFor(session())],
       managedRole,
       completions,
       recorded,

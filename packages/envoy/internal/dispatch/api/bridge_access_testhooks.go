@@ -28,15 +28,11 @@ var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
 const KeyedClaimTriesForTest = keyedClaimTries
 
-var MountedPolicyForTest = mountedPolicy
-
 var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var ReplayedBrokerBodyForTest = replayedBrokerBody
 
-var RouteFactsOfForTest = routeFactsOf
-
-func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
+func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.Hooks.BetweenPersonPageReads }
 
 var ServerBrokerReplayForTest = (*server).brokerReplay
 
@@ -64,7 +60,7 @@ var ServerListSessionAnswersForTest = func(apiMoveServer *server, arg0 http.Resp
 }
 
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
-	return &v.LiveChecksAwaitingUpgrade
+	return &v.Hooks.LiveChecksAwaitingUpgrade
 }
 
 var ServerMountBrokerReplaysForTest = (*server).mountBrokerReplays

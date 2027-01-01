@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/callerrecord"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -498,24 +499,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
-		err := workflow.repairOpenChecks(repairing)
-		cancelRepairing()
-		if err == nil {
-			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
-				readinessAttempt(func(attempt context.Context) error {
-					return workflow.connect(attempt, cfg, plan.nats)
-				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
-		}
+		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+			readinessAttempt(func(attempt context.Context) error {
+				return workflow.connect(attempt, cfg, plan.nats)
+			}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		if err == nil && plan.roleService != nil {
 			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
-		if writesMarks && err == nil {
+		var callers *callerrecord.Keeper
+		if err == nil {
+			callers, err = callerRecordsOf(cfg, s.runtime, st, plan.callerRecords, log)
+		}
+		if (writesMarks || callers != nil) && err == nil {
 			lane, endLane := context.WithCancel(ctx)
 			defer endLane()
 			context.AfterFunc(s.stopping, endLane)
-			err = workflow.startGatewayClassLane(lane, marks)
+			err = workflow.startGatewayClassLane(lane, marks, callers)
 		}
 		if err == nil {
 			bound := o.admissionReconcileBound
