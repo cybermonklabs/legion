@@ -1,3 +1,5 @@
+//go:build cgo
+
 package main
 
 import (
@@ -11,39 +13,99 @@ func refusedAs(kind, statement string) string {
 	return statement + "\nrecord finding: " + kind + " sha256:" + fileSum(statement)
 }
 
+// shadows is why check refuses a statement that creates object in a schema other than public.
+func shadows(object string) string {
+	return "creates " + object + " in a schema other than public, which can come before public on the search path \"$user\", public and take a name that the previous release writes without a schema"
+}
+
+// comesFirst is why no record can accept a statement that creates or renames a schema, or lets a role
+// search or create in one.
+func comesFirst(change string) string {
+	return change + ", after which it can come before public on the search path \"$user\", public, where each later statement that names no schema, also in a later migration, creates its relation or type, which no audit of this migration can check"
+}
+
+// refusal is what check prints for one refused statement: its reason, then with a kind its text and
+// the finding a record can list, and with no kind its text and no finding.
+type refusal struct{ kind, statement, reason string }
+
+func (r refusal) text() string {
+	if r.kind == "" {
+		return r.reason + ", so no record can accept it: " + r.statement
+	}
+	return r.reason + ": " + refusedAs(r.kind, r.statement)
+}
+
+// assertRefusals checks that err holds the text of each refusal, and that a refusal with no kind has
+// no finding in err or in out.
+func assertRefusals(t *testing.T, out string, err error, refused []refusal) {
+	t.Helper()
+	for _, r := range refused {
+		if err == nil || !strings.Contains(err.Error(), r.text()) {
+			t.Errorf("check = %v with output %q, want the refusal %q", err, out, r.text())
+		}
+		if sum := "sha256:" + fileSum(r.statement); r.kind == "" && (err != nil && strings.Contains(err.Error(), sum) || strings.Contains(out, sum)) {
+			t.Errorf("check = %v with output %q, want no finding for %q", err, out, r.statement)
+		}
+	}
+}
+
 // TestAMigrationThatCreatesInASchemaOtherThanPublicRefusesWithNoRecord runs check with no record on
 // a migration that creates a schema, or a relation or type in a schema other than public. The
 // daemon's store code sets no search_path, so its sessions use PostgreSQL's default, "$user",
 // public, and a deployment's connection string can put other schemas before public too. A schema
 // named for the daemon's role comes before public, also when it already exists. A view, table or
 // type in it then takes a name that the previous release's queries write without a schema, such as
-// claims, from the one in public. So each CREATE SCHEMA refuses, whatever it names the schema, and so
-// does each CREATE TABLE, VIEW or TYPE that names another schema than public or pg_temp, each with
-// the finding of its kind and the SHA-256 of its text, which a record can list after an audit.
-// pg_catalog comes first on every search path. A table or view in public, with or without the
-// schema's name, cannot take a name from one there, and a temporary one is in the migration's own
-// pg_temp, which no session of the previous release searches: each passes with no refusal.
+// claims, from the one in public, and so does each relation or type that a later statement with no
+// schema creates, also in a later migration. So a statement that creates or renames a schema, or
+// gives a role a privilege on one or makes a role its owner, refuses with no finding: no audit of
+// one migration can check the later ones. Each CREATE TABLE, VIEW or TYPE that names another schema
+// than public or pg_temp refuses with the finding of its kind and the SHA-256 of its text, which a
+// record can list after an audit, and keeps its other refusals. pg_catalog comes first on every
+// search path. An enum in a temporary schema named pg_temp_N refuses too: PostgreSQL lets a role
+// that may create in another session's temporary schema put a type there, and that session finds it
+// first for a type named with no schema. A table or view in public, with or without the schema's
+// name, cannot take a name from one there, and a temporary one is in the migration's own temporary
+// schema, which no session of the previous release searches: PostgreSQL creates a relation in a
+// pg_temp_N only for the session whose schema it is. Each passes with no refusal.
 func TestAMigrationThatCreatesInASchemaOtherThanPublicRefusesWithNoRecord(t *testing.T) {
+	const view = "create view legion.claims as select token from public.claims where false;"
+	schema := comesFirst("creates a schema")
 	for _, tc := range []struct {
 		name, sql string
-		refused   [][2]string
+		refused   []refusal
 	}{
-		{"a schema named for the daemon's role", "create schema legion;", [][2]string{{"CREATE SCHEMA", "create schema legion;"}}},
-		{"a schema named for a role by AUTHORIZATION", "create schema authorization legion;", [][2]string{{"CREATE SCHEMA", "create schema authorization legion;"}}},
-		{"a schema named for the current role", "create schema authorization current_user;", [][2]string{{"CREATE SCHEMA", "create schema authorization current_user;"}}},
-		{"a schema created only if it does not exist", "create schema if not exists legion;", [][2]string{{"CREATE SCHEMA", "create schema if not exists legion;"}}},
-		{"a view in the new schema that takes the name claims", "create schema legion;\ncreate view legion.claims as select token from public.claims where false;",
-			[][2]string{{"CREATE SCHEMA", "create schema legion;"}, {"VIEW", "create view legion.claims as select token from public.claims where false;"}}},
-		{"a view in a role schema that already exists", "create view legion.claims as select token from public.claims where false;",
-			[][2]string{{"VIEW", "create view legion.claims as select token from public.claims where false;"}}},
-		{"a table in a role schema that already exists", "create table legion.claims (token text);", [][2]string{{"CREATE", "create table legion.claims (token text);"}}},
-		{"a table created only if it does not exist in a role schema", "create table if not exists legion.claims (token text);", [][2]string{{"CREATE", "create table if not exists legion.claims (token text);"}}},
-		{"an enum in a role schema", "create type legion.probe_state as enum ('ok');", [][2]string{{"CREATE ENUM", "create type legion.probe_state as enum ('ok');"}}},
-		{"a composite type in a role schema", "create type legion.probe_row as (token text);", [][2]string{{"COMPOSITE TYPE", "create type legion.probe_row as (token text);"}}},
+		{"a schema named for the daemon's role", "create schema legion;", []refusal{{"", "create schema legion;", schema}}},
+		{"a schema named for a role by AUTHORIZATION", "create schema authorization legion;", []refusal{{"", "create schema authorization legion;", schema}}},
+		{"a schema named for the current role", "create schema authorization current_user;", []refusal{{"", "create schema authorization current_user;", schema}}},
+		{"a schema created only if it does not exist", "create schema if not exists legion;", []refusal{{"", "create schema if not exists legion;", schema}}},
+		{"a schema with a view in it", "create schema legion create view claims as select token from public.claims where false;",
+			[]refusal{{"", "create schema legion create view claims as select token from public.claims where false;", schema}}},
+		{"a view in the new schema that takes the name claims", "create schema legion;\n" + view,
+			[]refusal{{"", "create schema legion;", schema}, {"VIEW", view, shadows("legion.claims")}}},
+		{"a schema renamed for the daemon's role", "alter schema probe rename to legion;", []refusal{{"", "alter schema probe rename to legion;", comesFirst("renames schema probe")}}},
+		{"a schema whose owner becomes the daemon's role", "alter schema legion owner to legion;", []refusal{{"", "alter schema legion owner to legion;", comesFirst("changes the owner of schema legion")}}},
+		{"USAGE on a schema", "grant usage on schema legion to legion;", []refusal{{"", "grant usage on schema legion to legion;", comesFirst("grants a privilege on schema legion")}}},
+		{"CREATE on a schema", "grant create on schema legion to public;", []refusal{{"", "grant create on schema legion to public;", comesFirst("grants a privilege on schema legion")}}},
+		{"every privilege on public and another schema", "grant all on schema public, legion to legion;",
+			[]refusal{{"", "grant all on schema public, legion to legion;", comesFirst("grants a privilege on schema legion")}}},
+		{"a view in a role schema that already exists", view, []refusal{{"VIEW", view, shadows("legion.claims")}}},
+		{"a table in a role schema that already exists", "create table legion.claims (token text);",
+			[]refusal{{"CREATE", "create table legion.claims (token text);", shadows("legion.claims")}}},
+		{"a table created only if it does not exist in a role schema", "create table if not exists legion.claims (token text);",
+			[]refusal{{"CREATE", "create table if not exists legion.claims (token text);", shadows("legion.claims")}}},
+		{"an enum in a role schema", "create type legion.probe_state as enum ('ok');",
+			[]refusal{{"CREATE ENUM", "create type legion.probe_state as enum ('ok');", shadows("legion.probe_state")}}},
+		{"a composite type in a role schema", "create type legion.probe_row as (token text);",
+			[]refusal{{"COMPOSITE TYPE", "create type legion.probe_row as (token text);", shadows("legion.probe_row")}}},
 		{"a view in pg_catalog", "create view pg_catalog.claims as select token from public.claims where false;",
-			[][2]string{{"VIEW", "create view pg_catalog.claims as select token from public.claims where false;"}}},
+			[]refusal{{"VIEW", "create view pg_catalog.claims as select token from public.claims where false;", shadows("pg_catalog.claims")}}},
 		{"a view in a quoted schema whose name differs from public only in case", `create view "Public".claims as select token from public.claims where false;`,
-			[][2]string{{"VIEW", `create view "Public".claims as select token from public.claims where false;`}}},
+			[]refusal{{"VIEW", `create view "Public".claims as select token from public.claims where false;`, shadows("Public.claims")}}},
+		{"a view that replaces one in a role schema keeps its own refusal", "create or replace view legion.claims as select token from public.claims where false;",
+			[]refusal{{"VIEW", "create or replace view legion.claims as select token from public.claims where false;", shadows("legion.claims") + "; cannot classify migration statement"}}},
+		{"an enum in a temporary schema named by its own name, which can be another session's", "create type pg_temp_3.probe_state as enum ('ok');",
+			[]refusal{{"CREATE ENUM", "create type pg_temp_3.probe_state as enum ('ok');",
+				"creates pg_temp_3.probe_state in pg_temp_3, a temporary schema that can be another session's, which that session searches first for a type named with no schema"}}},
 		{"control: a table in public", "create table probe_new (id integer);", nil},
 		{"control: a view in public", "create view probe_view as select 1 as id;", nil},
 		{"control: a table that names public", "create table public.probe_new (id integer);", nil},
@@ -51,6 +113,9 @@ func TestAMigrationThatCreatesInASchemaOtherThanPublicRefusesWithNoRecord(t *tes
 		{"control: an enum and a composite type that name public", "create type public.probe_state as enum ('ok');\ncreate type public.probe_row as (token text);", nil},
 		{"control: a temporary table that names pg_temp", "create temporary table pg_temp.probe_rows (id integer);", nil},
 		{"control: a temporary view", "create temp view probe_view as select 1 as id;", nil},
+		{"control: an enum that names pg_temp", "create type pg_temp.probe_state as enum ('ok');", nil},
+		{"control: a table, a view and a composite type in a temporary schema named by its own name",
+			"create table pg_temp_3.probe_rows (id integer);\ncreate view pg_temp_3.probe_view as select 1 as id;\ncreate type pg_temp_3.probe_row as (id integer);", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
@@ -63,39 +128,57 @@ func TestAMigrationThatCreatesInASchemaOtherThanPublicRefusesWithNoRecord(t *tes
 				}
 				return
 			}
-			for _, refused := range tc.refused {
-				if want := refusedAs(refused[0], refused[1]); err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("check = %v with output %q, want a refusal of %q", err, out.String(), want)
-				}
-			}
+			assertRefusals(t, out.String(), err, tc.refused)
 		})
 	}
 }
 
 // TestARecordAcceptsOnlyTheStatementsItLists runs check under a record of the migration's exact file
 // that lists the findings of some of its statements. The record accepts each listed statement once,
-// and prints it with its reason. A second CREATE SCHEMA, the same statement a second time, a statement
-// that differs from the listed one in any byte, and a view in a schema whose CREATE SCHEMA the record
-// accepts each keep their refusal. The control: a schema and a view in it that the record lists both
-// pass.
+// and prints it with its reason. A second view, the same statement a second time, and a statement
+// that differs from the listed one in any byte each keep their refusal. The record accepts no
+// statement that creates or renames a schema or grants a privilege on one, though it lists the
+// statement's finding: after CREATE SCHEMA AUTHORIZATION CURRENT_USER, the store's CREATE TABLE IF
+// NOT EXISTS claims, which names no schema, would create an empty table claims in that schema with no
+// refusal. The controls: a GRANT and a REVOKE on public, and a view and a table in a role schema, that
+// the record lists each pass.
 func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 	const view = "create view legion.claims as select token from public.claims where false;"
+	const table = "create table if not exists legion.claims (token text);"
+	const other = "create view legion.probe_view as select 1 as id;"
+	const current = "create schema authorization current_user;"
+	const grantPublic = "grant usage on schema public to legion;"
+	const revokePublic = "revoke create on schema public from public;"
 	for _, tc := range []struct {
-		name, sql        string
-		listed, refused  [][2]string
-		acceptedByRecord bool
+		name, sql string
+		// listed holds the kind and the text of each statement whose finding the record lists, and
+		// accepted those the record accepts, each once.
+		listed, accepted [][2]string
+		refused          []refusal
 	}{
-		{"the listed statement", "create schema legion;", [][2]string{{"CREATE SCHEMA", "create schema legion;"}}, nil, true},
-		{"an extra CREATE SCHEMA of another name", "create schema legion;\ncreate schema probe;",
-			[][2]string{{"CREATE SCHEMA", "create schema legion;"}}, [][2]string{{"CREATE SCHEMA", "create schema probe;"}}, true},
-		{"the listed statement a second time", "create schema if not exists legion;\ncreate schema if not exists legion;",
-			[][2]string{{"CREATE SCHEMA", "create schema if not exists legion;"}}, [][2]string{{"CREATE SCHEMA", "create schema if not exists legion;"}}, true},
-		{"a changed CREATE SCHEMA", "create schema authorization legion;",
-			[][2]string{{"CREATE SCHEMA", "create schema legion;"}}, [][2]string{{"CREATE SCHEMA", "create schema authorization legion;"}}, false},
-		{"a view in a schema whose CREATE SCHEMA the record lists", "create schema legion;\n" + view,
-			[][2]string{{"CREATE SCHEMA", "create schema legion;"}}, [][2]string{{"VIEW", view}}, true},
-		{"control: a schema and a view in it that the record lists", "create schema legion;\n" + view,
-			[][2]string{{"CREATE SCHEMA", "create schema legion;"}, {"VIEW", view}}, nil, false},
+		{"the listed statement", view, [][2]string{{"VIEW", view}}, [][2]string{{"VIEW", view}}, nil},
+		{"a second view of another name", view + "\n" + other,
+			[][2]string{{"VIEW", view}}, [][2]string{{"VIEW", view}}, []refusal{{"VIEW", other, shadows("legion.probe_view")}}},
+		{"the listed statement a second time", table + "\n" + table,
+			[][2]string{{"CREATE", table}}, [][2]string{{"CREATE", table}}, []refusal{{"CREATE", table, shadows("legion.claims")}}},
+		{"a changed statement", "create table legion.claims (token text, note text);",
+			[][2]string{{"CREATE", "create table legion.claims (token text);"}}, nil,
+			[]refusal{{"CREATE", "create table legion.claims (token text, note text);", shadows("legion.claims")}}},
+		{"a schema for the current role before the store's CREATE TABLE IF NOT EXISTS with no schema", current + "\ncreate table if not exists claims (token text);",
+			[][2]string{{"CREATE SCHEMA", current}}, nil, []refusal{{"", current, comesFirst("creates a schema")}}},
+		{"a schema and a view in it", "create schema legion;\n" + view,
+			[][2]string{{"CREATE SCHEMA", "create schema legion;"}, {"VIEW", view}}, [][2]string{{"VIEW", view}},
+			[]refusal{{"", "create schema legion;", comesFirst("creates a schema")}}},
+		{"a schema renamed for the daemon's role", "alter schema probe rename to legion;",
+			[][2]string{{"RENAME", "alter schema probe rename to legion;"}}, nil,
+			[]refusal{{"", "alter schema probe rename to legion;", comesFirst("renames schema probe")}}},
+		{"USAGE and CREATE on a schema", "grant usage, create on schema legion to legion;",
+			[][2]string{{"GRANT", "grant usage, create on schema legion to legion;"}}, nil,
+			[]refusal{{"", "grant usage, create on schema legion to legion;", comesFirst("grants a privilege on schema legion")}}},
+		{"control: a GRANT and a REVOKE on public", grantPublic + "\n" + revokePublic,
+			[][2]string{{"GRANT", grantPublic}, {"GRANT", revokePublic}}, [][2]string{{"GRANT", grantPublic}, {"GRANT", revokePublic}}, nil},
+		{"control: a view and a table in a role schema", view + "\n" + table,
+			[][2]string{{"VIEW", view}, {"CREATE", table}}, [][2]string{{"VIEW", view}, {"CREATE", table}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
@@ -107,15 +190,13 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 				findings: findings, reason: "the probe's audit"})
 			var out strings.Builder
 			err := check(&out, "HEAD~1", "HEAD", false)
-			if tc.acceptedByRecord {
-				for _, listed := range tc.listed {
-					if want := refusedAs(listed[0], listed[1]) + "\naccepted by record: the probe's audit\n"; !strings.Contains(out.String(), want) {
-						t.Errorf("output = %q, want the record to accept %q", out.String(), want)
-					}
+			for _, accepted := range tc.accepted {
+				if want := refusedAs(accepted[0], accepted[1]) + "\naccepted by record: the probe's audit\n"; !strings.Contains(out.String(), want) {
+					t.Errorf("output = %q, want the record to accept %q", out.String(), want)
 				}
-				if got := strings.Count(out.String(), "accepted by record"); got != len(tc.listed) {
-					t.Errorf("output = %q, want the record to accept %d statements, not %d", out.String(), len(tc.listed), got)
-				}
+			}
+			if got := strings.Count(out.String(), "accepted by record"); got != len(tc.accepted) {
+				t.Errorf("output = %q, want the record to accept %d statements, not %d", out.String(), len(tc.accepted), got)
 			}
 			if len(tc.refused) == 0 {
 				if err != nil {
@@ -123,13 +204,118 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 				}
 				return
 			}
-			for _, refused := range tc.refused {
-				if want := refusedAs(refused[0], refused[1]); err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("check = %v with output %q, want a refusal of %q", err, out.String(), want)
+			assertRefusals(t, out.String(), err, tc.refused)
+		})
+	}
+}
+
+// TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses runs check with no record on a migration that
+// creates an index, or adds a column that has a sequence, on a table in a schema other than public.
+// PostgreSQL puts an index, and the sequence of a serial or identity column, in its table's schema,
+// where it takes a name from a table of public as a table there does: an index claims in a schema
+// before public makes each query of claims with no schema fail. So each such statement refuses with
+// its finding, which a record can accept after an audit, and keeps its other refusals. The same
+// statements on a table of public, on a table named with no schema, or on a temporary table pass, as
+// does a column that has no sequence.
+func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
+	const hash = "create index claims on legion.probe using hash (token);"
+	const unnamed = "create index on legion.probe using hash (token);"
+	const btree = "create index claims on legion.probe (token);"
+	const unique = "create unique index claims on legion.probe (token);"
+	const partial = "create index claims on legion.probe using hash (token) where token <> '';"
+	const serial = "alter table legion.probe add column id serial;"
+	const bigserial = "alter table legion.probe add column note text, add column id bigserial;"
+	const identity = "alter table legion.probe add column id bigint generated always as identity;"
+	const addIdentity = "alter table legion.probe alter column id add generated always as identity;"
+	for _, tc := range []struct {
+		name, sql string
+		refused   []refusal
+		// also is another refusal of the statement that stays.
+		also string
+	}{
+		{"a hash index named claims", hash, []refusal{{"INDEX", hash, shadows("index claims on legion.probe")}}, ""},
+		{"a hash index with no name", unnamed, []refusal{{"INDEX", unnamed, shadows("an index on legion.probe")}}, ""},
+		{"a B-tree index, which keeps the refusal that asks for the replay", btree, []refusal{{"INDEX", btree, shadows("index claims on legion.probe")}},
+			"B-tree index claims on legion.probe requires PostgreSQL replay to prove column bounds in the previous release: " + btree},
+		{"a unique index, which keeps its refusal of the UNIQUE index", unique, []refusal{{"INDEX", unique, shadows("index claims on legion.probe")}},
+			"adds a UNIQUE index to legion.probe"},
+		{"an index with a WHERE predicate keeps that reason", partial,
+			[]refusal{{"INDEX", partial, shadows("index claims on legion.probe") + "; index claims on legion.probe has a WHERE predicate"}}, ""},
+		{"a serial column", serial, []refusal{{"ALTER TABLE", serial, shadows("the sequence of legion.probe.id")}}, ""},
+		{"a bigserial column after a text column", bigserial, []refusal{{"ALTER TABLE", bigserial, shadows("the sequence of legion.probe.id")}}, ""},
+		{"an identity column keeps its own reason", identity,
+			[]refusal{{"ALTER TABLE", identity, shadows("the sequence of legion.probe.id") + "; cannot classify migration statement"}}, ""},
+		{"identity added to a column keeps its own reason", addIdentity,
+			[]refusal{{"ALTER TABLE", addIdentity, shadows("the sequence of legion.probe.id") + "; cannot classify migration statement"}}, ""},
+		{"control: a hash index on a table that names public", "create index claims_hash on public.probe using hash (token);", nil, ""},
+		{"control: a hash index on a table named with no schema", "create index probe_hash on probe using hash (token);", nil, ""},
+		{"control: a hash index on a temporary table", "create temp table probe_rows (token text);\ncreate index probe_rows_hash on pg_temp.probe_rows using hash (token);", nil, ""},
+		{"control: a hash index on a table of a temporary schema named by its own name", "create index probe_hash on pg_temp_3.probe using hash (token);", nil, ""},
+		{"control: serial columns on tables of public, with no schema and of pg_temp_3",
+			"alter table public.probe add column id serial;\nalter table probe add column id serial;\nalter table pg_temp_3.probe add column id serial;", nil, ""},
+		{"control: a column with no sequence on a table of a role schema", "alter table legion.probe add column note text;", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if len(tc.refused) == 0 {
+				if err != nil {
+					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
 				}
+				return
 			}
-			if !tc.acceptedByRecord && strings.Contains(out.String(), "accepted by record") {
-				t.Errorf("output = %q, want the record to accept nothing", out.String())
+			assertRefusals(t, out.String(), err, tc.refused)
+			if tc.also != "" && (err == nil || !strings.Contains(err.Error(), tc.also)) {
+				t.Errorf("check = %v, want the statement's other refusal %q too", err, tc.also)
+			}
+		})
+	}
+}
+
+// TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay runs check with -replay. A B-tree or hash
+// index on a table in a schema other than public refuses with its finding before the replay starts.
+// Under a record that lists the finding, the check goes on to the replay, which still checks the
+// B-tree index, and stops here for want of a PostgreSQL server. The control: a B-tree index on a
+// table of public goes on to the replay.
+func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
+	const replay = "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"
+	const btree = "create index claims on legion.probe (token);"
+	const hash = "create index claims on legion.probe using hash (token);"
+	for _, tc := range []struct {
+		name, sql string
+		listed    bool
+		refused   []refusal
+	}{
+		{"a B-tree index", btree, false, []refusal{{"INDEX", btree, shadows("index claims on legion.probe")}}},
+		{"a hash index", hash, false, []refusal{{"INDEX", hash, shadows("index claims on legion.probe")}}},
+		{"a B-tree index whose finding a record lists", btree, true, nil},
+		{"control: a B-tree index on a table of public", "create index claims_token on public.probe (token);", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
+			var records []acceptedMigration
+			if tc.listed {
+				records = append(records, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+					findings: []string{"INDEX sha256:" + fileSum(tc.sql)}, reason: "the probe's audit"})
+			}
+			useRecords(t, records...)
+			t.Setenv("LEGION_TEST_PG_DSN", "")
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", true)
+			if len(tc.refused) == 0 {
+				if err == nil || err.Error() != replay {
+					t.Errorf("check -replay = %v with output %q, want only the replay's own refusal %q", err, out.String(), replay)
+				}
+				if want := refusedAs("INDEX", tc.sql) + "\naccepted by record: the probe's audit\n"; tc.listed && !strings.Contains(out.String(), want) {
+					t.Errorf("output = %q, want the record to accept %q", out.String(), want)
+				}
+				return
+			}
+			assertRefusals(t, out.String(), err, tc.refused)
+			if err != nil && strings.Contains(err.Error(), replay) {
+				t.Errorf("check -replay = %v, want the refusal before the replay", err)
 			}
 		})
 	}
