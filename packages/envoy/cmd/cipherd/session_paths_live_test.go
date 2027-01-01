@@ -65,7 +65,8 @@ func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
 		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags",
 			"-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
 				" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
-				" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts},
+				" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts +
+				" -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=" + fromPathLasts},
 	}
 }
 
@@ -117,7 +118,7 @@ func (s *pathStand) start(t *testing.T, settings ...[]string) {
 		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, own)}))
 	}
 	for _, broker := range s.brokers {
-		broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+		broker.AwaitRecord(t, "broker: the NATS auth service is answering", map[string]any{"servers": s.hub})
 	}
 }
 

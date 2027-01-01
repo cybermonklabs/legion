@@ -1,12 +1,17 @@
+import type { ErrorBody } from "@legion/contracts";
+
 import type { PathsOf, Result } from "../../web/src/api/paths";
 
 import type { World } from "./world";
+
+export const MAX_INTEGER_COLUMN = 2_147_483_647;
 
 export interface Ask {
   readonly method: string;
   readonly path: string;
   readonly query: URLSearchParams;
   readonly body: Buffer | null;
+  readonly headers: Headers;
 }
 
 export interface Answer {
@@ -24,6 +29,10 @@ export interface Endpoint {
 
 export function answers(body: unknown, status = 200): Answer {
   return { body, status };
+}
+
+export function refusal(code: string, error: string, status: number): Answer {
+  return answers({ code, error } satisfies ErrorBody, status);
 }
 
 export function getEndpoint<Path extends PathsOf<"get">>(

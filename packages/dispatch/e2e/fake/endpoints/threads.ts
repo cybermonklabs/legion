@@ -2,7 +2,13 @@ import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 
 import type { Result } from "../../../web/src/api/paths";
-import type { Actor, AskRead, CommentWithTrees, MyReplyRow } from "../../../web/src/api/types";
+import type {
+  Actor,
+  AskRead,
+  CommentWithTrees,
+  IssueAskRow,
+  MyReplyRow,
+} from "../../../web/src/api/types";
 import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
 import {
   answers,
@@ -14,10 +20,11 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
+import { closeWithdrawal, scenarioIssue } from "../issue-state";
 import { type AskThread, canonicalLogin, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
-function tree(text: string) {
+export function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
 }
 
@@ -251,6 +258,7 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
 
 function detail(thread: AskThread, world: World): AskRead {
   const answer = answerOf(thread);
+  const withdrawn = closeWithdrawal(world, thread);
   return {
     answers: answer === null ? [] : [answer],
     ask: {
@@ -277,10 +285,12 @@ function detail(thread: AskThread, world: World): AskRead {
       question: thread.question,
       question_tree: tree(thread.question),
       referenced_by_count: 0,
-      revision: answer === null ? 1 : 2,
-      state: answer === null ? "open" : "answered",
+      revision: answer === null && withdrawn === null ? 1 : 2,
+      state: withdrawn !== null ? "resolved" : answer === null ? "open" : "answered",
       urgency: "med",
-      waiting_on_person: world.signedInAs.login,
+      ...(withdrawn === null
+        ? { waiting_on_person: world.signedInAs.login }
+        : { resolution: withdrawn }),
     },
     claimant: null,
     edits: [],
@@ -291,6 +301,19 @@ function detail(thread: AskThread, world: World): AskRead {
     route_holder: null,
     route_status: null,
     route_status_reason: null,
+  };
+}
+
+export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
+  const {
+    opened_event_id: _event,
+    referenced_by_count: _count,
+    ...ask
+  } = detail(thread, world).ask;
+  const last = thread.replies.at(-1);
+  return {
+    ...ask,
+    last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
   };
 }
 
@@ -332,14 +355,6 @@ const commentDetail: Endpoint = {
   method: "GET",
   path: "/api/v1/comments/{id}",
 };
-
-const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
-  const { key } = named(issueSubscribers, ask);
-  if (!world.threads.some((thread) => thread.issue.key === key)) {
-    throw new UnmodelledRequest("issue absent from the fixture");
-  }
-  return [];
-});
 
 const THREAD_PAGE_KEYS = ["order", "limit", "before", "author", "person"];
 
@@ -385,8 +400,10 @@ type IssueComments = Result<"/api/v1/issues/{key}/comments", "get">;
 const issueComments: Endpoint = {
   answer: (world, ask) => {
     const { key } = named(issueComments, ask);
+    if (scenarioIssue(world, key) === undefined) {
+      throw new UnmodelledRequest("issue absent from the fixture");
+    }
     const threads = world.threads.filter((held) => held.issue.key === key);
-    if (threads.length === 0) throw new UnmodelledRequest("issue absent from the fixture");
     const problem = threadPageProblem(ask.query);
     if (problem !== undefined) return answers({ code: "INVALID_QUERY", error: problem }, 400);
     if (ask.query.has("order")) {
@@ -408,88 +425,11 @@ const issueComments: Endpoint = {
   queries: ["artifact", "author", "before", "limit", "order", "person"],
 };
 
-const issueDetail: Endpoint = getEndpoint(
-  "/api/v1/issues/{key}",
-  (world, ask) => {
-    if (
-      singleQuery(ask, "artifacts") !== "documents" ||
-      singleQuery(ask, "versions") !== "latest" ||
-      singleQuery(ask, "referenced_by_count") !== "none"
-    ) {
-      throw new UnmodelledQuery(
-        "expected artifacts=documents, versions=latest and referenced_by_count=none"
-      );
-    }
-    const { key } = named(issueDetail, ask);
-    const threads = world.threads.filter((held) => held.issue.key === key);
-    const thread = threads[0];
-    if (thread === undefined) throw new UnmodelledRequest("issue absent from the fixture");
-    const { issue } = thread;
-    return {
-      advances: [],
-      advances_revision: 0,
-      approval_gate: [],
-      artifact_count: 0,
-      artifacts: [],
-      assignee: world.signedInAs.login,
-      blocked_by: [],
-      blocks: [],
-      children: [],
-      claim: null,
-      closed_at: null,
-      comment_count: threads.reduce((count, held) => count + repliesOf(world, held).length, 0),
-      components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
-      conversation_nodes: false,
-      created_at: thread.at,
-      created_by: { id: world.signedInAs.login, kind: "user", proven: true },
-      decisions_artifact_id: "",
-      design_gates: [],
-      due_date: null,
-      external_links: [],
-      holder_state: null,
-      key: issue.key,
-      labels: [],
-      last_seen: null,
-      last_seq: 0,
-      needs: [],
-      number: Number(issue.key.slice(issue.key.lastIndexOf("-") + 1)),
-      open_asks: [],
-      parent: null,
-      plan_artifact_id: "",
-      plan_needed_by: [],
-      plan_needs: [],
-      primary_artifact_id: "",
-      priority: null,
-      priority_from: null,
-      progress: { children: null, tasks: null },
-      project: issue.project,
-      rank: "W",
-      rank_revision: 0,
-      referenced_by_count: null,
-      repo: null,
-      resolved_priority: null,
-      resolved_repo: null,
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-      status: "triage",
-      takeable_at: null,
-      title: issue.title,
-      updated_at: world.at,
-      verification_artifact_id: "",
-    };
-  },
-  ["artifacts", "referenced_by_count", "versions"]
-);
-
 export const threadEndpoints: readonly Endpoint[] = [
   askDetail,
   agentStates,
   commentDetail,
   issueComments,
-  issueDetail,
-  issueSubscribers,
 ];
 
 export const threadReadMark: Endpoint = {

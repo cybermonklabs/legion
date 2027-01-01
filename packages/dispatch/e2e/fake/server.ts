@@ -1,4 +1,5 @@
 import { STATUS_CODES } from "node:http";
+import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
 import {
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
@@ -50,6 +51,7 @@ import { missingHeader } from "./required-headers";
 import { canonicalLogin, person, type World } from "./world";
 
 export interface FakeOptions {
+  readonly agentFrames?: readonly AgentStreamFrame[];
   readonly endpoints: readonly Endpoint[];
   readonly world: World;
   readonly port?: number;
@@ -691,7 +693,13 @@ export function startFake(options: FakeOptions): Fake {
           };
           return send(request, path, { body: builds, status: 200 });
         }
-        const ask: Ask = { body, method, path: url.pathname, query: url.searchParams };
+        const ask: Ask = {
+          body,
+          headers: request.headers,
+          method,
+          path: url.pathname,
+          query: url.searchParams,
+        };
         const answer = respond(options.endpoints, worldOf(request), ask);
         if ("unanswered" in answer) {
           const name = `${requestName(request.method, url)}: ${answer.unanswered}`;
@@ -726,6 +734,11 @@ export function startFake(options: FakeOptions): Fake {
         if (!isJsonObject(frame)) return;
         const reply = answerTo(frame);
         if (reply !== undefined) socket.send(JSON.stringify(reply));
+        const frames = options.agentFrames ?? [];
+        if (reply !== undefined && frame.view?.kind === "agent" && frames.length > 0) {
+          const data = { frames };
+          socket.send(JSON.stringify({ data, event: "replay", sub: frame.sub, type: "agent" }));
+        }
       },
     },
   });
