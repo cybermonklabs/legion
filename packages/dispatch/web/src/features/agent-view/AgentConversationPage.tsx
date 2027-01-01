@@ -502,7 +502,7 @@ export function AgentConversationPage({
   const { ask: takeBack, dialog: takeBackDialog } = useTakeBack(
     sessionId,
     conversation,
-    history.gaps,
+    rowsSince,
     say
   );
   const presence = shown === undefined ? undefined : STATUS[shown];

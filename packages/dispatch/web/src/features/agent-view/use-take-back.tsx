@@ -14,7 +14,6 @@ import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import type { AgentConversation } from "./conversation";
-import type { AgentHistoryView } from "./useAgentStream";
 
 const NO_ANSWER = "The session did not answer. The message may still be taken back.";
 
@@ -36,7 +35,7 @@ const newest = (applied: AgentConversation["applied"]) => Math.max(...Object.val
 export function useTakeBack(
   sessionId: string,
   { applied, messages }: Pick<AgentConversation, "applied" | "messages">,
-  gaps: AgentHistoryView["gaps"],
+  rowsSince: number | undefined,
   say: (text: string) => void
 ): { readonly ask: (cursor: string) => void; readonly dialog: ReactNode } {
   const [question, setQuestion] = useState<{ cursor: string; seq?: number } | null>(null);
@@ -88,13 +87,12 @@ export function useTakeBack(
   if (question === null) return { ask, dialog: null };
   const { cursor, seq } = question;
   const place = messages.findIndex(({ takeBackCursor }) => takeBackCursor === cursor);
-  if (place === -1) return { ask, dialog: null };
+  const message = messages[place];
+  if (message === undefined) return { ask, dialog: null };
   const later = messages.slice(place + 1).filter(({ author }) => author?.kind === "user").length;
-  const unloaded = gaps.some(
-    ({ beforeMessageId }) => messages.findIndex(({ id }) => id === beforeMessageId) > place
-  );
-  const also = unloaded
-    ? ", also later messages that this page has not loaded"
+  const complete = rowsSince !== undefined && rowsSince <= message.at;
+  const also = !complete
+    ? ", also later messages that this page may not have loaded"
     : later === 0
       ? ""
       : later === 1

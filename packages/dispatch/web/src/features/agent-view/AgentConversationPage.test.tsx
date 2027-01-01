@@ -358,6 +358,7 @@ function renderLiveView({
   agentState,
   agents,
   capabilities = agent.capabilities ?? [],
+  conversation,
   events,
   inMain,
   messages,
@@ -369,6 +370,7 @@ function renderLiveView({
   agentState: UserAgentStates;
   agents?: Agent[] | Error;
   capabilities?: string[];
+  conversation?: string;
   events?: boolean;
   inMain?: boolean;
   messages: AgentConversationRead[] | Promise<AgentConversationRead[]>;
@@ -398,7 +400,7 @@ function renderLiveView({
   if (replay !== undefined || responding !== undefined) {
     socket = sockets.latest();
     act(() => socket?.open());
-    answer(socket, replay ?? [], SESSION, responding ?? true);
+    answer(socket, replay ?? [], SESSION, responding ?? true, null, conversation);
   }
   return Object.assign(queryClient, {
     answerReads: (next: AgentConversationRead[] | Promise<AgentConversationRead[]>) => {
@@ -6025,7 +6027,11 @@ test("a gap shows before a streamed turn that borrowed its identically spelled s
   expect(gap.nextElementSibling).toBe(row);
 });
 
-async function replayAfterDrop(frames: AgentStreamFrame[], earlier?: string): Promise<void> {
+async function replayAfterDrop(
+  frames: AgentStreamFrame[],
+  earlier?: string,
+  conversation?: string
+): Promise<void> {
   act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
   const socket = sockets.latest();
   await act(async () => {
@@ -6036,7 +6042,13 @@ async function replayAfterDrop(frames: AgentStreamFrame[], earlier?: string): Pr
       type: "agent",
       sub,
       event: "replay",
-      data: { ...(earlier === undefined ? {} : { earlier }), frames, session_id: SESSION, v: 1 },
+      data: {
+        ...(earlier === undefined ? {} : { earlier }),
+        ...(conversation === undefined ? {} : { conversation: conversationFrame(conversation) }),
+        frames,
+        session_id: SESSION,
+        v: 1,
+      },
     });
   });
 }
@@ -7535,15 +7547,19 @@ function takeBackDialog(): HTMLElement {
   return screen.getByRole("dialog", { name: "Take this message back?" });
 }
 
+const LAUNCHER_LOG = "log:log-1";
+
+const TO_TAKE_BACK = [
+  acpUserFrame(1, "The first message"),
+  acpUserFrame(4, "Delete the old branch", "before:4"),
+  assistantFrame(5, Date.parse("2026-12-31T09:00:00Z") + 5, "It is deleted."),
+  acpUserFrame(7, "And the tag", "before:7", "ana"),
+];
+
 function renderAConversationToTakeBack(
   answer: () => Promise<{ outcome: "taken_back" | "refused"; reason?: string } | null>,
   messages: AgentConversationRead[] = [],
-  replay: AgentStreamFrame[] = [
-    acpUserFrame(1, "The first message"),
-    acpUserFrame(4, "Delete the old branch", "before:4"),
-    assistantFrame(5, Date.parse("2026-12-31T09:00:00Z") + 5, "It is deleted."),
-    acpUserFrame(7, "And the tag", "before:7", "ana"),
-  ]
+  replay: AgentStreamFrame[] = TO_TAKE_BACK
 ) {
   const asked: [string, RewindAsk][] = [];
   spies.push(
@@ -7556,6 +7572,7 @@ function renderAConversationToTakeBack(
   );
   const view = renderLiveView({
     agentState: {},
+    conversation: LAUNCHER_LOG,
     messages,
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
     replay,
@@ -7591,23 +7608,32 @@ test("a person takes a message back after the page has said what goes with it", 
   );
 });
 
-test("the question says when later messages are not loaded", async () => {
+const AFTER_THE_DROP = [acpUserFrame(40, "And the branch of the test", "before:40", "ana")];
+const UNLOADED = ", also later messages that this page may not have loaded";
+
+test.each([
+  { also: UNLOADED, button: 0, name: "a gap after the message", replay: AFTER_THE_DROP },
+  { also: "", button: 2, name: "a gap before the message", replay: AFTER_THE_DROP },
+  {
+    also: UNLOADED,
+    button: 0,
+    name: "a replay that holds no message",
+    replay: [commandResult(40, Date.parse("2026-12-31T09:00:00Z") + 40, false, "done")],
+  },
+  {
+    also: ", also 1 later message from a person",
+    button: 0,
+    name: "a replay of the same rows",
+    replay: TO_TAKE_BACK,
+  },
+])("the question after a lost socket tells of $name", async ({ also, button, replay }) => {
   const user = userEvent.setup();
   renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));
   await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
-  await replayAfterDrop([acpUserFrame(40, "And the branch of the test", "before:40", "ana")]);
-  await screen.findByTestId("agent-history-gap");
-  const question = async (button: number) => {
-    await user.click(takeBackButtons()[button] as HTMLElement);
-    const words = takeBackDialog().textContent;
-    await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
-    return words;
-  };
-  expect(await question(0)).toContain(
-    "everything after it leave the conversation, also later messages that this page has not loaded. The turn stops."
-  );
-  expect(await question(2)).toContain(
-    "everything after it leave the conversation. The turn stops."
+  await replayAfterDrop(replay, undefined, LAUNCHER_LOG);
+  await user.click(takeBackButtons()[button] as HTMLElement);
+  expect(takeBackDialog().textContent).toContain(
+    `everything after it leave the conversation${also}. The turn stops.`
   );
 });
 
@@ -7631,7 +7657,7 @@ test("a message that comes while the question is open is taken back only after a
   );
   await user.click(yes());
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(asked.map(([, { seq }]) => seq)).toEqual([7, 9]);
+  expect(asked.map(([, { take_back_turn }]) => take_back_turn.seq)).toEqual([7, 9]);
 });
 
 test("a message that was taken back without its mark says so until a person closes it", async () => {
@@ -7683,7 +7709,10 @@ test("after Cancel a request that found no room is not sent again", async () => 
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), {
     timeout: 4 * FIRST_BACKOFF_MS,
   });
-  expect(asked.map(([, { cursor }]) => cursor)).toEqual(["before:4", "before:7"]);
+  expect(asked.map(([, { take_back_turn }]) => take_back_turn.cursor)).toEqual([
+    "before:4",
+    "before:7",
+  ]);
 });
 
 function reloadedClient(before: QueryClient): QueryClient {
@@ -7716,7 +7745,7 @@ test("after Cancel a request that found no room does not come back with a reload
     writesOf(reloaded).resume("sami");
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
-  expect(asked.map(([, { cursor }]) => cursor)).toEqual(["before:4"]);
+  expect(asked.map(([, { take_back_turn }]) => take_back_turn.cursor)).toEqual(["before:4"]);
   expect(keptWrites()).toEqual([]);
 });
 

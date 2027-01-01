@@ -3,6 +3,7 @@ package conversations
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/swaggest/jsonschema-go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -98,7 +100,8 @@ func (s *Server) takeBackAgentTurn(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	gone, err := s.Deps.AgentStream.TakeBack(wait, sessionID, place.Cursor, place.Seq, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
-	if err == nil {
+	if refusal := (*agentstream.Refused)(nil); err == nil || errors.As(err, &refusal) {
+		// Also a session that refuses has stopped its turn first.
 		core.OutsideWriteMayStand(ctx)
 	}
 	recorded, recordErr := s.recordTakenBack(ctx, actor, sessionID, gone, press)
