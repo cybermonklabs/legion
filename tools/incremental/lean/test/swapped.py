@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Builds on the build service, while a second process keeps putting the files of another build in the place of theirs.
+"""Builds, while a second process keeps putting the files of another build in the place of theirs.
 
-    swapped.py --work DIR --toolchain DIR --program COMMAND --incremental FILE --with NAME=VALUE... [--jobs N] [--lanes N] [ROUND...]
+    swapped.py --work DIR --toolchain DIR --program COMMAND --incremental FILE [--with NAME=VALUE]... [--jobs N] [--lanes N] [ROUND...]
+
+With LAKE_REMOTE_EXEC and what goes with it in `--with` these builds go to that build service, and else each compile and step runs here.
+Here no planted fault has made it fail so far, so that it ends well here says little; `at_once.py` has single orders that do fail.
 
 Another project that has the same package by path can put a file of its own version at any place of it at any moment. Single orders of
 two builds (`at_once.py`) show only what somebody thought of. Here `dep` in the project has native code, and a second process puts the
@@ -27,7 +30,7 @@ before they swap a file again:
 A build that the second process disturbs has to end well, or to name what failed. Of a unit that failed it may keep only what an
 earlier run of that unit in the same build left, and that has to be what a build from nothing has. After it, without the second process, the next build has to end well and to hold what a build from nothing of its sources leaves, and so has one of each
 edit in both versions, all with the store of the round: its native files have to hold that version alone. And each record of that
-store is held against those of builds from nothing of the same sources on the service, which nobody disturbed: two records of a unit
+store is held against those of builds from nothing of the same sources, which nobody disturbed: two records of a unit
 with the same questions and answers, which saw the same of the imports and used the same of it, have to name the same outputs. Ends
 with 1 where something failed, 2 where something could not be told, such as a round in which no file of some kind was swapped or no
 record could be compared, and 0 where all is well.
@@ -161,18 +164,31 @@ def records(case, store, units):
     if not case.known("the records of a store can be read", done.returncode == 0, done.stderr[-400:]):
         return []
     rows = [json.loads(line) for line in done.stdout.splitlines()]
+    # Without that, records with other imports look the same
+    if not case.known("the program shows what a record saw of the imports", any("sees" in row for row in rows)):
+        return []
     # A record that is not complete is never used
     rows = [row for row in rows if row["complete"] in ("yes", True, None) and row["ended"] == "done"]
 
+    def is_by_chance(question, answer):
+        """A file of its own that the compiler or a step here looked for, with a name by chance, and that is not there any more."""
+        path = str(next(iter(question.values())))
+        return answer is False and (path.startswith("/tmp/") or ".tmp." in path)
+
     def asked(row):
-        every = [*row["asked"], *(one[:2] for one in row.get("carried", []))]
+        every = [one for one in (*row["asked"], *(one[:2] for one in row.get("carried", []))) if not is_by_chance(*one)]
         return json.dumps([sorted(json.dumps(one, sort_keys=True) for one in every), row.get("sees")], sort_keys=True)
 
     return [(row["unit"], asked(row), json.dumps(row["outputs"], sort_keys=True), row["id"], row["at_ms"]) for row in rows]
 
 
+def with_files(case):
+    """What makes a build bring the files that stayed on the service."""
+    return ("--files",) if case.options.service.get("LAKE_REMOTE_EXEC") else ()
+
+
 def prepared(case):
-    """For each version and edit what a build from nothing on the service leaves, which nobody disturbs: its tree, the names of the
+    """For each version and edit what a build from nothing leaves, which nobody disturbs: its tree, the names of the
     files in it that builds share, its records and its units."""
     found = {}
     for version in (2, 3):
@@ -182,7 +198,7 @@ def prepared(case):
             done = one.build()
             case.known(f"version {version} with the edit {edit!r} is built from nothing", done.code == 0, done.text[-600:])
             units = {found[2] for found in UNIT.finditer(done.text)}
-            rows, done = records(case, one.store, units), one.build(more=("--files",))
+            rows, done = records(case, one.store, units), one.build(more=with_files(case))
             case.known(f"version {version} with the edit {edit!r} has all its files", done.code == 0, done.text[-600:])
             found[version, edit] = (one.tree, sorted(files_of(one.tree)), rows, units)
     return found
@@ -209,7 +225,7 @@ def swapped(case, name, clean):
         project.put(sources(2, edit))
         tree, names, *_ = clean[3, edit]
         names = [one for one in names if kind_of(one) not in spared]
-        for more in ((), ("--files",)):
+        for more in ((), with_files(case)):
             began = time.time_ns() // 1_000_000
             with Swapper(case, project.tree, tree, names, name == "added" or every > 0, every, counts):
                 done = built(case, project, more)
@@ -270,8 +286,6 @@ def main():
         parser.error(f"no such round: {', '.join(unknown)}")
     options.work, options.toolchain, options.holds = options.work.resolve(), options.toolchain.resolve(), options.program
     options.service = dict(pair.split("=", 1) for pair in options.more)
-    if not options.service.get("LAKE_REMOTE_EXEC"):
-        parser.error("these builds go to a build service (--with LAKE_REMOTE_EXEC=...)")
     options.lazy = options.service.get("LAKE_REMOTE_EXEC_LAZY") == "1"
     shutil.rmtree(options.work, ignore_errors=True)
     options.work.mkdir(parents=True)
