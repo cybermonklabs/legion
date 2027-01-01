@@ -1440,14 +1440,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 			returning e.id as event_id, o.marked as closed, d.id as warning_id
 		), recipients as (
-			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
-			select e.id, r.kind, r.addressee, r.reason, r.place,
-			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread
-			from recipient r
+			`+insertRecipientRows(`recipient r
 			join recorded c on c.event_id = r.id
-			join events e on e.id = r.id
-			order by r.id, r.kind, r.addressee
-			on conflict (event_id, addressee_kind, md5(addressee)) do nothing
+			join events e on e.id = r.id`)+`
 		)`+arms+`
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null),
@@ -1470,8 +1465,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	for _, result := range outcomes {
 		// Logged whatever the event's state: the batch that publishes it may send that subject nothing.
 		for _, left := range result.unrecorded {
-			deps.log().Warn("dispatch outbox: a subject is too long for published_destinations, so the event's record leaves it out; its copy was sent",
-				"event_id", result.id, "kind", left.kind, "reason", left.reason, "bytes", len(left.subject))
+			deps.log().Warn("dispatch outbox: a subject is too long for published_destinations, so the event's record leaves it out",
+				"event_id", result.id, "kind", left.kind, "reason", left.reason, "bytes", len(left.subject), "copy", left.copied)
 		}
 	}
 	return holds, updated, nil

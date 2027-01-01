@@ -164,8 +164,16 @@ func reachedAddressee(subjects []string, dest destination) bool {
 	})
 }
 
+func insertRecipientRows(rowsOfEvents string) string {
+	return `insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+		select e.id, r.kind, r.addressee, r.reason, r.place, ` + model.PersonWordsSQL("e") + `, false, e.created_at, r.follows_thread
+		from ` + rowsOfEvents + `
+		order by e.id, r.kind, r.addressee
+		on conflict (event_id, addressee_kind, md5(addressee)) do nothing`
+}
+
 type unrecordedCopy struct {
-	kind, subject, reason string
+	kind, subject, reason, copied string
 }
 
 func unrecordedCopies(event *batchEvent) []unrecordedCopy {
@@ -177,11 +185,16 @@ func unrecordedCopies(event *batchEvent) []unrecordedCopy {
 		if len(dest.subject) <= model.MaxRecordedSubjectBytes || !slices.Contains(event.outcome.reached, dest.subject) {
 			continue
 		}
-		kind := model.RecipientKindSession
+		left := unrecordedCopy{kind: model.RecipientKindSession, subject: dest.subject, reason: dest.reason, copied: "sent"}
 		if dest.role != "" {
-			kind = model.RecipientKindRole
+			left.kind = model.RecipientKindRole
 		}
-		copies = append(copies, unrecordedCopy{kind: kind, subject: dest.subject, reason: dest.reason})
+		if dest.forward != nil && dest.forward.skip != "" {
+			left.copied = "not sent: " + dest.forward.skip
+		} else if dest.forward != nil && dest.forward.keptFor != "" {
+			left.copied = "kept for the role's next holder"
+		}
+		copies = append(copies, left)
 	}
 	return copies
 }

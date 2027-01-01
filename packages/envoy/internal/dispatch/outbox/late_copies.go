@@ -176,15 +176,12 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 	`, named, subjects); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
-		select e.id, $1, r.session, r.reason, r.place, true, false, e.created_at, r.follows_thread
-		from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as r(event, session, reason, place, follows_thread)
-		join events e on e.id = r.event
-		where `+model.PersonWordsSQL("e")+`
-		order by e.id, r.session
-		on conflict (event_id, addressee_kind, md5(addressee)) do nothing
-	`, model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
+	if _, err := tx.Exec(ctx, insertRecipientRows(`(
+			select $1::text as kind, named.*
+			from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as named(id, addressee, reason, place, follows_thread)
+		) r
+		join events e on e.id = r.id
+		where `+model.PersonWordsSQL("e")), model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
 		return nil, err
 	}
 	if len(delivered) != 0 {

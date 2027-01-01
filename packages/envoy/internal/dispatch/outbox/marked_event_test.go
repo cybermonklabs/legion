@@ -613,7 +613,7 @@ func TestASessionWhoseSubjectIsPastTheRecordsBoundHoldsBackNoLaterEvent(t *testi
 				}
 				return
 			}
-			if want := fmt.Sprintf("event_id=%d kind=session reason=route bytes=%d", comment, len(subject)); len(lines) != 1 || !strings.Contains(lines[0], want) {
+			if want := fmt.Sprintf("event_id=%d kind=session reason=route bytes=%d copy=sent", comment, len(subject)); len(lines) != 1 || !strings.Contains(lines[0], want) {
 				t.Errorf("the log names the left-out subject in %.600q, want one line with %q", lines, want)
 			}
 		})
@@ -677,8 +677,37 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 		t.Fatalf("the role was sent the comment %d times, want the first batch's copy alone", reached)
 	}
 	lines := slices.Collect(strings.Lines(logs.Lines(fmt.Sprintf("bytes=%d", len(roleSubject)))))
-	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d ", event.ID)) {
-		t.Errorf("the log names the left-out subject in %.600q, want one line with the event and the subject's length", lines)
+	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d ", event.ID)) || !strings.Contains(lines[0], "copy=sent") {
+		t.Errorf("the log names the left-out subject in %.600q, want one line with the event, the subject's length and its copy sent", lines)
+	}
+}
+
+func TestTheLogSaysThatALeftOutRoleNobodyClaimsGotNoCopy(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	role := randRole(model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
+	roleSubject := subjectnamestest.RoleTopic(role)
+	seedIssue(t, database, "T-1", new("role:"+role))
+	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "message.created",
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "message-1", "issue_key": "T-1", "body": "Next"}})
+	logs := &logtest.Buffer{}
+	publisher := &countingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleClaims: unclaimedRoles, Sessions: unclaimedRoles,
+		Logger: slog.New(slog.NewTextHandler(logs, nil))}
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatalf("scan the batch: %v", err)
+	}
+
+	if row := readEventRow(t, database, event.ID); row.publishedAt == nil || slices.Contains(row.destinations, roleSubject) {
+		t.Fatalf("the message has published_at %v and records the role's subject: %t, want it published without that subject",
+			row.publishedAt, slices.Contains(row.destinations, roleSubject))
+	}
+	if slices.Contains(publisher.attempted(), roleSubject) {
+		t.Fatal("the role that nobody claims was sent a copy")
+	}
+	lines := slices.Collect(strings.Lines(logs.Lines("too long for published_destinations")))
+	if want := `copy="not sent: the role has no claim"`; len(lines) != 1 || !strings.Contains(lines[0], want) {
+		t.Errorf("the log names the left-out subject in %.600q, want one line with %s", lines, want)
 	}
 }
 
