@@ -349,13 +349,14 @@ func TestAMemberThatLeavesShowsNoErrorOfAFailedRead(t *testing.T) {
 	if text := departures(t, w.stagingRig, w.staging)[1].test; strings.Contains(text, cause) {
 		t.Fatalf("the departure shows the error: %q", text)
 	}
-	if len(logLines(w.logs.String(), "goes on without the member that it waits for", cause)) != 1 {
+	if len(logLines(w.logs.String(), "level=WARN", "landing stands still", "member=1", "#1 leaves: no merge for 10 minutes", cause)) != 1 {
 		t.Fatalf("the log does not name the error of the read:\n%s", w.logs.String())
 	}
 }
 
 // One limit is enough for each member that the landing waits for: they leave in one step, and the
 // others merge in it. A member that the next group takes stays, and the bot warns of it at that limit.
+// Each member that leaves draws the warning too, once, so the alert of the landing pages for it.
 func TestALandingLeavesOutEachMemberThatItWaitsForAtOneLimit(t *testing.T) {
 	reason := func(number int) string { return fmt.Sprintf("the delivery rank of #%d is not read", number) }
 	for _, row := range []struct {
@@ -376,12 +377,16 @@ func TestALandingLeavesOutEachMemberThatItWaitsForAtOneLimit(t *testing.T) {
 			w.nextGroup(t, row.next...)
 			w.stepAfter(t, mergebot.LandingWaitLimit)
 			left := departures(t, w.stagingRig, w.staging)
-			if got := slices.Sorted(maps.Keys(left)); !slices.Equal(got, row.left) || len(w.g.merges()) != row.merges || w.warnings(reason(3)) != row.warning {
-				t.Fatalf("at the limit %v left, with %v merged and %d warnings; want %v, %d and %d\n%s", got, w.g.merges(), w.warnings(reason(3)), row.left, row.merges, row.warning, w.logs.String())
+			stays := w.warnings(reason(3)) - w.warnings("#3 leaves")
+			if got := slices.Sorted(maps.Keys(left)); !slices.Equal(got, row.left) || len(w.g.merges()) != row.merges || stays != row.warning {
+				t.Fatalf("at the limit %v left, with %v merged and %d warnings for #3 to stay; want %v, %d and %d\n%s", got, w.g.merges(), stays, row.left, row.merges, row.warning, w.logs.String())
 			}
 			for number, d := range left {
 				if want := "no merge for 10 minutes: " + reason(number); d.reason != mergebot.LeftNotReady || d.test != want {
 					t.Errorf("#%d left as %q for %q, want not ready for %q", number, d.reason, d.test, want)
+				}
+				if got := w.warnings(fmt.Sprintf("#%d leaves: %s", number, d.test)); got != 1 {
+					t.Errorf("#%d left with %d warnings that the landing stands still, want 1", number, got)
 				}
 			}
 		})
@@ -586,6 +591,59 @@ func TestEachMemberThatGitHubDidNotAnswerForLeavesInOneStep(t *testing.T) {
 	w.landSteps(t, w.g, 2)
 	if !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{3, 4}) {
 		t.Fatalf("the others did not merge: %v\n%s", w.g.calls, w.logs.String())
+	}
+}
+
+// GitHub's answers for the members that merged are answers for the others too. So the last member,
+// whose reads GitHub has left unanswered for 10 minutes, leaves, and the bot warns once, naming it,
+// that the landing stands still. Where GitHub answers none of them, the member stays and the bot warns.
+func TestTheLastMemberLeavesWhereGitHubAnswersTheMembersThatMerged(t *testing.T) {
+	const reason = "GitHub does not answer the merge bot's read of #3"
+	for _, row := range []struct {
+		name   string
+		after  func(*waitingLanding)
+		leaves bool
+	}{
+		{"GitHub answers the members that merged", func(*waitingLanding) {}, true},
+		{"GitHub answers no member", func(w *waitingLanding) { clear(w.g.pulls) }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 3)
+			delete(w.g.pulls, 3)
+			for range 4 {
+				if len(w.g.applied) < 2 {
+					w.landSteps(t, w.g, 1)
+				}
+			}
+			if !slices.Equal(w.g.applied, []int{1, 2}) {
+				t.Fatalf("setup: %v merged, want #1 and #2\n%s", w.g.applied, w.logs.String())
+			}
+			row.after(w)
+			w.landSteps(t, w.g, 1)
+			w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+			w.requireOpen(t, "before the limit")
+			w.stepAfter(t, time.Second)
+			group := w.first(t).Group.String()
+			leaves := logLines(w.logs.String(), "level=WARN", "landing stands still", "repo="+stagingRepo, "staging="+w.staging.String(), "group="+group,
+				"member=3", "waited=10m0s", "since=", "#3 leaves: no merge for 10 minutes: "+reason)
+			if !row.leaves {
+				w.requireOpen(t, "while GitHub answers for no member")
+				if len(leaves) != 0 || w.warnings(reason) != 1 {
+					t.Fatalf("the bot warned %d times that #3 leaves and %d times of %q, want 0 and 1:\n%s", len(leaves), w.warnings(reason), reason, w.logs.String())
+				}
+				return
+			}
+			left := departures(t, w.stagingRig, w.staging)
+			if d, found := left[3]; len(left) != 1 || !found || d.reason != mergebot.LeftNotReady || d.test != "no merge for 10 minutes: "+reason || len(leaves) != 1 || w.warnings(reason) != 1 {
+				t.Fatalf("at the limit %+v left and the bot warned %d times that #3 leaves, %d times of %q; want #3 alone, not ready, and one warning\n%s",
+					left, len(leaves), w.warnings(reason), reason, w.logs.String())
+			}
+			w.step(t)
+			if !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{1, 2}) {
+				t.Fatalf("the landing did not end with #1 and #2 merged once #3 left: %v\n%s", w.g.applied, w.logs.String())
+			}
+		})
 	}
 }
 
