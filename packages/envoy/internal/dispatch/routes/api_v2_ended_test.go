@@ -109,6 +109,21 @@ func TestTheServerReadsItsFilesOfEndedAPIV2Routes(t *testing.T) {
 	}
 }
 
+// TestTheMergeBotTargetReportsAnswerThatTheyMovedToTheInternalAddress: this build ends
+// GET /api/v2/merge-bot/target-reports, which merge-bot-check read, and its answer names where
+// Dispatch's own programs read the target reports now.
+func TestTheMergeBotTargetReportsAnswerThatTheyMovedToTheInternalAddress(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	const path = "/api/v2/merge-bot/target-reports"
+	response := serveAt(handler, http.MethodGet, path+"?repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567")
+	refusal := requireCodedRefusal(t, "the ended target reports route", response, http.StatusGone, "API_ROUTE_ENDED")
+	if want := "Dispatch no longer serves GET " + path + ". Only Dispatch's own programs need it now, at GET /api/internal/merges. "; !strings.HasPrefix(refusal.Error, want) ||
+		refusal.Hint != "GET /api/internal/merges" {
+		t.Errorf("GET %s answered %q with the hint %q, want an answer that starts with %q and the hint GET /api/internal/merges", path, refusal.Error, refusal.Hint, want)
+	}
+}
+
 func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	t.Parallel()
 	handler, ctx := newTestRouter(t)
