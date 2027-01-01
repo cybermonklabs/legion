@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -87,7 +86,7 @@ func TestAnOvertakenTradeIsDecidedUnderTheNewPolicy(t *testing.T) {
 			row.dispatch(access)
 			f := newExchangeFixture(t, func(c *oauth.Config) {
 				c.Exchange.Projects, c.Exchange.ProjectsUnder, c.Exchange.Clock = access, requests.ProjectsByPolicy, clk
-				c.Exchange.MemberUnder = func(access projectaccess.Access) sessionpath.MemberOf {
+				c.Exchange.MemberUnder = func(access projectaccess.Access) oauth.MemberOf {
 					return projectaccess.Members(access, nil)
 				}
 			})

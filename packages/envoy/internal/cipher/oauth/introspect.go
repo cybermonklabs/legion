@@ -121,8 +121,41 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	if err != nil || !answer.Active {
 		return answer, time.Time{}, err
 	}
+	if namesPersonAndSession(answer) {
+		held, err := p.store.LiveSessionHolder(ctx, answer.Session)
+		if err != nil {
+			return oauthwire.Introspection{}, time.Time{}, err
+		}
+		answer.SessionHeldByAnother, err = p.heldByAnother(ctx, held, answer, request.GetSession().GetUsername())
+		if err != nil {
+			return oauthwire.Introspection{}, time.Time{}, err
+		}
+	}
 	answer, err = p.withHold(ctx, answer, person)
 	return answer, request.GetRequestedAt(), err
+}
+
+func namesPersonAndSession(answer oauthwire.Introspection) bool {
+	return answer.Person != "" && answer.Session != ""
+}
+
+func (p *Provider) heldByAnother(ctx context.Context, held oauthstore.SessionHolding, answer oauthwire.Introspection, principal string) (bool, error) {
+	if held.Holder == "" || held.Holder == principal || answer.Machine != "" && held.Holder == p.machinePrincipal(answer.Machine) {
+		return false, nil
+	}
+	set, err := p.policySet(ctx)
+	if err != nil {
+		return false, err
+	}
+	return anotherPerson(p.holdingPerson(set, held), answer.Person), nil
+}
+
+func (p *Provider) machinePrincipal(account string) string {
+	_, provider, ok := p.exchange.Registry.TokenType(oauthwire.SubjectTokenTypeGoogle)
+	if !ok {
+		return ""
+	}
+	return provider.Principal(account)
 }
 
 // boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry

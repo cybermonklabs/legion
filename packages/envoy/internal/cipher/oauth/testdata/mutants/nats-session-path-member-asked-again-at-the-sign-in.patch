@@ -1,0 +1,28 @@
+# nats-session-path-member-asked-again-at-the-sign-in: each sign-in at the hub asks Dispatch what kind of member the token's person is, and refuses a person who is not a full member or about whom Dispatch gives no answer.
+# package: ./cmd/cipherd/
+# must fail: TestAPersonWhoBecomesLimitedComesBackLimited/full-member
+# must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -746,5 +746,20 @@
+ 			DaemonProjectsAtHead: gens.daemonProjects(current, identities.Registry),
+ 
+-			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
++			Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
++				answer, err := natsIntrospect(provider, natsMetrics)(ctx, token)
++				if err != nil || answer.Person == "" {
++					return answer, err
++				}
++				set, err := current.AtHeadGeneration(ctx)
++				if err != nil {
++					return answer, err
++				}
++				if classify := memberUnder(enr.ProjectAccess(set)); classify != nil {
++					if member, unread := classify(ctx, answer.Person); unread == nil && member == "full" {
++						return answer, nil
++					}
++				}
++				return answer, errors.New("the token's person is not a full member now")
++			}, ServiceToken: natsTokens.Verify,
+ 			Paths: paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
+ 			Log: slog.Default(), Metrics: natsMetrics,

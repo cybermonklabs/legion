@@ -34,8 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -58,6 +58,9 @@ const (
 	exchangeReadReserve = 2 * time.Second
 )
 
+// MemberOf classifies a person for the member word in a token's rights.
+type MemberOf = func(context.Context, string) (rights.Member, error)
+
 type ExchangeConfig struct {
 	Registry           *identity.Registry
 	KeysWaitArm        oidc.WaitArm
@@ -71,9 +74,9 @@ type ExchangeConfig struct {
 	Clock         clock.Clock
 	Introspectors map[identity.Account][]identity.Account
 	// Member classifies a token's person when no policy-selected classifier is configured.
-	Member sessionpath.MemberOf
+	Member MemberOf
 	// MemberUnder builds the classifier for the deciding policy's Dispatch reader, which may be nil.
-	MemberUnder func(projectaccess.Access) sessionpath.MemberOf
+	MemberUnder func(projectaccess.Access) MemberOf
 	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
 	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so

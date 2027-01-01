@@ -212,10 +212,14 @@ func (p *Provider) heldForAnotherPerson(ctx context.Context, set *policy.Set, se
 		return err
 	}
 	acting := p.holdingPerson(set, held)
-	if acting == "" || fold.Login(acting) == fold.Login(person) {
+	if !anotherPerson(acting, person) {
 		return nil
 	}
 	return &oauthstore.PaneSessionHeldError{Session: session, Holder: held.Holder, Person: acting, Bound: true}
+}
+
+func anotherPerson(acting, person string) bool {
+	return acting != "" && fold.Login(acting) != fold.Login(person)
 }
 
 // holdingPerson answers the person the identity holding a session name's binding acts for,

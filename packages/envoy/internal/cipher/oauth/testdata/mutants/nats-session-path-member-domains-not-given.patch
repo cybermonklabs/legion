@@ -3,15 +3,10 @@
 # must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -509,7 +509,10 @@
- 		return projectaccess.Members(access, workspace)
+@@ -525,5 +525,5 @@
+ 		cfg.Introspectors = readers
  	}
- 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
--		PersonSignIns: personSignIns, Introspectors: cfg.Introspectors, MemberUnder: memberUnder,
-+		PersonSignIns: personSignIns, Introspectors: cfg.Introspectors,
-+		MemberUnder: func(access projectaccess.Access) sessionpath.MemberOf {
-+			return projectaccess.Members(access, nil)
-+		},
- 		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
- 	logIntrospectors(cfg)
- 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
+-	workspace := cfg.WorkspaceDomains()
++	var workspace []string
+ 	memberUnder := func(access projectaccess.Access) oauth.MemberOf {
+ 		return projectaccess.Members(access, workspace)

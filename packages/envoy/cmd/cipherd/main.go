@@ -77,7 +77,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -526,7 +525,7 @@ func main() {
 		cfg.Introspectors = readers
 	}
 	workspace := cfg.WorkspaceDomains()
-	memberUnder := func(access projectaccess.Access) sessionpath.MemberOf {
+	memberUnder := func(access projectaccess.Access) oauth.MemberOf {
 		return projectaccess.Members(access, workspace)
 	}
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
@@ -753,9 +752,6 @@ func main() {
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 			MayServe:            replica.mayServe,
 			Policy:              current,
-			MemberUnder: func(set *policy.Set) sessionpath.MemberOf {
-				return memberUnder(enr.ProjectAccess(set))
-			},
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
