@@ -1,6 +1,7 @@
 package flags
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/binary"
 	"errors"
@@ -31,7 +32,8 @@ import _ "unsafe" // for go:linkname
 func legionHears(kind, name string)
 `
 	// Package os tells a logger of each file that it opens or looks at, once there is one. With this there always is one, and the one of
-	// package testing hears of everything that it would hear of otherwise. The variables come from syscall, which has callers beside os.
+	// package testing hears of everything that it would hear of otherwise. Most of it comes from syscall as well, which has callers beside
+	// os. What an os.Root asks for comes from here alone, because it makes its system calls itself.
 	logGo = `
 type legionLog struct{}
 
@@ -140,7 +142,19 @@ var allHooks = []hook{
 		return fmt.Sprintf("legionText(%s[:%s]); ", names[0], size.Name), nil
 	}},
 	{"syscall", "", "Getenv", false, hearsFirst("E", 1)},
+	{"syscall", "", "Open", false, hearsFirst("O", 3)},
+	{"syscall", "", "Stat", false, hearsFirst("S", 2)},
+	{"syscall", "", "Lstat", false, hearsFirst("S", 2)},
+	{"syscall", "", "Access", false, hearsFirst("S", 2)},
 	{"syscall", "", "Readlink", false, hearsFirst("S", 2)},
+	{"syscall", "", "Chdir", false, func(fn *ast.FuncDecl) (string, error) {
+		names, err := namesOf(fn.Type.Params, 1)
+		results, more := namesOf(fn.Type.Results, 1)
+		if err = cmp.Or(err, more); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf(`defer func() { if %s == nil { legionHears("C", %s) } }(); `, results[0], names[0]), nil
+	}},
 	{"syscall", "", "forkExec", false, hearsFirst("P", 3)},
 	{"syscall", "", "Exec", false, hearsFirst("P", 3)},
 	{"internal/testlog", "", "Logger", false, func(*ast.FuncDecl) (string, error) { return "if true { return legionLog{} }; ", nil }},

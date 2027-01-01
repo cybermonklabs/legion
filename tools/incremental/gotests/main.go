@@ -4,16 +4,21 @@
 //	incremental-engine run --store <dir> -- gotests [-tags <list>] [-race] [-keep <dir>] [-p <n>] [-timeout <duration>] [<package>...]
 //
 // It asks nothing of the project but that go test works in it. Each function of the project's own code begins with a look at one byte,
-// so the process itself says which of them ran (package flags). Go's own test log says which files and variables it asked for. What a
-// process has to run again for is in package groups.
+// so the process itself says which of them ran (package flags). Go's own packages say which files, directories, links and variables it asked
+// for, from its first statement to its last, and which programs it started. What a process has to run again for is in package groups.
 //
 // For each package there is a unit "program <package>", which says what the test program is made of, and one for each process of tests, by
 // the package and the first test in it. So an edit that changes nothing in a program but a comment ends there.
 //
-// What nobody here hears is what go test doesn't hear either: what code reads before the first test, what a server answers, and a
-// variable that code asks for by other ways than os.Getenv. A process in which code ran that can start another program is kept only while
-// the built test program is the same file, which is all that go test asks for, because nobody hears what that other program uses. The result
-// is that of the tests and not that of go vet, which go test runs first.
+// Nobody here hears these, and go test does not either:
+//   - which files a program uses that a test started. Such a process is kept only while the built test program is the same file, which is all
+//     that go test asks for, and a change of a file that only the started program reads goes unnoticed;
+//   - code that looks through all variables with os.Environ;
+//   - a file that code opens with a system call of its own, past packages os and syscall, as golang.org/x/sys does;
+//   - what a server answers.
+//
+// go test does not hear either what an init function or a TestMain reads before or after the tests. This plug-in does. The result is that of
+// the tests and not that of go vet, which go test runs first.
 //
 // Where a package has a target of Bazel (-bazel), its processes rest also on how Bazel builds and starts that one (package steps).
 package main

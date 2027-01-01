@@ -470,6 +470,28 @@ func TestSays(t *testing.T) {
 	t.Log(string(word), err)
 }
 `,
+		"bysyscall": `import ("syscall"; "testing")
+
+var text string
+
+func init() {
+	word := make([]byte, 9)
+	if file, err := syscall.Open("word.txt", syscall.O_RDONLY, 0); err == nil {
+		n, _ := syscall.Read(file, word)
+		text = string(word[:n])
+	}
+}` + says,
+		"movedbysyscall": `import ("os"; "syscall"; "testing")
+
+func TestSays(t *testing.T) {
+	err := syscall.Chdir("dir")
+	word, _ := os.ReadFile("deep.txt")
+	t.Log(string(word), err, syscall.Chdir("no such directory"))
+	if _, err := os.Stat("word.txt"); err == nil {
+		t.Fatal("it is not in that directory")
+	}
+}
+`,
 		"variable":  "import (\"os\"; \"testing\")\n\nvar text = os.Getenv(\"WORD\")" + says,
 		"variable2": "import (\"syscall\"; \"testing\")\n\nvar text, _ = syscall.Getenv(\"WORD\")" + says,
 		"starts":    "import (\"os/exec\"; \"testing\")\n\nvar word, _ = exec.Command(\"echo\", \"one\").Output()\nvar text = string(word)" + says,
@@ -493,7 +515,7 @@ func TestSays(t *testing.T) {
 	link("one")
 	h.run()
 	h.expect("no edit")
-	for _, name := range []string{"before", "after", "initreads", "firstvalue", "starts"} {
+	for _, name := range []string{"before", "after", "initreads", "firstvalue", "bysyscall", "starts"} {
 		unit := "m/" + name + " TestSays"
 		h.write(name+"/word.txt", "two")
 		switch name {
@@ -511,10 +533,12 @@ func TestSays(t *testing.T) {
 	h.expect("a new file in a directory that an init function lists", "m/lists TestSays")
 	link("two")
 	h.expect("a link that leads to another place", "m/link TestSays")
-	h.write("moved/deep.txt", "two")
-	h.expect("a file in the directory where the process began")
-	h.write("moved/dir/deep.txt", "two")
-	h.expect("an edit of a file in the directory to which TestMain went", "m/moved TestSays")
+	for _, name := range []string{"moved", "movedbysyscall"} {
+		h.write(name+"/deep.txt", "two")
+		h.expect("a file in the directory where the process began")
+		h.write(name+"/dir/deep.txt", "two")
+		h.expect("an edit of a file in the directory to which the process went", "m/"+name+" TestSays")
+	}
 	// Nobody hears what a started program uses, so its process rests on the built program, which holds line numbers.
 	for _, name := range []string{"before", "starts"} {
 		h.write(name+"/x_test.go", strings.Replace(files[name+"/x_test.go"], "\nfunc TestSays", "\n// A comment.\nfunc TestSays", 1))

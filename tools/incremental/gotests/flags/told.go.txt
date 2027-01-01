@@ -63,11 +63,18 @@ func legionHears(kind, name string) {
 	if legionAt == 0 || name == "" {
 		return
 	}
+	odd := false
 	for i := 0; i < len(name); i++ {
-		if name[i] == '\n' || name[i] == 0 {
-			kind, name = "X", ""
-			break
+		switch name[i] {
+		case 0:
+			// No file and no variable can have this name.
+			return
+		case '\n':
+			odd = true
 		}
+	}
+	if odd {
+		kind, name = "X", ""
 	}
 	of := legionPid
 	if kind != "O" && kind != "S" && kind != "C" {
