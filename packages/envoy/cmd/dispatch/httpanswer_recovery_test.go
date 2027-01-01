@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -64,7 +66,11 @@ func requireRecoveredPanic(t *testing.T, server *httptest.Server, path, encoding
 	}
 	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
+	contentType, want := "application/json", `{"code":"INTERNAL","error":"internal server error"}`+"\n"
+	if strings.HasPrefix(path, "/api/v2/") {
+		contentType, want = apirefusal.ProblemContentType, `{"type":"`+dispatchwire.ProblemTypeBase+`#internal","title":"Internal Server Error","status":500,"detail":"internal server error","code":"INTERNAL","error":"internal server error"}`+"\n"
+	}
+	if err != nil || response.StatusCode != 500 || response.Header.Get("Content-Type") != contentType || string(body) != want {
 		t.Fatalf("panic answer = %d %q %v", response.StatusCode, body, err)
 	}
 	for _, name := range []string{"Content-Encoding", "ETag", "X-Stale"} {
