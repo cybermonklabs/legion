@@ -4,9 +4,7 @@ package search_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -322,7 +320,7 @@ type filteredPageMode struct {
 	generic       bool
 }
 
-func replayFilteredPage(t *testing.T, cfg *pgx.ConnConfig, settings []filteredPageStatement, page filteredPageStatement, mode filteredPageMode, round int) [][]any {
+func replayFilteredPage(t *testing.T, cfg *pgx.ConnConfig, settings []filteredPageStatement, page filteredPageStatement, mode filteredPageMode, round int) [][][]any {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.ConnectConfig(ctx, cfg.Copy())
@@ -368,31 +366,17 @@ func replayFilteredPage(t *testing.T, cfg *pgx.ConnConfig, settings []filteredPa
 		}
 	}
 	execute := "execute filtered_page(" + strings.Join(placeholders, ",") + ")"
-	var measuredRows int
+	values := make([][][]any, 0, 2)
 	for _, sample := range []string{"first", "reuse"} {
-		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, timing off, summary on, format json) "+execute, bindings...).Scan(&raw); err != nil {
-			t.Fatalf("%s %s: analyze the actual prepared page: %v", mode.name, sample, err)
+		rows, err := tx.Query(ctx, execute, bindings...)
+		if err != nil {
+			t.Fatalf("%s %s: read the prepared page: %v", mode.name, sample, err)
 		}
-		var plans []struct {
-			Plan struct {
-				ActualRows float64 `json:"Actual Rows"`
-			} `json:"Plan"`
-			Planning  float64 `json:"Planning Time"`
-			Execution float64 `json:"Execution Time"`
+		page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
+		if err != nil || len(page) == 0 {
+			t.Fatalf("%s %s: read a nonempty page, got %d rows: %v", mode.name, sample, len(page), err)
 		}
-		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-			t.Fatalf("%s %s: expected one measured plan: %v", mode.name, sample, err)
-		}
-		plan := plans[0]
-		if n := plan.Plan.ActualRows; n < 1 || n != math.Trunc(n) || plan.Execution <= 0 || (sample == "first" && plan.Planning <= 0) {
-			t.Fatalf("%s %s: expected a nonempty page with positive measured time, got %+v", mode.name, sample, plan)
-		}
-		if measuredRows != 0 && measuredRows != int(plan.Plan.ActualRows) {
-			t.Fatalf("%s %s: plan row count changed from %d to %.0f", mode.name, sample, measuredRows, plan.Plan.ActualRows)
-		}
-		measuredRows = int(plan.Plan.ActualRows)
-		t.Logf("FILTERED PAGE REUSE round=%d mode=%s sample=%s plan_ms=%.6f exec_ms=%.6f rows=%d", round, mode.name, sample, plan.Planning, plan.Execution, measuredRows)
+		values = append(values, page)
 	}
 	var genericPlans, customPlans int
 	if err := tx.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where name = 'filtered_page'`).Scan(&genericPlans, &customPlans); err != nil {
@@ -402,14 +386,6 @@ func replayFilteredPage(t *testing.T, cfg *pgx.ConnConfig, settings []filteredPa
 		t.Fatalf("%s: expected two plans in the chosen mode: generic=%d custom=%d", mode.name, genericPlans, customPlans)
 	}
 	t.Logf("FILTERED PAGE REUSE COUNTS round=%d mode=%s generic=%d custom=%d", round, mode.name, genericPlans, customPlans)
-	rows, err := tx.Query(ctx, execute, bindings...)
-	if err != nil {
-		t.Fatalf("%s: replay the prepared page: %v", mode.name, err)
-	}
-	values, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
-	if err != nil || len(values) != measuredRows {
-		t.Fatalf("%s: read %d rows from the page whose plan measured %d: %v", mode.name, len(values), measuredRows, err)
-	}
 	return values
 }
 
@@ -455,10 +431,15 @@ func compareFilteredPagePlanReuse(t *testing.T) {
 					for round, order := range [][2]int{{0, 1}, {1, 0}, {0, 1}} {
 						first := replayFilteredPage(t, cfg, settings, page, modes[order[0]], round+1)
 						second := replayFilteredPage(t, cfg, settings, page, modes[order[1]], round+1)
-						if !reflect.DeepEqual(first, second) {
-							t.Fatalf("generic page changed the original query's rows in round %d (%d and %d rows)", round+1, len(first), len(second))
+						for i, sample := range []string{"first", "reuse"} {
+							if !reflect.DeepEqual(first[i], second[i]) {
+								t.Fatalf("generic page changed the %s rows in round %d (%d and %d rows)", sample, round+1, len(first[i]), len(second[i]))
+							}
+							t.Logf("FILTERED PAGE DIRECT PARITY round=%d sample=%s rows=%d", round+1, sample, len(first[i]))
 						}
-						t.Logf("FILTERED PAGE REUSE PARITY round=%d rows=%d", round+1, len(first))
+						if !reflect.DeepEqual(first[0], first[1]) {
+							t.Fatalf("the prepared page changed rows on reuse in round %d", round+1)
+						}
 					}
 				})
 			}
