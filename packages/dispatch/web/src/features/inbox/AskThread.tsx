@@ -32,7 +32,6 @@ import {
   usePaneHoldsFoot,
   useReplySent,
 } from "../ask-body/held-foot";
-import { Avatar } from "../conversation/Avatar";
 import {
   MentionField,
   type MentionFieldHandle,
@@ -40,7 +39,7 @@ import {
 } from "../conversation/MentionField";
 import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
 import { resetTextareaHistory } from "../conversation/textarea-history";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, Avatar } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";

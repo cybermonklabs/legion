@@ -1,6 +1,8 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { expectInsideTheWindow, SCHEMES, type Scheme, windowOfThePage } from "./rows";
 
+test.use({ timezoneId: "UTC" });
+
 const WIDTHS = [1440, 1024, 390] as const;
 const COPY_TEXT = "dispatch://CORE-72";
 const TITLE = "Keep the full title beside the issue key even when the list shortens it";

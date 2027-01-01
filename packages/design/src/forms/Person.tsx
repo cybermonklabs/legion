@@ -95,11 +95,7 @@ export function Person({ value, prefix, suffix, mark = "avatar", truncate = fals
             <LiveMark status={value.status} description={value.statusDescription} />{" "}
           </>
         )}
-        {tooltips || value.tooltip !== undefined ? (
-          <Tooltip label={value.tooltip ?? word}>{drawn}</Tooltip>
-        ) : (
-          drawn
-        )}
+        {tooltips ? <Tooltip label={word}>{drawn}</Tooltip> : drawn}
         {value.attribution === undefined ? null : (
           <>
             {" "}

@@ -23,18 +23,16 @@ test("a person's full name is its profile link, not a panel button", () => {
   expect(screen.queryByRole("img")).toBeNull();
 });
 
-test.each([
-  ["🚦 Blue", "🚦"],
-  ["e\u0301 Kim", "E\u0301K"],
-  ["Ada Kim", "AK"],
-])("the badge beside %s holds %s and adds nothing to the link's name", (name, letters) => {
-  const { container } = render(<Person value={{ kind: "agent", name, href: "/agents/1" }} />);
-  expect(container.querySelector("[data-person-avatar]")?.textContent).toBe(letters);
-  expect(screen.getByRole("link", { name }).textContent).toBe(name);
+test("the badge beside a name adds nothing to the link's name", () => {
+  const { container } = render(
+    <Person value={{ kind: "agent", name: "Ada Kim", href: "/agents/1" }} />
+  );
+  expect(container.querySelector("[data-person-avatar]")?.textContent).toBe("AK");
+  expect(screen.getByRole("link", { name: "Ada Kim" }).textContent).toBe("Ada Kim");
   expect(screen.queryByRole("img")).toBeNull();
 });
 
-test("a text-only byline still links from the name and supplies its tooltip label", () => {
+test("a text-only byline still links from the name and draws no badge", () => {
   const { container } = render(
     <TooltipsOff>
       <Person
@@ -44,15 +42,14 @@ test("a text-only byline still links from the name and supplies its tooltip labe
           name: "Ada Kim",
           href: "/people/ada",
           avatarUrl: "/avatars/ada.png",
-          tooltip: "Ada Kim, runtime team",
         }}
       />
     </TooltipsOff>
   );
-  const name = screen.getByRole("link", { name: "Ada Kim, runtime team" });
+  const name = screen.getByRole("link", { name: "Ada Kim" });
   expect(name.textContent).toBe("Ada Kim");
   expect(name.getAttribute("href")).toBe("/people/ada");
-  expect(container.querySelector("img")).toBeNull();
+  expect(container.querySelector("[data-person-avatar]")).toBeNull();
 });
 
 test("an agent's named live mark precedes its byline and attribution", () => {

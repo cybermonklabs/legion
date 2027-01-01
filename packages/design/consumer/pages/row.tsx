@@ -169,7 +169,7 @@ const COMPACT_ROWS = [
     id: "issue",
     label: "Mark INFRA-123456",
     writer: { kind: "agent", name: "Legion architect with a long display name" },
-    kind: { kind: "comment", word: "Thread" },
+    kind: { kind: "thread", word: "Thread" },
     unread: true,
     reference: {
       key: "INFRA-123456",

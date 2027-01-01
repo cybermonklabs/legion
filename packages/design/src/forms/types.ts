@@ -33,7 +33,6 @@ export interface PersonValue {
     readonly text: string;
     readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
   };
-  readonly tooltip?: string;
   readonly onNavigate?: MouseEventHandler<HTMLAnchorElement>;
 }
 

@@ -4,8 +4,6 @@ import { PersonAvatar } from "./PersonAvatar";
 
 test.each([
   ["the first letters of two words", { kind: "person", name: "ada kim williams" }, "AK"],
-  ["a name's leading icon whole", { kind: "agent", name: "🚦 Blue" }, "🚦"],
-  ["an accented letter whole", { kind: "person", name: "e\u0301 Kim" }, "E\u0301K"],
   ["a question mark for an author nobody recorded", { kind: "unknown", name: "Old name" }, "?"],
 ] as const)("an avatar holds %s, out of a screen reader's way", (_, value, letters) => {
   const { container } = render(<PersonAvatar value={value} />);

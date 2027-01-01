@@ -1,7 +1,11 @@
 import type { ComponentPropsWithRef } from "react";
 import { SIGNS, type SignName } from "./kind-signs";
 
-export interface SignProps extends Omit<ComponentPropsWithRef<"svg">, "children" | "name"> {
+export interface SignProps
+  extends Omit<
+    ComponentPropsWithRef<"svg">,
+    "aria-hidden" | "aria-label" | "children" | "name" | "role"
+  > {
   readonly sign: SignName | { readonly path: string };
   readonly name?: string | undefined;
 }

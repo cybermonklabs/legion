@@ -50,7 +50,6 @@ import {
   secondaryButton,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { Avatar } from "../conversation/Avatar";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { approvalDocuments } from "../doc/approval-documents";
@@ -76,7 +75,7 @@ import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { useHeldPress } from "../inbox/second-press";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";

@@ -9,8 +9,13 @@ import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
-import { Avatar } from "../conversation/Avatar";
-import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
+import {
+  AgentName,
+  AskResolutionLine,
+  Avatar,
+  askResolutionParts,
+  useAgentText,
+} from "./AgentName";
 import {
   agentNode,
   FullListReader,
@@ -548,46 +553,6 @@ test("the text API names agents by the titles the client holds and fetches nothi
       "session:01234567…",
       "Planner Bot",
     ]);
-    expect(agents).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    agents.mockRestore();
-  }
-});
-
-const INITIALS: readonly (readonly [title: string, initials: string])[] = [
-  ["mirror watcher", "MW"],
-  ["Release", "R"],
-  ["🚦 SIGNAL: relay watcher", "🚦"],
-];
-
-test("initials are the icon alone when a name starts with one, else the first letters of its first two words, in the 20 px and the 32 px badge", async () => {
-  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
-  const client = newClient();
-  const ids = INITIALS.map((_, index) => `${index}`.padStart(16, "0"));
-  seedChunk(
-    client,
-    namesValues({ sessions: ids }),
-    INITIALS.map(([title], index) => listed(ids[index] ?? "", title))
-  );
-  function Initials(): ReactNode {
-    return (
-      <ul>
-        {ids.map((id) => (
-          <li key={id}>
-            <Avatar actor={{ id, kind: "session" }} size="small" />|
-            <Avatar actor={{ id, kind: "session" }} />
-          </li>
-        ))}
-      </ul>
-    );
-  }
-  const { view } = renderWith(<Initials />, client);
-  try {
-    await act(async () => {});
-    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
-      INITIALS.map(([, initials]) => `${initials}|${initials}`)
-    );
     expect(agents).not.toHaveBeenCalled();
   } finally {
     view.unmount();

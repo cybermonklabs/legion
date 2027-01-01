@@ -1,4 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import { PersonAvatar, type PersonAvatarProps } from "@legion/design/forms";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -205,6 +206,27 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
       },
     };
   }, [cached, name, registry]);
+}
+
+export function Avatar({
+  actor,
+  size = "medium",
+}: {
+  actor: Actor;
+  size?: PersonAvatarProps["size"];
+}): ReactNode {
+  const tooltips = useTooltips();
+  const name = useAgentText(actor).name(actor);
+  return (
+    <PersonAvatar
+      size={size}
+      solid={!tooltips}
+      value={{
+        kind: actor.kind === "session" ? "agent" : "person",
+        ...(name === undefined ? {} : { name }),
+      }}
+    />
+  );
 }
 
 export function useCachedAgentText(): AgentText["cached"] {
