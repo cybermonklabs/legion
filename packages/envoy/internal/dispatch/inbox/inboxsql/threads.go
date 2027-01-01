@@ -18,7 +18,7 @@ var myRepliesNotOpenAsk = `
 // MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
-// (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
+// (api/inbox/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
 // which askrows.Person decides: the explicit recipient, the assignee of its issue
 // when no recipient is named, and its project's default assignee while the issue holds nobody.
 // The issue is reached by a left join, deliberately, and so are the ask's own document and

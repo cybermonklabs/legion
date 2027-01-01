@@ -31,8 +31,7 @@ export function SuggestionDiff({
     <ReferenceHostIs host="diff">
       {quote === undefined ? null : (
         <del
-          // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
-          className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
+          className={`block rounded-md px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
           {...{ elementtiming: quoteMark }}
         >
           <MarkdownBody
@@ -44,8 +43,7 @@ export function SuggestionDiff({
         </del>
       )}
       <ins
-        // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
-        className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
+        className={`block rounded-md px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
         {...{ elementtiming: quoteMark === undefined ? mark : undefined }}
       >
         <MarkdownBody
