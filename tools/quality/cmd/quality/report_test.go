@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
@@ -659,12 +660,6 @@ func TestReportCleanupsSkipRunnerRemovals(t *testing.T) {
 	cleanup.run(context.Background())
 }
 
-type reportTransport func(*http.Request) (*http.Response, error)
-
-func (f reportTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
-
 func TestReportDeadlineCoversTheRecordRead(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
@@ -676,7 +671,7 @@ func TestReportDeadlineCoversTheRecordRead(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		read := false
-		client := &http.Client{Transport: reportTransport(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			read = true
 			timer := time.NewTimer(6 * time.Second)
 			defer timer.Stop()

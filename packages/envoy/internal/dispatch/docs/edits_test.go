@@ -2377,22 +2377,14 @@ func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "Alpha beta gamma.\n")
 	commentID := insertAnchoredComment(t, service, artifactID, "Alpha")
-	if _, err := service.BackfillAnchorBlocks(context.Background()); err != nil {
+	pinned, err := quoteBlock(context.Background(), service, artifactID, "Alpha")
+	if err != nil {
+		t.Fatalf("resolve the comment's block: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update comments set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text)) where id = $1`, commentID, pinned); err != nil {
 		t.Fatalf("pin the comment to its block: %v", err)
 	}
-	var encoded []byte
-	if err := service.store.Pool.QueryRow(context.Background(),
-		"select anchor from comments where id = $1", commentID).Scan(&encoded); err != nil {
-		t.Fatalf("load the comment's anchor: %v", err)
-	}
-	var anchor model.Anchor
-	if err := json.Unmarshal(encoded, &anchor); err != nil {
-		t.Fatalf("decode the comment's anchor: %v", err)
-	}
-	if anchor.BlockID == nil || *anchor.BlockID == "" {
-		t.Fatalf("the comment's anchor is %+v, want it pinned to a block", anchor)
-	}
-	pinned := *anchor.BlockID
 
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "beta", With: "beta\n\n- a\n- b"},

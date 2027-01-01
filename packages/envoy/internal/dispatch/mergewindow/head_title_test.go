@@ -258,10 +258,18 @@ func TestAReplayConflictFactKeepsTheNumberOfItsLayer(t *testing.T) {
 	t.Parallel()
 	pull := func(number int, head, branch, base, rank string) PullRequest {
 		place := deliveryrank.Base{Board: rank}
+		baseHead := "base"
+		if base == "one" {
+			baseHead = "lower"
+		}
 		return PullRequest{
 			Number: number, Head: head, HeadRef: branch, BaseRef: base, FactsHead: head, ChecksHead: head,
-			Rank:      DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}},
-			Approvals: []Approval{{Reviewer: "alice", Commit: head}}, StackKnown: true,
+			Rank:       DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}},
+			StackKnown: true,
+			GitHubReadiness: &GitHubReadiness{
+				Head: head, BaseRef: base, Base: baseHead, Review: "APPROVED", Conflict: MergeableYes,
+				Rules: &GitHubReadinessRules{Ref: "main", Checks: BranchRules{Read: true}},
+			},
 		}
 	}
 	lower, upper := pull(1, "lower", "one", "main", "50"), pull(2, "upper", "two", "one", "50")

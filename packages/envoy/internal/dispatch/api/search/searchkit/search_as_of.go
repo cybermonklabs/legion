@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
@@ -40,7 +39,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	}
 	wanted := " and " + kinds.versionsOn("v.kind")
 	if ranksFirst {
-		wanted += core.SearchAsOfTextsOfProject
+		wanted += SearchAsOfTextsOfProject
 	}
 	projection, ordinary, projected := "", "", ""
 	if kinds&(1<<searchCommentKind) == 0 {
@@ -257,14 +256,14 @@ text_kept as materialized (
 )`
 }
 
-func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (core.RankedWords, error) {
-	var words core.RankedWords
+func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (RankedWords, error) {
+	var words RankedWords
 	batch := &pgx.Batch{}
-	batch.Queue(core.SearchWordsMemory)
+	batch.Queue(SearchWordsMemory)
 	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
 	})
-	batch.Queue(core.SearchWordsMemoryReset)
+	batch.Queue(SearchWordsMemoryReset)
 	err := s.SendInOneTrip(ctx, tx, batch).Close()
 	return words, err
 }
@@ -364,19 +363,19 @@ var (
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
          false, c.r
-    from text_posts c` + core.SearchAsOfIssueOf("c") + `
+    from text_posts c` + SearchAsOfIssueOf("c") + `
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key`
 	searchAsOfAskArm = `  select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
          false, k.r
-    from text_posts k` + core.SearchAsOfIssueOf("k")
+    from text_posts k` + SearchAsOfIssueOf("k")
 	searchAsOfMessageArm = `  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, m.r
-    from text_posts m` + core.SearchAsOfIssueOf("m")
+    from text_posts m` + SearchAsOfIssueOf("m")
 )
 
 var searchAsOfPostArms = [...]string{
@@ -430,7 +429,7 @@ var searchAsOfBoundedDocumentArm = `  select 'document' as kind, 'keyword', d.is
          i.title, i.status, d.project_key, d.slug, d.name,
          coalesce(i.updated_at, d.created_at),
          false, d.r
-    from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r` + core.SearchAsOfIssueOf("d")
+    from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r` + SearchAsOfIssueOf("d")
 
 func searchAsOfMatchedDocuments(cut string) string {
 	return searchAsOfDocumentsThen(cut, `  select a.id, a.issue_key, a.project_key, a.slug, a.name, v.created_at, `+searchKeywordRank("v.search")+` as r`, "", "", "")
@@ -622,8 +621,8 @@ var searchAskBlocksMovedStatement = `select k.id::text from ` + askrows.Judged(a
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-func queueAsksAtTheCut(batch *pgx.Batch, asks []string, cut asof.Cut) *core.AsksAtTheCut {
-	read := &core.AsksAtTheCut{}
+func queueAsksAtTheCut(batch *pgx.Batch, asks []string, cut asof.Cut) *AsksAtTheCut {
+	read := &AsksAtTheCut{}
 	batch.Queue(searchAskBlocksMovedStatement, asks).Query(func(rows pgx.Rows) error {
 		moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {

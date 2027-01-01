@@ -23,6 +23,7 @@ import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { accessSensitiveReads } from "../../api/event-refresh";
@@ -40,7 +41,7 @@ import type { ArchitectureSource, IssueSummary, Project } from "../../api/types"
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SendStoppedError } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import * as accessLoader from "./access-panel-loader";
@@ -1034,6 +1035,37 @@ test("while an access change is out, the Remove that sent it keeps the focus and
   }
 });
 
+test("an access change that lost its answer and was then refused before Dispatch read its key says that it may have been saved", async () => {
+  let tries = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", () => {
+      tries += 1;
+      if (tries === 1) return Response.error();
+      return Response.json(
+        { code: "FORBIDDEN", error: "This attempt was forbidden" },
+        { status: 403 }
+      );
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
+    const doubt = stoppedWriteNote("the access change", "saved", {
+      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
+      stopped: refusedBeforeKey(),
+    });
+    expect(
+      await screen.findByText(doubt, { exact: false }, { timeout: 5_000 })
+    ).toBeInTheDocument();
+    expect(tries).toBe(2);
+  } finally {
+    page.restore();
+  }
+});
+
 function signedIn(...logins: string[]) {
   return spyOn(api, "listUsers").mockResolvedValue(logins.map((login) => ({ login })));
 }
@@ -1165,7 +1197,7 @@ test.each([
   }
 );
 
-test("a Remove whose answer was lost and whose repeat finds no project says so, and the person stays listed", async () => {
+test("a Remove whose answer was lost and whose repeat finds no project says the doubt and that answer, and the person stays listed", async () => {
   const keys: (string | null)[] = [];
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
@@ -1186,7 +1218,9 @@ test("a Remove whose answer was lost and whose repeat finds no project says so, 
     await waitFor(() => expect(keys).toHaveLength(2), { timeout: 5_000 });
     await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
     expect(screen.queryAllByRole("alert").map(({ textContent }) => textContent)).toEqual([
-      "Remove guest@example.com from CORE access: no project CORE",
+      "Remove guest@example.com from CORE access: Dispatch has not confirmed the access change: " +
+        'it may have been saved. Dispatch\'s last answer: "no project CORE". Making the change ' +
+        "again is a new write, so check first that nobody has made a newer change.",
     ]);
     expect(onTheList()).toEqual(["guest@example.com"]);
     expect(keys).toEqual([expect.any(String), keys[0] ?? null]);

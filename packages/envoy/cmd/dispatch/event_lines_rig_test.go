@@ -392,7 +392,7 @@ func (r *eventLinesRig) awaitEvent(t *testing.T, eventID, what, condition string
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("event %s: %s", eventID, what), func() (bool, bool) {
 		var holds bool
-		if err := r.database.Pool.QueryRow(context.Background(), `select `+condition+` from events where id = $1::bigint`, eventID).Scan(&holds); err != nil {
+		if err := r.database.Pool.QueryRow(context.Background(), `select `+condition+` from event_delivery where id = $1::bigint`, eventID).Scan(&holds); err != nil {
 			t.Fatalf("read event %s: %v", eventID, err)
 		}
 		return holds, holds
@@ -419,7 +419,7 @@ func (r *eventLinesRig) eventOf(t *testing.T, commentID string) string {
 func (r *eventLinesRig) published(t *testing.T, eventID string) bool {
 	t.Helper()
 	var published bool
-	if err := r.database.Pool.QueryRow(context.Background(), `select published_at is not null from events where id = $1::bigint`, eventID).Scan(&published); err != nil {
+	if err := r.database.Pool.QueryRow(context.Background(), `select published_at is not null from event_delivery where id = $1::bigint`, eventID).Scan(&published); err != nil {
 		t.Fatalf("read whether event %s is published: %v", eventID, err)
 	}
 	return published

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // An answer about a write's credential is as old as its question, however long the request takes
@@ -175,7 +176,7 @@ func TestEachPlaceThatAsksAboutAWritesCredentialKeepsTheTimeBeforeIt(t *testing.
 					}
 				}
 				rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Tracer: steps}, func(options *ciphertoken.Options) {
-					options.Now, options.HTTP = fake.Now, &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					options.Now, options.HTTP = fake.Now, &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 						asking()
 						return http.DefaultTransport.RoundTrip(r)
 					})}

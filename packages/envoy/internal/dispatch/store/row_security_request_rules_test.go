@@ -22,7 +22,7 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
-	matchContentMigration(t, "migrations/20261229080405_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
+	matchContentMigration(t, "migrations/20270101084000_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
 	for file, render := range map[string]func() (string, error){
 		"20261229080307_check_result_supersession_keys.up":   RowSecuritySupersessionsSQL,
 		"20261229080307_check_result_supersession_keys.down": RowSecuritySupersessionsDownSQL,
@@ -62,6 +62,7 @@ func matchOtherPolicies(t *testing.T) {
 		"migrations/20261229080524_other_policies.up.sql":               otherPoliciesTables,
 		"migrations/20261231050000_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
 		"migrations/20261231190000_worker_tables_closed.up.sql":         {"embedding_window_membership_owed", "embedding_window_membership_repair", "meaning_vectors_stale_sweep", "task_run_starts_fill_unreadable"},
+		"migrations/20261231204200_request_tables_closed.up.sql":        {"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {

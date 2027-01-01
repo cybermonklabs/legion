@@ -1,0 +1,12 @@
+# recipients-recorded-beside-the-earlier-build: commits that record recipients while a process of the earlier build still looks them up violate nothingLost and strictOrder.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -18,7 +18,7 @@
+ 
+   /// Whether a commit records its event's recipients. The earlier build does not read that record, so the setting stays
+   /// off until none of its processes is left.
+-  pure val RECORDS: bool = EARLIER == Set()
++  pure val RECORDS: bool = true
+ 
+   type Copy = { event: int, to: str }
+ 

@@ -250,13 +250,26 @@ func (held *switchCase) reads(field string) bool {
 	return slices.Contains(slices.Collect(maps.Values(held.path)), field)
 }
 
+var (
+	columnsOfSwitch = rowColumns("Method", "Pattern", "Description", "Versions", "Internal", "Undecoded", "Resource", "Kind", "Key", "TimeFields", "Position", "CrossProject",
+		"Query", "Body", "Shape", "Refusals", "RefusalForm", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun")
+	columnsThatMayDiffer = rowColumns("Handler", "Description", "CLI", "NoCommand", "Versions", "By", "Cases", "DryRun")
+)
+
+func rowColumns(names ...string) []string {
+	for _, name := range names {
+		if _, column := reflect.TypeFor[core.RouteRow]().FieldByName(name); !column {
+			panic("core.RouteRow has no column " + name)
+		}
+	}
+	return names
+}
+
 func columnsOfEntries(row core.RouteRow) []string {
-	own := []string{"Method", "Pattern", "Description", "Versions", "Internal", "OfINFRA979", "Resource", "Kind", "Key", "TimeFields", "Position", "CrossProject",
-		"Query", "Body", "Shape", "Refusals", "RefusalForm", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun"}
 	var stated []string
 	value := reflect.ValueOf(row)
 	for index := range value.NumField() {
-		if name := value.Type().Field(index).Name; !value.Field(index).IsZero() && !slices.Contains(own, name) {
+		if name := value.Type().Field(index).Name; !value.Field(index).IsZero() && !slices.Contains(columnsOfSwitch, name) {
 			stated = append(stated, name)
 		}
 	}
@@ -287,11 +300,10 @@ func driftFaults(routes []core.ApiRoute) []string {
 }
 
 func differingColumns(left, right core.RouteRow) []string {
-	words := []string{"Handler", "Description", "CLI", "NoCommand", "Versions", "By", "Cases", "DryRun"}
 	var columns []string
 	one, other := reflect.ValueOf(left), reflect.ValueOf(right)
 	for index := range one.NumField() {
-		if name := one.Type().Field(index).Name; !slices.Contains(words, name) && !alike(one.Field(index), other.Field(index)) {
+		if name := one.Type().Field(index).Name; !slices.Contains(columnsThatMayDiffer, name) && !alike(one.Field(index), other.Field(index)) {
 			columns = append(columns, name)
 		}
 	}

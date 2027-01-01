@@ -800,7 +800,7 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if owner.Retired {
 		return excerptSkipped, nil
 	}
-	latest, err := savedVersionNumber(ctx, tx, document.FromID)
+	latest, err := versions.NewestNumber(ctx, tx, document.FromID)
 	if err != nil {
 		return excerptRecorded, err
 	}

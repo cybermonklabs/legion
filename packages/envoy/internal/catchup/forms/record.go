@@ -18,6 +18,12 @@ type givenAgain struct {
 	GivenAt   int64  `json:"given_at"`
 }
 
+type lastGivenAgain struct {
+	Result struct {
+		GivenAt int64 `json:"given_at"`
+	} `json:"result"`
+}
+
 type maybeUpTo struct {
 	MailboxID string `json:"mailbox_id"`
 	Seq       uint64 `json:"seq"`
@@ -62,6 +68,13 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 			return fail("given_again", err)
 		}
 		numbers.GivenAgain = &mailrules.ReplayStretch{Session: session, MailboxID: stored.MailboxID, Next: stored.Next, To: stored.To, Since: stored.Since, GivenAt: stored.GivenAt}
+	}
+	if record.LastGivenAgain != nil {
+		var stored lastGivenAgain
+		if _, err := jsonobject.DecodeInto(record.LastGivenAgain, &stored); err != nil {
+			return fail("last_given_again", err)
+		}
+		numbers.LastGivenAt = stored.Result.GivenAt
 	}
 	gaps, err := stores.DecodeGaps(record.Gaps)
 	if err != nil {
@@ -160,6 +173,15 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 func PutUnfinished(record *stores.Session, names []string) {
 	unfinished, group := mailrules.PutUnfinished(record.Unfinished, leaving(record), names)
 	putLeaving(record, unfinished, group)
+}
+
+// DropUnfinished takes names that their session no longer names out of record.Unfinished. The group of a first look goes
+// too, since its places shift.
+func DropUnfinished(record *stores.Session, names []string) {
+	left := slices.DeleteFunc(slices.Clone(record.Unfinished), func(name string) bool { return slices.Contains(names, name) })
+	if len(left) != len(record.Unfinished) {
+		putLeaving(record, left, nil)
+	}
 }
 
 // LeaveUnfinished takes names out of record.Unfinished by mailrules.LeaveUnfinished, and says whether it has changed

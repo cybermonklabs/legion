@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -284,6 +285,31 @@ type AsOfRow struct {
 	Window func(cut asof.Cut, then, asOf any) []string
 }
 
+// ReadsAt is the reads of row in w at each address where table serves the row's route: its own, and
+// for the entry of a case the address of the route with cases, with the query that chooses it.
+func (row AsOfRow) ReadsAt(t *testing.T, table []core.ApiRouteForTest, w *AsOfWorld) []apitest.AsOfRead {
+	t.Helper()
+	rows := GetRowsOf(table)
+	var reads []apitest.AsOfRead
+	for route := range core.AnsweringRoutes(table) {
+		if route.Method+" "+route.Pattern != row.Route {
+			continue
+		}
+		method, pattern := route.CalledAddress()
+		for _, read := range row.Reads(w) {
+			read.Target = AtPublicAddress(t, table, *route, read.Target, nil).Target
+			if _, reached := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); reached != method+" "+pattern {
+				t.Fatalf("%s: the read %s reaches %q, not %s %s", row.Route, read.Target, reached, method, pattern)
+			}
+			reads = append(reads, read)
+		}
+	}
+	if len(reads) == 0 {
+		t.Fatalf("no address of the table answers %s", row.Route)
+	}
+	return reads
+}
+
 func asOfOne(target func(w *AsOfWorld) string) func(w *AsOfWorld) []apitest.AsOfRead {
 	return func(w *AsOfWorld) []apitest.AsOfRead { return []apitest.AsOfRead{{Target: target(w)}} }
 }
@@ -413,48 +439,14 @@ var AsOfEqualityRows = []AsOfRow{
 	}), Window: apitest.AnswersCursorWindow},
 	{Route: "GET /api/v1/asks/open", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/asks/open?project=" + apitest.AsOfProject }), Window: openAsksWindow},
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
-	{Route: "GET /api/v2/artifacts/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
-		return []apitest.AsOfRead{
-			{Target: "/api/v2/artifacts/" + w.notes},
-			{Target: "/api/v2/artifacts/" + w.spec + "?include=text,blocks"},
-			{Target: "/api/v2/artifacts/" + w.handbook + "?include=blocks"},
-			{Target: "/api/v2/artifacts/" + w.Removed, Removed: true},
-		}
-	}},
-	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
-		list := "/api/v2/issues/" + w.Parent + "/artifacts"
-		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
-	}, Window: apitest.PageWindow},
-	{Route: "GET /api/v2/projects/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
-		list := "/api/v2/projects/" + apitest.AsOfProject + "/artifacts"
-		return []apitest.AsOfRead{
-			{Target: list}, {Target: list + "?issue=none&include=blocks&slug=" + w.handbookSlug},
-			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
-		}
-	}, Window: apitest.PageWindow},
-	{Route: "GET /api/v2/issues/{key}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
-		include := "include=blocks,comment_count,open_asks,children,progress,approval_gate"
-		return []apitest.AsOfRead{
-			{Target: "/api/v2/issues/" + w.Parent},
-			{Target: "/api/v2/issues/" + w.Parent + "?" + include},
-			{Target: "/api/v2/issues/" + w.child + "?exclude=artifacts"},
-			{Target: "/api/v2/issues/" + w.other + "?exclude=artifacts&" + include},
-		}
-	}},
-	{Route: "GET /api/v2/issues", Reads: func(*AsOfWorld) []apitest.AsOfRead {
-		return []apitest.AsOfRead{
-			{Target: "/api/v2/issues?project=" + apitest.AsOfProject},
-			{Target: "/api/v2/issues?advances=" + apitest.AsOfKeptPriority},
-			{Target: "/api/v2/issues?" + url.Values{"ref": {apitest.AsOfExternalRef}}.Encode()},
-			{Target: "/api/v2/issues?sort=rank&open=true&limit=1&offset=1"},
-		}
-	}},
-	{Route: "GET /api/v2/projects/{key}/issues", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
-		list := "/api/v2/projects/" + apitest.AsOfProject + "/issues"
-		return []apitest.AsOfRead{{Target: list}, {Target: list + "?status=triage&priority=none"}, {Target: list + "?parent=" + w.Parent}}
-	}},
-	{Route: "GET /api/v2/me/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v2/me/inbox" }), Window: apitest.MeInboxWindow},
 }
+
+// MadeUpAsOfRow is the case of MadeUpCases that answers a past time.
+var MadeUpAsOfRow = AsOfRow{Route: MadeUpReadingOfAnIssue, Reads: asOfOne(func(w *AsOfWorld) string {
+	return "/api/v2/_test/issues/" + w.Parent + "/made-up-readings"
+})}
+
+func asOfRoute(row AsOfRow) string { return row.Route }
 
 type AsOfRig struct {
 	*BrokerTokenRig

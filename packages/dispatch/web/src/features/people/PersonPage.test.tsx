@@ -16,7 +16,7 @@ import type {
   PageOfPersonNode,
   PersonNode,
 } from "../../api/types";
-import { PERSON_PATH } from "../../app-route-paths";
+import { PERSON_PATH } from "../../lib/app-route-paths";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PersonPage } from "./PersonPage";

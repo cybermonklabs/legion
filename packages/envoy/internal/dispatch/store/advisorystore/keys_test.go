@@ -320,8 +320,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockCILoss(in["receipt"])
 	case &MergeWindowBase:
 		return LockMergeWindowBase(in["repo"])
-	case &MergeWindowReadinessPolicy:
-		return LockMergeWindowReadinessPolicy(in["repo"], mode)
 	case &MergeWindowReadinessCheck:
 		return LockMergeWindowReadinessCheck(in["repo"], in["sha"])
 	case &PushWaits:

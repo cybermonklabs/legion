@@ -220,7 +220,14 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 		return c.needs(main, needs)
 	}
 
-	chosen, err := chooseSource(ctx, c.repo, main.commit, set, databases)
+	if err := c.refuseLostMigrations(ctx, main); err != nil {
+		return c.refuse(stopped(err))
+	}
+	whole, err := wholeSet(ctx, c.repo, set, filepath.Join(main.dir, "whole"))
+	if err != nil {
+		return c.refuse(stopped(fmt.Errorf("the migrations that the newest baseline of main covers: %w", err)))
+	}
+	chosen, err := chooseSource(ctx, c.repo, main.commit, whole, databases)
 	for _, row := range chosen.refused {
 		c.printf("cut: %s\n", row)
 	}
@@ -253,7 +260,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds\n")
 
 	version := c.version(set)
-	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, guards: guards, dumped: dumpedBlocks})
+	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, lists: shipped})
 	if errors.As(err, new(undecided)) {
 		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide))
 	}
@@ -276,7 +283,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	if newest.Name != name {
 		return c.refuse(stopped(fmt.Errorf("the checkout got the baseline %s during the replays, and the proof is of the newest one", newest.Name)))
 	}
-	p := &proof{log: verdicts{c.stdout}, server: c.server, repo: c.repo, head: proved, scratch: filepath.Join(scratch, "proof")}
+	p := &proof{log: verdicts{c.stdout}, server: c.server, repo: c.repo, head: proved, lists: shipped, scratch: filepath.Join(scratch, "proof")}
 	findings, err := p.prove(ctx, []pgmigrate.Migration{newest})
 	if err != nil {
 		return c.refuse(stopped(fmt.Errorf("the proof of the new baseline stopped: %w", err)))
@@ -568,6 +575,9 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pg
 		}
 		return c.needsOnly(c.sameRun(), append(needs, needsLowerBaseline(newest.Name, main))...)
 	}
+	if err := c.refuseLostMigrations(ctx, main); err != nil {
+		return c.refuse(stopped(err))
+	}
 	covered, err := c.changesInCovered(ctx, main, newest)
 	if err != nil {
 		return c.refuse(err)
@@ -768,14 +778,17 @@ func (c *nextCut) changesInCovered(ctx context.Context, main *trunk, baseline pg
 	if err != nil {
 		return changes, err
 	}
-	names := map[string]string{}
+	names := map[int]string{}
 	for _, name := range held {
-		number, _, _ := strings.Cut(path.Base(name), "_")
-		names[number] = path.Base(name)
+		if version, ok := versionOf(path.Base(name)); ok {
+			names[version] = path.Base(name)
+		}
 	}
 	for _, file := range baseline.Baseline.Covers {
-		number, _, _ := strings.Cut(file.Identity.Name, "_")
-		name := cmp.Or(names[number], file.Identity.Name)
+		if !holdsVersion(main.set, file.Version) {
+			continue
+		}
+		name := cmp.Or(names[file.Version], file.Identity.Name)
 		older, err := fs.ReadFile(covered, "migrations/"+name)
 		if err != nil {
 			return changes, fmt.Errorf("a file that the baseline %s covers: %w", baseline.Name, err)

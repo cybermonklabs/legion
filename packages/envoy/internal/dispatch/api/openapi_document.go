@@ -114,9 +114,23 @@ func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi3
 	for _, route := range routes {
 		codes = append(codes, codesOf(route, operationCodes)...)
 	}
+	for _, mount := range internalMounts() {
+		codes = append(codes, mount.Refusals...)
+	}
 	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, internalOpenAPIInfo(), codes)
 	if err != nil {
 		return nil, nil, err
+	}
+	for _, mount := range internalMounts() {
+		operation, err := mount.operation(emitter)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
+		}
+		item := openapi31.PathItem{}
+		if err := item.SetOperation(strings.ToLower(mount.Method), operation); err != nil {
+			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
+		}
+		spec.PathsEns().WithMapOfPathItemValuesItem(mount.Pattern, item)
 	}
 	spec.WithMapOfAnythingItem("x-dispatch-invocations", false)
 	return emitter, spec, nil
@@ -130,8 +144,8 @@ func internalOpenAPIInfo() openapi31.Info {
 			"programs, so build no other client on them: the public API is /api/v2. Each operation names the " +
 			"programs that it is for (x-programs). A name gives no right: the operation's x-auth says who may call. " +
 			"Requests, answers, refusals and Idempotency-Key work as at /api/v2. " +
-			"Generated from the rows of Dispatch's route declarations that state an internal address, by " +
-			"`envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
+			"Generated from the rows of Dispatch's route declarations that state an internal address, and from " +
+			"the calls that no row declares (internal_mounts.go), by `envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
 			"under packages/contracts/schemas, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.")
 	return info
 }

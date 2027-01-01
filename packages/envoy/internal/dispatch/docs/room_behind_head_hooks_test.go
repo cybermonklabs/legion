@@ -21,7 +21,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1133,5 +1135,76 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 		if !strings.Contains(stored, want) {
 			t.Fatalf("the stored document = %q, want it to hold %q", stored, want)
 		}
+	}
+}
+
+// A room that loaded while a repair commits would hold none of the repair and stand behind the head.
+// The settlement holds its room open until its commit, so a failed room's eviction, and every load
+// behind it, waits for the repair.
+func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	seedUnidentifiedProofDocument(t, database, artifactID, "before")
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	alignLatestVersionWithUpdates(t, service, artifactID)
+
+	var read int64
+	failed := false
+	recovered := make(chan error, 1)
+	service.beforeSettleCommit = onFirst(artifactID, func() {
+		failed = true
+		read = storedHead(t, service.store, artifactID)
+		service.failRoom(artifactID, errors.New("test: the stamped room failed under the settlement"))
+		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
+		gate := service.srv.acquireGate(artifactID)
+		defer service.srv.releaseGate(artifactID, gate)
+		if err := testwait.InHelper(t.Name(), "the failed room's eviction to wait for the room's gate", func() bool {
+			if !gate.TryAcquire(1) {
+				return true
+			}
+			gate.Release(1)
+			return false
+		}); err != nil {
+			t.Error(err)
+			return
+		}
+		select {
+		case err := <-recovered:
+			t.Errorf("the failed room was evicted before the stamp had committed: %v", err)
+		default:
+		}
+	})
+	settleNow(service, artifactID)
+	if !failed {
+		t.Fatal("the settlement never reached its commit")
+	}
+
+	if err := testwait.Receive(t, "the failed room's eviction once the stamp had committed", recovered); err != nil {
+		t.Fatalf("evict the room the settlement stamped: %v", err)
+	}
+	head := storedHead(t, service.store, artifactID)
+	if head != read+1 {
+		t.Fatalf("the document's head is %d after the stamp, want %d: the stamped room read %d", head, read+1, read)
+	}
+
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("reload the room the stamp's commit released: %v", err)
+	}
+	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
+		t.Fatalf("the reloaded room holds %d unstamped block(s), want the stamp the settlement stored", repairs)
+	}
+	if roomBehind(t, service, artifactID) {
+		t.Fatal("the room that loaded once the stamp had committed stands behind the head")
+	}
+	requireRoomStillWrites(t, service, artifactID, 1)
+	if stored := storedMarkdown(t, service.store, artifactID); !strings.Contains(stored, "Writing again as peer 1.") {
+		t.Fatalf("the stored document = %q, want it to hold the reloaded room's edit", stored)
 	}
 }

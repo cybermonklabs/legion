@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: core.CallerRule{Kind: core.CallerOwnSessionForAPI}, Versions: core.OnlyV2ForAPI, ProjectOf: core.ProjectPathSessionForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: routing.Caller{Kind: routing.CallerOwnSession}, Versions: routing.OnlyV2, ProjectOf: routing.ProjectPathSession,
+		Sight: routing.SightPath,
 		Description: "Upload a file or image to an agent's conversation: ref_key agent/<session_id>/<slug>, addressed " +
 			"dispatch://agent/<session_id>/artifact/<slug>. " + ArtifactUploadText + " A conversation holds files and " +
 			"images only. " + fileUploadPreconditionText + " " +
@@ -22,16 +23,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"INVALID_SESSION_ID, for a caller that sees every row, and a caller that does not gets the 404 of a " +
 			"conversation it may not read first, whatever the session_id's shape.",
 		Handler:  (&Server{Server: s}).uploadAgentArtifactV2,
-		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: JsonAgentArtifactUpload{}},
+		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
+		Body: routing.RequestBody{Kind: routing.BodyUpload, Type: JsonAgentArtifactUpload{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: ArtifactUploadV2{},
 			Refusals: documentkit.UploadPreconditionRefusalAnswers(),
 		},
-		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
+		Scope: routing.ScopeSession, SessionPath: "session_id",
 		Replay: core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
 		Refusals: UploadBodyRefusals(core.SessionIDMalformedRefusal, documentkit.DocumentPreconditionRefusal, core.OwnerBusyRefusal,
 			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8}),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

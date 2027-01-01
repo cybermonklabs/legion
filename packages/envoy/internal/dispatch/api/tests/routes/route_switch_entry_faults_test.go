@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type faultUpload struct {
@@ -230,7 +231,7 @@ func TestAnEntryIsJudgedAsAnyOtherRoute(t *testing.T) {
 			Pinned *bool `json:"pinned"`
 			faultNote
 		}{})
-		row.Authorities = core.AnyoneChanges("text")
+		row.Authorities = routing.AnyoneChanges("text")
 		return row
 	}
 	behind := func(entry core.RouteRowForTest) core.RouteRowForTest {
