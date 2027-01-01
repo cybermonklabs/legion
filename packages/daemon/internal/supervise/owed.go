@@ -36,6 +36,9 @@ func (m *Machine) oweWrite(method string, err error) {
 }
 
 func (m *Machine) claimWriteFailed(method string, err error) error {
+	if err != nil {
+		m.podRoundWakeOwed = false
+	}
 	if err != nil && m.sortWriteFailure(method, err) == WriteOwed {
 		m.oweWrite(method, err)
 	}
