@@ -471,14 +471,14 @@ var droppedTables = RowSecurityList{
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeLaterStages(RowSecurityClasses)
+	classes := beforeLaterStages(beforeDirectPosts(RowSecurityClasses))
 	maps.Copy(classes, droppedTables)
 	return classes
 }
 
 // contentMigrationRegistry is the registry that the files of the content stages are rendered from.
 func contentMigrationRegistry() RowSecurityList {
-	classes := maps.Clone(RowSecurityClasses)
+	classes := beforeDirectPosts(RowSecurityClasses)
 	for name, table := range classes {
 		table.ParentGuard = false
 		classes[name] = table
@@ -601,14 +601,14 @@ func RowSecurityCheckInEventsSQL() (string, error) {
 		"--\n" +
 		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
 		"-- content stages made stay as they are.\n"
-	return eventsStampSQL(head, RowSecurityClasses)
+	return eventsStampSQL(head, beforeDirectPosts(RowSecurityClasses))
 }
 
 // RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
 func RowSecurityCheckInEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
 		"-- Run it only once no process serves a build that writes check-in events.\n"
-	return eventsStampSQL(head, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
+	return eventsStampSQL(head, beforeCheckIns(beforeDirectPosts(RowSecurityClasses)))
 }
 
 func withRecordParent(parents from, types []string) from {

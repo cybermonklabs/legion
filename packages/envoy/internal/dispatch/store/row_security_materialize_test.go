@@ -13,6 +13,7 @@ import (
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	rendered := map[string]bool{}
 	matchRequestRules(t, rendered)
+	matchDirectPosts(t, rendered)
 	requireNoOtherContentFile(t, rendered)
 	for _, stage := range []struct {
 		name string
@@ -66,7 +67,7 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range held {
+	for _, path := range append(held, directPostFiles(t, files)...) {
 		if rendered[path] {
 			continue
 		}
