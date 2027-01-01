@@ -210,9 +210,7 @@ func writesAndAnswers(j *judge) {
 			continue
 		}
 		for _, entry := range o.grant.Publish {
-			first, _, _ := strings.Cut(entry, ".")
-			own := slices.ContainsFunc(o.grant.Subscribe, func(heard string) bool { return subjectUnder(entry, strings.Fields(heard)[0]) })
-			if (strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">") && !own {
+			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">" {
 				j.refuse(RuleWritesAndAnswers, o.account, entry, "%s answers there and also sends %s to a store, so who asks it could aim the answer at the store", occupantName(o.Occupant), j.arrivals[written].Subject)
 			}
 		}
