@@ -55,6 +55,14 @@ func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandle
 	return *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
 }
 
+func refusedProbesOf(t *testing.T, server *testnats.Server, consumers *bus.SessionConsumers) int {
+	t.Helper()
+	if err := consumers.ReadDelivered(testnats.Context(t)); err != nil {
+		t.Fatalf("make a round trip on the refused connection: %v", err)
+	}
+	return refusedProbes(server)
+}
+
 func refusedProbes(server *testnats.Server) int {
 	refused := 0
 	for line := range strings.SplitSeq(server.Log(), "\n") {
@@ -169,13 +177,13 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	if refused := awaitRefusedProbes(t, server, 1); refused != 1 {
 		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
 	}
-	testwait.Eventually(t, "an ask after an episode to reach the server", func() bool {
-		clock.advance(noGrantBackoff)
-		if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
-			t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
-		}
-		return refusedProbes(server) > 1
-	})
+	clock.advance(noGrantBackoff)
+	if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
+		t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
+	}
+	if refused := refusedProbesOf(t, server, dispatch.consumers); refused != 2 {
+		t.Fatalf("the server refused %d probes in all after the first ask after the episode, want two: that ask reaches the server and sends one probe:\n%s", refused, server.Log())
+	}
 
 	listener := delivery(listenerURL)
 	wire := watchTakeoverWire(t, listenerURL)
@@ -352,8 +360,8 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
 			t.Fatalf("the refused user's answer at the original backoff boundary = %t, %v", holds, err)
 		}
-		if refused := awaitRefusedProbes(t, server, 2); refused != 2 {
-			t.Fatalf("at the original backoff boundary, the server refused %d lists, want two", refused)
+		if refused := refusedProbesOf(t, server, m.consumers); refused != 2 {
+			t.Fatalf("the server refused %d lists in all after the first ask at the original backoff boundary, want two: that ask reaches the server and sends one probe:\n%s", refused, server.Log())
 		}
 	})
 }
