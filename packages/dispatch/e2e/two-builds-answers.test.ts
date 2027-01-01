@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { type ErrorAnswer, noErrorAnswers, recordErrorAnswer, refusalsOf } from "./two-builds-answers";
+import {
+  type ErrorAnswer,
+  noErrorAnswers,
+  recordErrorAnswer,
+  refusalsOf,
+} from "./two-builds-answers";
 
 const signIns = { method: "GET", pathname: "/api/v1/signins", status: 410 } as const;
 const endedBody = JSON.stringify({ code: "API_V1_ENDED", error: "This route has ended." });
@@ -42,9 +47,12 @@ describe("the error answers of one visit", () => {
     ["a page", "<!doctype html>", "with no code"],
     ["the code of the other API", JSON.stringify({ code: "API_ROUTE_ENDED" }), "API_ROUTE_ENDED"],
   ])("a 410 that holds %s is a refusal beside the ended route", (_, body, said) => {
-    expect(visited([{ ...signIns, body: endedBody }, { ...signIns, body }]).refusals).toEqual([
-      `GET /api/v1/signins answered 410 ${said}`,
-    ]);
+    expect(
+      visited([
+        { ...signIns, body: endedBody },
+        { ...signIns, body },
+      ]).refusals
+    ).toEqual([`GET /api/v1/signins answered 410 ${said}`]);
   });
 
   test("a page of this tree has no ended routes", () => {
