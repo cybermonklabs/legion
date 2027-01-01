@@ -3,6 +3,7 @@
 import type { PlanRecordInput } from "@legion/contracts";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { IssueTimeline } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -29,6 +30,7 @@ import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
 import { daemonOf, focusedNodeFacts, putPlan } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { planFixture } from "./plan-fixture";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
@@ -70,28 +72,12 @@ function ran(name: string, from: number, to: number, result = "passed"): string 
   return `${name}, started ${when(from)}, ended ${when(to)}, ${result}`;
 }
 
-interface PlannedTask {
-  readonly id: string;
-  readonly label: string;
-  readonly minutes?: number;
-  readonly needs?: readonly string[];
-}
-
-async function seedPlan(
-  key: string,
-  tasks: readonly PlannedTask[]
-): Promise<{ id: string; slug: string }> {
-  const content = tasks
-    .map(({ id, label, minutes, needs = [] }) => {
-      const size = minutes === undefined ? "" : ` size="${minutes}"`;
-      const refs = needs.map((need) => `dispatch://${key}/artifact/plan-md#b-${need}`).join(" ");
-      return `:::plan_task{#${id}${size}${refs === "" ? "" : ` needs="${refs}"`}}\n${label}\n:::\n`;
-    })
-    .join("\n");
+async function seedPlan(key: string, corpus: string): Promise<{ id: string; slug: string }> {
+  const { markdown: content, tasks } = planFixture(corpus, key);
   const { artifact } = await createIssueArtifact(key, { content, name: "plan.md" });
   await putPlan(
     key,
-    tasks.map(({ id, needs = [] }) => ({ id, needs: [...needs], steps: [...STEPS] })),
+    tasks.map(({ id, needs }) => ({ id, needs: [...needs], steps: [...STEPS] })),
     artifact.id
   );
   return artifact;
@@ -189,7 +175,10 @@ async function documentAt(
   hours: number,
   session?: string
 ): Promise<void> {
-  const { artifact } = await createIssueArtifact(key, { content: `# ${name}\n\nWords.\n`, name });
+  const { artifact } = await createIssueArtifact(key, {
+    content: fixture("paragraphs").markdown,
+    name,
+  });
   const authors =
     session === undefined
       ? "authors"
@@ -278,12 +267,7 @@ test("the timeline draws each task's runs, sent-back sign, done ring, pull reque
   const hidden = await createIssue({ project: "TLH", title: "A change nobody else sees" });
   await sql("update projects set owner = 'alice', visibility = 'private' where key = 'TLH'");
   const { key } = await createIssue({ project: "TLA", title: "Ship the widget" });
-  await seedPlan(key, [
-    { id: "t1", label: "Build the parser", minutes: 480 },
-    { id: "t2", label: "Wire the parser in", minutes: 360, needs: ["t1"] },
-    { id: "t3", label: "Read the wired rows back", minutes: 120, needs: ["t2"] },
-    { id: "t4", label: "Write the notes" },
-  ]);
+  await seedPlan(key, "plan-tasks-a-sized-chain-of-three-then-one-unsized");
   await run(key, "t1", "implement", -30, -27, { session: "a-implementer" });
   await run(key, "t1", "test", -27, -26, { result: "failed", session: "a-tester" });
   await run(key, "t1", "implement", -26, -24, { session: "a-implementer" });
@@ -378,13 +362,7 @@ test("the timeline reads hours against estimates, forecasts what is still expect
 }) => {
   await createProject({ key: "TLB", name: "Timeline hours" });
   const { key } = await createIssue({ project: "TLB", title: "Plan the hours" });
-  await seedPlan(key, [
-    { id: "t1", label: "Draw the chart", minutes: 480 },
-    { id: "t2", label: "Read the chart back", minutes: 240, needs: ["t1"] },
-    { id: "t3", label: "Tidy the rows", minutes: 120 },
-    { id: "t4", label: "Write the notes" },
-    { id: "t5", label: "Send the notes", minutes: 60, needs: ["t4"] },
-  ]);
+  await seedPlan(key, "plan-tasks-a-sized-pair-a-lone-task-and-a-task-needing-an-unsized-one");
   await run(key, "t1", "plan", -8, -6, { session: "c-planner" });
   await run(key, "t1", "implement", -6, -3, { session: "c-implementer" });
   await run(key, "t1", "test", -5, -4, { session: "c-tester" });
@@ -432,10 +410,7 @@ test("under forced colours runs, the now line and arrows are in the system's tex
 }) => {
   await createProject({ key: "TLK", name: "Timeline forced colours" });
   const { key } = await createIssue({ project: "TLK", title: "Draw in system colours" });
-  await seedPlan(key, [
-    { id: "t1", label: "Lay the rails", minutes: 600 },
-    { id: "t2", label: "Run the trains", minutes: 600, needs: ["t1"] },
-  ]);
+  await seedPlan(key, "plan-tasks-two-of-ten-hours-one-needing-the-other");
   await run(key, "t1", "implement", -2, null, { pull: 43, session: "g-implementer" });
   await pullRequest({ issue: key, number: 43, opened: -1, title: "Lay the rails" });
   await patchIssue(key, { due_date: RUN_DAY });
@@ -512,10 +487,7 @@ test("under forced colours runs, the now line and arrows are in the system's tex
 test("a closed issue's timeline ends at its close and forecasts nothing", async ({ browser }) => {
   await createProject({ key: "TLC", name: "Timeline closed" });
   const { key } = await createIssue({ project: "TLC", title: "Finish the widget" });
-  await seedPlan(key, [
-    { id: "t1", label: "Build the widget", minutes: 120 },
-    { id: "t2", label: "Check the widget", minutes: 60, needs: ["t1"] },
-  ]);
+  await seedPlan(key, "plan-tasks-two-sized-one-needing-the-other");
   await run(key, "t1", "implement", -5, -4, { session: "d-implementer" });
   await run(key, "t1", "test", -3, null, { session: "d-tester" });
   await patchIssue(key, { status: "done" });
@@ -549,10 +521,7 @@ test("a pull request with no known review is open, one with a review is reviewed
 }) => {
   await createProject({ key: "TLD", name: "Timeline reviews" });
   const { key } = await createIssue({ project: "TLD", title: "Review the widget" });
-  const plan = await seedPlan(key, [
-    { id: "t1", label: "Ship the parser", minutes: 60 },
-    { id: "t2", label: "Ship the reader", minutes: 60 },
-  ]);
+  const plan = await seedPlan(key, "plan-tasks-two-sized-apart");
   await run(key, "t1", "implement", -6, -5, { pull: 71, session: "e-parser" });
   await merged(key, "t1", -4);
   await run(key, "t2", "implement", -3, -2, { pull: 72, session: "e-reader" });
@@ -570,7 +539,7 @@ test("a pull request with no known review is open, one with a review is reviewed
       ops: [
         {
           after: "end",
-          markdown: ':::plan_task{#t3 size="60"}\nShip the notes\n:::\n',
+          markdown: fixture("plan-task-sized-alone").markdown,
           op: "insert",
         },
       ],
@@ -589,16 +558,16 @@ test("a pull request with no known review is open, one with a review is reviewed
     expect(await links(row(page, "t2"))).toEqual([
       `#72 Read the output, ${TIMELINE_WORDS.pull_request.reviewed}`,
     ]);
-    const pieces = async (task: string) => [
-      await row(page, task).locator("i.border-page-decision").count(),
-      await row(page, task).locator("i.bg-page-decision").count(),
-    ];
-    expect(await pieces("t1"), "t1's pull request waits for a review of no known time").toEqual([
-      0, 1,
-    ]);
-    expect(await pieces("t2"), "t2's pull request does not wait up to its first review").toEqual([
-      1, 1,
-    ]);
+    const waits = (task: string) => row(page, task).locator("i.border-page-decision");
+    const open = (task: string) => row(page, task).locator("i.bg-page-decision");
+    await expect(waits("t1"), "t1's pull request waits for a review of no known time").toHaveCount(
+      0
+    );
+    await expect(open("t1"), "t1's pull request is not open").toHaveCount(1);
+    await expect(waits("t2"), "t2's pull request does not wait up to its first review").toHaveCount(
+      1
+    );
+    await expect(open("t2"), "t2's pull request is not open after its first review").toHaveCount(1);
     await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
     await expect(facts(page, "t1")).toHaveText(
       `${day(-4)} · ${await hours(page, "t1").innerText()}`
@@ -642,11 +611,7 @@ test("a single task Legion made is in the plan, named by the issue's title", asy
 async function seedWalk(): Promise<{ key: string; slug: string }> {
   await createProject({ key: "TLF", name: "Timeline keys" });
   const { key } = await createIssue({ project: "TLF", title: "Walk the timeline" });
-  const { slug } = await seedPlan(key, [
-    { id: "t1", label: "Stand the harness up", minutes: 60 },
-    { id: "t2", label: "Read the rows back", minutes: 60, needs: ["t1"] },
-    { id: "t3", label: "Write the notes down", minutes: 60, needs: ["t2"] },
-  ]);
+  const { slug } = await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
   await run(key, "t1", "implement", -3, -2, { pull: 61, session: "g-harness" });
   await pullRequest({ issue: key, number: 61, opened: -2.5, title: "Stand the harness up" });
   await documentAt(key, "handbook.md", -5);
@@ -693,20 +658,28 @@ test("an addressed task is landed, the keys move through the rows and the links 
     });
     await expect(pullLink).toBeFocused();
     await page.keyboard.press("Escape");
+    await expect(marginShell(page), "Details is not drawn once").toHaveCount(1);
     await expect(marginShell(page), "Escape does not close Details first").toBeHidden();
     await expect(pullLink).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(row(page, "t1")).toBeFocused();
     const outputs = timeline(page).locator("[data-timeline-outputs] a[href]");
-    const count = await outputs.count();
-    expect(await links(timeline(page).locator("[data-timeline-outputs]"))).toContain(
-      `Document handbook.md, ${day(-5)}`
-    );
-    for (let index = 0; index < count; index += 1) {
+    await expect(
+      outputs,
+      "the work not tied to a task is not the issue's three documents"
+    ).toHaveText([
+      /^Document spec\.md, /,
+      /^Document plan\.md, /,
+      `Document handbook.md, ${day(-5)}`,
+    ]);
+    for (const index of [0, 1, 2]) {
       await page.keyboard.press("Tab");
-      await expect(outputs.nth(index), `Tab ${index + 1} from t1's row`).toBeFocused();
+      await expect(
+        outputs.nth(index),
+        `Tab ${index + 1} from t1's row does not reach its document`
+      ).toBeFocused();
     }
-    for (let index = 0; index < count; index += 1) await page.keyboard.press("Shift+Tab");
+    for (const _index of [0, 1, 2]) await page.keyboard.press("Shift+Tab");
     await expect(row(page, "t1")).toBeFocused();
     await page.keyboard.press("End");
     await expect(row(page, "t3")).toBeFocused();
@@ -759,17 +732,23 @@ test("on a phone each name stands above its bar and the page does not scroll sid
   const { context, page } = await readerOn(browser, "alice", PHONE);
   try {
     await openTimeline(page, key);
-    const places = await timeline(page)
-      .locator("[data-timeline-task], [data-timeline-agents], [data-timeline-outputs]")
-      .evaluateAll((all) =>
-        all.map((one) => {
-          const [name, track] = [...one.children].map((part) => part.getBoundingClientRect());
-          return { name: (name?.bottom ?? 0) <= (track?.top ?? 0) + 1, width: track?.width };
-        })
-      );
-    expect(places.length).toBe(5);
+    const parts = timeline(page).locator(
+      "[data-timeline-task], [data-timeline-agents], [data-timeline-outputs]"
+    );
+    await expect(
+      parts,
+      "the timeline does not draw three rows, its agents and its outputs"
+    ).toHaveCount(5);
+    const places = await parts.evaluateAll((all) =>
+      all.map((one) => {
+        const [name, track] = [...one.children].map((part) => part.getBoundingClientRect());
+        return { name: (name?.bottom ?? 0) <= (track?.top ?? 0) + 1, width: track?.width };
+      })
+    );
     for (const place of places) expect(place).toEqual({ name: true, width: expect.any(Number) });
-    await expect(timeline(page).locator(`svg:has(path.${pageGanttLink})`)).toBeHidden();
+    const arrows = timeline(page).locator(`svg:has(path.${pageGanttLink})`);
+    await expect(arrows, "the timeline draws no layer of arrows").toHaveCount(1);
+    await expect(arrows).toBeHidden();
     await assertPageFits(page);
   } finally {
     await context.close();
@@ -788,9 +767,8 @@ test("on a phone at 390 and 320 px a run's name on focus stays whole inside its 
     for (const width of [390, 320]) {
       await page.setViewportSize({ height: PHONE.height, width });
       const runs = timeline(page).locator("[data-timeline-run]");
-      const count = await runs.count();
-      expect(count, "the timeline draws no run").toBeGreaterThan(1);
-      for (let index = 0; index < count; index += 1) {
+      await expect(runs, "the timeline does not draw the two runs").toHaveCount(2);
+      for (let index = 0; index < 2; index += 1) {
         await runs.nth(index).focus();
         const place = await runs.nth(index).evaluate((mark) => {
           const name = mark.parentElement?.querySelector<HTMLElement>("[data-timeline-run-name]");
@@ -906,14 +884,13 @@ test("a moving child issue is a row with its title, its time in its status and a
     title: "Paint the frame",
   });
   await createIssueArtifact(child.key, {
-    content:
-      ':::plan_task{#c1 size="90"}\nCut the bracket\n:::\n\n:::plan_task{#c2}\nDrill the holes\n:::\n',
+    content: fixture("plan-tasks-one-sized-one-unsized").markdown,
     name: "plan.md",
   });
-  const need = `dispatch://${child.key}/artifact/plan-md#b-c1`;
   await whileStagedElementsAreCreated(() =>
     createIssueArtifact(parent.key, {
-      content: `:::plan_task{#t1 size="60" needs="${need}"}\nFit the bracket\n:::\n`,
+      content: planFixture("plan-task-needing-a-task-of-another-issue", parent.key, child.key)
+        .markdown,
       name: "plan.md",
     })
   );
@@ -1041,10 +1018,7 @@ test("a fold opens its rows below its own row and closes again by a press, Enter
   await createProject({ key: "TLF", name: "Timeline folds" });
   const issue = await createIssue({ project: "TLF", title: "Sort the parts" });
   await createIssueArtifact(issue.key, {
-    content: Array.from(
-      { length: 6 },
-      (_unused, index) => `:::plan_task{#t${index + 1}}\nSort bin ${index + 1}\n:::\n`
-    ).join("\n"),
+    content: fixture("plan-tasks-six-unsized").markdown,
     name: "plan.md",
   });
   for (const size of [DESKTOP, PHONE]) {

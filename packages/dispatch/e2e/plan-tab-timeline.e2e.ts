@@ -2,42 +2,22 @@
  *  its runs, at the top of the tab */
 import type { Locator, Page, Route } from "@playwright/test";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createIssueArtifact, createProject, getArtifactBlocks, putStep } from "./api";
 import { putPlan } from "./issue-page-m";
 import { expectView, viewButton, viewPanel } from "./issue-views";
+import { planFixture } from "./plan-fixture";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
 const WIRE = "Wire the parser into the page.";
-const TASKS = [
-  { id: "t2", label: WIRE, needs: ["t1"] },
-  { id: "t1", label: "Build the parser.", needs: [] },
-  { id: "t3", label: "Read the wired rows back.", needs: ["t2"] },
-];
 const FIRST = "Where the parser starts";
 const LAST = "Checks";
 const STEPS = ["planner", "implementer", "tester", "reviewer"];
 const HOUR = 3_600_000;
 
-function lines(what: string, count: number): string[] {
-  return Array.from({ length: count }, (_, index) => `${what} ${index + 1} of the written plan.\n`);
-}
-
-function planText(key: string): string {
-  const tasks = TASKS.map(({ id, label, needs }) => {
-    const refs = needs.map((need) => `dispatch://${key}/artifact/plan-md#b-${need}`).join(" ");
-    return `:::plan_task{#${id}${refs === "" ? "" : ` needs="${refs}"`}}\n${label}\n:::\n`;
-  });
-  return [
-    `## ${FIRST}\n`,
-    ...lines("Reason", 12),
-    ...tasks,
-    ...lines("Line", 40),
-    `## ${LAST}\n`,
-    ...lines("Check", 10),
-  ].join("\n");
-}
+const PLAN = "plan-tasks-between-two-headings-and-many-paragraphs";
 
 function hoursAgo(hours: number): string {
   return new Date(Date.now() - hours * HOUR).toISOString();
@@ -46,13 +26,11 @@ function hoursAgo(hours: number): string {
 async function seedPlan(): Promise<{ readonly artifact: string; readonly key: string }> {
   await createProject({ key: "PTT", name: "Plan timeline" });
   const { key } = await createIssue({ project: "PTT", title: "Ship the parser" });
-  const { artifact } = await createIssueArtifact(key, {
-    content: planText(key),
-    name: "plan.md",
-  });
+  const { markdown: content, tasks } = planFixture(PLAN, key);
+  const { artifact } = await createIssueArtifact(key, { content, name: "plan.md" });
   await putPlan(
     key,
-    TASKS.map(({ id, needs }) => ({ id, needs, steps: [...STEPS] })),
+    tasks.map(({ id, needs }) => ({ id, needs: [...needs], steps: [...STEPS] })),
     artifact.id
   );
   const implementer = {
@@ -195,7 +173,7 @@ test("an issue whose own read and plan show no work never opens a place for the 
 }) => {
   await createProject({ key: "PTS", name: "Plan timeline small" });
   const { key } = await createIssue({ project: "PTS", title: "Rename a flag" });
-  await createIssueArtifact(key, { content: "Rename the flag and its help.\n", name: "plan.md" });
+  await createIssueArtifact(key, { content: fixture("paragraphs").markdown, name: "plan.md" });
   await page.addInitScript(() => {
     const watch = new MutationObserver(() => {
       if (document.querySelector('[data-testid="plan-timeline-place"]') === null) return;
