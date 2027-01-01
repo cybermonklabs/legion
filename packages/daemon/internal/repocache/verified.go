@@ -139,6 +139,8 @@ func (c *cache) checkHistory(ctx context.Context) {
 	c.verifyHistory(ctx)
 }
 
+var forcedCheckDelay = func(bool) time.Duration { return 0 }
+
 func (c *cache) verifyHistory(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -150,6 +152,7 @@ func (c *cache) verifyHistory(ctx context.Context) {
 		return
 	}
 	recorded := c.verified.Load()
+	time.Sleep(forcedCheckDelay(recorded == nil))
 	started := time.Now()
 	snapshot, how, checked, err := c.historyChecked(ctx, recorded)
 	if err != nil {
