@@ -1,5 +1,5 @@
 import { inheritedPriorityWords } from "../../issue/issue-priority";
-import { DELIVERY_STATE_WORDS } from "../../issue-page/page-words";
+import { DELIVERY_WORDS } from "../../issue-page/delivery-words";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
 import { issueKeyPattern } from "../../refs/page-routes";
@@ -658,7 +658,7 @@ function outcomeWords(outcome: Delivered["outcome"]): string {
     case "unknown":
       return DELIVERY_NOT_KNOWN;
     default:
-      return DELIVERY_STATE_WORDS[outcome];
+      return DELIVERY_WORDS[outcome];
   }
 }
 
@@ -669,7 +669,7 @@ function deliveredWords(delivered: readonly Delivered[]): string {
   }
   if (more.length === 0) {
     return only.outcome === "failed"
-      ? DELIVERY_STATE_WORDS.failed
+      ? DELIVERY_WORDS.failed
       : `${outcomeWords(only.outcome)}, not undone`;
   }
   const said = delivered

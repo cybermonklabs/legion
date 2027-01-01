@@ -57,7 +57,7 @@ test("Contents stays within the visible body and reaches its last entry", async 
               Number.parseFloat(style.paddingRight)
             );
           });
-          console.log("CONTENTS_LAYOUT " + JSON.stringify({ ...size, box, readingWidth, scroll }));
+          console.log(`CONTENTS_LAYOUT ${JSON.stringify({ ...size, box, readingWidth, scroll })}`);
           await page.screenshot({
             animations: "disabled",
             path: info.outputPath(`${size.width}-contents.png`),
