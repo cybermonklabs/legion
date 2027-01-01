@@ -150,7 +150,8 @@ func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgrap
 // closedTaskDecision names each own task of a closed issue that the decision releases, and each it keeps,
 // with why. A stop releases every task; the close releases each task but a retro's, an open retro after
 // the close's worker's and a production check's that continues after the close, which a cancel or a release
-// under way still releases.
+// under way still releases. A cancelled task is released because Dispatch cancelled it, also where the close
+// releases it in any case, as the task of a retro worker whose claim is over.
 func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, workers map[string]claim.Token) (released, kept []string) {
 	releases := make(map[string]bool)
 	for _, action := range actions {
@@ -170,7 +171,7 @@ func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, worke
 			switch {
 			case facts.Stopped:
 				why = "the issue is stopped"
-			case exempt && slot.Cancelled:
+			case slot.Cancelled:
 				why = "Dispatch cancelled the task"
 			case exempt:
 				why = "its release is under way"
