@@ -222,6 +222,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A call that goes by the last finished list, such as a receipt, reads the record before the copy instead.
   Whoever takes up an entry that somebody else has left unfinished writes that into the copy first, so of two calls at once only one notes its loss.
   A call that goes on with its own entry after another write of the record does the same, so it leaves the record alone where somebody else has finished that entry meanwhile.
+  Its answer then names the gap that they have noted for the entry, as if the call had noted it itself.
   The write that notes it also names what was lost: the new identity of a store, or in `noted_list_lost` and `noted_list_again` the number of the list.
   So a call that has read the older copy at the same moment finds the loss noted, brings the copy up to date and tells nothing; a lost `base` that a program names comes with a gap at each call all the same.
   A number of a store counts only under the identity of the store under which it was read.
@@ -1091,6 +1092,13 @@ The six share one module, which pins their dependency versions, and one image; t
   The Legion daemon of a project that the reader does not see is the system actor `dispatch` in a block too.
   The list asks which agents its reader sees in its own transaction, since many lists that each waited for a second pooled connection could wait for each other.
   After a question that fails, the list asks no more, and it hides every agent that it has no answer about, except the reader itself.
+
+- An unpaged issue list of 4,000 issues or more writes its first 50 issues early, since its readers wait for its first byte.
+  The list of one priority does so only from 12,000 issues, since its readers wait for its last byte and the early block costs it one more planning of the statement that reads the values beside the issues.
+  A list whose first block holds 500 issues or more encodes and compresses each of its blocks in two or three parts at one time, and its handler waits for all of them before it writes, so an issue of the first block that does not encode is still refused before the first byte.
+  A list takes at most three CPUs at one time, so that it leaves most of production's to other requests.
+  The last block gives the list's connection back before its parts start.
+  The parts join into one gzip member (`wirekit.GzipMember`), since a browser ignores what follows the first one.
 
 - Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
   The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
@@ -3969,6 +3977,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
+  That question alone decides, so a limited member gets the history of an agent of their own, as they get its live view.
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
   Access can end while the agent answers, so a page of history and a stop ask once more after the request to the agent, whether it answered or not, with the caller's projects read again (`ViewerAfterWait`).
   A broadcast asks again in the same way after the listener has answered for its sessions, and leaves out one that the sender lost as it leaves out one that is not live (`SeesAgentsAfterWait`, `internal/dispatch/api/core/agents.go`).
@@ -4011,11 +4020,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A `session_id` that must stand is then `""` or `null`, never left out where a reader takes that for "nobody": the controller of a project, the session of a step, the recipient of a delivery.
   On the same condition, a frame leaves out the `attempt` of a `step.recorded`, because the listener cannot count the runs that the session sees.
   `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
+  Dispatch's event lists and its live socket leave out the entry of each holder that the reader does not see, so a role that only such an agent holds reads as vacant there, as in the reads of the holders.
+  The event stores one holder for each role, so a role with a hidden holder and a visible one can have no holder in the event, while the reads name the visible one.
   A session that a post's own text or address names stays.
   The agent that acted for a person is such a session too, because an `act` has no place for its project: its `session` becomes `dispatch`, without proof, title, directory or token, wherever an actor stands (`contracts.RedactDispatchActors`), and only that agent reads its own id.
   `dispatch` there says that the frame does not tell the agent; Dispatch's API tells it to a reader who may see it.
   An answer of that API names an agent by its id and its kind to every reader of what it wrote, and one layer of the route table takes the `origin` and the `project` of an agent that the reader does not see out of the encoded answer, and the id, the name and the scopes of its token out of an `act` (`hideAgentOrigins`, `internal/dispatch/api/actor_origins.go`).
-  The Legion daemon of a project is the exception, because its id holds the project's key: where it stands as an actor, a reader who does not see the project gets the system actor `dispatch`, and `dispatch` as the session of an `act` (`contracts.DispatchAgents.HideOrigins`).
+  The reads that list who holds or held a role of an issue (`role-holder-set`, `role-holder-session-set`, `runs` and `collaborators`, and the v1 forms) leave out each agent that the reader does not see (`SessionHidden`, `internal/dispatch/api/core/actor_origins.go`).
+  The list of one session per role is made from the rest, so a role that only such an agent holds reads as vacant.
+  The comment about a send that reached no holder of its role gives a cause only in Dispatch's own words, and points to the server's log for any other (`rolesend.Account.Own`), because everybody who reads the issue reads it, and a text of Envoy, of the listener or of a failed try can name the agent that holds the role.
+  The Legion daemon of a project is the exception to the rule of ids, because its id holds the project's key: where it stands as an actor, a reader who does not see the project gets the system actor `dispatch`, and `dispatch` as the session of an `act` (`contracts.DispatchAgents.HideOrigins`).
   A field that holds that id and no more holds `dispatch` for such a reader, and so does a sentence that Dispatch writes about the holder of a claim (`core.ActorToldTo`).
   The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
 
@@ -4089,6 +4103,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The recipients that a write's answer names follow what its caller may see, also when the write is sent again (`recipientsShown`, `internal/dispatch/api/core/write_recipients.go`): an agent or a role that the caller does not see is left out, and one that the caller's own comment or message is addressed to stays, without a `session_id`.
   A notice that Dispatch writes within that write is not the caller's own, so a recipient of it that the caller does not see is left out too.
+  An agent whose person may not see the item's project gets no copy (`access.CopiesOutOfSight`), so the answer does not name it among the followers, and a role that it holds reads `will_keep`, without a `session_id`.
   Which sessions get a copy does not depend on that answer.
 
 - A notice to agents is cut before Dispatch sends it: while a project is private, an agent that a record places in a private project (`access.HiddenSessionClause`) leaves without its `origin` for every reader, a member of that project too (`access.NoticesWithoutHiddenOrigins`).
@@ -4284,6 +4299,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each release reads only outcomes with its own fields, and an outcome that another release wrote is unreadable to it.
   A repeat of such a send hears that nobody can say, and the copy cannot end until the outcome is 72 hours old.
   A read passes over that copy, since nobody can say how it ended, and hands out the other messages of the role.
+  A read passes over a copy whose outcome the store keeps and cannot read in the same way: three spoiled values, or a block that the stream's leader cannot open.
   So all replicas of the role service run releases with the same fields of the outcome.
   A move to a release that changes them, or back over such a release, takes that stall for each message whose outcome is still kept.
 
