@@ -24,9 +24,11 @@ type RowSecurityMetadata struct {
 	Placement    RowSecurityPlacement
 	Source       bool
 	CopyColumns  []string
+	Policies     []RowSecurityPolicy
 }
 
-// RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key and provenance metadata for table.
+// RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance and policy metadata for
+// table.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
 	entry, found := classes[table]
 	if !found {
@@ -38,8 +40,8 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if entry.TargetOnly && !entry.sourceRuled() {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s keeps only its target, and its source is not settled", table)
 	}
-	if !entry.sourceRuled() && slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
-		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
+	if !entry.sourceRuled() && entry.OfRepository {
+		return RowSecurityMetadata{}, fmt.Errorf("row security: %s belongs to the project of its repository, and no relation records that project", table)
 	}
 	if table == "search_records" || table == "search_opened_hits" {
 		return searchRecordMetadata(classes, table), nil
@@ -47,9 +49,14 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if len(entry.CustomKeyColumns) != 0 {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s lacks specialized metadata", table)
 	}
+	policies, err := rowSecurityPolicies(classes, table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
+	}
 	metadata := RowSecurityMetadata{
-		Columns: RowSecurityColumns(classes, table),
-		Source:  entry.Source,
+		Columns:  RowSecurityColumns(classes, table),
+		Policies: policies,
+		Source:   entry.Source,
 	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
@@ -109,7 +116,8 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 
 func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
 	metadata := RowSecurityMetadata{
-		Columns: RowSecurityColumns(classes, table),
+		Columns:  RowSecurityColumns(classes, table),
+		Policies: searchRecordPolicies(table),
 		Complete: `filter_project_keys is not null and array_position(filter_project_keys, null) is null` +
 			` and not ('' = any(filter_project_keys)) and filter_projects_truncated is not null and names_project is not null` +
 			` and maker_key is not null and maker_key <> '' and (maker_project_key is null or maker_project_key <> '')`,
