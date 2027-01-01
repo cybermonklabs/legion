@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -442,8 +444,12 @@ func TestClaimsSearchForThemselvesWhereNoWalkCanBegin(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	far := keepFarFromTheirCursors(t, harness, "kept-no-walk", 0, 2)
+	if _, err := harness.client.JS().Publish("notifications.team.filler", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
 	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
 	reads.Fail(bustest.LastRead, bus.KeptTopicPrefix+">", -1)
+	reads.Damage(bus.KeptTopicPrefix+">", streamLastSeq(t, harness.client))
 	clk := clocktest.New(time.Now())
 	walking := *far.lane.deps.delivery
 	walking.client, walking.clock = setupPublishTestClientOn(t, reads.URL()), clk
@@ -974,7 +980,7 @@ func TestAFailedWalkReplacesOnlyTheFormerOnesThatItCovers(t *testing.T) {
 	keepUnended(t, harness.client, "kept-fails-last")
 	var last atomic.Uint64
 	reads.FailWhere(func(read bustest.StoredRead) bool {
-		return read.Kind == bustest.NextRead && read.Seq == last.Load()+1
+		return read.Kind == bustest.NextRead && read.Seq > last.Load()
 	})
 	sweep := newKeptRoleSweep()
 	for _, seq := range []uint64{second, first, first} {
@@ -1066,6 +1072,149 @@ func TestAClaimOnAListenerWithoutTheLeaseHasTheKeptMessagesWalkedForIt(t *testin
 			}
 			if row.active {
 				requireStandbyBeforeBind(t, listener)
+			}
+		})
+	}
+}
+
+type sweptRole struct {
+	copies   []uint64
+	cursor   uint64
+	claim    uint64
+	wakes    []string
+	forwards uint64
+}
+
+func readSweptRole(t *testing.T, client *bus.Client, role, holder string) sweptRole {
+	t.Helper()
+	ctx, lane := testwait.Context(t), keptLane{role: role}
+	copies, err := readStored(ctx, client, lane.subject())
+	if err != nil {
+		t.Fatalf("read the kept copies of role %s: %v", role, err)
+	}
+	cursor, err := client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+	if err != nil {
+		t.Fatalf("read the cursor of role %s: %v", role, err)
+	}
+	claims, err := client.JS().KeyValue(bus.RoleClaimBucket)
+	if err != nil {
+		t.Fatalf("open the role claims: %v", err)
+	}
+	read := sweptRole{cursor: cursor.Sequence, forwards: storedForwards(t, client, contracts.LegacyAgentSubject(holder))}
+	for _, stored := range copies {
+		read.copies = append(read.copies, stored.Sequence)
+	}
+	for _, wake := range sweptRoleWakes(t, client, role) {
+		read.wakes = append(read.wakes, wake.DedupeKey)
+	}
+	claim, err := claims.Get(store.RoleClaimKeyOf(role))
+	if err == nil {
+		read.claim = claim.Revision()
+	} else if !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("read the claim of role %s: %v", role, err)
+	}
+	return read
+}
+
+func passKeptWalks(t *testing.T, listener *listenertest.Listener) {
+	t.Helper()
+	planned := func(after time.Time) time.Time {
+		return testwait.Until(t, "the walks' loop to plan the pass after its last one", func() (time.Time, bool) {
+			armed := listener.Control.NamedClock(t, observationKeptWalksClockName).Armed
+			if len(armed) == 0 {
+				return time.Time{}, false
+			}
+			return armed[len(armed)-1], armed[len(armed)-1].After(after)
+		})
+	}
+	due := planned(time.Time{})
+	for range 2 {
+		listener.Control.SetNamedClock(t, observationKeptWalksClockName, due)
+		due = planned(due)
+	}
+}
+
+func TestAListenerWithoutTheLeaseMakesNoneOfTheSweepsWrites(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		active bool
+	}{
+		{name: "before its first bind"},
+		{name: "beside the listener that holds the lease", active: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const unheld, held, holder, machine = "no-lease-unheld", "no-lease-held", "ses_no_lease_held", "no-lease"
+			uri, binary, ownClock := testnats.URL(t), moveListenerBinary(t), observationKeptWalksSetting+"=1"
+			var active *listenertest.Listener
+			if row.active {
+				active = startMoveListenerOf(t, binary, uri, machine, false, ownClock)
+			}
+			listener := launchMoveListenerOf(t, binary, uri, machine, true, ownClock)
+			if !row.active {
+				listener.Control.AwaitReached(t, 0, initialBindHold(t, listener))
+			}
+			client := connectPublisher(t, uri)
+			registerAsTheClientDoes(t, listener.Port, consumerRegistration(holder, "epoch-1"))
+			if _, _, err := listenertest.OpenRoleRegistry(t, client.Conn).SetRole(holder, machine, held, false); err != nil {
+				t.Fatalf("store the claim of %s by %s: %v", held, holder, err)
+			}
+			for _, role := range []string{unheld, held} {
+				ended := keepUnended(t, client, role)
+				writeCursor(t, client, role, bus.KeptRoleCursor{Kept: ended}, 0)
+				keepUnended(t, client, role)
+				keepUnended(t, client, role)
+			}
+			read := func() map[string]sweptRole {
+				t.Helper()
+				return map[string]sweptRole{unheld: readSweptRole(t, client, unheld, holder), held: readSweptRole(t, client, held, holder)}
+			}
+			before := read()
+			walked := func(by *listenertest.Listener) int64 {
+				t.Helper()
+				return counterValue(t, processMetrics(by.Port)(t), "envoy_role_kept_sweep_walked_total")
+			}
+			requireNoSweep := func() {
+				t.Helper()
+				if read := walked(listener); read > 0 {
+					t.Errorf("the passes that came due read %d kept copies for a sweep, want none", read)
+				}
+			}
+
+			passKeptWalks(t, listener)
+
+			requireNoSweep()
+			if after := read(); !reflect.DeepEqual(after, before) {
+				t.Errorf("the passes that came due took what a sweep writes from %+v to %+v, want no write", before, after)
+			}
+
+			sweeping := listener
+			if row.active {
+				requireStandbyBeforeBind(t, listener)
+				sweeping = active
+			} else {
+				releaseFirstBind(t, listener)
+			}
+			after := testwait.Until(t, "the writes of the sweep that the listener with the lease makes", func() (map[string]sweptRole, bool) {
+				passKeptWalks(t, sweeping)
+				if row.active {
+					passKeptWalks(t, listener)
+				}
+				now := read()
+				return now, len(now[unheld].wakes) != 0 && now[held].forwards >= 2 && now[held].cursor != before[held].cursor
+			})
+			if wakes := after[unheld].wakes; after[held].forwards != 2 || len(slices.Compact(slices.Sorted(slices.Values(wakes)))) != len(wakes) {
+				t.Errorf("the sweep handed over %d copies of 2 and raised the wakes %v, want each once", after[held].forwards, wakes)
+			}
+			if read := walked(sweeping); read <= 0 {
+				t.Errorf("the listener with the lease counts %d kept copies that its sweep read, want some", read)
+			}
+			if after[unheld].claim != 0 {
+				t.Errorf("the sweep gave role %s, which no session claimed, the claim at revision %d", unheld, after[unheld].claim)
+			}
+			if row.active {
+				requireNoSweep()
 			}
 		})
 	}

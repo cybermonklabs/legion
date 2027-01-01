@@ -43,7 +43,8 @@ const (
 
 	kindUnknown = "kind_unknown"
 
-	endsPoolSize = 3
+	endsPoolSize       = 3
+	connectionsOfALook = 1
 
 	cutSignedIn = "broker: the login that cuts NATS connections signed in"
 	cutOfOne    = "broker: cut a NATS connection"

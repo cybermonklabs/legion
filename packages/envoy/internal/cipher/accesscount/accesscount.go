@@ -29,6 +29,15 @@ func Person(login string) Name { return Name{Kind: "person", Name: fold.Login(lo
 
 func Project(key string) Name { return Name{Kind: "project", Name: key} }
 
+// Question is what Dispatch's answer about project rests on: the losses of project and, where the
+// question names a person, of person.
+func Question(project, person string) []Name {
+	if person == "" {
+		return []Name{Project(project)}
+	}
+	return []Name{Project(project), Person(person)}
+}
+
 // Seen is what one decision has read: the count that it first read for each name, and whether an
 // answer that it uses was asked at another count.
 type Seen struct {

@@ -97,7 +97,7 @@ func ConsumerRepairs() []string {
 }
 
 func Presence() []string {
-	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*")
+	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
@@ -111,9 +111,10 @@ func Presence() []string {
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
-// records (Presence), of which Host holds none and Dispatch the two
-// reads alone: the role service judges a role's holder by its record, so a user a host's sessions
-// share may write none, and a listener under either set registers no session. The direct Send
+// records and of the one record that says that the listeners run (Presence), of which Host holds none
+// and Dispatch the two reads alone: the role service judges a role's holder by its record, so a user a
+// host's sessions share may write none, and a listener under either set registers no session. The direct
+// Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
 // and last the listener's one call to the role service, the read of the successors of a role's holder
 // (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
@@ -1101,12 +1102,16 @@ const AuditSubject = "$JS.EVENT.ADVISORY.API"
 
 const AuditReadInbox = ReplyRoot + "._audit_read"
 
+// AccountInfo is the subject of the request for an account's JetStream usage. It changes nothing, and
+// nats-server publishes an audit event for it, with or without a reply subject.
+const AccountInfo = jsAPI + "INFO"
+
 // AuditRead is the audit reader's grant. Each audit event holds a request, its answer, and the
 // caller's user, host and connection name, so the grant reads other clients' requests in every
-// project. The reader publishes nothing: the publish entry is there because nats-server reads an
-// empty allow list as every subject.
+// project. The one request that it may make is AccountInfo, which has a hub that nobody else asks
+// publish an audit event. The reader names no reply subject with it, and may subscribe to none.
 func AuditRead() Permissions {
-	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+	return Permissions{Publish: []string{AccountInfo, AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
 }
 
 // AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create

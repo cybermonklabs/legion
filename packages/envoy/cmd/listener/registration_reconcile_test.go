@@ -515,7 +515,7 @@ func TestARegistrationsOptionalProofReadSharesItsFinalDeadline(t *testing.T) {
 				storeOptions: []store.OpenOption{store.WithBucketWrap(rows.wrap)},
 				knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(streams.wrap)},
 			})
-			c.a.relays.setOwned(false)
+			c.a.relays.clearOwned(nil)
 			c.a.deps.clock, c.a.deps.registrationBudget = clk, budget
 			s := newCauseSession(t, "proof_bound", topic)
 			s.caller = &ciphertoken.Caller{

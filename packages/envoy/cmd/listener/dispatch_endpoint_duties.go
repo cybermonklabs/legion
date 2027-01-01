@@ -40,7 +40,7 @@ func serveDispatchEndpoint(ctx context.Context, d *listenerDeps, logger *logging
 		if err != nil {
 			return call.badRequest(err)
 		}
-		return call.settle(listInterests(d, request))
+		return call.settle(listInterests(ctx, d, request))
 	case native.DispatchEndpointInterestsUnfollow:
 		request, err := listenerwire.DecodeInterestsUnfollowRequest(data)
 		if err != nil {
@@ -90,8 +90,8 @@ func (c endpointCall) settle(outcome string, body any, err error) endpointCall {
 	return c.unavailable(listenerwire.DispatchUnavailableFailed, err)
 }
 
-func listInterests(d *listenerDeps, request listenerwire.InterestsListRequest) (string, any, error) {
-	rows, err := listedInterests(d.registry, d.sessions, d.known, nil, request.Subject)
+func listInterests(ctx context.Context, d *listenerDeps, request listenerwire.InterestsListRequest) (string, any, error) {
+	rows, err := listedInterests(ctx, d.registry, d.sessions, d.known, nil, request.Subject)
 	const outcome = listenerwire.DispatchOutcomeInterests
 	return outcome, listenerwire.InterestsListAnswer{RequestID: request.RequestID, Outcome: outcome, Interests: rows}, err
 }
@@ -186,7 +186,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case "":
 	case listenerwire.DispatchOutcomeUnknown:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{
-			Error: noLiveSession(d.sessions, nil, request.SessionID, target.entry, target.state).Error,
+			Error: noLiveSession(ctx, d.sessions, nil, request.SessionID, target.entry, target.state).Error,
 		})
 	default:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal})
@@ -220,7 +220,7 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	answer := listenerwire.SendsResolveAnswer{RequestID: request.RequestID}
 	resolved := listenerwire.ResolvedSession{
 		SessionID: request.SessionID, State: listenerwire.ResolvedUnknown,
-		LastSeen: lastSeenOf(d.sessions, nil, request.SessionID, target.entry),
+		LastSeen: lastSeenOf(ctx, d.sessions, nil, request.SessionID, target.entry),
 		Title:    target.entry.Title, Capabilities: append([]string{}, target.entry.Capabilities...),
 	}
 	switch {

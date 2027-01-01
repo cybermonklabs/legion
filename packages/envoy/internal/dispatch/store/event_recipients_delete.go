@@ -25,25 +25,32 @@ const deleteUnlistedRowsSQL = `
 		 where r.comment_id is null and (r.addressee_kind = 'role' or not r.person_words)
 		   and r.event_id <= (` + newestEventBeforeSQL + `)
 		   and e.published_at is not null and e.created_at < $1
+		   and not exists (select from event_recipients_written w where w.event_id = r.event_id)
 		 limit $2
 	)
 	delete from event_recipients r using doomed d
 	 where r.event_id = d.event_id and r.addressee_kind = d.addressee_kind and r.addressee = d.addressee`
 
-// DeleteUnlistedRecipients deletes, unlistedRecipientsBatch rows a statement, the event_recipients
-// rows of an event about no comment that the answers view can never list, a role's and every row of
-// an event that is no person's words (event_recipients_deletable), and then the marks
-// (event_recipients_written), each of an event that is published and was created before before, and
-// answers how many it deleted. Each row with a comment_id, one of an event about a comment, stays for
-// good, whoever wrote the comment. A write's recipients answer reads the mark and the rows only when
-// an Idempotency-Key replays it, within contracts.IdempotencyKeyTTL of the key's row, which is made
-// before its write, so a caller's before is past that window. An event still unpublished keeps its
-// rows and its mark, which its publish reads. Each statement reads events no newer than
-// newestEventBeforeSQL's, and the pass goes on until a statement deletes fewer than its batch or
-// stop answers true before the next one. The next pass goes on from there.
+// DeleteUnlistedRecipients deletes, unlistedRecipientsBatch rows a statement, the marks
+// (event_recipients_written) and then the event_recipients rows of an event about no comment that
+// the answers view can never list, a role's and every row of an event that is no person's words
+// (event_recipients_deletable), each of an event that is published and was created before before,
+// and answers how many it deleted. Each row with a comment_id, one of an event about a comment,
+// stays for good, whoever wrote the comment.
+// The marks go first, and the rows of an event that still has its mark stay, so that no mark is ever
+// left without its rows, whether the pass stops or an event is published while it runs: such an
+// event would read as one that goes to nobody.
+//
+// A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays it.
+// A key answers for contracts.IdempotencyKeyTTL from its row, which is made before its write, so a
+// caller's before is past that window. The key of a checked admission answers longer, while its
+// issue is in progress: after the pass its answer looks the recipients up, as for an event with no
+// mark.
+// An event still unpublished keeps its rows and its mark, which its publish reads. Each statement
+// reads events no newer than newestEventBeforeSQL's, and the pass goes on until a statement deletes
+// fewer than its batch or stop answers true before the next one. The next pass goes on from there.
 func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time, stop func() bool) (deleted int64, err error) {
 	for _, step := range []struct{ what, statement string }{
-		{"the rows no answers read lists", deleteUnlistedRowsSQL},
 		{"the marks", `
 			with doomed as (
 				select w.event_id
@@ -54,6 +61,7 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 				 limit $2
 			)
 			delete from event_recipients_written w using doomed d where w.event_id = d.event_id`},
+		{"the rows no answers read lists", deleteUnlistedRowsSQL},
 	} {
 		for !stop() {
 			tag, err := pool.Exec(ctx, step.statement, before, unlistedRecipientsBatch)

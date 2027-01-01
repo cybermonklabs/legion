@@ -148,6 +148,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Behind its own last letter each goes on where it wrote, and both words stay whole, in whichever order.
   The earlier end of a selection stays in front of its first letter, so a selection holds its words and no others, and the next key takes those alone.
 
+- The selection that a person's own edit saves with its step of the shared Undo is held in the same way, so the one that comes back holds no letter that somebody else has written behind it since (`holdThePlaceOfAnUndo`, `src/caret-through-their-changes.ts`).
+  The step that an Undo or a Redo itself saves, and the two places that a list key saves, are not held.
+  The page holds it once, as it writes the step: a view that is updated without a change writes again, and by then the step's own words are gone.
+  A bare caret keeps the place that y-prosemirror saves, because one held in front of somebody else's words makes the next key write those words anew, and what is typed into them at that moment is lost.
+  An error while it holds a place is caught: Yjs calls `beforeTransaction` outside its own `try`, so an error there leaves the document's transaction open, and the page sends nothing any more.
+
 - What a page writes goes into Yjs at the caret, also beside an equal letter (`textChange` in the patch of `y-prosemirror`).
   A comparison of two texts cannot tell a space typed in front of a space from one typed behind it, and the caret stays behind the letter that the page wrote.
   Where the caret stands in another text, or the letters do not fit it, the comparison is y-prosemirror's own.

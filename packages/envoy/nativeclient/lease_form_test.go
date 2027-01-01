@@ -368,12 +368,7 @@ func TestLeaseK5EighthALookBesideAnOpenReleaseEndsNoWish(t *testing.T) {
 			t.Fatalf("by force %t: the host has heard %+v", byForce, h.lease.heard)
 		}
 		h.answered(first, leaseAnswer{result: "done"}, scriptTime(35))
-		look := h.goesAt(35, "read")
-		if due := h.dueAt(35); due.call.verb != "" || !byForce && !due.at.Equal(scriptTime(40)) {
-			t.Fatalf("by force %t: beside the look %+v", byForce, due)
-		}
-		h.answered(look, leaseOf(leaseHolder{}, 1), scriptTime(35.25))
-		h.answered(h.goesAt(35.25, "claim"), leaseHeldAnswer(2), scriptTime(35.5))
+		h.servesUntil(35, 41, map[string]leaseAnswer{"read": leaseOf(leaseHolder{}, 1), "claim": leaseHeldAnswer(2)})
 		h.heardLast(heardHeld, leaseHolder{})
 		h.knows(leaseOurs, 2)
 	}
@@ -382,20 +377,25 @@ func TestLeaseK5EighthALookBesideAnOpenReleaseEndsNoWish(t *testing.T) {
 func TestLeaseK13TwentiethAnotherProcessTakesTheRoleBehindTheHolderOfALook(t *testing.T) {
 	twin, other := leaseHolder{session: "me", process: "before"}, leaseHolder{session: "C", process: "c"}
 	for _, isHeld := range []bool{false, true} {
-		h := newLeaseHand(t)
-		if isHeld {
-			h = newHeldLease(t, 1)
+		for _, asked := range []float64{10.25, 12, 14.75, 15} {
+			h := newLeaseHand(t)
+			if isHeld {
+				h = newHeldLease(t, 1)
+			}
+			h.claim(false, scriptTime(10))
+			claim := h.goesAt(10, "claim")
+			h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(asked)), leaseOf(other, 2), scriptTime(15.25))
+			if isHeld {
+				h.heardLast(heardLost, other)
+			}
+			if !h.isWishOpen() && asked < 15 {
+				t.Fatalf("held before %t: a read from %v ends the wish, and the claim of 10 can still win", isHeld, asked)
+			}
+			h.answered(claim, refusalBy(twin), scriptTime(16))
+			h.answered(h.goesAt(16, "claim"), refusalBy(twin), scriptTime(16.25))
+			h.heardLast(heardPending, twin)
+			h.nextClaimAt(16.25, 21.25)
 		}
-		h.claim(false, scriptTime(10))
-		claim := h.goesAt(10, "claim")
-		h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(15)), leaseOf(other, 2), scriptTime(15.25))
-		if isHeld {
-			h.heardLast(heardLost, other)
-		}
-		h.answered(claim, refusalBy(twin), scriptTime(16))
-		h.answered(h.goesAt(16, "claim"), refusalBy(twin), scriptTime(16.25))
-		h.heardLast(heardPending, twin)
-		h.nextClaimAt(16.25, 21.25)
 	}
 }
 
