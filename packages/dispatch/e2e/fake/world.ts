@@ -102,6 +102,14 @@ export function world(given: WorldInput = {}): World {
   };
 }
 
+export function issuesOf(given: World): Issue[] {
+  const held = new Map<string, Issue>();
+  for (const issue of [...given.issues, ...given.threads.map((thread) => thread.issue)]) {
+    if (!held.has(issue.key)) held.set(issue.key, issue);
+  }
+  return [...held.values()];
+}
+
 type AgentSessionInput = Pick<AgentSession, "session_id" | "title"> & Partial<AgentSession>;
 
 export function agentSession(given: AgentSessionInput): AgentSession {

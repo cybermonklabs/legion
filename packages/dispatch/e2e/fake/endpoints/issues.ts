@@ -25,7 +25,8 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import type { Issue, World } from "../world";
+import { type Issue, issuesOf, type World } from "../world";
+import { issueTabReads } from "./issue-tabs";
 import { issueAskRow } from "./threads";
 
 type IssueLifecycle =
@@ -48,10 +49,7 @@ const issueMarks = new WeakMap<World, Map<string, IssueMark>>();
 const MAX_INTEGER_COLUMN = 2_147_483_647;
 
 export function scenarioIssue(world: World, key: string): Issue | undefined {
-  return (
-    world.issues.find((held) => held.key === key) ??
-    world.threads.find((thread) => thread.issue.key === key)?.issue
-  );
+  return issuesOf(world).find((held) => held.key === key);
 }
 
 function createdAt(world: World, key: string): string {
@@ -550,4 +548,5 @@ export const issueEndpoints: readonly Endpoint[] = [
   issueMessages,
   issueMessage,
   handoff,
+  ...issueTabReads(specOf),
 ];

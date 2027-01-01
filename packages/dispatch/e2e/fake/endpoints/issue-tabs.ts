@@ -1,0 +1,247 @@
+import type { ErrorBody } from "@legion/contracts";
+
+import type { Result } from "../../../web/src/api/paths";
+import type { ArtifactWithTrees } from "../../../web/src/api/types";
+import {
+  type Answer,
+  answers,
+  type Endpoint,
+  getEndpoint,
+  named,
+  singleQuery,
+  UnmodelledQuery,
+  UnmodelledRequest,
+} from "../endpoint";
+import { type Issue, issuesOf, type World } from "../world";
+
+type DocumentRead = Result<"/api/v1/me/documents/{id}/read", "get">;
+
+interface SpecVersion {
+  readonly number: number;
+  readonly size: number;
+  readonly created_at: string;
+}
+
+export type SpecArtifact = Omit<ArtifactWithTrees, "version_count" | "versions"> & {
+  readonly version_count: number;
+  readonly versions: readonly SpecVersion[];
+};
+
+interface HeldSpec {
+  readonly issue: Issue;
+  readonly artifact: SpecArtifact;
+  readonly latest: SpecVersion;
+  readonly text: string;
+}
+
+const MAX_INTEGER_COLUMN = 2_147_483_647;
+
+const documentReads = new WeakMap<World, Map<string, DocumentRead>>();
+
+function refusal(code: string, error: string, status: number): Answer {
+  return answers({ code, error } satisfies ErrorBody, status);
+}
+
+function issueOf(world: World, key: string | undefined): Issue {
+  const issue = issuesOf(world).find((held) => held.key === key);
+  if (issue === undefined) throw new UnmodelledRequest("issue absent from the fixture");
+  return issue;
+}
+
+export function issueTabReads(
+  artifactOf: (world: World, issue: Issue) => SpecArtifact | undefined
+): readonly Endpoint[] {
+  function held(world: World, issue: Issue | undefined): HeldSpec | undefined {
+    const artifact = issue === undefined ? undefined : artifactOf(world, issue);
+    const latest = artifact?.versions.at(-1);
+    if (issue?.spec === undefined || artifact === undefined || latest === undefined) {
+      return undefined;
+    }
+    return { artifact, issue, latest, text: issue.spec.text };
+  }
+
+  function specOfIssue(world: World, key: string | undefined): HeldSpec {
+    const issue = issueOf(world, key);
+    const spec = held(world, issue);
+    if (spec === undefined)
+      throw new UnmodelledRequest(`${issue.key} holds no spec in the fixture`);
+    return spec;
+  }
+
+  function document(world: World, id: string | undefined): HeldSpec {
+    const spec = held(
+      world,
+      issuesOf(world).find((issue) => id !== undefined && issue.spec?.id === id)
+    );
+    if (spec === undefined) throw new UnmodelledRequest("document absent from the fixture");
+    return spec;
+  }
+
+  const text: Endpoint = getEndpoint("/api/v1/artifacts/{id}/text", (world, ask) => {
+    const { artifact, latest, text: markdown } = document(world, named(text, ask).id);
+    return {
+      asks: [],
+      markdown,
+      token: `${artifact.id}:${latest.number}`,
+      unsettled: false,
+      version: latest.number,
+    };
+  });
+
+  const blocks: Endpoint = getEndpoint(
+    "/api/v2/artifacts/{id}",
+    (world, ask) => {
+      if (ask.query.getAll("include").join(",") !== "blocks") {
+        throw new UnmodelledQuery("expected include=blocks");
+      }
+      const { artifact, latest } = document(world, named(blocks, ask).id);
+      return {
+        blocks: [],
+        created_at: artifact.created_at,
+        created_by: artifact.created_by,
+        id: artifact.id,
+        issue_key: artifact.issue_key,
+        kind: artifact.kind,
+        latest_version: latest.number,
+        latest_version_at: latest.created_at,
+        latest_version_size: latest.size,
+        name: artifact.name,
+        primary: artifact.primary,
+        project: artifact.project,
+        ref_key: artifact.ref_key,
+        session_id: artifact.session_id,
+        slug: artifact.slug,
+        unsettled: null,
+        version_count: artifact.version_count,
+      };
+    },
+    ["include"]
+  );
+
+  const readMark: Endpoint = getEndpoint("/api/v1/me/documents/{id}/read", (world, ask) => {
+    const { artifact } = document(world, named(readMark, ask).id);
+    return (
+      documentReads.get(world)?.get(artifact.id) ?? {
+        artifact_id: artifact.id,
+        read_at: null,
+        version: null,
+      }
+    );
+  });
+
+  const markRead: Endpoint = {
+    answer: (world, ask) => {
+      let input: unknown;
+      try {
+        input = JSON.parse(ask.body?.toString("utf8") ?? "");
+      } catch {
+        throw new UnmodelledRequest("expected a JSON body");
+      }
+      if (typeof input !== "object" || input === null || Array.isArray(input)) {
+        throw new UnmodelledRequest("expected a JSON object");
+      }
+      const { version } = input as { version?: unknown };
+      if (version !== undefined && version !== null && !Number.isSafeInteger(version)) {
+        throw new UnmodelledRequest("expected version as a whole number");
+      }
+      if (typeof version !== "number" || version < 0 || version > MAX_INTEGER_COLUMN) {
+        return refusal(
+          "INVALID_STATE",
+          `version must be a whole number from 0 to ${MAX_INTEGER_COLUMN}`,
+          400
+        );
+      }
+      const { artifact } = document(world, named(markRead, ask).id);
+      const mark: DocumentRead = {
+        artifact_id: artifact.id,
+        read_at: new Date().toISOString(),
+        version,
+      };
+      const marks = documentReads.get(world) ?? new Map<string, DocumentRead>();
+      documentReads.set(world, marks);
+      marks.set(artifact.id, mark);
+      return answers(mark satisfies Result<"/api/v1/me/documents/{id}/read", "put">);
+    },
+    method: "PUT",
+    path: "/api/v1/me/documents/{id}/read",
+  };
+
+  const coverage: Endpoint = getEndpoint("/api/v1/issues/{key}/coverage", (world, ask) => {
+    const spec = specOfIssue(world, named(coverage, ask).key);
+    if (spec.text.includes(":::requirement")) {
+      throw new UnmodelledRequest("the fake reads no requirement block of a spec");
+    }
+    return {
+      gaps: ["the spec marks no requirements"],
+      has_plan: false,
+      issue: spec.issue.key,
+      requirements: [],
+      spec_artifact_id: spec.artifact.id,
+    };
+  });
+
+  const specMarks: Endpoint = {
+    answer: (world, ask) => {
+      const view = ask.query.getAll("view");
+      if (view.length === 0) {
+        throw new UnmodelledQuery("expected view=spec-marks");
+      }
+      if (view.length > 1 || view[0] !== "spec-marks") {
+        return refusal("INVALID_QUERY", "view must be given once, as spec-marks", 400);
+      }
+      issueOf(world, named(specMarks, ask).key);
+      return answers({
+        decisions: [],
+        document: null,
+        entries: [],
+        open_questions: [],
+      } satisfies Result<"/api/v1/issues/{key}/decisions", "get">);
+    },
+    method: "GET",
+    path: "/api/v1/issues/{key}/decisions",
+    queries: ["view"],
+  };
+
+  const handoffs: Endpoint = getEndpoint("/api/v1/issues/{key}/handoffs", (world, ask) => {
+    issueOf(world, named(handoffs, ask).key);
+    return [];
+  });
+
+  const results: Endpoint = getEndpoint(
+    "/api/v1/issues/{key}/results",
+    (world, ask) => {
+      if (
+        singleQuery(ask, "results") !== "standing" ||
+        singleQuery(ask, "comparisons") !== "none"
+      ) {
+        throw new UnmodelledQuery("expected results=standing and comparisons=none");
+      }
+      const issue = issueOf(world, named(results, ask).key);
+      return { checks: [], issue: issue.key, verification_artifact_id: "" };
+    },
+    ["comparisons", "results"]
+  );
+
+  const architectureSources: Endpoint = getEndpoint(
+    "/api/v1/projects/{key}/architecture-sources",
+    (world, ask) => {
+      const { key } = named(architectureSources, ask);
+      if (!world.projects.some((project) => project.key === key)) {
+        throw new UnmodelledRequest("project absent from the fixture");
+      }
+      return [];
+    }
+  );
+
+  return [
+    text,
+    blocks,
+    readMark,
+    markRead,
+    coverage,
+    specMarks,
+    handoffs,
+    results,
+    architectureSources,
+  ];
+}

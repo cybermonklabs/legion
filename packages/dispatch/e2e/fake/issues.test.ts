@@ -567,3 +567,166 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
   expect(seen.checked).toBe(16);
   expect(seen.unanswered).toHaveLength(5);
 });
+
+const SHELL_SPECS = [
+  ["CORE-12", "019a2c01-0000-7000-8000-00000000d012"],
+  ["INFRA-7", "019a2c01-0000-7000-8000-00000000e007"],
+  ["CORE-9", "019a2c01-0000-7000-8000-00000000d009"],
+] as const;
+
+test("the Dashboard and Spec tab reads answer each issue of the shell that has a spec, from the world, on the contract", async () => {
+  const { running, world: given } = shell();
+
+  for (const [key, spec] of SHELL_SPECS) {
+    const text = given.issues.find((issue) => issue.key === key)?.spec?.text ?? "";
+    expect(await call(running, "GET", `/api/v1/artifacts/${spec}/text`)).toEqual({
+      body: { asks: [], markdown: text, token: `${spec}:1`, unsettled: false, version: 1 },
+      status: 200,
+    });
+    const blocks = await call(running, "GET", `/api/v2/artifacts/${spec}?include=blocks`);
+    expect(blocks).toMatchObject({
+      body: {
+        blocks: [],
+        id: spec,
+        issue_key: key,
+        latest_version: 1,
+        latest_version_size: Buffer.byteLength(text),
+        primary: true,
+        ref_key: `${key}/spec`,
+        slug: "spec",
+        version_count: 1,
+      },
+      status: 200,
+    });
+    const project = key.split("-")[0];
+    expect(await call(running, "GET", `/api/v1/projects/${project}/architecture-sources`)).toEqual({
+      body: [],
+      status: 200,
+    });
+    expect(await call(running, "GET", `/api/v1/issues/${key}/handoffs`)).toEqual({
+      body: [],
+      status: 200,
+    });
+    expect(
+      await call(running, "GET", `/api/v1/issues/${key}/results?results=standing&comparisons=none`)
+    ).toEqual({ body: { checks: [], issue: key, verification_artifact_id: "" }, status: 200 });
+    expect(await call(running, "GET", `/api/v1/issues/${key}/coverage`)).toEqual({
+      body: {
+        gaps: ["the spec marks no requirements"],
+        has_plan: false,
+        issue: key,
+        requirements: [],
+        spec_artifact_id: spec,
+      },
+      status: 200,
+    });
+    expect(await call(running, "GET", `/api/v1/issues/${key}/decisions?view=spec-marks`)).toEqual({
+      body: { decisions: [], document: null, entries: [], open_questions: [] },
+      status: 200,
+    });
+    expect(await call(running, "GET", `/api/v1/me/documents/${spec}/read`)).toEqual({
+      body: { artifact_id: spec, read_at: null, version: null },
+      status: 200,
+    });
+  }
+  expect(await report(running)).toEqual({ checked: 24, offContract: [], unanswered: [] });
+});
+
+test("the Dashboard and Spec tab reads leave unanswered what the world does not hold", async () => {
+  const spec = "019a2c01-0000-7000-8000-00000000d001";
+  const running = fake(
+    issueEndpoints,
+    world({
+      issues: [
+        { key: "CORE-1", project: "CORE", spec: { id: spec, text: "# One\n" }, title: "Spec" },
+        { key: "CORE-2", project: "CORE", title: "No spec" },
+        {
+          key: "CORE-3",
+          project: "CORE",
+          spec: {
+            id: "019a2c01-0000-7000-8000-00000000d003",
+            text: ":::requirement{#r1}\nA.\n:::\n",
+          },
+          title: "Requirements",
+        },
+      ],
+      projects: [project({ key: "CORE" })],
+    })
+  );
+  const unknown = "019a2c01-0000-7000-8000-00000000dfff";
+
+  for (const path of [
+    `/api/v1/artifacts/${unknown}/text`,
+    `/api/v2/artifacts/${unknown}?include=blocks`,
+    `/api/v2/artifacts/${spec}?include=text`,
+    `/api/v1/me/documents/${unknown}/read`,
+    "/api/v1/issues/CORE-9/handoffs",
+    "/api/v1/issues/CORE-9/results?results=standing&comparisons=none",
+    "/api/v1/issues/CORE-1/results",
+    "/api/v1/projects/INFRA/architecture-sources",
+    "/api/v1/issues/CORE-2/coverage",
+    "/api/v1/issues/CORE-3/coverage",
+    "/api/v1/issues/CORE-1/decisions",
+    "/api/v1/issues/CORE-9/decisions?view=spec-marks",
+  ]) {
+    expect({ path, status: (await call(running, "GET", path)).status }).toEqual({
+      path,
+      status: 501,
+    });
+  }
+  expect(
+    (await call(running, "PUT", `/api/v1/me/documents/${unknown}/read`, { body: { version: 1 } }))
+      .status
+  ).toBe(501);
+  expect(await call(running, "GET", "/api/v1/issues/CORE-2/decisions?view=spec-marks")).toEqual({
+    body: { decisions: [], document: null, entries: [], open_questions: [] },
+    status: 200,
+  });
+  const seen = await report(running);
+  expect(seen.offContract).toEqual([]);
+  expect(seen.unanswered.length).toBe(13);
+});
+
+test("the Spec tab's reads refuse as Dispatch refuses a version and a view", async () => {
+  const { running } = shell();
+  const [key, spec] = SHELL_SPECS[0];
+  const version = "version must be a whole number from 0 to 2147483647";
+
+  for (const body of [{}, { version: null }, { version: -1 }, { version: 2_147_483_648 }]) {
+    expect(await call(running, "PUT", `/api/v1/me/documents/${spec}/read`, { body })).toEqual({
+      body: { code: "INVALID_STATE", error: version },
+      status: 400,
+    });
+  }
+  for (const view of ["view=all", "view=spec-marks&view=spec-marks"]) {
+    expect(await call(running, "GET", `/api/v1/issues/${key}/decisions?${view}`)).toEqual({
+      body: { code: "INVALID_QUERY", error: "view must be given once, as spec-marks" },
+      status: 400,
+    });
+  }
+  expect(await call(running, "GET", `/api/v1/me/documents/${spec}/read`)).toMatchObject({
+    body: { version: null },
+  });
+  expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
+});
+
+test("a read-mark PUT is read back for its document and its person alone", async () => {
+  const { running } = shell();
+  const [[, spec], [, other]] = SHELL_SPECS;
+
+  const put = await call(running, "PUT", `/api/v1/me/documents/${spec}/read`, {
+    body: { version: 1 },
+  });
+
+  expect(put).toMatchObject({ body: { artifact_id: spec, version: 1 }, status: 200 });
+  expect(typeof (put.body as { read_at: unknown }).read_at).toBe("string");
+  expect(await call(running, "GET", `/api/v1/me/documents/${spec}/read`)).toEqual(put);
+  expect(await call(running, "GET", `/api/v1/me/documents/${other}/read`)).toEqual({
+    body: { artifact_id: other, read_at: null, version: null },
+    status: 200,
+  });
+  expect(await call(running, "GET", `/api/v1/me/documents/${spec}/read`, { login: "bob" })).toEqual(
+    { body: { artifact_id: spec, read_at: null, version: null }, status: 200 }
+  );
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+});
