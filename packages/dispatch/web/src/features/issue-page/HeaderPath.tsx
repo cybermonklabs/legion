@@ -31,17 +31,16 @@ function AncestorLink({
   const title = parent ? ancestor.title : undefined;
   return (
     <Link
-      className={`${CONTROL_TARGET} min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
+      className={`${CONTROL_TARGET} inline-flex min-w-0 items-baseline gap-1 ${linkHoverText}`}
       to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
       {...authorText}
     >
-      {ancestor.key}
+      <span className="shrink-0 underline underline-offset-2">{ancestor.key}</span>
       {title === undefined ? null : (
         <>
-          {" "}
           <span
             aria-hidden="true"
-            className={`whitespace-nowrap no-underline max-[761px]:hidden ${pageInkText}`}
+            className={`min-w-0 truncate max-[761px]:hidden ${pageInkText}`}
             {...{ [PATH_TITLE_ATTRIBUTE]: "" }}
           >
             {chipWords(title, PARENT_TITLE_LIMIT)}
@@ -66,10 +65,10 @@ export function HeaderPath({
   const { drawn, folded } = foldAncestors(ancestors, open);
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs font-medium max-[761px]:flex-nowrap ${pageQuietText}`}
+      className={`flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs font-medium ${pageQuietText}`}
       data-testid="issue-path"
     >
-      <span className="min-w-0 [overflow-wrap:anywhere] max-[761px]:hidden" {...authorText}>
+      <span className="shrink-0 max-[761px]:hidden" {...authorText}>
         {project}
       </span>
       <span className="contents max-[761px]:hidden">
@@ -77,7 +76,7 @@ export function HeaderPath({
       </span>
       {drawn.map((ancestor, index) => (
         <span
-          className="flex min-w-0 items-center gap-x-1.5 max-[761px]:shrink-0"
+          className={`flex items-center gap-x-1.5 ${index === drawn.length - 1 ? "min-w-0" : "shrink-0"}`}
           key={ancestor.key}
         >
           <AncestorLink ancestor={ancestor} parent={index === drawn.length - 1} />
