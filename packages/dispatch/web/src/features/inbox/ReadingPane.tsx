@@ -113,7 +113,7 @@ function ApprovalFoot({
   ask: InboxRow;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   return (
     <ApprovalRequestReview
       artifact={artifact}
@@ -403,7 +403,7 @@ function ApprovalBody({
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
   const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   const opensOn = askedHere === undefined ? documentToOpen(documents, artifactId) : undefined;
   if (opensOn !== undefined) setAsked({ artifactId: opensOn, askId: ask.id });
   const pickedId = askedHere?.artifactId ?? artifactId;

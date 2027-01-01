@@ -423,6 +423,7 @@ filegroup(
 filegroup(
     name = "reads_scripts_search_measure",
     srcs = [
+        "keyset_step.go",
         "migrations/20261222010748_artifact_versions_text_form.up.sql",
         "migrations/20261222010749_artifact_version_text_functions.up.sql",
     ],

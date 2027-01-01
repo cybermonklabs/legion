@@ -85,6 +85,7 @@ go_test(
         "block_copies_rule_test.go",
         "block_copies_test.go",
         "block_text_reads_test.go",
+        "bounded_walk_test.go",
         "census_decisions_test.go",
         "census_document_blocks_test.go",
         "census_hooks_test.go",
