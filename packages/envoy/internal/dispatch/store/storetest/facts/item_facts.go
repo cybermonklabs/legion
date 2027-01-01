@@ -38,6 +38,29 @@ func DropHandWrittenRows(t testing.TB, database Execer) {
 	byHand(t, database, `drop schema by_hand cascade`)
 }
 
+// LendHandWrittenRows loads HandWrittenRows for the rows that a seed writes, and takeBack drops them
+// again. A database that has them already keeps them. PostgreSQL drops no trigger of a table that
+// still owes a deferred check, so takeBack makes the transaction that it runs in check at once. A
+// transaction that failed takes them back by itself.
+func LendHandWrittenRows(ctx context.Context, database Execer) (takeBack func(context.Context) error, err error) {
+	held, err := database.Exec(ctx, `select from pg_namespace where nspname = 'by_hand'`)
+	if err != nil {
+		return nil, fmt.Errorf("look for the facts of hand-written rows: %w", err)
+	}
+	if held.RowsAffected() > 0 {
+		return func(context.Context) error { return nil }, nil
+	}
+	if _, err := database.Exec(ctx, HandWrittenRows); err != nil {
+		return nil, fmt.Errorf("load the facts of hand-written rows: %w", err)
+	}
+	return func(ctx context.Context) error {
+		if _, err := database.Exec(ctx, `set constraints all immediate; drop schema by_hand cascade`); err != nil {
+			return fmt.Errorf("drop the facts of hand-written rows: %w", err)
+		}
+		return nil
+	}, nil
+}
+
 // Settle puts a question in state with this answer and this resolution, each a JSON text or a value
 // that encodes as one, or nil for none.
 func Settle(t testing.TB, database Execer, askID, state string, answer, resolution any) {
@@ -100,4 +123,16 @@ func LetRowsDiffer(t testing.TB, database Execer) {
 			byHand(t, database, "drop trigger if exists "+trigger+" on public."+table)
 		}
 	}
+}
+
+// EmptyAnswers takes the answer and the resolution out of the row of every question and leaves them in
+// the graph, so a test can show that a read takes them from there. It also drops the checks that hold a
+// row's state to them.
+func EmptyAnswers(t testing.TB, database Execer) {
+	t.Helper()
+	byHand(t, database, `
+		alter table public.asks drop constraint if exists asks_answer_state_check, drop constraint if exists asks_resolution_state_check;
+		alter table public.asks disable trigger user;
+		update public.asks set answer = null, resolution = null;
+		alter table public.asks enable trigger user`)
 }

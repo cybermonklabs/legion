@@ -136,9 +136,7 @@ func heldOf(ask, value string) string {
 // that is not answered.
 func AnswerOf(ask string) string { return heldOf(ask, `held.answer`) }
 
-// HeldOf is the ask's answer and its resolution as the graph holds them, in one JSON object with a
-// null for what the ask does not have.
-func HeldOf(ask string) string {
+func heldPairOf(ask string) string {
 	return heldOf(ask, `jsonb_build_object('answer', held.answer, 'resolution', held.resolution)`)
 }
 
@@ -152,10 +150,8 @@ func answerWordsOf(ask string) string {
 		where f.asserted) end`
 }
 
-// PastHeldOf is HeldOf in a read at a past time, and null in a read of the present. It stands beside
-// NodeAnswerColumn, which gives no fact at a past time.
-func PastHeldOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + HeldOf(ask) + ` end`
+func pastHeldPairOf(ask string) string {
+	return `case when ` + ask + `.node_kind is null then ` + heldPairOf(ask) + ` end`
 }
 
 // withdrawnOf is the test that the close of its issue closed the ask.

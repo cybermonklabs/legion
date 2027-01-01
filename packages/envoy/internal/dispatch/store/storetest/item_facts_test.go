@@ -270,14 +270,15 @@ func TestAHandWrittenRowGetsANodeUnlessItsStatementNamesOne(t *testing.T) {
 		t.Errorf("a server that forgets the node gets %d nodes and %d facts from the fixture, want none", nodes, facts)
 	}
 	for _, next := range []struct {
-		id, columns, values string
-		want                bool
+		id, columns, values, body string
+		want                      bool
 	}{
-		{"0a000000-0000-4000-8000-000000000002", "", "", true},
-		{"0a000000-0000-4000-8000-000000000003", ", node_kind", ", null", false},
+		{"0a000000-0000-4000-8000-000000000002", "", "", "Here.", true},
+		{"0a000000-0000-4000-8000-000000000003", ", node_kind", ", null", "Here.", false},
+		{"0a000000-0000-4000-8000-000000000004", "", "", "What is node_kind?", true},
 	} {
 		if _, err := tx.Exec(t.Context(), `insert into comments (id, issue_key, author, body`+next.columns+`)
-			values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Here.'`+next.values+`)`, next.id); err != nil {
+			values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', '`+next.body+`'`+next.values+`)`, next.id); err != nil {
 			t.Fatalf("insert a later comment of the transaction: %v", err)
 		}
 		var given bool
@@ -285,7 +286,7 @@ func TestAHandWrittenRowGetsANodeUnlessItsStatementNamesOne(t *testing.T) {
 			t.Fatalf("look for the node of the later comment: %v", err)
 		}
 		if given != next.want {
-			t.Errorf("a later comment of the transaction whose statement names the columns body%s has a node: %t, want %t", next.columns, given, next.want)
+			t.Errorf("a later comment %q of the transaction whose statement names the columns body%s has a node: %t, want %t", next.body, next.columns, given, next.want)
 		}
 	}
 }

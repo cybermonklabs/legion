@@ -243,7 +243,7 @@ const backlinkSeen = "$3"
 // table does, and from the moment it names one the tuples do (migration 20261109215947). The
 // two sets never overlap, because the writer that states a row's tuples names its node on the
 // row in the same transaction, and the store's reading answers a tuple only while the row that
-// names it carries its node (projectionCarries). graph_edges carries both tests the same way, so
+// names it carries its node (blockRefCarries). graph_edges carries both tests the same way, so
 // an arm of this count answers exactly what the view's arm answers at every instant, including
 // for the rows a previous release wrote and for a block past the address bound, which name no
 // node and are answered by the table for as long as that is so, and for a row a previous release
@@ -251,22 +251,11 @@ const backlinkSeen = "$3"
 // moment, in the view and here (backlinkArm.named).
 func rowNamesNoNode(column string) string { return column + ` is null` }
 
-// projectionCarries is the join the store's reading of a moved kind makes to its projection row:
-// the tuple at alias counts only while a row of table names the node it comes from, fromKind as
-// a literal so the probe reads that table's (node_kind, node_address) index. A build of the
-// release before this one deletes a row and appends no retraction, so the tuple outlives the row,
-// and only the row can say the edge still stands; that build may also write the row again with
-// no node, which its table's arm then answers alone. graph_edges' tuple arm makes the same join
-// (migrations 20261109215947 and 20261125163553).
-func projectionCarries(table, fromKind, alias string) string {
-	return `exists (select 1 from ` + table + ` projected
-		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id)`
-}
-
-// blockRefCarries is projectionCarries for a link, whose projection row is the block_refs row of
-// the pair: the same node, kind and far end as the tuple at alias. The node is fromKind's: a
-// block's own link, or an answered ask's shaped, whose block_refs row names the ask's node
-// (migration 20261125163553).
+// blockRefCarries is the join the store's reading of a link makes to its projection row, the
+// block_refs row of the pair: the same node, kind and far end as the tuple at alias. A build that
+// deletes the row and appends no retraction leaves the tuple, so only the row can say that the
+// link still stands. The node is fromKind's: a block's own link, or an answered ask's shaped,
+// whose block_refs row names the ask's node (migration 20261125163553).
 func blockRefCarries(fromKind, alias string) string {
 	return `exists (select 1 from block_refs projected
 		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id
@@ -431,14 +420,6 @@ type backlinkArm struct {
 	addressIs string
 	where     string
 	toID      string
-	// projected and tupleKind are how the arm reads an edge the node and tuple store now
-	// writes: projected is the node_kind column of the arm's own row, which the arm answers
-	// only while it is null, and tupleKind the kind the store states the edge under.
-	// projectedIn is the table that row is in, which the store's reading joins
-	// (projectionCarries). An arm that names none of them reads its own table alone.
-	projected   string
-	tupleKind   string
-	projectedIn string
 	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
 	// its node, as the view's two arms over that table do. A row that names one counts only while
 	// that node is not gone, tested with its visibility in one read (liveVisibleNode).
@@ -451,10 +432,8 @@ type backlinkArm struct {
 }
 
 // sql is the arm as the count reads it for target, keyed on the addresses bound as $1 and
-// narrowed to the sources the acting credential may see. An arm over a kind the store writes
-// is two reads, the table's and the store's, the first over the rows that name no node and the
-// second over what the store holds, exactly as graph_edges holds the two arms it answers that
-// kind from; an arm of the store alone is the store's read and nothing else (storedSQL).
+// narrowed to the sources the acting credential may see. An arm of the store alone is the store's
+// read and nothing else (storedSQL).
 func (a backlinkArm) sql(target backlinkTarget) string {
 	if len(a.storedFrom) > 0 {
 		return a.storedSQL(target)
@@ -467,12 +446,6 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 		}
 		where += address + a.addressIs
 	}
-	if a.projected != "" {
-		if where != "" {
-			where += ` and `
-		}
-		where += rowNamesNoNode(a.projected)
-	}
 	if where != "" {
 		where += ` and `
 	}
@@ -480,35 +453,12 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	if a.named != "" {
 		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
 	}
-	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
-	if a.tupleKind == "" {
-		return read
-	}
-	return read + ` union all ` + a.tupleSQL(target)
-}
-
-// tupleSQL is the arm's reading of the store: the current relations of this arm's kind pointing at
-// the addresses bound as $1, read once for each address (currentRelations, through readOnce). Its
-// last tests are the view's own three rules over the node the tuple comes from: an edge is the
-// newest tuple of its own while that one asserts, it counts only while the projection row that
-// names the node carries it (projectionCarries), and a node whose state is gone holds none, the
-// last taken with the registry's predicate for that node kind out of one read of its row
-// (liveVisibleNode), so a node the acting person may not see raises no count.
-func (a backlinkArm) tupleSQL(target backlinkTarget) string {
-	where := `r.asserted`
-	if a.addressIs != "" {
-		where += ` and r.to_id` + a.addressIs
-	}
-	where += ` and ` + projectionCarries(a.projectedIn, a.fromKind, "r") +
-		` and ` + liveVisibleNode(a.fromKind, `r.from_id`)
-	return target.readOnce(func(toIDIs string) string {
-		return currentRelationsFrom(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.tupleKind+`'`)
-	}, where)
+	return `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
 }
 
 // storedSQL is an arm of the store alone (storedFrom): the current relations of the arm's kind
 // pointing at the addresses bound as $1 out of a node of one of its kinds, read once for each
-// address as tupleSQL reads them (currentRelations, through readOnce), each kept while its newest
+// address (currentRelations, through readOnce), each kept while its newest
 // tuple asserts, with the view's two rules over the node each comes from and no projection row to
 // consult. A source is read under the kind the store keys it by and counted under the kind the
 // graph addresses it by (graphstore.AddressKindSQL), so a finding of a lens, a block row whose id
@@ -594,8 +544,6 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: graphstore.TuplePartOf, storedFrom: []string{graphstore.KindConstraint, graphstore.KindLens}},
 	},
 	"artifact": {
-		// graph_tuples_as_of_in: the document that an ask or a comment quotes, and the one that holds
-		// it. The view also looks for the row of the ask or the comment, which no server removes.
 		{kind: graphstore.TupleAnchoredTo, storedFrom: []string{graphstore.KindAsk, graphstore.KindComment}},
 		{kind: graphstore.TupleOwnedBy, storedFrom: []string{graphstore.KindAsk, graphstore.KindComment}},
 		// The view addresses an artifact by artifacts.ref_key, so this arm starts at artifacts through
@@ -652,7 +600,6 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "issue", fromID: `m.issue_key`},
 	},
 	"session": {
-		// graph_tuples_as_of_in: the asks that the session follows.
 		{kind: graphstore.TupleFollowedBy, storedFrom: []string{graphstore.KindAsk}},
 		// graph_tuples_as_of_in: what a session wrote of the kinds the view answers its
 		// authored_by from.

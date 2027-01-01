@@ -3,8 +3,8 @@
 -- asks.FollowedBy. It is for a database of tests or of a seed, and never for a test of what the
 -- server or a migration writes. To load it again replaces it.
 --
--- A statement that names node_kind says itself which node its row has, and each insert of the server
--- does. Its rows stay as they are, so a server that forgets a node is not hidden.
+-- A statement that names the column node_kind says itself which node its row has, and each insert of the
+-- server does. Its rows stay as they are, so a server that forgets a node is not hidden.
 --
 -- The facts name no event (source_event 0), and the links in a row's words are not among them.
 
@@ -168,7 +168,7 @@ end $$;
 
 create function by_hand.read_statement() returns trigger language plpgsql as $$
 begin
-  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* '\mnode_kind\M')::text, true);
+  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* ('insert\s+into\s+(public\.)?' || tg_table_name || '\s*\([^)]*\mnode_kind\M'))::text, true);
   return null;
 end $$;
 
@@ -197,7 +197,11 @@ begin
     new.node_address := new.ask_id::text;
     return new;
   end if;
-  if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then return new; end if;
+  if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then
+    new.node_kind := item;
+    new.node_address := new.id::text;
+    return new;
+  end if;
   if item = 'ask' then block := new.block_artifact_id; end if;
   documents := by_hand.documents_of(new.anchor, new.artifact_id, block);
   if exists (select from unnest(documents) document where octet_length(document.to_id) > 1024) then return new; end if;

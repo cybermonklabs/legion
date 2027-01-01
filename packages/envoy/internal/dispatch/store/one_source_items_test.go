@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,24 +47,6 @@ func actsOf(t *testing.T, database *Store, ask string) string {
 	return acts
 }
 
-func migrationText(t *testing.T, database *Store, version int) (string, *pgx.Conn) {
-	t.Helper()
-	files, err := fs.Glob(migrationFiles, "migrations/"+strconv.Itoa(version)+"_*.up.sql")
-	if err != nil || len(files) != 1 {
-		t.Fatalf("the files of migration %d: %q, %v", version, files, err)
-	}
-	text, err := fs.ReadFile(migrationFiles, path.Clean(files[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrating, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = migrating.Close(context.WithoutCancel(t.Context())) })
-	return string(text), migrating
-}
-
 func migrateOlderRows(t *testing.T, database *Store) {
 	t.Helper()
 	if err := database.migrate(t.Context(), migrationsThrough(t, migrationBefore(t, itemsFactsCorrected))); err != nil {
@@ -76,7 +58,11 @@ type stoppedMigration struct{ name, write, want string }
 
 func requireStops(t *testing.T, database *Store, version int, cases []stoppedMigration) {
 	t.Helper()
-	text, migrating := migrationText(t, database, version)
+	text, err := MigrationText(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrating := connectForTest(t, t.Context(), database)
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			tx, err := migrating.Begin(t.Context())
@@ -148,7 +134,7 @@ func TestOneSourceFactsStopTheMigrationAtAFactThatTheReleaseBeforeWrites(t *test
 		{"follows of questions under words", linkSQL("ask", "word", "followed_by", "session", "s1") + linkSQL("ask", "word", "followed_by", "session", "s2") + linkSQL("ask", "another", "followed_by", "session", "s1"),
 			`followed questions whose id is no uuid: 2, the first by id: another, word`},
 		{"a mention under a word", linkSQL("ask", "word", "mentions", "session", "s1"), ``},
-		{"two comments without a node", `delete from graph_nodes where kind = 'comment' and id in ('` + factsComment + `', '` + factsDirectPost + `')`,
+		{"two comments without a node", `update comments set node_kind = null, node_address = null where id in ('` + factsComment + `', '` + factsDirectPost + `'); delete from graph_nodes where kind = 'comment' and id in ('` + factsComment + `', '` + factsDirectPost + `')`,
 			withoutNode(2, factsComment, factsDirectPost)},
 		{"more comments without a node than the message names", `insert into comments (id, artifact_id, body, author, created_at)
 			select ('` + manyComments + `' || lpad(n::text, 12, '0'))::uuid, '` + factsDocument + `', 'b', ` + authorAndTimeGiven + ` from generate_series(21, 1, -1) n`,
@@ -232,45 +218,63 @@ func secondAnswerSQL() string {
 		answerFactSQL(factsAsk, "answered_at", "two", 3, true) + answerFactSQL(factsAsk, "answer_act", factsSecondAct, 3, true)
 }
 
+// TestOneSourceFactsLetAnAnswerBesideTheCorrectionStand has an answer without an act too: a server that read the
+// facts before the correction ends no act that the correction states.
 func TestOneSourceFactsLetAnAnswerBesideTheCorrectionStand(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, migrationBefore(t, itemsAnswerActCorrected))
-	seedUnstatedAct(t, database)
-	answering, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = answering.Rollback(context.WithoutCancel(t.Context())) }()
-	if _, err := answering.Exec(t.Context(), secondAnswerSQL()); err != nil {
-		t.Fatal(err)
-	}
-	database.locking.RetryBudget = time.Millisecond
-	err = database.migrate(t.Context(), migrationsThrough(t, itemsAnswerActCorrected))
-	if state := ReadSQLState(err); !state.Is(pgerrcode.LockNotAvailable) || !strings.HasPrefix(state.PgError().Message, "could not obtain lock on row") {
-		t.Fatalf("beside an open answer the correction ends with %v, want it refused at once with %s", err, pgerrcode.LockNotAvailable)
-	}
-	var applied bool
-	if err := database.Pool.QueryRow(t.Context(), `select exists (select from schema_migrations where version = $1)`, itemsAnswerActCorrected).Scan(&applied); err != nil {
-		t.Fatal(err)
-	}
-	if acts := actsOf(t, database, factsAsk); applied || acts != "" {
-		t.Errorf("the refused correction left its version behind: %t, and these facts: %q", applied, acts)
-	}
+	for _, test := range []struct{ name, last, refusal, want string }{
+		{"written before the correction", ``, "could not obtain lock on row", secondAnswerActs},
+		{"only read before the correction", answeredRowSQL(factsAsk, `{}`) + answerFactSQL(factsAsk, "answered_at", "two", 3, true), "items_follow_graph: a save holds ", ``},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openMigratedTestStore(t, migrationBefore(t, itemsAnswerActCorrected))
+			seedUnstatedAct(t, database)
+			answering, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = answering.Rollback(context.WithoutCancel(t.Context())) }()
+			if test.last != "" {
+				err = LockOwners(t.Context(), answering, IssueOwner("BAR-1"))
+			} else {
+				_, err = answering.Exec(t.Context(), secondAnswerSQL())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			database.locking.RetryBudget = time.Millisecond
+			err = database.migrate(t.Context(), migrationsThrough(t, itemsAnswerActCorrected))
+			if state := ReadSQLState(err); !state.Is(pgerrcode.LockNotAvailable) || !strings.HasPrefix(state.PgError().Message, test.refusal) {
+				t.Fatalf("beside an open answer the correction ends with %v, want it refused at once with %s: %s", err, pgerrcode.LockNotAvailable, test.refusal)
+			}
+			var applied bool
+			if err := database.Pool.QueryRow(t.Context(), `select exists (select from schema_migrations where version = $1)`, itemsAnswerActCorrected).Scan(&applied); err != nil {
+				t.Fatal(err)
+			}
+			if acts := actsOf(t, database, factsAsk); applied || acts != "" {
+				t.Errorf("the refused correction left its version behind: %t, and these facts: %q", applied, acts)
+			}
 
-	pausing := &actsWhileTheRunnerPauses{Clock: clock.Real(), act: func() {
-		if err := answering.Commit(t.Context()); err != nil {
-			t.Error(err)
-		}
-	}}
-	database.locking.RetryBudget, database.locking.Clock = 0, pausing
-	if err := database.migrate(t.Context(), migrationsThrough(t, itemsAnswerActCorrected)); err != nil {
-		t.Fatal(err)
-	}
-	if pausing.pauses != 1 {
-		t.Errorf("the runner paused %d times, want once, until the answer was stored", pausing.pauses)
-	}
-	if acts := actsOf(t, database, factsAsk); acts != secondAnswerActs {
-		t.Errorf("the graph has\n%s\nwant\n%s", acts, secondAnswerActs)
+			pausing := &actsWhileTheRunnerPauses{Clock: clock.Real(), act: func() {
+				if _, err := answering.Exec(t.Context(), test.last); err != nil {
+					t.Error(err)
+				}
+				if err := answering.Commit(t.Context()); err != nil {
+					t.Error(err)
+				}
+			}}
+			database.locking.RetryBudget, database.locking.Clock = 0, pausing
+			if err := database.migrate(t.Context(), migrationsThrough(t, itemsAnswerActCorrected)); err != nil {
+				t.Fatal(err)
+			}
+			if pausing.pauses != 1 {
+				t.Errorf("the runner paused %d times, want once, until the answer was stored", pausing.pauses)
+			}
+			if acts := actsOf(t, database, factsAsk); acts != test.want {
+				t.Errorf("the graph has\n%s\nwant\n%s", acts, test.want)
+			}
+		})
 	}
 }
 
@@ -278,7 +282,11 @@ func TestOneSourceFactsLetAnAnswerBeforeTheLockStand(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, itemsAnswerActCorrected))
 	seedUnstatedAct(t, database)
-	text, migrating := migrationText(t, database, itemsAnswerActCorrected)
+	text, err := MigrationText(itemsAnswerActCorrected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrating := connectForTest(t, t.Context(), database)
 	if count := strings.Count(text, lockDiffering); count != 1 {
 		t.Fatalf("the correction locks the questions in %d places, want one", count)
 	}
@@ -351,7 +359,7 @@ func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
 	execFixture(t, t.Context(), database, "write the posts as an older server spells them",
 		itemNodeSQL("comment", stored(capital))+statedDocumentSQL("comment", stored(capital), "owned_by")+commentRowSQL(stored(capital), authorAndTimeGiven)+
 			itemNodeSQL("ask", stored(plain))+statedDocumentSQL("ask", stored(plain), "anchored_to")+
-			`insert into asks (id, issue_key, question, block_id, block_artifact_id, author, created_at) values ('`+stored(plain)+`', 'BAR-1', 'q', 'q9', '`+factsDocument+`', `+authorAndTimeGiven+`);`+
+			`insert into asks (id, node_kind, node_address, issue_key, question, block_id, block_artifact_id, author, created_at) values ('`+stored(plain)+`', 'ask', '`+stored(plain)+`', 'BAR-1', 'q', 'q9', '`+factsDocument+`', `+authorAndTimeGiven+`);`+
 			strings.Join(links, "")+strings.Join(mentions, ""))
 	linksOf := func(where string) string {
 		t.Helper()
@@ -400,9 +408,7 @@ func seedAnswers(t *testing.T, database *Store) {
 		insert into ask_followers (ask_id, session_id, since, node_kind, node_address) values
 			('`+factsAnsweredAsk+`', 'reader', '`+factsAskedAt+`', 'ask', '`+factsAnsweredAsk+`');`+
 		ask(factsResolvedAsk, "resolved")+answerFactSQL(factsResolvedAsk, "resolution", `{"kind":"withdrawn","at":"2026-12-01T10:01:00.123456789Z"}`, 1, true)+`
-		update asks set state = 'resolved', resolution = '{"at":"2026-12-01T10:01:00.123456789Z","kind":"withdrawn"}' where id = '`+factsResolvedAsk+`';
-		update comments set node_kind = 'comment', node_address = id::text;
-		update asks set node_kind = 'ask', node_address = id::text`)
+		update asks set state = 'resolved', resolution = '{"at":"2026-12-01T10:01:00.123456789Z","kind":"withdrawn"}' where id = '`+factsResolvedAsk+`'`)
 }
 
 func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
@@ -421,7 +427,7 @@ func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 	requireStops(t, database, itemsCompared, []stoppedMigration{
 		{"every row equal to the graph", `select 1`, ``},
 		{"a comment without a node", `update comments set node_kind = null, node_address = null` + comment + `; delete from graph_nodes` + comment,
-			`comment ` + factsComment + ` has no node; comment ` + factsComment + ` has no node_kind`},
+			`comment ` + factsComment + ` has no node`},
 		{"another author of a comment", `update comments set author = '{}'` + comment, commentDiffers + `author`},
 		{"another time of a comment", `update comments set created_at = now()` + comment, commentDiffers + `created_at`},
 		{"another document of a comment", `update comments set artifact_id = '` + factsOtherDocument + `' where id = '` + factsDocumentComment + `'`,
@@ -429,9 +435,10 @@ func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 		{"another quoted document of a comment", `update comments` + otherDocument(factsOtherDocument) + comment, commentDiffers + `anchor`},
 		{"everything of a comment", `update comments set author = '{}', created_at = now(), artifact_id = '` + factsDocument + `', issue_key = null, anchor = null` + comment,
 			commentDiffers + `author, created_at, artifact_id, anchor`},
-		{"a comment that is not marked", `update comments set node_kind = null, node_address = null` + comment, `comment ` + factsComment + ` has no node_kind`},
+		{"a comment that names no node", `update comments set node_kind = null, node_address = null` + comment, commentDiffers + `node_kind, node_address`},
+		{"a comment that names the node of another one", `update comments set node_address = '` + factsDirectPost + `'` + comment, commentDiffers + `node_address`},
 		{"a question without a node", `update asks set node_kind = null, node_address = null` + ask + `; delete from graph_nodes` + ask,
-			`question ` + factsAsk + ` has no node; question ` + factsAsk + ` has no node_kind`},
+			`question ` + factsAsk + ` has no node`},
 		{"another author of a question", `update asks set author = '{}'` + ask, askDiffers + `author`},
 		{"another time of a question", `update asks set created_at = now()` + ask, askDiffers + `created_at`},
 		{"another state of a question", `update asks set state = 'resolved', resolution = '{}'` + ask, askDiffers + `state; question ` + factsAsk + ` is answered otherwise in the graph: resolution`},
@@ -451,7 +458,8 @@ func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 		{"a missing quoted document of a question in a block that quotes nothing", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/a", false) +
 			documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/gone", true), `question ` + factsBlockAsk + ` differs from the graph: anchor`},
 		{"a follow of no question", linkSQL("ask", "word", "followed_by", "session", "reader"), ``},
-		{"a question that is not marked", `update asks set node_kind = null, node_address = null` + ask, `question ` + factsAsk + ` has no node_kind`},
+		{"a question that names no node", `update asks set node_kind = null, node_address = null` + ask, askDiffers + `node_kind, node_address`},
+		{"a question that names the node of another one", `update asks set node_address = '` + factsBlockAsk + `'` + ask, askDiffers + `node_address`},
 		{"another person who answered", answer(`|| '{"user":"bob@example.com"}'`), otherwise + `user`},
 		{"a login with a letter that the database lowers and the server does not", answer(`|| '{"user":"\u00c9LODIE@Example.com"}'`) +
 			`; update graph_tuples set to_id = 'Élodie@example.com' where kind = 'answered_by'`, ``},
@@ -504,6 +512,46 @@ func TestOneSourceFactsMigrateStoredItems(t *testing.T) {
 	}
 }
 
+func TestEachDownFileOfTheItemsForgetsItsMigration(t *testing.T) {
+	t.Parallel()
+	downFiles, err := fs.Glob(migrationFiles, "migrations/"+strconv.Itoa(itemsFactsCorrected/1000)+"*.down.sql")
+	if err != nil || len(downFiles) != 7 {
+		t.Fatalf("the down files of the seven migrations: %q, %v", downFiles, err)
+	}
+	slices.Reverse(downFiles)
+	versionOf := func(file string) int {
+		number, _, _ := strings.Cut(path.Base(file), "_")
+		version, err := strconv.Atoi(number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	newest := versionOf(downFiles[0])
+	database := openMigratedTestStore(t, newest)
+	recorded := func(version int) (found bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from schema_migrations where version = $1)`, version).Scan(&found); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	for _, file := range downFiles {
+		if !recorded(versionOf(file)) {
+			t.Fatalf("the version of %s is not recorded before the file runs", file)
+		}
+		if err := runDownFile(t.Context(), connectForTest(t, t.Context(), database), path.Base(file), readMigrationText(t, path.Base(file))); err != nil {
+			t.Fatalf("run %s: %v", file, err)
+		}
+		if recorded(versionOf(file)) {
+			t.Errorf("%s leaves its version recorded, so the next upgrade skips the migration", file)
+		}
+	}
+	if err := database.migrate(t.Context(), migrationsThrough(t, newest)); err != nil {
+		t.Errorf("migrate again after the down files: %v", err)
+	}
+}
+
 func TestOneSourceFactsOfItemsAreComparedBesideWrites(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
@@ -514,6 +562,5 @@ func TestOneSourceFactsOfItemsAreComparedBesideWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireComparedBesideWrites(t, database, itemsCompared, "ask_followers",
-		itemNodeSQL("comment", factsNewComment)+statedDocumentSQL("comment", factsNewComment, "owned_by")+commentRowSQL(factsNewComment, authorAndTimeGiven)+`
-		update comments set node_kind = 'comment', node_address = id::text where id = '`+factsNewComment+`'`)
+		itemNodeSQL("comment", factsNewComment)+statedDocumentSQL("comment", factsNewComment, "owned_by")+commentRowSQL(factsNewComment, authorAndTimeGiven))
 }

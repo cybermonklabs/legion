@@ -398,28 +398,6 @@ func letPoliciesHoldAsksAndFacts(t *testing.T, database *store.Store) {
 	}
 }
 
-func requireFollowsReadByKey(t testing.TB, subject string, plan json.RawMessage) {
-	t.Helper()
-	for _, relation := range []string{"asks", "graph_tuples"} {
-		if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, relation); len(unkeyed) > 0 {
-			t.Errorf("%s reads all of %s through %s:\n%s", subject, relation, strings.Join(unkeyed, ", "), explaintest.Outline(t, plan))
-		}
-		reads := 0
-		for _, scan := range explaintest.IndexScans(t, plan) {
-			if !strings.HasPrefix(scan.Index, relation) {
-				continue
-			}
-			reads++
-			if !strings.Contains(scan.Cond, "id = ") {
-				t.Errorf("%s reads %s on %q, which names no question and no session:\n%s", subject, scan, scan.Cond, explaintest.Outline(t, plan))
-			}
-		}
-		if reads == 0 {
-			t.Errorf("%s reads no index of %s:\n%s", subject, relation, explaintest.Outline(t, plan))
-		}
-	}
-}
-
 func TestOneSourceFactsAskFollowsReadTheirQuestionOrTheirSessionAlone(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -481,14 +459,14 @@ func TestOneSourceFactsAskFollowsReadTheirQuestionOrTheirSessionAlone(t *testing
 					[]string{read.parameter}, []string{read.literal}, login.settings...),
 			} {
 				subject := fmt.Sprintf("the %s plan of the %s's read by %s", mode, login.name, read.name)
-				requireFollowsReadByKey(t, subject, plan)
+				requireReadByID(t, subject, plan, "asks", "graph_tuples")
 				explaintest.LogPlan(t, subject, plan)
 			}
 		}
 	}
 	control := explaintest.AnalyzedPlanUnder(t, ctx, connection, `select ask_id, session_id, since from ask_follows`, nil)
 	explaintest.RequireControlFails(t, "the reads", "for every follow", "a read by its key from a read of the whole table", control, func(t testing.TB) {
-		requireFollowsReadByKey(t, "the control", control)
+		requireReadByID(t, "the control", control, "asks", "graph_tuples")
 	})
 }
 

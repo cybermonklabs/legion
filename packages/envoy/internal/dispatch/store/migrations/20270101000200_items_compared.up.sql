@@ -12,7 +12,8 @@
 -- - For a question in a block that quotes nothing, the graph's quoted document is none where it is the
 --   block's own.
 -- What the guards do not compare:
--- - The server marks a row whose node is in the graph with node_kind, so a row without it is listed too.
+-- - The server marks a follower whose question's node is in the graph with node_kind, so one without it is
+--   listed too.
 -- - The time of an answer and of a resolution is compared as text, because a timestamptz keeps
 --   microseconds alone and the server shows more decimals.
 -- - An answer without a selected option is equal to one with an empty list, and an act or a resolution
@@ -26,18 +27,20 @@ declare
 begin
   select string_agg(line, '; ' order by line) into differs from (
     select 'comment ' || c.id || ' ' || case when copies.author is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
+        case when c.node_kind is distinct from 'comment' then 'node_kind' end,
+        case when c.node_address is distinct from c.id::text then 'node_address' end,
         case when c.author is distinct from copies.author then 'author' end,
         case when c.created_at is distinct from copies.created_at then 'created_at' end,
         case when c.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
         case when (c.anchor ->> 'artifact_id')::uuid is distinct from copies.anchor_artifact_id then 'anchor' end) end as line
     from public.comments c
     left join lateral public.comment_copies(c.id) copies on true
-    where (c.author, c.created_at, c.artifact_id, (c.anchor ->> 'artifact_id')::uuid)
-      is distinct from (copies.author, copies.created_at, copies.artifact_id, copies.anchor_artifact_id)
-    union all
-    select 'comment ' || id || ' has no node_kind' from public.comments where node_kind is null
+    where (c.node_kind, c.node_address, c.author, c.created_at, c.artifact_id, (c.anchor ->> 'artifact_id')::uuid)
+      is distinct from ('comment', c.id::text, copies.author, copies.created_at, copies.artifact_id, copies.anchor_artifact_id)
     union all
     select 'question ' || a.id || ' ' || case when copies.author is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
+        case when a.node_kind is distinct from 'ask' then 'node_kind' end,
+        case when a.node_address is distinct from a.id::text then 'node_address' end,
         case when a.author is distinct from copies.author then 'author' end,
         case when a.created_at is distinct from copies.created_at then 'created_at' end,
         case when a.state is distinct from copies.state then 'state' end,
@@ -52,10 +55,8 @@ begin
         case when a.anchor ->> 'artifact_id' is not null or copies.anchor_artifact_id is distinct from a.block_artifact_id
           then copies.anchor_artifact_id::text end as stated
     ) quoted
-    where (a.author, a.created_at, a.state, a.artifact_id, a.block_artifact_id, quoted.held)
-      is distinct from (copies.author, copies.created_at, copies.state, copies.artifact_id, copies.block_artifact_id, quoted.stated)
-    union all
-    select 'question ' || id || ' has no node_kind' from public.asks where node_kind is null
+    where (a.node_kind, a.node_address, a.author, a.created_at, a.state, a.artifact_id, a.block_artifact_id, quoted.held)
+      is distinct from ('ask', a.id::text, copies.author, copies.created_at, copies.state, copies.artifact_id, copies.block_artifact_id, quoted.stated)
     union all
     select 'question ' || a.id || ' is answered otherwise in the graph: ' || concat_ws(', ',
         case when held.login is distinct from stated.login then 'user' end,

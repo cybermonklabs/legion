@@ -118,8 +118,6 @@ func TestOpenAskCandidatesAreThoseTheFactsOfTheirStateGive(t *testing.T) {
 			or greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz) >= `+literal+` - interval '1 hour')`)
 	require("OpenAskCandidates", asof.OpenAskCandidates(literal, inProject))
 
-	facts.LetRowsDiffer(t, w.database.Pool)
-	w.exec(`alter table asks drop constraint asks_answer_state_check, drop constraint asks_resolution_state_check`)
-	w.exec(`update asks set answer = null, resolution = null`)
+	facts.EmptyAnswers(t, w.database.Pool)
 	require("OpenAskCandidates, with no answer and no resolution in the rows,", asof.OpenAskCandidates(literal, inProject))
 }
