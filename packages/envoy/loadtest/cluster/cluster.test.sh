@@ -5563,7 +5563,7 @@ pass "a prepare that stops in a seed-finish names --graph-build-timeout, and a p
   PREPARE_GUARD_BEFORE=refused PREPARE_GUARD_AFTER=passed PREPARE_SEARCH_NEXT=f PREPARE_SEARCH_OLD=f
   jq -cn '{payload:("x" * 150000)}' >"$RUN_DIR/payload.json"
   PREPARE_GRAPH_DROP=$(cat "$RUN_DIR/payload.json")
-  PREPARE_SEARCH_BUILD=$PREPARE_GRAPH_DROP PREPARE_BEFORE_WRITES="[$PREPARE_GRAPH_DROP]" PREPARE_FIRST_COUNT=null
+  PREPARE_SEARCH_BUILD=$PREPARE_GRAPH_DROP PREPARE_BEFORE_WRITES="[$PREPARE_GRAPH_DROP]" PREPARE_FIRST_COUNT=null PREPARE_COPY_CHECK=null PREPARE_MIGRATED=null
   PREPARE_DATABASES='["dispatch","postgres"]' PREPARE_SEARCH_ITEMS='{"rows":{"issue":3},"eligible":{"issue":3},"queued":{"issue":0}}'
   copy_image_migrated() { return 1; }
   runner_put() { :; }
