@@ -520,22 +520,33 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
   };
 }
 
+/** The lock beside the device login stopped being this process's while it held it. */
+export class DeviceLoginLockLostError extends Error {
+  constructor(then: string) {
+    super(
+      `the lock beside ${DEVICE_LOGIN_FILE_NAMED} is no longer this process's: it stopped for over ${DEVICE_LOGIN_STALE_LOCK_MS / 1000} s while it held it (a laptop asleep, a process stopped), and another process took it; ${then}`
+    );
+    this.name = "DeviceLoginLockLostError";
+  }
+}
+
 export function lockLost(
   then = "this trade refreshes and keeps nothing, and the next one reads the login again"
 ): Error {
-  return new Error(
-    `the lock beside ${DEVICE_LOGIN_FILE_NAMED} is no longer this process's: it stopped for over ${DEVICE_LOGIN_STALE_LOCK_MS / 1000} s while it held it (a laptop asleep, a process stopped), and another process took it; ${then}`
-  );
+  return new DeviceLoginLockLostError(then);
 }
 
+/** A new login was not put in its place, and a whole copy of it is kept beside the file. */
 export class KeptCopyError extends Error {
   readonly suffix: string;
+  readonly failure: unknown;
 
   constructor(suffix: string, failed: unknown) {
     super(
       `${messageOf(failed)}; a copy of the new login is kept beside ${DEVICE_LOGIN_FILE_NAMED}, under that file's name with ${suffix} added: move the copy over the file to use the login`
     );
     this.suffix = suffix;
+    this.failure = failed;
   }
 }
 
