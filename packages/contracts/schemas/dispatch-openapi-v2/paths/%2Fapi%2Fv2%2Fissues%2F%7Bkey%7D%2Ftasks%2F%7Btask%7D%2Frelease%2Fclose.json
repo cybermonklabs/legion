@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Close held custody of the entire task as a signed-in person or as its executing team's proven daemon. A daemon can supply the release ID it will use to retry that close. For an untaken selected task, omit the team run, attempt and release ID and use the issue's own proven daemon or a signed-in person's credential. The reply identifies the release and the launches whose end must be observed before opening it.",
+    "description": "Close held custody of the entire task as a signed-in person or as its executing team's proven daemon. A daemon can supply the release ID it will use to retry that close. For an untaken selected task, omit the team run, attempt and release ID and use the issue's own proven daemon or a signed-in person's credential. The reply identifies the release and the launches whose end must be observed before opening it. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseClose",
     "parameters": [
       {
@@ -140,6 +140,7 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,

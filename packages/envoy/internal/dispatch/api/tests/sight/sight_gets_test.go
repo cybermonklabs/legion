@@ -214,7 +214,8 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, re
 	code := apitest.GateRefusalOf(response).Code
 	switch {
 	case response.Code == http.StatusForbidden && code == apicode.RestrictedMember.V1Name():
-		return core.ApiRoutePolicyForTest(route).Sight == routing.SightOpenOnly
+		policy := core.ApiRoutePolicyForTest(route)
+		return policy.Sight == routing.SightOpenOnly || policy.FullMembersOnly
 	case response.Code == http.StatusForbidden && code == apicode.ActorSessionMismatch.V1Name():
 		return reader.agent != nil
 	case response.Code == http.StatusForbidden && code == apicode.OAuthScopeRequired.V1Name():
@@ -303,46 +304,51 @@ func (g *sightGets) report(t *testing.T, world sightWorld, routes map[string]cor
 }
 
 // TestAReaderWhoLacksAVisibleRowFailsTheWalk judges made-up answers: what the full member gets of SEEN, the reader gets too,
-// but for a row of a hidden thing, a refusal by the class of the route or the kind of the credential, a list about the caller
-// and what sightUnshown names.
+// but for a row of a hidden thing, a refusal by the class of the route, its FullMembersOnly or the kind of the credential, a
+// list about the caller and what sightUnshown names.
 func TestAReaderWhoLacksAVisibleRowFailsTheWalk(t *testing.T) {
 	t.Parallel()
 	const file, closed, refused = "/api/v2/issues", `{"code":"RESTRICTED_MEMBER"}`, `{"code":"ACTOR_SESSION_MISMATCH"}`
 	const seen, blocked, child = `{"key":"SEEN-1","title":"shown"}`, `{"key":"SEEN-2","blocked_by":["HIDDEN-1"]}`, `{"key":"SEEN-3","parent":"HIDDEN-1"}`
 	const quoted, hidden = `{"id":"comment-1","body":"See HIDDEN-1","author":{"id":"hidden-session"}}`, `{"key":"HIDDEN-1","blocked_by":["SEEN-1"]}`
 	person, agent, shared := sightCaller{who: "person", login: "person"}, sightCaller{who: "agent", agent: &testserver.TourCaller{}}, sightCaller{who: "shared", refusedElsewhere: true}
+	filtered, openOnly := core.RouteRowForTest{Sight: routing.SightFiltered}, core.RouteRowForTest{Sight: routing.SightOpenOnly}
+	byPath, fullOnly := core.RouteRowForTest{Sight: routing.SightPath}, core.RouteRowForTest{Sight: routing.SightFiltered, FullMembersOnly: true}
 	page := func(rows ...string) string { return `{"items":[` + strings.Join(rows, ",") + `]}` }
 	for _, row := range []struct {
 		name, pattern, whole string
 		reader               sightCaller
-		sight                routing.SightClass
+		declared             core.RouteRowForTest
 		code                 int
 		got                  string
 		lacks                []string
 	}{
-		{"the same rows", file, page(seen, blocked), person, routing.SightFiltered, 200, page(blocked, seen), nil},
-		{"a visible row less", file, page(seen, blocked), person, routing.SightFiltered, 200, page(blocked), []string{"SEEN-1", "shown"}},
-		{"a field of a visible row less", file, page(seen), person, routing.SightFiltered, 200, page(`{"key":"SEEN-1"}`), []string{"shown"}},
-		{"a hidden row less, which names a visible one", file, page(hidden, blocked), person, routing.SightFiltered, 200, page(blocked), nil},
-		{"a visible row less, with a hidden blocker", file, page(seen, blocked), person, routing.SightFiltered, 200, page(seen), []string{"SEEN-2"}},
-		{"a visible row less, with a hidden parent", file, page(seen, child), person, routing.SightFiltered, 200, page(seen), []string{"SEEN-3"}},
-		{"a visible row less, by a hidden agent and with a hidden key in its text", file, page(quoted), person, routing.SightFiltered, 200, page(), []string{"comment-1"}},
-		{"another issue whose key begins alike", file, page(seen), person, routing.SightFiltered, 200, page(`{"key":"SEEN-12","title":"shown"}`), []string{"SEEN-1"}},
-		{"a route closed to limited members", file, page(seen), person, routing.SightOpenOnly, 403, closed, nil},
-		{"the same refusal at an open route", file, page(seen), person, routing.SightFiltered, 403, closed, []string{"SEEN-1", "shown"}},
-		{"another refusal at a closed route", file, page(seen), person, routing.SightOpenOnly, 403, `{"code":"FORBIDDEN"}`, []string{"SEEN-1", "shown"}},
-		{"a person's own route, as an agent", file, page(seen), agent, routing.SightFiltered, 403, refused, nil},
-		{"the same refusal to a person", file, page(seen), person, routing.SightFiltered, 403, refused, []string{"SEEN-1", "shown"}},
-		{"a scope that the shared token lacks", file, page(seen), shared, routing.SightFiltered, 403, `{"code":"OAUTH_SCOPE_REQUIRED"}`, nil},
-		{"the same refusal to an agent", file, page(seen), agent, routing.SightFiltered, 403, `{"code":"OAUTH_SCOPE_REQUIRED"}`, []string{"SEEN-1", "shown"}},
-		{"a list about the caller", "/api/v2/me/inbox", page(seen), person, routing.SightFiltered, 200, page(), nil},
-		{"a visible thing that is not found", "/api/v2/issues/{key}", seen, person, routing.SightPath, 404, `{"code":"ISSUE_NOT_FOUND"}`, []string{"SEEN-1", "shown"}},
-		{"a field that sightUnshown names, and one that it does not", "/api/v2/search-records", `{"title":"shown","items":[{"id":"comment-1"}]}`, person, routing.SightPath, 200, `{}`, []string{"shown"}},
-		{"a closed read among several", "/api/v2/reference-reads", page(`{"status":200,"body":`+seen+`}`, `{"status":200,"body":`+blocked+`}`), person, routing.SightFiltered, 200,
+		{"the same rows", file, page(seen, blocked), person, filtered, 200, page(blocked, seen), nil},
+		{"a visible row less", file, page(seen, blocked), person, filtered, 200, page(blocked), []string{"SEEN-1", "shown"}},
+		{"a field of a visible row less", file, page(seen), person, filtered, 200, page(`{"key":"SEEN-1"}`), []string{"shown"}},
+		{"a hidden row less, which names a visible one", file, page(hidden, blocked), person, filtered, 200, page(blocked), nil},
+		{"a visible row less, with a hidden blocker", file, page(seen, blocked), person, filtered, 200, page(seen), []string{"SEEN-2"}},
+		{"a visible row less, with a hidden parent", file, page(seen, child), person, filtered, 200, page(seen), []string{"SEEN-3"}},
+		{"a visible row less, by a hidden agent and with a hidden key in its text", file, page(quoted), person, filtered, 200, page(), []string{"comment-1"}},
+		{"another issue whose key begins alike", file, page(seen), person, filtered, 200, page(`{"key":"SEEN-12","title":"shown"}`), []string{"SEEN-1"}},
+		{"a route closed to limited members", file, page(seen), person, openOnly, 403, closed, nil},
+		{"a route for full members alone", file, page(seen), person, fullOnly, 403, closed, nil},
+		{"another refusal at a route for full members alone", file, page(seen), person, fullOnly, 403, `{"code":"FORBIDDEN"}`, []string{"SEEN-1", "shown"}},
+		{"the same refusal at an open route", file, page(seen), person, filtered, 403, closed, []string{"SEEN-1", "shown"}},
+		{"another refusal at a closed route", file, page(seen), person, openOnly, 403, `{"code":"FORBIDDEN"}`, []string{"SEEN-1", "shown"}},
+		{"a person's own route, as an agent", file, page(seen), agent, filtered, 403, refused, nil},
+		{"the same refusal to a person", file, page(seen), person, filtered, 403, refused, []string{"SEEN-1", "shown"}},
+		{"a scope that the shared token lacks", file, page(seen), shared, filtered, 403, `{"code":"OAUTH_SCOPE_REQUIRED"}`, nil},
+		{"the same refusal to an agent", file, page(seen), agent, filtered, 403, `{"code":"OAUTH_SCOPE_REQUIRED"}`, []string{"SEEN-1", "shown"}},
+		{"a list about the caller", "/api/v2/me/inbox", page(seen), person, filtered, 200, page(), nil},
+		{"a visible thing that is not found", "/api/v2/issues/{key}", seen, person, byPath, 404, `{"code":"ISSUE_NOT_FOUND"}`, []string{"SEEN-1", "shown"}},
+		{"a field that sightUnshown names, and one that it does not", "/api/v2/search-records", `{"title":"shown","items":[{"id":"comment-1"}]}`, person, byPath, 200, `{}`, []string{"shown"}},
+		{"a closed read among several", "/api/v2/reference-reads", page(`{"status":200,"body":`+seen+`}`, `{"status":200,"body":`+blocked+`}`), person, filtered, 200,
 			page(`{"status":403,"body":`+closed+`}`, `{"status":404,"body":{}}`), []string{"SEEN-2"}},
 	} {
 		gets := newSightGets([]string{"SEEN-1", "SEEN-2", "SEEN-3", "shown", "comment-1"}, []string{"HIDDEN", "HIDDEN-1", "hidden-session"})
-		route := core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: row.pattern, Sight: row.sight}}
+		row.declared.Method, row.declared.Pattern = http.MethodGet, row.pattern
+		route := core.ApiRouteForTest{RouteRow: row.declared}
 		gets.gives(route, row.reader, apitest.SightCall{Target: row.pattern}, sightAnswerOf(http.StatusOK, row.whole), sightAnswerOf(row.code, row.got))
 		var lacks []string
 		for _, one := range gets.lacks {
