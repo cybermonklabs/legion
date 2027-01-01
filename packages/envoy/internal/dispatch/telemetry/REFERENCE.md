@@ -4465,6 +4465,7 @@ What this part holds, and what waits for later parts:
 Each view but the scopes takes the repository (`repository`, in any case) and the time to read from (`since`, `DateTime64(3, 'UTC')`), and reads the records of that repository whose read started at or after `since`: read `events.delivery_coverage_spend_loader(repository = 'owner/name', since = '…')`. `events.delivery_reader_kinds` takes the repository alone, and `events.delivery_coverage_by_login` takes `login` too.
 A read costs what the records and the store's rows from `since` on cost, not the repository's whole history: the records sort by repository and the day the read started.
 Pass the earliest time whose windows or attempts you need.
+Read the views with the analyzer, ClickHouse's default: the former planner of ClickHouse 26.8.34.13 (`enable_analyzer = 0`) fails on `events.authoritative_read_checks` (`UNKNOWN_IDENTIFIER`, 47, missing columns), which each view but the scopes and `events.delivery_reader_kinds` reads.
 
 A consumer trusts the store only inside `[origin, reconciled_through)` of a repository's `workflow_run` row, and only for an attempt whose `workflow_job` row is covered. For any other interval or attempt it makes its own read, as main does, and may record it. No row for an attempt means no coverage, not an empty one.
 What a row certifies (`certifies`), by kind:
@@ -4507,7 +4508,7 @@ One row per authoritative read a reader sends: the whole runs listing of a `crea
 ### events.delivery_reader_scopes and events.delivery_reader_kinds
 
 `events.delivery_reader_scopes` holds the repositories and kinds each reader's records count for and its view holds: `login`, `repository` (`owner/name`, `owner/*` for each repository of an owner, or `*`) and `kind`. `*` stands with the kinds no recorded read covers. A record whose login, repository and kind match no row is `out of scope` and advances nothing.
-`events.delivery_reader_kinds(repository)` is each `login` and `kind` whose scope names the repository: the one match the checks and the readers' views read.
+`events.delivery_reader_kinds(repository)` is each `login` and `kind` whose scope names the repository: the one match the checks and the readers' views read. It reads the scopes with the rights of the login that reads it (`SQL SECURITY INVOKER`), and the views that read it do so as their definer: with `enable_analyzer = 0`, ClickHouse 26.8.34.13 lets a login with no grant on a parameterized view of `SQL SECURITY DEFINER` read it.
 
 ### events.authoritative_read_checks
 
@@ -4536,7 +4537,7 @@ Both ranks are on the store's scale, runs `requested` 1, `in_progress` 2, `compl
 
 ### events.delivery_absent_objects
 
-Each object of `events.delivery_record_objects` whose `stored_rank` is below its `listed_rank`, once per (`repository`, `kind`, `run_id`, `run_attempt`, `job_id`) however many records or deliveries name it: `reason` (`no delivery` where the store holds no row of it, `behind the record` where it holds an earlier action), `highest_listed_rank`, `store_rank`, the newest record's `newest_listed_status`, `newest_listed_conclusion`, `newest_login`, `newest_read_id` and `newest_started_at`, the run's `run_window_start`, and `records`, how many records list it.
+Each object of `events.delivery_record_objects` whose `stored_rank` is below its `listed_rank`, once per (`repository`, `kind`, `run_id`, `run_attempt`, `job_id`) however many records or deliveries name it: `reason` (`no delivery` where the store holds no row of it, `behind the record` where it holds an earlier action), `highest_listed_rank`, `store_rank`, the newest record's `newest_listed_status`, `newest_listed_conclusion`, `newest_login`, `newest_read_id` and `newest_started_at`, the run's `run_window_start`, and `records`, how many reads list it, a read being one `login`, `read_id` and `started_at` (two records of one read with other content count once).
 
 ### events.delivery_windows
 

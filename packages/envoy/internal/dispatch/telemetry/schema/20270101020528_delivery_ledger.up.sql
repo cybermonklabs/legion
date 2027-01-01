@@ -155,9 +155,13 @@ FROM VALUES('login String, repository String, kind String',
     ('ctx_context_dispatch', '*', 'pull_request_review_comment'));
 
 -- The logins and kinds whose scope names the repository, given in any case: the one match of a
--- repository against the scopes, which the checks and the readers' views read.
+-- repository against the scopes, which the checks and the readers' views read as their definer. It
+-- is of SQL SECURITY INVOKER, as it reads no parameterized view: with enable_analyzer = 0, ClickHouse
+-- 26.8.34.13 lets a login with no grant on a parameterized view of SQL SECURITY DEFINER read it
+-- (20270101010323_stored_views_one_snapshot). That planner fails on authoritative_read_checks
+-- (missing columns), which each other parameterized view of the ledger reads.
 CREATE OR REPLACE VIEW events.delivery_reader_kinds
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 SELECT DISTINCT login, kind
 FROM events.delivery_reader_scopes
 WHERE repository = '*' OR repository = lower({repository:String})

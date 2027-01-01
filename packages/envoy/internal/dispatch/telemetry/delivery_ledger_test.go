@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -34,7 +35,6 @@ var ledgerLogins = []string{"spend_loader", "renovate", "trial_measure", "ci_lan
 
 const (
 	illegalColumn      = 44
-	unknownFunction    = 46
 	violatedConstraint = 469
 )
 
@@ -798,9 +798,11 @@ func TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope(t *testing.T) {
 // legion_reader, which holds no grant on the ledger, reads no object of it with either planner: with
 // enable_analyzer = 0, ClickHouse 26.8.34.13 lets a login with no grant read a parameterized view of
 // SQL SECURITY DEFINER (20270101010323_stored_views_one_snapshot), so each parameterized view that
-// reads no other is of SQL SECURITY INVOKER, and the former planner reads no view that reads a
-// parameterized view (UNKNOWN_FUNCTION). Controls: legion_dispatch_reader answers each read, and
-// legion_reader reads, with the former planner, a parameterized view of SQL SECURITY DEFINER made here.
+// reads no other is of SQL SECURITY INVOKER. With the former planner each read is refused, or fails
+// as it fails for legion_dispatch_reader, which holds the grant: that planner reads the view for no
+// login. Controls: legion_dispatch_reader answers each read with the analyzer, and legion_reader
+// reads, with the former planner, a parameterized view of SQL SECURITY DEFINER made here, as
+// events.delivery_reader_kinds was.
 func TestEachReaderViewHoldsItsOwnScopeAlone(t *testing.T) {
 	store := ledgerStore(t)
 	const mine, lane, sample, other = "cybermonklabs/ledger-views", "theorem-labs/agent-infra", "theorem-labs/ledger-sample", "other-owner/ledger-views"
@@ -867,27 +869,28 @@ func TestEachReaderViewHoldsItsOwnScopeAlone(t *testing.T) {
 		t.Errorf("that login reading events.delivery_coverage = %v, want ACCESS_DENIED", err)
 	}
 
-	planners := []struct {
-		login    telemetry.Login
-		settings string
-		refused  []int
-	}{
-		{telemetrytest.Reader, "", []int{accessDenied}},
-		{telemetrytest.ReaderPlans, " SETTINGS enable_analyzer = 0", []int{accessDenied, unknownFunction}},
-	}
-	refused := func(query string) {
-		t.Helper()
-		for _, planner := range planners {
-			got, err := store.Client(planner.login).Query(t.Context(), query+planner.settings)
-			if !slices.ContainsFunc(planner.refused, func(code int) bool { return telemetry.IsCode(err, code) }) {
-				t.Errorf("%s as %s%s gave %q (%v), want it refused", query, planner.login.User, planner.settings, strings.TrimSpace(got), err)
-			}
+	const former = " SETTINGS enable_analyzer = 0"
+	code := func(err error) int {
+		var refused *telemetry.Error
+		if errors.As(err, &refused) {
+			return refused.Code
 		}
+		return 0
 	}
 	for _, object := range deliveryLedgerObjects {
 		query := "SELECT count() FROM events." + object + ledgerObjectArgs(object, mine)
 		store.Query(t, telemetrytest.DispatchRows, query)
-		refused(query)
+		if got, err := store.Client(telemetrytest.Reader).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
+			t.Errorf("%s as %s gave %q (%v), want ACCESS_DENIED", query, telemetrytest.Reader.User, strings.TrimSpace(got), err)
+		}
+		got, err := store.Client(telemetrytest.ReaderPlans).Query(t.Context(), query+former)
+		if telemetry.IsCode(err, accessDenied) {
+			continue
+		}
+		if _, granted := store.Client(telemetrytest.DispatchRows).Query(t.Context(), query+former); code(err) == 0 || code(err) != code(granted) {
+			t.Errorf("%s as %s%s gave %q (%v), and as %s (%v): want ACCESS_DENIED, or the error the former planner gives the login that holds the grant",
+				query, telemetrytest.ReaderPlans.User, former, strings.TrimSpace(got), err, telemetrytest.DispatchRows.User, granted)
+		}
 	}
 
 	admin := store.Client(telemetrytest.Admin)
