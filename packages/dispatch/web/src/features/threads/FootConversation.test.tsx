@@ -698,7 +698,7 @@ test("closed, the line reads the newest reply's author, age and start, the unrea
   const line = screen.getByRole("button", { expanded: false });
   expect(line).toHaveTextContent("planner");
   expect(line).toHaveTextContent("The mirror holds the lease for one hour.");
-  expect(line).toHaveTextContent("14");
+  expect(line.querySelector("[data-foot-line-count] [aria-hidden]")).toHaveTextContent(/^14$/);
   expect(within(line).getByRole("img", { name: "Unread" })).toBeDefined();
 
   const user = userEvent.setup();
