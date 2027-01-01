@@ -93,7 +93,8 @@ deploy_key_env() {
 }
 
 # Every role loads its rebuilt generated plugins under legion/roles/<role>/<plugin>:
-# one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json).
+# one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json). A role
+# whose program the launcher runs loads none of them: it gets the agents under legion/roles/<role>/agents.
 # No legacy root plugin is generated or packed.
 built_roles=(architect planner implementer tester reviewer merger controller)
 built_plugins='legion|superpowers|compound-engineering'
@@ -108,7 +109,7 @@ declare -A skill_scripts=(
 declare -A skill_siblings=([executing-plans]='subagent-driven-development')
 
 check_built() {
-  local tar_file=$1 shown_tar names listing i member mode shown need role skill sibling script roles root
+  local tar_file=$1 shown_tar names listing i member mode size shown need role skill sibling script roles root
   local -a members modes
   local -A regular=() executable=() role_agents=()
   roles=$(IFS='|' && printf '%s' "${built_roles[*]}")
@@ -147,9 +148,10 @@ check_built() {
         [[ $member == legion/codex-role-server.js || $member == legion/THIRD_PARTY_NOTICES ]] ||
         [[ $member =~ ^$root/($built_plugins)/(\.claude-plugin/(plugin\.json)?|skills/.*)?$ ]] ||
         [[ $member =~ ^$root/legion/(agents/.*|hooks/(hooks\.json)?)$ ]] ||
+        [[ $member =~ ^$root/agents/([A-Za-z0-9_-]+\.md)?$ ]] ||
         [[ $member =~ ^$root/(superpowers|compound-engineering)/LICENSE$ ]]
     }; then
-      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE"
+      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE; nor one of its agents, legion/roles/<role>/agents/<agent>.md"
     fi
     if [[ $mode == -* ]]; then
       if [ "${mode:3:1}${mode:6:1}${mode:9:1}" != --- ]; then
@@ -161,6 +163,10 @@ check_built() {
         executable[$member]=1
       fi
       [[ $member =~ ^legion/roles/([^/]+)/legion/agents/ ]] && role_agents[${BASH_REMATCH[1]}]=1
+      if [[ $member =~ ^$root/agents/ ]]; then
+        read -r _ _ size _ <<<"${modes[i]}"
+        [ "$size" != 0 ] || fail_error "$shown is empty"
+      fi
       regular[$member]=1
     fi
   done
@@ -182,6 +188,12 @@ check_built() {
     if [ -z "${role_agents[$role]:-}" ]; then
       fail_error "$shown_tar holds no file under legion/roles/$role/legion/agents/, which every build of the plugin fills"
     fi
+    for member in "${!regular[@]}"; do
+      [[ $member == "legion/roles/$role/legion/agents/"*.md ]] || continue
+      need="legion/roles/$role/agents/${member##*/}"
+      [ -n "${regular[$need]:-}" ] ||
+        fail_error "$shown_tar holds no $need, the copy of $member for a program that loads no plugin"
+    done
     # The scripts a skill of the row runs by their path: executable wherever that skill is, and
     # beside each sibling skill whose scripts it runs.
     for skill in "${!skill_scripts[@]}"; do
