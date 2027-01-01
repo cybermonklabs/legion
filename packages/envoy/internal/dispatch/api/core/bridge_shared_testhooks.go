@@ -794,8 +794,6 @@ func SightRowValueOfForTest(v sightRow) string { return v.value }
 
 var SightRowsForTest = SightRows
 
-const SightUntilPrivateForTest = SightUntilPrivateForAPI
-
 var SignalForTest = Signal
 
 type SpecFormDocumentFieldsForTest struct {
