@@ -119,6 +119,53 @@ func TestATodoOlderThanTheStopAboveItStartsNothingUntilTheNextTodo(t *testing.T)
 	})
 }
 
+func TestAPersonsNextTodoStartsAChildWhoseTreeEnded(t *testing.T) {
+	t.Parallel()
+	for state, leave := range liveParentLeaves {
+		for order, read := range map[string]func(*historyRig){
+			"its events are read before the stop above": func(h *historyRig) {
+				left := leave(h)
+				h.deliver(h.store(stopFromAbove), h.store(parkRoot), h.store(todoRoot))
+				h.admit()
+				h.deliver(left)
+			},
+			"only restarts show its events": func(h *historyRig) {
+				leave(h)
+				h.store(stopFromAbove)
+				h.restart()
+				h.admit()
+				h.store(parkRoot)
+				h.store(todoRoot)
+				h.restart()
+				h.admit()
+			},
+			"one restart shows all of them": func(h *historyRig) {
+				leave(h)
+				h.store(stopFromAbove)
+				h.store(parkRoot)
+				h.store(todoRoot)
+				h.restart()
+				h.admit()
+			},
+		} {
+			t.Run(fmt.Sprintf("%s %s, %s", liveParent, state, order), func(t *testing.T) {
+				t.Parallel()
+				h := firstSeenUnder(t, liveParent)
+				h.deliver(h.store(todoRoot))
+				h.listTwice()
+				if got := h.issue(); got.Tree != liveParent || got.StoppedBy != "" {
+					t.Fatalf("before the stop the child is in the tree of %s, stopped by %q, want it live in the tree of %s", got.Tree, got.StoppedBy, liveParent)
+				}
+				read(h)
+				h.listTwice()
+				if err := h.runsAlone(); err != nil {
+					t.Errorf("a person's next todo does not start the child: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestAnIssueBelowANewerStopHasItsLogReadOncePerChange(t *testing.T) {
 	t.Parallel()
 	h := firstSeenUnder(t, liveParent)
@@ -153,28 +200,48 @@ func (b parentUnreadable) WorkflowSnapshot(ctx context.Context, key string) (dis
 
 func TestATodoBelowAStopThatCannotBeReadWaitsForTheTimedRetry(t *testing.T) {
 	t.Parallel()
-	h := firstSeenUnder(t, liveParent)
-	answers := false
-	h.queue.client = parentUnreadable{h.served, &answers}
-	liveParentLeaves["is parked"](h)
-	h.store(todoRoot)
-	rows, err := h.board.ListIssues(t.Context(), "LEGION", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.w.reconcileTaskAdmission(t.Context(), rows, false); err != nil {
-		t.Fatal(err)
-	}
-	if h.w.owesIssueReconcile() || !h.queue.owesRetry() {
-		t.Errorf("after a pass that could not take the stop, the next pass is owed at once %t and by the timed retry %t, want the timed retry alone",
-			h.w.owesIssueReconcile(), h.queue.owesRetry())
-	}
-	if h.slotted() {
-		t.Error("the issue starts before the stop above it is read")
-	}
-	answers = true
-	h.listTwice()
-	if err := h.runsAlone(); err != nil {
-		t.Errorf("once Dispatch answers, the todo does not start the issue: %v", err)
+	for order, read := range map[string]func(*historyRig, intake.IssueHint){
+		"a listing shows it": func(h *historyRig, _ intake.IssueHint) {
+			rows, err := h.board.ListIssues(h.t.Context(), "LEGION", nil)
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			if err := h.w.reconcileTaskAdmission(h.t.Context(), rows, false); err != nil {
+				h.t.Fatal(err)
+			}
+		},
+		"its event is read": func(h *historyRig, todo intake.IssueHint) {
+			taken := make(chan error, 1)
+			if !h.queue.offer(h.t.Context(), todo, func(err error) { taken <- err }) {
+				h.t.Fatal("the issue worker refused the todo")
+			}
+			if err := <-taken; err != nil {
+				h.t.Fatal(err)
+			}
+			h.w.reconcileOwed(h.t.Context())
+		},
+	} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			h := firstSeenUnder(t, liveParent)
+			answers := false
+			h.queue.client = parentUnreadable{h.served, &answers}
+			left := liveParentLeaves["is parked"](h)
+			read(h, h.store(todoRoot))
+			(&gcRig{t: t, queue: h.queue}).settle()
+			if h.w.owesIssueReconcile() || !h.queue.owesRetry() {
+				t.Errorf("after a pass that could not take the stop, the next pass is owed at once %t and by the timed retry %t, want the timed retry alone",
+					h.w.owesIssueReconcile(), h.queue.owesRetry())
+			}
+			if h.slotted() {
+				t.Error("the issue starts before the stop above it is read")
+			}
+			answers = true
+			h.deliver(left)
+			h.listTwice()
+			if err := h.runsAlone(); err != nil {
+				t.Errorf("once Dispatch answers, the todo does not start the issue: %v", err)
+			}
+		})
 	}
 }
