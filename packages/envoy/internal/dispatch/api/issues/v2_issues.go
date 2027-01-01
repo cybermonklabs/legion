@@ -45,15 +45,37 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
-const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
-	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
+const planEventText = "A closed issue takes a write too. But while the issue's own team holds its plan task, a task-form " +
+	"write needs an active Legion issue. A write that sets a field appends one plan.recorded, " +
+	"carrying the stored plan and changed, the fields that write set. A write at the version the " +
 	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
 	"field, or one sent again, appends none. A task's fixes_defect names a defect report UUID recorded on the issue. " +
-	"An optional cancellations array gives each removed task's id and reason. Repeating the same cancellation write for a plan version answers its first plan record. " +
-	"A repeat with different input is 400 PLAN_INPUT. The event is published on " +
+	"An optional cancellations array gives each removed task's id and reason. A cancellation or transfer write that " +
+	"selects a new plan version saves its answer as that version's receipt. Dispatch checks the writer's current plan " +
+	"authority before it reads that receipt: a writer that no longer holds that authority is refused before Dispatch " +
+	"compares the bodies. After that check, the same write sent again answers its first plan record. When a task-form " +
+	"write for that plan id and version reaches the receipt, Dispatch compares its decoded body, actor aside, not its " +
+	"bytes. A different body is 400 PLAN_INPUT. " +
+	"The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
-	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
-	"notifies nobody."
+	"owns it, so no issue event list holds it and it does not move the issue's sequence. The event is quiet: its " +
+	"notify flag is false. The outbox still uses it to wake the issue and the issues that depend on it. The same " +
+	"write can also append events that an issue owns. For example, a message.created can tell the current " +
+	"architect that a cancelled task's pull request is still open. Such an event moves that issue's sequence."
+
+// planSourceDefaultText says, for both plan routes, how putIssuePlanFrom answers a task-form write
+// with source default once the issue's newest plan has source owner.
+const planSourceDefaultText = "A task-form write with source default writes nothing if the issue's newest plan has source " +
+	"owner and the same or a later generation. If no earlier step answers, it answers 200 with that plan, under the " +
+	"plan's own id, or 400 PLAN_INPUT if it names transfers. This check comes before Dispatch validates the plan record " +
+	"that it would store. "
+
+// planInputText says, for both plan routes, what plan validation (workflowstore.PlanWrite) refuses
+// of the id and of a null, and which body is 400 INVALID_JSON. encoding/json decodes a null as an
+// absent value.
+const planInputText = "The id must be a UUID: plan validation refuses any other id with 400 PLAN_INPUT. A body that " +
+	"does not decode, such as one with a string in generation, is 400 INVALID_JSON. A null decodes as an absent " +
+	"value, so plan validation refuses a null source with 400 PLAN_INPUT. "
 
 var (
 	ParentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
@@ -136,18 +158,21 @@ var (
 )
 
 type issueListV2Query struct {
+	core.AsOfQuery      `dispatch:"private"`
 	core.IssueFiltersV2 `dispatch:"private"`
 	Project             []string `query:"project"`
 	Ref                 *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
+	core.AsOfQuery      `dispatch:"private"`
 	core.IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -292,11 +317,6 @@ type IssueDecisionsV2 struct {
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
 	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
-}
-
-type keepDecisionStateInput struct {
-	State      string `json:"state"`
-	TextSHA256 string `json:"text_sha256" required:"true"`
 }
 
 type issueReferencesV2Query struct {
@@ -461,7 +481,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if core.RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -492,7 +512,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if issueListContinuationRefused(w, r, filters) {
+	if core.RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -609,40 +629,9 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	body := core.V2Body[keepDecisionStateInput](r)
-	if body.TextSHA256 == "" {
-		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
-		return
-	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refusal := core.ArtifactDeletedError(document); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		core.WriteError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	if kept := decision.Kept; kept != nil {
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
-	}
-	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	s.KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, bool, error) {
+		return s.issueDecisionOf(r.Context(), actor, key, blockID)
+	})
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {

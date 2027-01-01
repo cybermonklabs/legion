@@ -308,6 +308,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeNodeRefusal(w, r, nodeRefusal)
 		return
 	}
+	var wordsChanged *refs.WordsChanged
+	if errors.As(err, &wordsChanged) {
+		WriteBody(w, r, apicode.NodeChanged, 0, func(name string) any {
+			return WordsChangedBody{Code: name, Error: wordsChanged.Error(), Node: wordsChanged.Node, CurrentWordsRevision: wordsChanged.Current}
+		})
+		return
+	}
 	var deleted *ArtifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -398,6 +405,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidPrecondition *docs.ErrInvalidPrecondition
 	if errors.As(err, &invalidPrecondition) {
 		WriteError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
+		return
+	}
+	var missingPrecondition *docs.ErrPreconditionMissing
+	if errors.As(err, &missingPrecondition) {
+		WriteError(w, r, apicode.EditPreconditionRequired, missingPreconditionText(missingPrecondition))
 		return
 	}
 	var turn *store.TurnRefusedError
@@ -677,6 +689,21 @@ type ambiguousIDError struct {
 	Candidates []refs.Candidate `json:"candidates"`
 	Code       string           `json:"code"`
 	Error      string           `json:"error"`
+}
+
+func missingPreconditionText(missing *docs.ErrPreconditionMissing) string {
+	text := missing.Error() + " Read the document with dispatch doc-read or GET /api/v2/artifacts/{id}?include=text, check what the " +
+		"operation removes, and send the edit again with the document token of that read in precondition.document."
+	switch {
+	case !missing.Tokenless:
+		return text + " Or send in precondition.blocks the token of each block that the edit names, removes, rewrites or quotes text in, " +
+			"once you have looked at that block's present text. GET /api/v2/artifacts/{id}?include=text,blocks gives the text and " +
+			"these tokens in one read. dispatch doc-read --blocks gives the tokens with only the opening words of each block, so run " +
+			"it first and dispatch doc-read, which gives the text, after it."
+	case missing.Item != "":
+		return text + " A list item has no token of its own."
+	}
+	return text + fmt.Sprintf(" Block %q has no token of its own.", missing.Block)
 }
 
 func unreadableDocumentWords(err error) string {

@@ -82,6 +82,7 @@ What several processes share, and what each keeps of its own:
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
+  The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
   A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
@@ -254,7 +255,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   By default Dispatch ignores a JSON body member that the route does not declare, because a newer build's page or command can reach an older build during a roll.
   Some routes refuse one instead, such as a delegated token's write and `POST /projects/{key}/results`.
   A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
-  A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
+  A task attestation naming a pull request uses `PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.

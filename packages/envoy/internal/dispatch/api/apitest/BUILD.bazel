@@ -695,6 +695,7 @@ go_library(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
@@ -772,11 +773,15 @@ go_test(
     timeout = "short",  # keep
     srcs = [
         "broker_token_test.go",
+        "header_differences_test.go",
         "references_access_scalars_test.go",
         "sight_calls_test.go",
     ],
     embed = [":apitest"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testwait",
+    ],
 )
 
 # keep

@@ -1107,6 +1107,14 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
+	if call.Close != nil {
+		// A write of the project's gated steps takes only the project's owner lock, and it changes which
+		// checks verified close counts without a new revision of the issue. The close now holds that lock
+		// (the issue is among the rank orders' seeds), so the checks it judged hold through its write.
+		if err := s.confirmVerifiedCloseInputs(ctx, tx, key, verifiedRead); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
 	return prepared(func() (IssueWriteResult, error) {
 		p0Role, err := recheckPatchP0(ctx, tx, LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 		if err != nil {
@@ -1865,17 +1873,16 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 	}
 	viewer, held := ViewerFrom(ctx)
 	hides := held && !access.SeesEveryRow(viewer)
-	const hiddenOwner = "an issue of another project"
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = hiddenOwner
+			owner = hiddenLinkHolder
 		}
 		exactOwners[url] = owner
 		if github, ok := githubLinkForms(url); ok {
-			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
+			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenLinkHolder {
 				foldedOwners[github.comparison] = owner
 			}
 		}
@@ -1892,7 +1899,7 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 			return err
 		}
 		owner := exactOwners[link.URL]
-		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+		if (owner == "" || owner == hiddenLinkHolder) && !retained[link.URL] {
 			if github, ok := githubLinkForms(link.URL); ok {
 				owner = cmp.Or(foldedOwners[github.comparison], owner)
 			}

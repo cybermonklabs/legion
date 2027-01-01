@@ -234,6 +234,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
 		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/issues/{key}/asks": {
+		{Name: "an artifact that is no id", Change: refusalQueryReplaced("artifact", "spec"), Code: apicode.InvalidQuery},
+		{Name: "the issue's open asks beside no artifact", Change: refusalQueryReplaced("include_issue_open", "true"), Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/issues/{key}/comment-threads": {
 		{Name: "a before that is no time and id", Change: refusalQueryReplaced("before", "yesterday"), Code: apicode.PositionInvalid},
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
@@ -349,6 +353,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
 		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
 	},
+	"PATCH /api/v2/comments/{id}": {
+		{Name: "an edit made over words a later edit replaced", Change: refusalBody("words_revision", "0"), Code: apicode.NodeChanged},
+	},
 	"PUT /api/v2/comments/{id}/body": {
 		{Name: "no If-Match", Change: refusalWithoutHeader("If-Match"), Code: apicode.PreconditionRequired},
 		{Name: "If-Match: *", Change: refusalHeader("If-Match", "*"), Code: apicode.PreconditionRequired},
@@ -422,6 +429,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a start error that holds an ask block", Change: refusalBody("last_error", "\n\n:::ask{urgency=\"med\"}\nWhich one?\n:::"), Code: apicode.DecisionBlockInBody},
 		{Name: "a second end of an ended item", Change: refusalOutageEndedAgain, Code: apicode.IssueClosed},
 	},
+	"PATCH /api/v2/asks/{id}": {
+		{Name: "a reword made over words a later reword replaced", Change: refusalRewordOverOlderWords, Code: apicode.NodeChanged},
+	},
 	"POST /api/v2/asks/{id}/rewrites": {
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
 	},
@@ -448,12 +458,7 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	first := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
-		if _, seen := first[step.Route()]; !seen {
-			first[step.Route()] = step
-		}
-	}
+	first := firstStepOfEachRoute(testserver.TourSteps())
 	inTourWalkGroups(t, func(t *testing.T, group int, _ []testserver.TourStep) {
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		contract := testserver.NewTourContract(t)
@@ -468,10 +473,9 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 }
 
 func refusalGroup(refusals map[string][]testserver.TourRefusal, group, groups int) map[string][]testserver.TourRefusal {
-	routes := slices.Sorted(maps.Keys(refusals))
 	walk := map[string][]testserver.TourRefusal{}
-	for index := group; index < len(routes); index += groups {
-		walk[routes[index]] = refusals[routes[index]]
+	for _, route := range dealt(slices.Sorted(maps.Keys(refusals)), group, groups) {
+		walk[route] = refusals[route]
 	}
 	return walk
 }
@@ -563,6 +567,11 @@ func refusalWithoutHeader(name string) func(*testing.T, *testserver.RouteTour, t
 		request.Header.Del(name)
 		return request
 	}
+}
+
+func refusalRewordOverOlderWords(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Body = map[string]any{"question": "Which way did the tour go?", "words_revision": "0"}
+	return request
 }
 
 func refusalCommentSavedSince(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {

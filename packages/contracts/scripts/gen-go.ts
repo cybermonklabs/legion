@@ -168,10 +168,9 @@ import {
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
-  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_ALLOWED_ROUTES,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
-  DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_CAPABILITIES_HEADER,
   MINUTES_ATTRIBUTE_MAX,
@@ -692,10 +691,9 @@ const ProjectKeyRule = ${JSON.stringify(PROJECT_KEY_RULE)}
 // command checks a key against, so the two accept the same keys.
 const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 
-// SearchKindDepth is how many of its best matches each kind of content lists before
-// GET /api/v1/search merges the kinds; a kind's later matches count in the total and no offset
-// returns them. Generated from SEARCH_KIND_DEPTH in packages/contracts so the server's cut and the
-// \`dispatch search\` command's account of it cannot drift apart.
+// SearchKindDepth is how many of its best matches each kind of content puts into a list of
+// GET /api/v1/search that is cut by kind; a match that no list holds counts in the total and no
+// offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
@@ -1296,20 +1294,15 @@ const DispatchTimingIDHeader = ${JSON.stringify(DISPATCH_TIMING_ID_HEADER)}
 // AllowsDispatchTiming reports whether method and route pattern can carry a browser timing ID.
 func AllowsDispatchTiming(method, route string) bool {
 	switch method {
-	case "GET":
+${Object.entries(DISPATCH_TIMING_ALLOWED_ROUTES)
+  .map(
+    ([method, routes]) => `	case ${JSON.stringify(method)}:
 		switch route {
-		case ${Object.values(DISPATCH_TIMING_GET_ROUTES)
-      .map((route) => JSON.stringify(route))
-      .join(", ")}:
+		case ${routes.map((route) => JSON.stringify(route)).join(", ")}:
 			return true
-		}
-	case "POST":
-		switch route {
-		case ${Object.values(DISPATCH_TIMING_POST_ROUTES)
-      .map((route) => JSON.stringify(route))
-      .join(", ")}:
-			return true
-		}
+		}`
+  )
+  .join("\n")}
 	}
 	return false
 }

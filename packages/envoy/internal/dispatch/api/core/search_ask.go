@@ -26,11 +26,6 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-// readAfterPage completes a page's hits with what their asks, comments and messages hold beyond
-// the page's own statement: the marks of edited and deleted posts and, for a route
-// (parameters.display), the asks' states and answers and the authors. All of it comes from the one
-// snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
-// named by the hash of a text that the hits hold by then.
 func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult) error {
 	if len(results) == 0 {
 		return nil
@@ -54,7 +49,7 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		step = trace.start(searchStepAsksAtCut)
-		err = s.searchAsksAtTheCut(ctx, items.reads, results, items.asksRead, parameters.Trees)
+		err = s.searchAsksAtTheCut(ctx, items.reads, results, items.asksRead, parameters.HitsPointer, parameters.Trees)
 		step.endWith(ctx, SearchFailed(ctx, err))
 		if err != nil {
 			return err
@@ -96,9 +91,6 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 	return items
 }
 
-// openPageItems reads the items of a page's hits in one read-only snapshot that reads the reader's
-// access again, and leaves the snapshot open for the reads that depend on what it found. An item
-// the reader may no longer read keeps what the page had and gets nothing newer.
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
 	if err := s.Hooks.beforeSearchAskStates(ctx, display); err != nil {
 		return nil, err

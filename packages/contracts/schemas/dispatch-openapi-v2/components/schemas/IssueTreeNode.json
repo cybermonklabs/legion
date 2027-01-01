@@ -210,6 +210,9 @@
     },
     "withdrawn_by": {
       "$ref": "#/components/schemas/Actor"
+    },
+    "words_revision": {
+      "type": "string"
     }
   },
   "required": [

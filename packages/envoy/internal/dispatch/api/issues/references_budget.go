@@ -41,7 +41,7 @@ func (s *Server) inClosureRead(ctx context.Context, options pgx.TxOptions, read 
 func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKey string, read func(context.Context, store.Queryer, model.Actor) error) error {
 	ctx = core.WithRequestViewer(ctx, who)
 	return s.inClosureRead(ctx, core.ReadOneSnapshot, func(ctx context.Context, q store.Queryer) error {
-		ctx, err := core.SeenIssueV2(ctx, q, core.StepPath{"key": issueKey})
+		ctx, err := core.SeenIssueV2(ctx, q, issueKey)
 		if err != nil {
 			return err
 		}

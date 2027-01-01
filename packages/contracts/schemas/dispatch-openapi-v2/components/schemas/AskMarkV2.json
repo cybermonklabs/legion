@@ -16,8 +16,7 @@
   },
   "required": [
     "kind",
-    "id",
-    "snoozed_until"
+    "id"
   ],
   "type": "object"
 }

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -337,6 +338,11 @@ func TestAParentApprovalConfirmsNoHiddenParentToAnUnlistedPersonsToken(t *testin
 	approve("the unlisted person's token while the parent is public", unlisted, http.StatusConflict, apicode.ParentApprovalNeedsPerson)
 	rig.MakePrivate(t)
 	approve("the unlisted person's token while the parent is private", unlisted, http.StatusForbidden, apicode.ParentApproverRequired)
+	const personForm = "the unlisted person's token in the person form"
+	answer := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	answer.Person = apitest.UnlistedPerson
+	rig.Broker.Says(personForm, answer)
+	approve(personForm+" while the parent is private", personForm, http.StatusForbidden, apicode.ParentApproverRequired)
 	approve("a member's token while the parent is private", apitest.NamingToken, http.StatusConflict, apicode.ParentApprovalNeedsPerson)
 }
 
@@ -366,12 +372,96 @@ func TestAPrivateProjectsDaemonWritesByItsListForAPersonWhoDoesNotSeeIt(t *testi
 	}{
 		{"an issue's title", http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by the daemon"}, http.StatusOK},
 		{"a question about the project", http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": apitest.PrivateTestProject}, http.StatusCreated},
+		{"the project's delivery rank", http.MethodPost, "/api/v2/projects/" + apitest.PrivateTestProject + "/delivery-rank",
+			map[string]any{"returned": []string{}, "starting": []string{rig.Private.Issue}}, http.StatusOK},
 		{"a comment on a document by its id", http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by the daemon."}, http.StatusForbidden},
 	} {
 		if sent := rig.Send(t, daemon, write.method, write.path, write.body); sent.Code != write.status {
 			t.Errorf("%s by the daemon's token: %d %s, want %d", write.name, sent.Code, strings.TrimSpace(sent.Body.String()), write.status)
 		}
 	}
+	// The question went in by the list. Its answer is held to what the person sees.
+	const questions = "/api/v2/going-requests"
+	asked := rig.Send(t, daemon, http.MethodPost, questions, map[string]any{"words": "What is due?", "project": apitest.PrivateTestProject})
+	apitest.RequireTaken(t, "a question by the daemon's token", asked, http.StatusCreated)
+	id, nobodys := apitest.DecodeBody[struct{ ID string }](t, asked).ID, uuid.NewString()
+	stream := func(id string) *httptest.ResponseRecorder {
+		return rig.Send(t, daemon, http.MethodGet, questions+"/"+id+"/stream", nil)
+	}
+	missing := stream(nobodys)
+	if got := stream(id); missing.Code != http.StatusNotFound || got.Code != missing.Code || strings.ReplaceAll(got.Body.String(), id, nobodys) != missing.Body.String() {
+		t.Errorf("the daemon's token reads the answer of its question: %d %s, want that of a question nobody asked: %d %s", got.Code, got.Body, missing.Code, missing.Body)
+	}
+}
+
+// The daemon asks by its list and creates an issue by what its person sees, so the repeat of each goes by the same.
+func TestAPrivateProjectsDaemonRepeatsItsQuestionByItsListAndItsIssueByItsPerson(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	const (
+		own     = "the private project's daemon, acting for the unlisted person"
+		another = "the public project's daemon, acting for the same person"
+		listed  = "the private project's daemon, acting for the listed person"
+	)
+	for _, daemon := range []struct{ token, project, person string }{
+		{own, apitest.PrivateTestProject, apitest.UnlistedPerson},
+		{another, apitest.BrokerTestProject, apitest.UnlistedPerson},
+		{listed, apitest.PrivateTestProject, apitest.ListedPerson},
+	} {
+		answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, daemon.project)
+		answer.Person, answer.Scope = daemon.person, answer.Scope+" "+ciphertoken.ScopeIssueCreate
+		rig.Broker.Says(daemon.token, answer)
+	}
+	send := func(token, path, key string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.Caller.Presenting(t, http.MethodPost, path, token, body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+
+	const questions, issues = "/api/v2/going-requests", "/api/v2/issues"
+	asks, question := uuid.NewString(), map[string]any{"words": "What is open?", "project": apitest.PrivateTestProject}
+	first := send(own, questions, asks, question)
+	apitest.RequireTaken(t, own+" asks", first, http.StatusCreated)
+	id := apitest.DecodeBody[struct{ ID string }](t, first).ID
+	if again := send(own, questions, asks, question); again.Code != http.StatusCreated || !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+		t.Errorf("%s asks again: %d (replayed %t) %s, want the kept answer %s", own, again.Code, apitest.Replayed(again), again.Body, first.Body)
+	}
+	if again := send(another, questions, asks, question); again.Code != http.StatusNotFound || strings.Contains(again.Body.String(), id) {
+		t.Errorf("%s asks again: %d %s, want 404", another, again.Code, again.Body)
+	}
+
+	files, issue := uuid.NewString(), map[string]any{"project": apitest.PrivateTestProject, "title": "Filed by the daemon", "force": true}
+	filed := send(listed, issues, files, issue)
+	apitest.RequireTaken(t, listed+" files an issue", filed, http.StatusCreated)
+	made := apitest.DecodeBody[struct{ Key string }](t, filed).Key
+	apitest.SeedExec(t, rig.Database, "the listed person loses the project", `delete from project_access where project_key = $1 and principal = $2`,
+		apitest.PrivateTestProject, apitest.ListedPerson)
+	for what, key := range map[string]string{"files it again": files, "files it anew": uuid.NewString()} {
+		if refused := send(listed, issues, key, issue); refused.Code != http.StatusNotFound || strings.Contains(refused.Body.String(), made) {
+			t.Errorf("%s, who has lost the project, %s: %d %s, want 404", listed, what, refused.Code, refused.Body)
+		}
+	}
+}
+
+func TestTheCapabilityCheckOfADaemonsHiddenParentDeniesNoWriteThatIsTaken(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	const daemon = "the private project's daemon's token, acting for the unlisted person"
+	answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	answer.Person = apitest.UnlistedPerson
+	rig.Broker.Says(daemon, answer)
+	parent := map[string]any{"parent": rig.Private.Issue}
+	asked := rig.Send(t, daemon, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
+		"command": "dispatch_issue_update", "targets": map[string]any{"issue": rig.Public.Issue}, "policy": parent,
+	})
+	apitest.RequireTaken(t, "the daemon asks the check", asked, http.StatusOK)
+	step := apitest.OneStep(t, daemon, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
+	if step.Verdict != "at-call" || step.Reason != "TARGET_NOT_READABLE" {
+		t.Errorf("the check of a hidden parent by the daemon's token: %+v, want at-call TARGET_NOT_READABLE", step)
+	}
+	apitest.RequireTaken(t, "the daemon puts the public issue under the hidden parent",
+		rig.Send(t, daemon, http.MethodPatch, "/api/v2/issues/"+rig.Public.Issue, parent), http.StatusOK)
 }
 
 func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {
@@ -396,6 +486,8 @@ func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *test
 		}{
 			{http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by a job."}, http.StatusCreated},
 			{http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by a job"}, http.StatusOK},
+			{http.MethodPost, "/api/v2/projects/" + apitest.PrivateTestProject + "/delivery-rank",
+				map[string]any{"returned": []string{}, "starting": []string{rig.Private.Issue}}, http.StatusOK},
 		} {
 			want := write.status
 			if !job.writes {

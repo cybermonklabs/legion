@@ -147,7 +147,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"an own-session rule on a route that writes into no session", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
 			route.Caller = core.CallerRuleForTest{Kind: core.CallerOwnSessionForTest}
 		}},
-		{"an unkeyed write that admits no credential", "DELETE /api/v1/issues/{key}/subscribers/{session_id}", func(route *core.RouteDeclForTest) {
+		{"an unkeyed write that admits no credential", "DELETE /api/v1/issues/{key}/claim", func(route *core.RouteDeclForTest) {
 			route.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
 		}},
 		{"a read that admits no credential and resolves an id written short", "GET /api/v1/asks/{id}", func(route *core.RouteDeclForTest) {
@@ -481,7 +481,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
 			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
 		}},
-		{"PUT /api/v1/issues/{key}/role-holders", []callerCase{
+		{"PUT /api/v2/issues/{key}/role-holder-set", []callerCase{
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.RoleHolderForbidden},
 			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
 		}},
@@ -594,7 +594,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a service account the stores do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.PrivacyStoreRequired},
 			{why: "a listed store", caller: serviceAccount(listedReader), admitted: true},
 		}},
-		{"PUT /api/v1" + core.ProjectPrivacyAckPatternForTest, privacyAckCases},
 		{"PUT /api/v2" + core.ProjectPrivacyAckPatternForTest, privacyAckCases},
 		{"GET /api/v2/access/person", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
