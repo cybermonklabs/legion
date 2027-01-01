@@ -7,11 +7,9 @@ except the cases that BUILD.bazel reserves for other targets.
 The groups were dealt by measured run time. The parts subdivide each group by
 position, without maintaining another per-part list. The property walks take
 one part each so that their independent NATS servers can run in separate
-CI jobs. ARCHITECTURE_DOC_READERS, the cases that read docs/architecture.md, run
-apart in listener_docs_test, the one target with that document as data, so an
-edit of the document reruns only them. ORDER_TESTS, the exhaustive answer-order
-walks, each check their orders on every CPU, so each runs alone in a part of its
-own, where it neither starves nor is starved by the timed cases beside it.
+CI jobs. ORDER_TESTS, the exhaustive answer-order walks, each check their
+orders on every CPU, so each runs alone in a part of its own, where it neither
+starves nor is starved by the timed cases beside it.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test_part")
@@ -69,12 +67,6 @@ def listener_order_norace_test_parts(name, cases):
             services = [],
             shared = True,
         )
-
-ARCHITECTURE_DOC_READERS = [
-    "TestTheBindingMoveEstimateMissesALiveUnseenRelay",
-    "TestTheRefusalCausesAreTheDocsList",
-    "TestTheRestartCountsWrongCasesAreTheDocsList",
-]
 
 ORDER_TESTS = [
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes",
