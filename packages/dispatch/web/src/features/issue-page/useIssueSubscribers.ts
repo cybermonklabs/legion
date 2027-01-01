@@ -18,8 +18,9 @@ export interface IssueSubscribers {
   readonly unsubscribe: ListedWrite;
 }
 
-export function useIssueSubscribers(issueKey: string): IssueSubscribers {
+export function useIssueSubscribers(issueKey: string, enabled = true): IssueSubscribers {
   const subscribers = useQuery({
+    enabled,
     queryKey: ["subscribers", issueKey],
     queryFn: () => api.getIssueSubscribers(issueKey),
   });

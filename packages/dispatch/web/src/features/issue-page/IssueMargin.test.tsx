@@ -120,7 +120,11 @@ import { DetailsSlot } from "./slots/details";
 import { AppProviders, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { firstUsableIn, usableControl } from "./usable-control";
 import { blockedByRefusal } from "./useIssueBlockedBy";
-import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
+import {
+  type IssueHeaderWrites,
+  IssueWritesProvider,
+  useIssueHeaderWrites,
+} from "./useIssueHeaderWrites";
 import { appClient, focusPastStaleness, refocus, restoreWindowFocus } from "./window-focus-fixture";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
@@ -3674,7 +3678,9 @@ function renderDetailsDrawer(details: IssueDetails) {
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
             <FollowingReaderActsProvider>
-              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              <IssueWritesProvider issue={details}>
+                <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              </IssueWritesProvider>
             </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <div data-testid="sheet-body">
@@ -4756,7 +4762,9 @@ test("the margin's own cards are drawn only while a document's editor is on the 
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
             <FollowingReaderActsProvider>
-              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              <IssueWritesProvider issue={issue}>
+                <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              </IssueWritesProvider>
             </FollowingReaderActsProvider>
             <MarginBody />
             <DocumentEditor />
@@ -4813,7 +4821,9 @@ test("Details keeps its parent editor through a preset switch and drawer close w
         drawer={{ closedByReader: () => false, open, setOpen, setPage: () => {} }}
         drawsSlot
       >
-        <DetailsSlot issue={details} route={route} />
+        <IssueWritesProvider issue={details}>
+          <DetailsSlot issue={details} route={route} />
+        </IssueWritesProvider>
         <button onClick={() => setOpen((held) => !held)} type="button">
           Toggle Details
         </button>
@@ -4878,7 +4888,9 @@ test("a request for the Labels row opens a closed Development in the drawer that
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
             <FollowingReaderActsProvider>
-              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              <IssueWritesProvider issue={issue}>
+                <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              </IssueWritesProvider>
             </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <MarginBody />
@@ -4941,7 +4953,9 @@ function renderWithKeys(details: IssueDetails) {
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
               <FollowingReaderActsProvider>
-                <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+                <IssueWritesProvider issue={details}>
+                  <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+                </IssueWritesProvider>
               </FollowingReaderActsProvider>
               <MarginBody />
             </MarginSlotProvider>
@@ -5054,7 +5068,9 @@ test("with Details closed, l is on for the labels control, and off while its row
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
               <FollowingReaderActsProvider>
-                <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+                <IssueWritesProvider issue={issue}>
+                  <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+                </IssueWritesProvider>
               </FollowingReaderActsProvider>
               {}
               <aside hidden style={{ display: "none" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>

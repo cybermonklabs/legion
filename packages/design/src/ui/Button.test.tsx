@@ -88,6 +88,7 @@ test.each([
     expect(other.filter((word) => !words.includes(word))).toEqual([
       "border-transparent",
       "text-text",
+      "aria-expanded:bg-surface-hover",
     ]);
   }
 );
