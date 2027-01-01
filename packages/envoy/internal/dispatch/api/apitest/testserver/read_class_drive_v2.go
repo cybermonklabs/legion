@@ -139,12 +139,13 @@ func init() {
 	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
 	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
 	read("/projects/{key}/issues", "/projects/$project/issues?continuation=true&limit=1", continued)
-	plainPage := apitest.StatementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+	plainPage := apitest.StatementOf(`^\s*select\s+i\.key,\s*array\[.*\]\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
 	for pattern, target := range map[string]string{
 		"/issues":                "/issues?project=$project&limit=1",
 		"/projects/{key}/issues": "/projects/$project/issues?limit=1",
 	} {
 		drive := ReadRowDrives["GET /api/v2"+pattern]
+		drive.Volatile = []apitest.VolatileMember{{Path: "next", Reason: "each read with continuation=true keeps a list of its own, which its next page names"}}
 		drive.Plain = &apitest.RowDrive{Target: "/api/v2" + target, Statement: plainPage}
 		ReadRowDrives["GET /api/v2"+pattern] = drive
 	}

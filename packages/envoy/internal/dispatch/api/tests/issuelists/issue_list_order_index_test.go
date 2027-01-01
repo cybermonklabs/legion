@@ -32,7 +32,8 @@ import (
 // parent_key too, which the Board's roots= reads on both routes; each key column is ascending
 // with nulls last, as the listing reads it; neither index has a predicate;
 // and no column an index covers, in its key, its expression or its include columns (pg_depend), is
-// one the append writes.
+// one the append writes. The two indexes of the order by creation time hold created_at, then key in the
+// C collation in which sort=created ends, and include no column.
 func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,6 +46,8 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	}{
 		{"issues_list_order", []string{statusCase, "rank", "created_at", "key"}, []string{"project_key", "status", "parent_key"}},
 		{"issues_project_list_order", []string{"project_key", statusCase, "rank", "created_at", "key"}, []string{"status", "parent_key"}},
+		{"issues_created_order", []string{"created_at", "key"}, nil},
+		{"issues_project_created_order", []string{"project_key", "created_at", "key"}, nil},
 	} {
 		t.Run(want.index, func(t *testing.T) {
 			var (
@@ -85,6 +88,9 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 			if keys := columns[:keyCount]; !slices.Equal(keys, want.keys) {
 				t.Errorf("%s's key columns are\n%s\nwant\n%s\nthe `case` issueStatusCase holds from model.IssueStatuses, then rank, created_at and key: a status added to model.IssueStatuses needs a migration that builds %s again",
 					want.index, strings.Join(keys, ", "), strings.Join(want.keys, ", "), want.index)
+			}
+			if strings.HasSuffix(want.index, "created_order") && !strings.Contains(definition, `key COLLATE "C"`) {
+				t.Errorf("%s holds its keys in another collation than C, in which a page by sort=created is cut: %s", want.index, definition)
 			}
 			if include := columns[keyCount:]; !slices.Equal(include, want.include) {
 				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause, a status filter and the Board's roots= from the index alone",
