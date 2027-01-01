@@ -1,11 +1,10 @@
 import { KindGlyph } from "../ui/KindGlyph";
-import { initialsOf } from "./initials";
 import type { PersonValue } from "./types";
 
 const SIZES = {
-  small: "size-5 text-xs leading-5",
-  medium: "size-8 text-xs leading-8",
-  large: "size-9 text-sm leading-9",
+  small: "size-5 text-xs",
+  medium: "size-8 text-xs",
+  large: "size-9 text-sm",
 } as const;
 
 export interface PersonAvatarProps {
@@ -18,25 +17,30 @@ export function personName(value: PersonValue): string | undefined {
   return value.kind === "unknown" ? undefined : value.name?.trim() || undefined;
 }
 
+function lettersOf(name: string): string {
+  return name
+    .split(/\s+/u, 2)
+    .map((word) => word.slice(0, 1))
+    .join("")
+    .toUpperCase();
+}
+
 export function PersonAvatar({ value, size = "small", solid = false }: PersonAvatarProps) {
   const agent = value.kind === "agent";
   const name = personName(value);
   const photo = name !== undefined && !agent ? value.avatarUrl : undefined;
-  const initials = value.initials ?? (name === undefined ? undefined : initialsOf(name));
-  const letters = photo === undefined ? (initials ?? (agent ? undefined : "?")) : undefined;
-  const drawing =
-    letters === undefined
-      ? "grid place-items-center"
-      : `block text-center wrap-anywhere ${agent ? "" : "px-px"}`;
+  const letters = value.initials ?? (name === undefined ? undefined : lettersOf(name));
   return (
     <span
       aria-hidden="true"
-      className={`shrink-0 overflow-hidden font-semibold ${SIZES[size]} ${drawing} ${agent ? "rounded-md" : "rounded-full"} ${solid ? "bg-page-ink text-page-paper" : "bg-surface-muted-strong text-text-muted"}`}
+      className={`grid shrink-0 place-content-center place-items-center overflow-hidden font-semibold whitespace-nowrap ${SIZES[size]} ${agent ? "rounded-md" : "rounded-full"} ${solid ? "bg-page-ink text-page-paper" : "bg-surface-muted-strong text-text-muted"}`}
       data-person-avatar=""
     >
-      {letters}
-      {letters === undefined && photo === undefined && <KindGlyph kind="agent" />}
-      {photo !== undefined && <img alt="" className="size-full object-cover" src={photo} />}
+      {photo !== undefined ? (
+        <img alt="" className="size-full object-cover" src={photo} />
+      ) : (
+        (letters ?? (agent ? <KindGlyph kind="agent" /> : "?"))
+      )}
     </span>
   );
 }
