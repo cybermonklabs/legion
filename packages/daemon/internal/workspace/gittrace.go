@@ -14,8 +14,10 @@ type gitTraceFile struct {
 	read, write *os.File
 }
 
+// traceTransfer has git write a transfer's Trace2 events to a file of the runner's. A transfer whose environment
+// already names a Trace2 event target keeps that target, and its failure is read from stderr.
 func traceTransfer(child *exec.Cmd, argv []string) (*gitTraceFile, error) {
-	if _, _, ok := gitTransfer(argv); !ok {
+	if _, _, ok := gitTransfer(argv); !ok || environValue(child.Env, "GIT_TRACE2_EVENT") != "" {
 		return nil, nil
 	}
 	read, err := os.CreateTemp("", "git-trace2-")
