@@ -21,7 +21,7 @@ func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
 	f := openCoverageFixture(t, false)
 	f.api(t)
 	database := storetest.SecondProcess(t, f.Store)
-	second := &fixture{Store: database}
+	second := &fixture{Store: database, reading: testwait.ReadingContext(t)}
 	second.registerAPI(t)
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))

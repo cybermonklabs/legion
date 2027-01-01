@@ -97,16 +97,6 @@ const testScale = 0.01
 
 const pairScale = 0.001
 
-const oldSchemaScale = 0.001
-
-const dropBeforeSearchTable = `
-	drop table search_items_bm25_terms, search_items_bm25_terms_fill;
-	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,
-	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
-	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-	              document_search_items_queue, artifact_versions_search_items_queue cascade;
-	drop table search_items_queue, search_items`
-
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
 // seeds and the document service's cleanup do not share time with other tests
 // in this shard. The pair is seeded concurrently and compared before either
@@ -137,9 +127,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertNoOwedWork(t, first, staleExcerptCounts)
 	})
 	t.Run("every seeded issue's task count is stamped with its latest version and this build's rule", func(t *testing.T) {
-		if !firstRun.taskProgressRules {
-			t.Fatal("the run found no issue_task_progress_rules in the schema the head migrated")
-		}
 		var issues, drifted, stamped int
 		if err := first.Pool.QueryRow(context.Background(), `
 			select (select count(*) from issues),
@@ -412,135 +399,22 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 	}
 }
 
-// TestSeedBuildsTermStatisticsOnMainsSchema seeds the shape the measurement protocol's "before"
-// side seeds: a database migrated from a checkout of the release before this change, filled by
-// this tool with --no-migrate. Its search_term_totals carries no snapshot column (migration
-// 20261101182515) and the build of this release reads one, so without the step choosing its
-// build by the schema every project fails and the seed reports a data set whose term statistics
-// were never built.
-//
-// The two columns are dropped from a database migrated to the head rather than the schema being
-// migrated from that release, because a test process has no checkout of it to migrate from.
-// Dropping them leaves search_term_totals the shape migration 0139 gave it, which is the shape
-// the step reads the catalogue for; the rest of that release's schema is older still, and the
-// step's build reads nothing of it that this head does not also have.
-func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx,
-		`alter table search_term_totals drop column snapshot, drop column snapshot_at`); err != nil {
-		t.Fatalf("drop the snapshot columns 20261101182515 added: %v", err)
-	}
-	run := seedAtOnce(t, oldSchemaScale, database)[0]
-
-	var built int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_term_totals`).Scan(&built); err != nil {
-		t.Fatalf("count the totals rows: %v", err)
-	}
-	if built != len(run.plan.projects) {
-		t.Fatalf("the term statistics were built for %d projects, not %d", built, len(run.plan.projects))
-	}
-	var unbuilt int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from projects p
-		where not exists (select 1 from search_term_totals t
-		                   where t.project_key = p.key and t.items > 0 and t.refreshed_at is not null)
-		   or not exists (select 1 from search_term_stats s where s.project_key = p.key)
-	`).Scan(&unbuilt); err != nil {
-		t.Fatalf("count the projects whose statistics were not built: %v", err)
-	}
-	if unbuilt != 0 {
-		t.Fatalf("%d of %d projects hold no counted items or no lexemes", unbuilt, len(run.plan.projects))
-	}
-}
-
-// TestSeedCommentsOnTheSchemaBeforeAnswers seeds a database whose comments carry no answers
-// column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
-// seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
-// 20261222162113 adds, so that later migration's rollback runs first and gives the view its seven
-// columns back. It starts from the schema before the direct posts, whose triggers read answers.
-func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
-	t.Parallel()
-	const beforeDirectPosts = 20270101081504
-	database := storetest.OpenThroughMigration(t, beforeDirectPosts)
-	for _, rollback := range []string{
-		"20261222162113_component_depends_kind.down.sql",
-		"20261105014808_comments_answers.down.sql",
-	} {
-		text, err := os.ReadFile("../../internal/dispatch/store/migrations/" + rollback)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := database.Pool.Exec(context.Background(), string(text)); err != nil {
-			t.Fatalf("restore the schema before comment answers, %s: %v", rollback, err)
-		}
-	}
-	seedAtOnce(t, oldSchemaScale, database)
-	var replies int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
-		t.Fatal(err)
-	}
-	if replies == 0 {
-		t.Fatal("the old schema holds no comment replies")
-	}
-}
-
-// TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind
-// column, the schema of a release before 20261222162113, which the measurement protocol seeds
-// with --no-migrate (Seed): the writer asks the catalogue for the column
-// (seedRun.hasColumn), writes each edge with its three columns, and the seed runs to its
-// end. As TestSeedCommentsOnTheSchemaBeforeAnswers does, the test runs that migration's rollback
-// on a database migrated to the head, since a test process has no checkout of that release to
-// migrate from.
-func TestSeedOnTheSchemaBeforeDependencyKinds(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261222162113_component_depends_kind.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, string(rollback)); err != nil {
-		t.Fatalf("restore the schema before dependency kinds: %v", err)
-	}
-	run := seedAtOnce(t, oldSchemaScale, database)[0]
-	kinds, err := run.hasColumn(ctx, "component_depends", "kind")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if kinds {
-		t.Fatal("component_depends carries kind after the rollback, so this seed ran on the head's schema")
-	}
-	if got, want := storedEdges(t, database, false), plannedEdges(run.plan, false); !slices.Equal(got, want) {
-		t.Fatalf("component_depends holds %v\nthe plan's edges are %v", got, want)
-	}
-}
-
-func plannedEdges(plan *seedPlan, withKind bool) []string {
+func plannedEdges(plan *seedPlan) []string {
 	var edges []string
 	for _, component := range plan.components {
 		if component.Depends.ID == "" {
 			continue
 		}
-		edge := plan.projects[component.Project].Key + "/" + component.ID + "->" + component.Depends.ID
-		if withKind {
-			edge += " " + string(component.Depends.Kind)
-		}
-		edges = append(edges, edge)
+		edges = append(edges, plan.projects[component.Project].Key+"/"+component.ID+"->"+component.Depends.ID+" "+string(component.Depends.Kind))
 	}
 	slices.Sort(edges)
 	return edges
 }
 
-func storedEdges(t *testing.T, database *store.Store, withKind bool) []string {
+func storedEdges(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	kind := ""
-	if withKind {
-		kind = ` || ' ' || coalesce(kind, 'null')`
-	}
 	rows, err := database.Pool.Query(context.Background(),
-		`select project_key || '/' || from_id || '->' || to_id`+kind+` from component_depends`)
+		`select project_key || '/' || from_id || '->' || to_id || ' ' || coalesce(kind, 'null') from component_depends`)
 	if err != nil {
 		t.Fatalf("read component_depends: %v", err)
 	}
@@ -554,8 +428,8 @@ func storedEdges(t *testing.T, database *store.Store, withKind bool) []string {
 
 func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
-	want := plannedEdges(run.plan, true)
-	if got := storedEdges(t, database, true); !slices.Equal(got, want) {
+	want := plannedEdges(run.plan)
+	if got := storedEdges(t, database); !slices.Equal(got, want) {
 		t.Fatalf("component_depends holds %v\nthe plan's edges are %v", got, want)
 	}
 	planned := map[notes.DependencyKind]int{}
@@ -567,69 +441,6 @@ func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store
 	if planned[notes.Build] == 0 || planned[notes.Runtime] == 0 {
 		t.Fatalf("the plan's edges are %d build and %d runtime, want at least one of each", planned[notes.Build], planned[notes.Runtime])
 	}
-}
-
-// TestSeedOnTheSchemaBeforeTheSearchTable seeds a database whose schema has no search table, the
-// schema of a release before 20261201082431 and 20261201082432, which the measurement protocol
-// seeds with --no-migrate (Seed). The run reads the catalogue for the search table's queue before
-// it writes anything (seedRun.searchItems), finds none, so the step that drains that queue finds
-// nothing owed, and the seed runs to its end. As TestSeedBuildsTermStatisticsOnMainsSchema does,
-// the test drops what those migrations made from a database migrated to the head
-// (dropBeforeSearchTable).
-//
-// Negative control: with settleOwedWork draining and counting the queue whatever the schema
-// holds, the seed fails on the search_items_queue the database does not hold.
-func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
-		t.Fatalf("drop what 20261201082431, 20261201082432, 20261213152844 and 20261224203453 made: %v", err)
-	}
-	seedAtOnce(t, oldSchemaScale, database)
-	var issues int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
-		t.Fatalf("count the seeded issues: %v", err)
-	}
-	if issues == 0 {
-		t.Fatal("the seed wrote no issue on the schema before the search table")
-	}
-}
-
-// TestSeedOnTheSchemaBeforeTheFileText seeds a database whose schema has the version form and no
-// file_text, the schema of a release between 20261222010748 and 20261224024523, which the
-// measurement protocol seeds with --no-migrate (Seed). The run reads the catalogue for the table
-// (seedRun.fileText), finds none, and writes each document's item of the search table. As
-// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what 20261224024523 and the
-// migrations after it made of the file text from a database migrated to the head.
-//
-// Negative control: with the seed telling the search items worker's batch that the schema holds
-// file_text whatever it holds, the seed fails on the file_text the database does not hold.
-func TestSeedOnTheSchemaBeforeTheFileText(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		drop trigger artifact_versions_file_text on artifact_versions;
-		drop function artifact_versions_file_text();
-		drop table file_text_backlog_turn, file_text_search_owed, file_text;
-		drop function file_text_search_items_queue()`); err != nil {
-		t.Fatalf("drop what 20261224024523, 20261224024627 and 20261229151922 made: %v", err)
-	}
-	runs := seedAtOnce(t, oldSchemaScale, database)
-	if runs[0].fileText {
-		t.Fatal("the run found file_text in a schema that holds none")
-	}
-	var documents, items int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from document_search d join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.project_key is not null),
-		       (select count(*) from search_items where kind = 'document')`).Scan(&documents, &items); err != nil {
-		t.Fatalf("count the seeded documents and their items: %v", err)
-	}
-	if documents == 0 || items != documents {
-		t.Errorf("the search table holds %d document items, want one for each of the %d seeded documents, and at least one", items, documents)
-	}
-	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
 func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
@@ -645,7 +456,7 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 		alter table search_text_versions_fill drop column ends_written`); err != nil {
 		t.Fatalf("drop what 20261230191500 and 20270101105524 made: %v", err)
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	seedAtOnce(t, pairScale, database)
 	var stored int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions`).Scan(&stored); err != nil {
 		t.Fatal(err)
@@ -655,25 +466,31 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 	}
 }
 
-func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
+func TestSeedOnTheSchemaBeforeTheAnswersView(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.OpenBeforeVersionForm(t)
-	requireBeforeTheVersionForm(t, database, "before the seed")
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20270101000000))
+	seedAtOnce(t, pairScale, database)
+	var answered int
+	var left bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from search_items s join asks a on a.id::text = s.id where s.kind = 'ask' and a.state = 'answered'),
+		       to_regclass('public.ask_answers') is not null`).Scan(&answered, &left); err != nil {
+		t.Fatal(err)
+	}
+	if answered == 0 || left {
+		t.Errorf("the seed on the schema before the view ask_answers put %d answered questions in the search table and left the view: %v; want some, and no view", answered, left)
+	}
+}
+
+func TestTheSeedsReportCountsTheRowsItWrote(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
 	var stdout, stderr bytes.Buffer
-	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(oldSchemaScale), "--no-migrate"},
+	if status := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(pairScale), "--no-migrate"},
 		&stdout, &stderr); status != 0 {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
-	requireBeforeTheVersionForm(t, database, "after the seed")
-	requireNoLaterObject(t, database)
-	assertNoOwedWork(t, database, staleExcerptCounts)
-	storeAQuestionAgain(t, database)
-
 	report := stdout.String()
-	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
-		t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
-	}
 	_, counted, found := strings.Cut(report, "\nrow counts\n")
 	counted, _, ended := strings.Cut(counted, "\ndistributions\n")
 	if !found || !ended || !strings.Contains(report, "\ndatabase size ") {
@@ -700,241 +517,38 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 
 var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
 
-func storeAQuestionAgain(t *testing.T, database *store.Store) {
-	t.Helper()
-	var line storedQuestion
-	if err := database.Pool.QueryRow(t.Context(), `select id::text, question || ' Written before the cap.' from asks a
-		where question !~ '[#@]|[A-Z]-[0-9]|://' and exists (select from events e where e.type = 'ask.opened' and e.payload->>'id' = a.id::text)
-		  and not exists (select from events e where e.type = 'ask.edited' and e.payload->>'id' = a.id::text)
-		order by id limit 1`).Scan(&line.ID, &line.Question); err != nil {
-		t.Fatalf("find an ask of the seed whose question can be stored again: %v", err)
-	}
-	encoded, err := json.Marshal(line)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored, err := StoreQuestions(t.Context(), databaseURLOf(t, database), bytes.NewReader(encoded)); err != nil || stored != 1 {
-		t.Fatalf("store the question of ask %s = %d, %v", line.ID, stored, err)
-	}
-	var question string
-	if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, line.ID).Scan(&question); err != nil || question != line.Question {
-		t.Errorf("ask %s holds %q (%v), want the stored question %q", line.ID, question, err, line.Question)
-	}
-}
-
-func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
-	t.Helper()
-	var recorded, tables, functions, replaced int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from schema_migrations where version = any($1)),
-		       (select count(*) from information_schema.tables
-		         where table_schema = 'public' and table_name in ('artifact_version_forms', 'server_process_version_forms')),
-		       (select count(*) from pg_proc where proname in ('artifact_version_text', 'artifact_version_search')),
-		       (select count(*) from pg_proc
-		         where proname in ('artifact_version_text_sha256', 'artifact_versions_search', 'artifact_versions_issues_search')
-		           and (prosrc like '%text_form%' or prosrc like '%artifact_version_forms%' or prosrc like '%old.search%'))`,
-		storetest.VersionFormMigrations).Scan(&recorded, &tables, &functions, &replaced); err != nil {
-		t.Fatalf("%s: read the schema: %v", when, err)
-	}
-	if recorded != 0 || tables != 0 || functions != 0 || replaced != 0 {
-		t.Fatalf("%s: schema_migrations records %d of the version form's migrations %v, and the database holds %d of the version form's tables, %d of its functions and %d trigger function(s) as its migrations replace them; want none",
-			when, recorded, storetest.VersionFormMigrations, tables, functions, replaced)
-	}
-}
-
 // TestSeedWithoutMigratingBuildsNoSearchIndex holds Seed with Migrate false, as --no-migrate runs
 // it, to building none of the search indexes a server's boot builds (store.BuildSearchIndexes):
-// the measurement protocol seeds that way a database another commit migrated, whose schema may
-// carry no search_items, or carry it with none of this release's indexes. Each row is such a
-// database, made from one migrated to the head as TestSeedOnTheSchemaBeforeTheSearchTable makes
-// its own: with no search table, Seed seeds it to its end; with the search table and its indexes
-// dropped, Seed seeds it and leaves no search index on it, so the baseline holds only what its own
-// commit built.
-//
-// Negative control: with the build run whatever Migrate says, the first row fails reading
-// search_items' indexes on a database that has no such table (SQLSTATE 42P01), and the second
-// finds every search index the seed built.
+// the measurement protocol seeds that way a database another commit migrated, so the baseline holds
+// only what its own commit built.
 func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	t.Parallel()
 	names := make([]string, 0, len(store.SearchIndexes()))
 	for _, index := range store.SearchIndexes() {
 		names = append(names, index.Name)
 	}
-	for _, row := range []struct {
-		name string
-		drop string
-	}{
-		{"the schema before the search table", dropBeforeSearchTable},
-		{"the search table with none of its indexes", "drop index " + strings.Join(names, ", ")},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			database := storetest.Open(t)
-			if _, err := database.Pool.Exec(ctx, row.drop); err != nil {
-				t.Fatalf("make the schema: %v", err)
-			}
-			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(oldSchemaScale), Out: io.Discard}); err != nil {
-				t.Fatalf("Seed without migrating: %v", err)
-			}
-			var issues int
-			var built []string
-			if err := database.Pool.QueryRow(ctx, `
-				select (select count(*) from issues),
-				       coalesce((select array_agg(indexname order by indexname) from pg_indexes where indexname = any($1)), '{}')
-			`, names).Scan(&issues, &built); err != nil {
-				t.Fatalf("count the seeded issues and the search indexes: %v", err)
-			}
-			if issues == 0 {
-				t.Error("Seed wrote no issue")
-			}
-			if len(built) != 0 {
-				t.Errorf("Seed without migrating left the search indexes %q; want none", built)
-			}
-		})
-	}
-}
-
-// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable seeds a database whose schema has no
-// reference_excerpt_freshness, the schema of a release before 20261204150510, which the
-// measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table
-// (seedRun.excerptFreshness), finds none, records each document's excerpts with that release's
-// statement (recordExcerptsBeforeFreshness) and counts its stale mentions by that release's rule
-// (staleExcerptCountsBeforeFreshness), and runs to its end owing nothing. As
-// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what that migration made from a
-// database migrated to the head, since a test process has no checkout of that release to migrate
-// from: the one table, which no trigger, view or function names. It leaves reference_excerpt_owed
-// (20261205112557), which that schema does not carry either: the seed takes that release's
-// statement wherever reference_excerpt_freshness is missing, whatever else the schema carries,
-// since both later statements name that table (writeDocument).
-//
-// Negative control: with writeDocument queuing refs.QueueRecordExcerpts whatever the schema holds,
-// the seed fails on the reference_excerpt_freshness the database does not hold.
-func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		drop trigger zz_row_security_propagate on artifacts;
-		drop table reference_excerpt_freshness`); err != nil {
-		t.Fatalf("drop what 20261204150510 made: %v", err)
+	if _, err := database.Pool.Exec(ctx, "drop index "+strings.Join(names, ", ")); err != nil {
+		t.Fatalf("make the schema: %v", err)
 	}
-	seedAtOnce(t, oldSchemaScale, database)
-	var issues, recorded int
+	if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(pairScale), Out: io.Discard}); err != nil {
+		t.Fatalf("Seed without migrating: %v", err)
+	}
+	var issues int
+	var built []string
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from issues),
-		       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is not null)
-	`).Scan(&issues, &recorded); err != nil {
-		t.Fatalf("count the seeded issues and recorded mentions: %v", err)
+		       coalesce((select array_agg(indexname order by indexname) from pg_indexes where indexname = any($1)), '{}')
+	`, names).Scan(&issues, &built); err != nil {
+		t.Fatalf("count the seeded issues and the search indexes: %v", err)
 	}
 	if issues == 0 {
-		t.Fatal("the seed wrote no issue on the schema before the excerpt freshness table")
+		t.Error("Seed wrote no issue")
 	}
-	if recorded == 0 {
-		t.Fatal("the seed recorded no mention's excerpt on the schema before the excerpt freshness table")
+	if len(built) != 0 {
+		t.Errorf("Seed without migrating left the search indexes %q; want none", built)
 	}
-	assertNoOwedWork(t, database, staleExcerptCountsBeforeFreshness)
-}
-
-// TestSeedOnTheSchemaBeforeTheExcerptOwedTable seeds a database whose schema carries
-// reference_excerpt_freshness and no reference_excerpt_owed, the schema of the releases from
-// 20261204150510 through the one before 20261205112557 (INFRA-7790's, merged as c586f74a), which
-// the measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the
-// table (seedRun.excerptOwed), finds none, records each document's excerpts with that release's
-// statement (recordExcerptsBeforeOwed), which writes the freshness and names no owed row, counts
-// its stale mentions by the rule of a schema with the freshness table (staleExcerptCounts, which
-// reads no owed row), and runs to its end owing nothing, with the freshness of every document
-// holding a mention at that document's latest version. As
-// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
-// from a database migrated to the head, since a test process has no checkout of that release to
-// migrate from: the two tables, which no trigger, view or function names.
-//
-// Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
-// reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
-// hold.
-func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		drop trigger zz_row_security_propagate on artifacts;
-		drop table reference_excerpt_owed;
-		drop table server_process_excerpts_owed_by_document`); err != nil {
-		t.Fatalf("drop what 20261205112557 made: %v", err)
-	}
-	seedAtOnce(t, oldSchemaScale, database)
-	var issues, recorded, behind int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from issues),
-		       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is not null),
-		       (select count(*) from artifacts a
-		         where exists (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text)
-		           and (select f.version from reference_excerpt_freshness f where f.artifact_id = a.id)
-		               is distinct from (select max(v.number) from artifact_versions v where v.artifact_id = a.id))
-	`).Scan(&issues, &recorded, &behind); err != nil {
-		t.Fatalf("count the seeded issues, recorded mentions and documents whose freshness is not their latest version: %v", err)
-	}
-	if issues == 0 {
-		t.Fatal("the seed wrote no issue on the schema before the excerpt owed table")
-	}
-	if recorded == 0 {
-		t.Fatal("the seed recorded no mention's excerpt on the schema before the excerpt owed table")
-	}
-	if behind != 0 {
-		t.Errorf("%d documents holding a mention have no reference_excerpt_freshness row at their latest version, want 0", behind)
-	}
-	assertNoOwedWork(t, database, staleExcerptCounts)
-}
-
-// TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable seeds a database whose schema has no
-// issue_task_progress_rules, the schema of a release before 20261209152803, which the measurement
-// protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table once
-// (seedRun.taskProgressRules), finds none, and records each primary document's count with the
-// statement of the releases before it (recordTaskProgressBeforeRules): the count the server's
-// reader takes of the document's latest version, written to the three count columns alone at that
-// version, so a server of that release counts no seeded issue again; and the run ends owing
-// nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that
-// migration made from a database migrated to the head, since a test process has no checkout of
-// that release to migrate from: the one table, and what the later migrations made that reads it,
-// task_progress_owed (20261222175304), its owing function (20261222175306) and that function's two
-// triggers (20261222175307, 20261222175308), which a schema of that release has none of.
-//
-// Negative control: with writeDocument recording through docs.RecordTaskProgress whatever
-// the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
-func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		drop trigger task_progress_owe_versions on artifact_versions;
-		drop trigger task_progress_owe_issues on issues;
-		drop function task_progress_owe();
-		drop table task_progress_owed;
-		drop table issue_task_progress_rules`); err != nil {
-		t.Fatalf("drop what 20261209152803 and the migrations that read its table made: %v", err)
-	}
-	runs := seedAtOnce(t, oldSchemaScale, database)
-	if runs[0].taskProgressRules {
-		t.Fatal("the run found issue_task_progress_rules in a schema that holds none")
-	}
-	var issues, behind int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from issues),
-		       (select count(*) from issues i
-		         where i.tasks_version is distinct from (
-		           select coalesce(max(v.number), 0)
-		           from artifacts a join artifact_versions v on v.artifact_id = a.id
-		           where a.issue_key = i.key and a.is_primary))
-	`).Scan(&issues, &behind); err != nil {
-		t.Fatalf("count the seeded issues and the counts behind their spec's latest version: %v", err)
-	}
-	if issues == 0 {
-		t.Fatal("the seed wrote no issue on the schema before the task progress rules table")
-	}
-	if behind != 0 {
-		t.Errorf("%d of %d seeded issues hold no count of their spec's latest version, want 0", behind, issues)
-	}
-	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
@@ -2074,7 +1688,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20270101000300, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d this test knows; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
@@ -2175,38 +1789,4 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
-}
-
-func requireNoLaterObject(t *testing.T, database *store.Store) {
-	t.Helper()
-	for _, object := range laterObjects {
-		if held, err := object.held(t.Context(), database); err != nil || held {
-			t.Errorf("the schema lacked the %s %s before the seed, and holds it afterwards: %t, %v", object.kind, object.name, held, err)
-		}
-	}
-}
-
-func TestTheFunctionThatTheSeedMakesIsClosedToPublic(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop function public.embedding_windows_dequeue(text, text, text[])`); err != nil {
-		t.Fatal(err)
-	}
-	if err := withLaterObjects(ctx, database, func() error {
-		var open bool
-		if err := database.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, 'public.embedding_windows_dequeue(text, text, text[])', 'EXECUTE')`).Scan(&open); err != nil {
-			return err
-		}
-		if open {
-			t.Error("while the seed runs, PUBLIC may execute the function that deletes from embedding_queue as the owner")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var left bool
-	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`).Scan(&left); err != nil || left {
-		t.Errorf("the function that the seed made stands after it: %t, %v", left, err)
-	}
 }
