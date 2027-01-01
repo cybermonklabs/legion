@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -1155,7 +1156,7 @@ type Config struct {
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
 	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
-	// BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATS_NATIVE_INSTALL, BROKER_NATS_PATHS_LET_IN: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1164,7 +1165,7 @@ type Config struct {
 	// is no URL: the service connects as its seed's user, and the URLs are written to its log;
 	// BROKER_NATIVE_NATS_URLS the new servers, in the same form, a set of their own that the service
 	// answers beside the hub's (the layout step natslayout.StepNative): with the same keys, entries and
-	// audiences, each program in the account that the layout names for it, and no session. The start is
+	// audiences, each program in the account that the layout names for it, and sessions on native alone. The start is
 	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
 	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
 	// alone. Nothing of this set holds up the start or the health of the broker;
@@ -1398,6 +1399,13 @@ type Config struct {
 	// A broker without BROKER_NATS_URLS takes the four too, for the tokens that it gives out: each copy
 	// that gives out tokens needs the same four values, since a new session's token names a path before
 	// the hub has stored one.
+	//
+	// BROKER_NATS_PATHS_LET_IN is the paths on which sessions get in at the servers of BROKER_NATS_URLS:
+	// legacy,native, the default, or legacy. The path that a session's token was told counts, so a program
+	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and the
+	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
+	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
+	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1631,6 +1639,7 @@ type NATSCallout struct {
 	ServerNames                            []string
 	ServiceTokenFile                       string
 	SessionPaths                           NATSSessionPaths
+	PathsLetIn                             []sessionpath.Path
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
 }

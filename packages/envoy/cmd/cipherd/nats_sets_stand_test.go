@@ -247,7 +247,10 @@ type setsStand struct {
 
 // programAccount is the platform account of one kind. Fan-out signs in as both of its kinds with one.
 func programAccount(kind config.NATSServiceKind) string {
-	if kind == config.NATSFanoutAnswer {
+	switch kind {
+	case config.NATSOperator:
+		return pathOperator
+	case config.NATSFanoutAnswer:
 		kind = config.NATSFanout
 	}
 	return "system:serviceaccount:example-ns:example-" + string(kind)
@@ -412,11 +415,16 @@ func (s *setsStand) requireRefusedOnNewServers(t *testing.T, p program, reason s
 	s.requireRefused(t, s.native.url(), onNewServersLabel, p, reason, "on the new servers")
 }
 
-// requireRefused signs p in at url, whose set of servers has series with the label hub, and asks for one more
-// refusal for reason there.
 func (s *setsStand) requireRefused(t *testing.T, url, hub string, p program, reason, when string) {
 	t.Helper()
-	series := fmt.Sprintf(`kind="service",outcome="refused",reason=%q`, reason)
+	s.requireOneMoreRefusal(t, hub, "service", p.String(), reason, when, func() (*nats.Conn, error) { return s.signIn(t, url, p) })
+}
+
+// requireOneMoreRefusal has the servers refuse signIn, which is of one kind of login, and asks for one more
+// refusal for reason in the series of that kind. Hub is the label that the series of those servers have.
+func (s *setsStand) requireOneMoreRefusal(t *testing.T, hub, kind, who, reason, when string, signIn func() (*nats.Conn, error)) {
+	t.Helper()
+	series := fmt.Sprintf(`kind=%q,outcome="refused",reason=%q`, kind, reason)
 	if hub != "" {
 		series = hub + "," + series
 	}
@@ -424,18 +432,18 @@ func (s *setsStand) requireRefused(t *testing.T, url, hub string, p program, rea
 		return scrapeMetric(t, s.brokers[0].MetricsAddr(t), "broker_nats_callout_decisions_total")[series]
 	}
 	before := count()
-	conn, err := s.signIn(t, url, p)
+	conn, err := signIn()
 	if err == nil {
 		conn.Close()
-		t.Errorf("%s is let in %s", p, when)
+		t.Errorf("%s is let in %s", who, when)
 		return
 	}
 	if !errors.Is(err, nats.ErrAuthorization) {
-		t.Errorf("%s is refused %s with %v, want %v", p, when, err, nats.ErrAuthorization)
+		t.Errorf("%s is refused %s with %v, want %v", who, when, err, nats.ErrAuthorization)
 		return
 	}
 	if !testwait.Holds(soon, 100*time.Millisecond, func() bool { return count() == before+1 }) {
-		t.Fatalf("%s was refused %s, and the auth service then counts %v under {%s}, want %v", p, when, count(), series, before+1)
+		t.Fatalf("%s was refused %s, and the auth service then counts %v under {%s}, want %v", who, when, count(), series, before+1)
 	}
 }
 
