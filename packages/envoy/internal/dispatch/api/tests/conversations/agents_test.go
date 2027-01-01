@@ -3,16 +3,20 @@
 package conversations_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -139,6 +143,112 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	}
 	if rows[1].SessionID != "reviewer" || rows[1].OpenAsks != 0 || rows[1].LastActivity != nil {
 		t.Fatalf("reviewer row = %#v, want no open asks or activity", rows[1])
+	}
+}
+
+// GET /api/v2/agents names the open issues each session works on only when include=works_on asks
+// for them: those whose claim the session holds, and those whose route reaches it, by the session
+// or by a role it holds, at most five with more beyond them. A session whose only issue the person
+// may not read looks as a session with none, and the plain list runs no more statements and
+// answers the same bytes as before.
+func TestAgentsNameTheIssuesEachSessionWorksOnOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[
+			{"session_id":"claimer","title":"Claimer","state":"live","roles":[],"last_seen":500},
+			{"session_id":"planner","title":"Planner","state":"live","roles":["planner"],"last_seen":400},
+			{"session_id":"idle","title":"Idle","state":"live","roles":[],"last_seen":300},
+			{"session_id":"hidden","title":"Hidden","state":"live","roles":[],"last_seen":200}
+		]`))
+	}))
+	defer listener.Close()
+	statements := &apitest.PoolStatements{}
+	database := storetest.Reopened(t, storetest.Open(t), func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = statements })
+	for _, query := range []string{
+		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice'), ('VAULT', 'Vault', 'bob') on conflict (key) do nothing`,
+		`update projects set owner = 'bob', visibility = 'private' where key = 'VAULT'`,
+		`insert into issues (key, project_key, number, title, status, claimed_by, claimed_at, created_by, rank)
+			select 'TEST-' || n, 'TEST', n, 'Claimed ' || n, 'todo', '{"kind":"session","id":"claimer"}', now(), '{"kind":"user","id":"alice"}', 'U' || n
+			from generate_series(1, 6) as n`,
+		`insert into issues (key, project_key, number, title, status, route, created_by, rank) values
+			('TEST-7', 'TEST', 7, 'Routed to the planner role', 'todo', 'role:planner', '{"kind":"user","id":"alice"}', 'U7')`,
+		`insert into issues (key, project_key, number, title, status, route, created_by, rank, closed_at) values
+			('TEST-8', 'TEST', 8, 'Closed and routed to idle', 'done', 'session:idle', '{"kind":"user","id":"alice"}', 'U8', now())`,
+		`insert into issues (key, project_key, number, title, status, route, created_by, rank) values
+			('VAULT-1', 'VAULT', 1, 'Routed to hidden in a private project', 'todo', 'session:hidden', '{"kind":"user","id":"bob"}', 'V1')`,
+		`insert into session_projects (session_id, project_key) values ('claimer', 'TEST'), ('planner', 'TEST'), ('idle', 'TEST'), ('hidden', 'TEST')`,
+		`insert into session_projects_filled default values on conflict do nothing`,
+	} {
+		apitest.SeedExec(t, database, "seed the agents' work", query)
+	}
+	handler := testserver.AgentsHandlerWithStore(t, listener.URL, database)
+	read := func(path string) ([]byte, []apitest.DrivenStatement) {
+		from := statements.Count()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s answered %d: %s", path, response.Code, response.Body.String())
+		}
+		return response.Body.Bytes(), slices.DeleteFunc(statements.Since(from), func(statement apitest.DrivenStatement) bool {
+			return strings.Contains(statement.Sql, "route_roster")
+		})
+	}
+	reads := func(ran []apitest.DrivenStatement) int {
+		return len(slices.DeleteFunc(slices.Clone(ran), func(statement apitest.DrivenStatement) bool {
+			return !strings.Contains(statement.Sql, "claimed_by->>'id' = any")
+		}))
+	}
+	plain, plainRan := read("/api/v2/agents")
+	asked, askedRan := read("/api/v2/agents?include=works_on")
+	if reads(plainRan) != 0 || reads(askedRan) != 1 || len(askedRan) != len(plainRan)+1 {
+		t.Errorf("the plain list ran %d statements, %d of them reading work, and the list with works_on %d, %d of them reading work; want the one read of work more", len(plainRan), reads(plainRan), len(askedRan), reads(askedRan))
+	}
+	if bytes.Contains(plain, []byte("works_on")) {
+		t.Errorf("the plain list names works_on: %s", plain)
+	}
+	var page struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(asked, &page); err != nil {
+		t.Fatal(err)
+	}
+	works := map[string]string{}
+	for _, item := range page.Items {
+		var id string
+		if err := json.Unmarshal(item["session_id"], &id); err != nil {
+			t.Fatal(err)
+		}
+		works[id] = string(item["works_on"])
+		delete(item, "works_on")
+	}
+	want := map[string]string{
+		"claimer": `{"issues":["TEST-1","TEST-2","TEST-3","TEST-4","TEST-5"],"more":true}`,
+		"planner": `{"issues":["TEST-7"],"more":false}`,
+		"idle":    `{"issues":[],"more":false}`,
+		"hidden":  `{"issues":[],"more":false}`,
+	}
+	if !reflect.DeepEqual(works, want) {
+		t.Errorf("works_on = %v, want %v", works, want)
+	}
+	stripped, err := json.Marshal(page.Items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plainPage struct {
+		Items json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(plain, &plainPage); err != nil {
+		t.Fatal(err)
+	}
+	var again any
+	if err := json.Unmarshal(plainPage.Items, &again); err != nil {
+		t.Fatal(err)
+	}
+	plainItems, err := json.Marshal(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stripped, plainItems) {
+		t.Errorf("the list with works_on, without it, differs from the plain list:\n%s\n%s", stripped, plainItems)
 	}
 }
 

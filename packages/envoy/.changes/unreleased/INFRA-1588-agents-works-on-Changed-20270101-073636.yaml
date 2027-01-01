@@ -1,0 +1,5 @@
+kind: Changed
+body: "GET /api/v2/agents?include=works_on names, for each session of the page, the open issues it works on: those whose claim it holds and those whose route reaches it, by the session or by a role it holds. At most 5 keys are named, and more is true when there are more. An issue that the caller may not read is not named, so a session whose only issue is hidden looks like a session with no issue. Without include=works_on the list is as before."
+time: 2027-01-01T07:36:36Z
+custom:
+  Issue: INFRA-1588

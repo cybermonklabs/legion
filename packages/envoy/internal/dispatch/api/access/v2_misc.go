@@ -2,12 +2,14 @@ package access
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type agentsV2Query struct {
 	core.SessionListQuery `dispatch:"private"`
+	Include               []string `query:"include,comma" enum:"works_on"`
 }
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
@@ -16,11 +18,18 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, ok := s.agentRows(w, r)
+	rows, roster, ok := s.agentRows(w, r)
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(rows, query.SessionListQuery, func(row core.AgentResponse) string { return row.SessionID }))
+	page := core.SessionPage(rows, query.SessionListQuery, func(row core.AgentResponse) string { return row.SessionID })
+	if slices.Contains(query.Include, "works_on") {
+		if err := s.addWorksOn(r.Context(), roster, page.Items); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	core.WriteJSON(w, http.StatusOK, page)
 }
 
 type usersV2Query struct {

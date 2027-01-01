@@ -16,20 +16,39 @@ import (
 
 type AgentResponse struct {
 	envoy.Session
-	OpenAsks     int     `json:"open_asks"`
-	LastActivity *string `json:"last_activity"`
+	OpenAsks     int        `json:"open_asks"`
+	LastActivity *string    `json:"last_activity"`
+	WorksOn      *AgentWork `json:"works_on,omitempty"`
+}
+
+// AgentWorkIssues is the most issues that AgentWork names for one session.
+const AgentWorkIssues = 5
+
+// AgentWork is the work of one session that GET /api/v2/agents adds with include=works_on: the
+// keys of the open issues the caller may read whose claim the session holds or whose route reaches
+// it, in key order, at most AgentWorkIssues of them, and More when there are more.
+type AgentWork struct {
+	Issues []string `json:"issues"`
+	More   bool     `json:"more"`
 }
 
 func (s *Server) RosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
+	roster, ok := s.Roster(w, r)
+	return roster.Sessions, ok
+}
+
+// Roster is the listener's answered list of sessions with the role holders it gives, or false after
+// it wrote the answer that the listener is not configured, refills or has not answered.
+func (s *Server) Roster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return RouteRoster{}, false
 	}
 
 	roster, err := s.ReadRouteRoster(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return RouteRoster{}, false
 	}
 	if !roster.Answered && s.Lifetime.Err() != nil {
 		roster = s.ListRouteRoster(r.Context())
@@ -37,12 +56,12 @@ func (s *Server) RosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	if !roster.Answered {
 		if roster.Reason == model.RouteReasonRefilling {
 			WriteEnvoyRefilling(w, r, roster.RetryAfter)
-			return nil, false
+			return RouteRoster{}, false
 		}
 		s.WriteEnvoyError(w, r, roster.Err)
-		return nil, false
+		return RouteRoster{}, false
 	}
-	return roster.Sessions, true
+	return roster, true
 }
 
 const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +

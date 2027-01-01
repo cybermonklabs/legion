@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -91,20 +92,21 @@ func (s *Server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 }
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	rows, _, ok := s.agentRows(w, r)
 	if !ok {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, rows)
 }
 
-func (s *Server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.AgentResponse, bool) {
-	listed, ok := s.RosterSessions(w, r)
+func (s *Server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.AgentResponse, core.RouteRoster, bool) {
+	roster, ok := s.Roster(w, r)
 	if !ok {
-		return nil, false
+		return nil, roster, false
 	}
+	listed := roster.Sessions
 	if len(listed) == 0 {
-		return []core.AgentResponse{}, true
+		return []core.AgentResponse{}, roster, true
 	}
 	listedIDs := make([]string, len(listed))
 	for index, session := range listed {
@@ -113,15 +115,15 @@ func (s *Server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.Agent
 	visibility, err := s.AgentRosterVisibility(r.Context(), listedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return nil, roster, false
 	}
 	sessions := slices.DeleteFunc(slices.Clone(listed), func(session envoy.Session) bool { return !visibility.Seen[session.SessionID] })
 	if len(sessions) == 0 {
-		return []core.AgentResponse{}, true
+		return []core.AgentResponse{}, roster, true
 	}
 	if sessions, err = s.withoutHiddenRoles(r.Context(), sessions); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return nil, roster, false
 	}
 	sort.SliceStable(sessions, func(left, right int) bool {
 		if sessions[left].LastSeen != sessions[right].LastSeen {
@@ -136,12 +138,12 @@ func (s *Server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.Agent
 	openAsks, err := s.agentOpenAskCounts(r.Context(), sessionIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return nil, roster, false
 	}
 	activity, err := s.agentLastActivity(r.Context(), sessionIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return nil, roster, false
 	}
 
 	rows := make([]core.AgentResponse, 0, len(sessions))
@@ -157,7 +159,73 @@ func (s *Server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.Agent
 			LastActivity: lastActivity,
 		})
 	}
-	return rows, true
+	return rows, roster, true
+}
+
+func (s *Server) addWorksOn(ctx context.Context, roster core.RouteRoster, rows []core.AgentResponse) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return err
+	}
+	reaches := map[string]string{}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.SessionID)
+		reaches["session:"+row.SessionID] = row.SessionID
+		for _, role := range row.Roles {
+			route := "role:" + role
+			if holder := roster.Reach(&route).RouteHolder; holder != nil && *holder == row.SessionID {
+				reaches[route] = row.SessionID
+			}
+		}
+	}
+	sight, arguments := "", []any{slices.Sorted(maps.Keys(reaches)), ids}
+	if !access.SeesEveryRow(viewer) {
+		sight = "\n\t\t\tand not " + access.IssueKeyHiddenClause("i.key", "$3")
+		arguments = append(arguments, access.VisibilityArgument(viewer))
+	}
+	found, err := s.Deps.Store.Pool.Query(ctx, `
+		select i.key, coalesce(i.route, ''), case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' else '' end
+		from issues i
+		where i.closed_at is null
+			and (i.route = any($1::text[]) or (i.claimed_by->>'kind' = 'session' and i.claimed_by->>'id' = any($2::text[])))`+sight+`
+		order by i.key
+	`, arguments...)
+	if err != nil {
+		return fmt.Errorf("read the issues the agents work on: %w", err)
+	}
+	type worked struct{ key, route, holder string }
+	issues, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (worked, error) {
+		var w worked
+		return w, row.Scan(&w.key, &w.route, &w.holder)
+	})
+	if err != nil {
+		return fmt.Errorf("read the issues the agents work on: %w", err)
+	}
+	work := map[string]*core.AgentWork{}
+	for _, id := range ids {
+		work[id] = &core.AgentWork{Issues: []string{}}
+	}
+	for _, issue := range issues {
+		for _, id := range slices.Compact([]string{issue.holder, reaches[issue.route]}) {
+			held := work[id]
+			if held == nil || slices.Contains(held.Issues, issue.key) {
+				continue
+			}
+			if len(held.Issues) == core.AgentWorkIssues {
+				held.More = true
+				continue
+			}
+			held.Issues = append(held.Issues, issue.key)
+		}
+	}
+	for index := range rows {
+		rows[index].WorksOn = work[rows[index].SessionID]
+	}
+	return nil
 }
 
 func projectsNamedByRole(claim string) []string {

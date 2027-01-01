@@ -54,6 +54,9 @@
     },
     "tmux_place": {
       "$ref": "#/components/schemas/TmuxPlace"
+    },
+    "works_on": {
+      "$ref": "#/components/schemas/AgentWork"
     }
   },
   "required": [

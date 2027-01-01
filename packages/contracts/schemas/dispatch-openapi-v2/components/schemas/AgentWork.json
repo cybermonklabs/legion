@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "more": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "issues",
+    "more"
+  ],
+  "type": "object"
+}
