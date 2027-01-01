@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const taskPullRequestMigration = 20261222135642
-
 func planTaskSchemaAttribute(t *testing.T, schema pmdoc.BlockSchema, name string) pmdoc.BlockAttributeSchema {
 	t.Helper()
 	for _, typ := range schema.Types {
@@ -102,6 +100,32 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 		t.Fatal(err)
 	}
 }
+
+// rewindBlockSchemaBelow leaves the block schema one version below version, and keeps the type
+// nodes and tuples of version for raiseBlockSchema.
+func rewindBlockSchemaBelow(t *testing.T, ctx context.Context, database *store.Store, version int) {
+	t.Helper()
+	rewindBlockSchema(t, ctx, database, version)
+	if _, err := database.Pool.Exec(ctx, `
+		create table raised_schema_nodes as
+			select * from graph_nodes where kind in ('supertag', 'attribute');
+		create table raised_schema_tuples as
+			select * from graph_tuples where from_kind in ('supertag', 'attribute')`); err != nil {
+		t.Fatalf("keep the rows of block schema %d: %v", version, err)
+	}
+	rewindBlockSchema(t, ctx, database, version-1)
+}
+
+const raiseBlockSchema = `
+	insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+	select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from raised_schema_nodes
+	on conflict (kind, id) do update
+	set attributes = excluded.attributes, state = excluded.state, visibility = excluded.visibility;
+	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+	select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted
+	from raised_schema_tuples raised
+	where not exists (select from graph_tuples standing where standing.seq = raised.seq)
+	order by seq;`
 
 func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	t.Helper()
@@ -481,7 +505,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	metadata := planTaskSchemaAttribute(t, file, "skills")
 	older := schemaNumbers{version: metadata.Since - 1, creatable: 12}
 	current := schemaNumbers{version: metadata.Since, creatable: metadata.CreatableSince}
-	rewindBlockSchema(t, ctx, pair.database, older.version)
+	rewindBlockSchemaBelow(t, ctx, pair.database, current.version)
 	before, err := schemanodes.Read(ctx, pair.database.Pool)
 	if err != nil || before.Version != older.version {
 		t.Fatalf("schema before metadata=%d: %v, want %d", before.Version, err, older.version)
@@ -525,14 +549,8 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	for _, version := range []int{planTaskMetadataMigration, planTaskSizeCreatableMigration} {
-		migration, err := store.MigrationText(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, migration); err != nil {
-			t.Fatalf("apply schema migration %d: %v", version, err)
-		}
+	if _, err := tx.Exec(ctx, raiseBlockSchema); err != nil {
+		t.Fatalf("raise the block schema to version %d: %v", current.version, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -694,7 +712,7 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 	pair := newPair(t)
 	readerVersion := planTaskSchemaAttribute(t, readBlockSchemaFile(t), "pull_request").Since
 	earlierVersion := readerVersion - 1
-	rewindBlockSchema(t, ctx, pair.database, earlierVersion)
+	rewindBlockSchemaBelow(t, ctx, pair.database, readerVersion)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pair.database.Pool)
 	hold := startSchemaNotifyHold(t, pair.database)
 	pair.b = pair.startHeldSchemaProcess(t, hold)
@@ -710,12 +728,8 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 
 	hold.hold()
 	defer hold.release()
-	migration, err := store.MigrationText(taskPullRequestMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pair.database.Pool.Exec(ctx, migration); err != nil {
-		t.Fatalf("apply the pull request attribute migration: %v", err)
+	if _, err := pair.database.Pool.Exec(ctx, raiseBlockSchema); err != nil {
+		t.Fatalf("raise the block schema to version %d: %v", readerVersion, err)
 	}
 	pair.a = pair.startProcess(t, nil)
 	pair.a.waitHealthy(t)
