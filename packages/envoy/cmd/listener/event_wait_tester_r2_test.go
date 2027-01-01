@@ -238,14 +238,22 @@ func TestR2CIWaitThroughTheRealBinary(t *testing.T) {
 	})
 }
 
-// Envoy's own one-token ci lanes stay on ENVOY_NOTIFICATIONS: a wait that names ci.repair or ci.receipt reads them
-// there. These are the envelopes the real publishers write (contracts.GithubCIRepairEnvelope, source dispatch-repair;
-// contracts.GitHubCIReceiptForCopy, source envoy), not fixtures with source github.
+// Round 2b (1d6ea2a9): a ci subject that names no copy (Envoy's own one-token lanes ci.repair and ci.receipt, ci.*,
+// an event with no action) is refused: HTTP 400 from the route, and exit 2 from legion events wait, which refuses it
+// before it asks Envoy. The real envelopes (contracts.GithubCIRepairEnvelope, source dispatch-repair;
+// contracts.GitHubCIReceiptForCopy, source envoy) are stored, so a refusal is not a miss. Controls: ci.check_run.* and
+// ci.> still reach the wait (exit 3, a request sent).
 func TestR2CIRepairAndReceiptLanesWithTheirRealEnvelopes(t *testing.T) {
 	t.Parallel()
 	legion := r2Legion(t)
 	client := setupPublishTestClient(t)
-	server := httptest.NewServer(eventWaitMux(client))
+	addEventWaitCopyStreams(t, client.JS())
+	var asked atomic.Int64
+	mux := eventWaitMux(client)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(server.Close)
 	since := time.Now()
 	repair := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
@@ -260,37 +268,42 @@ func TestR2CIRepairAndReceiptLanesWithTheirRealEnvelopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	control := newEnvelope("github", contracts.GithubCIRepairSubject("acme", "widgets"), `{"repo":"acme/widgets","key":"control"}`)
-	for _, item := range []contracts.Envelope{repair, receipt, control} {
+	for _, item := range []contracts.Envelope{repair, receipt} {
 		publish(t, client, item)
 	}
-	t.Logf("repair envelope: topic %s source %s payload %s", repair.Topic, repair.Source, repair.Payload)
-	t.Logf("receipt envelope: topic %s source %s payload %s", receipt.Topic, receipt.Source, receipt.Payload)
+	t.Logf("repair envelope: topic %s source %s", repair.Topic, repair.Source)
+	t.Logf("receipt envelope: topic %s source %s", receipt.Topic, receipt.Source)
 	for _, test := range []struct {
 		name, subject, match string
+		refused              bool
 	}{
-		{"control: a github-sourced fixture on ci.repair", contracts.GithubCIRepairSubject("acme", "widgets"), "key=control"},
-		{"the real repair envelope on ci.repair", contracts.GithubCIRepairSubject("acme", "widgets"), "object_id=77"},
-		{"the real receipt envelope on ci.receipt", "notifications.github.acme.widgets.ci.receipt", "kind=check_run"},
+		{"the real repair envelope on ci.repair", contracts.GithubCIRepairSubject("acme", "widgets"), "object_id=77", true},
+		{"the real receipt envelope on ci.receipt", "notifications.github.acme.widgets.ci.receipt", "kind=check_run", true},
+		{"one wildcard token after ci", "notifications.github.acme.widgets.ci.*", "kind=check_run", true},
+		{"an event with no action", "notifications.github.acme.widgets.ci.check_run", "kind=check_run", true},
+		{"control: ci.check_run.* reaches the wait", "notifications.github.acme.widgets.ci.check_run.*", "check_run.name=none", false},
+		{"control: ci.> reaches the wait", "notifications.github.acme.widgets.ci.>", "check_run.name=none", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			status, reply := r2Get(t, server.URL, eventWaitPath(test.subject, since, "2s", "match", test.match))
-			if status != http.StatusOK {
-				t.Errorf("HTTP %d %s, want 200: the lane is documented as read by its name", status, reply)
+			status, reply := r2Get(t, server.URL, eventWaitPath(test.subject, since, "1s", "match", test.match))
+			before := asked.Load()
+			run := legion(t, server.URL, r2Args(test.subject, since, "1s", "match", test.match)...)
+			sent := asked.Load() - before
+			t.Logf("HTTP %d %s; %s; requests to the listener from the binary: %d", status, reply, run, sent)
+			if test.refused {
+				if status != http.StatusBadRequest || !strings.Contains(reply, "ci kind") {
+					t.Errorf("HTTP %d %s, want 400 naming the ci kind", status, reply)
+				}
+				if run.code != 2 || sent != 0 {
+					t.Errorf("%s with %d requests; want exit 2 before any request", run, sent)
+				}
+				return
 			}
-			run := legion(t, server.URL, r2Args(test.subject, since, "2s", "match", test.match)...)
-			if run.code != 0 {
-				t.Errorf("%s; want exit 0", run)
+			if status != http.StatusRequestTimeout || run.code != 3 || sent != 1 {
+				t.Errorf("HTTP %d %s and %s with %d requests; want 408 and exit 3 after one request", status, reply, run, sent)
 			}
 		})
 	}
-	t.Run("ci.> reads neither lane (documented)", func(t *testing.T) {
-		addEventWaitCopyStreams(t, client.JS())
-		run := legion(t, server.URL, r2Args("notifications.github.acme.widgets.ci.>", since, "1s", "match", "key=control")...)
-		if run.code != 3 {
-			t.Errorf("%s; want exit 3", run)
-		}
-	})
 }
 
 // A listener whose NATS grant lacks the CI copy consumer's create answers a ci wait 503 event_wait_unavailable (exit
