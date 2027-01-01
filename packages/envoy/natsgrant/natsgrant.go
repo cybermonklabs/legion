@@ -1120,7 +1120,7 @@ func SessionMove() Permissions {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
 	}
 	publish = slices.Concat(publish, KVRead(native.FanoutBucket), KVRead(topology.SessionRecordsBucket))
-	publish = append(publish, catchupMoveEnds)
+	publish = append(publish, CatchupMoveEnds)
 	return built(Permissions{Publish: publish, Subscribe: []string{SessionMoveInbox + ".>"}})
 }
 
