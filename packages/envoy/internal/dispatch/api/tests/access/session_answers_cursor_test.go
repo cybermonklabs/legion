@@ -66,7 +66,7 @@ func TestALegacyAnswersCursorAnswers409WithWholeListRecovery(t *testing.T) {
 	id, createdAt := f.NewestEvent(t)
 	legacy := fmt.Sprintf("%d.%d", id, createdAt.UnixMicro())
 
-	for _, cursor := range []string{legacy, legacy + "." + fmt.Sprint(createdAt.UnixMicro())} {
+	for _, cursor := range []string{legacy, legacy + "." + fmt.Sprint(createdAt.UnixMicro()), "r1:" + legacy} {
 		response := f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(cursor))
 		t.Run("legacy cursor "+cursor, func(t *testing.T) {
 			apitest.RequireRefused(t, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
@@ -82,7 +82,7 @@ func TestMalformedAnswersCursorsAnswer400(t *testing.T) {
 	f := testserver.NewAnswersFixture(t)
 	for _, cursor := range []string{
 		"", "not-a-cursor", "41.x", "01.5", "41.5.0", "9223372036854775808.5",
-		"r1:", "r1:41", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5", "r2:41.5",
+		"r1:", "r1:41", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5", "r3:41.5",
 		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
 	} {
 		response := f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(cursor))
@@ -218,6 +218,56 @@ func TestWithdrawAnswerIsMarkedAfterTheSessionCursorAndAtACut(t *testing.T) {
 		got := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, read).Items
 		if len(got) != 1 || got[0].ID != askID || (got[0].WithdrawnAt != nil) != entry.want {
 			t.Errorf("the answer at %s reads %+v, want the original answer with withdrawn_at present = %t", entry.cut, got, entry.want)
+		}
+	}
+}
+
+func TestWithdrawAnswerStillAppearsInTheSessionDeltaAfterTheAskIsRestored(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAnswersFixture(t)
+	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+	answer := f.Answer(t, askID, []string{"Postgres"}, "Postgres 18.", nil).Answer
+	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
+	full := f.List(t, apitest.AnswersSession, "")
+
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "open", "expected_answer_at": answer.At,
+	}, "alice")
+	apitest.RequireTaken(t, "withdraw the answer", response, http.StatusOK)
+	apitest.CloseIssue(t, f.Handler, f.Issue)
+	apitest.ChangeIssue(t, f.Handler, f.Issue, map[string]string{"status": "todo"}, "alice")
+	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
+
+	got := f.Only(t, apitest.AnswersSession)
+	changes := f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)
+	if got.WithdrawnAt == nil || len(changes.Removed) != 0 || !reflect.DeepEqual(changes.Changed, []displaymodel.SessionAnswerWithTrees{got}) {
+		t.Fatalf("the restored ask's after read returned %+v, want the withdrawn answer %+v", changes, got)
+	}
+}
+
+func TestWithdrawAnswerLeavesAnUnfollowedAskUnfollowedAtACut(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Unfollow before an answer withdrawal", "The issue's spec.")
+	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
+	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+	answer := f.Answer(t, askID, []string{"Postgres"}, "Postgres 18.", nil).Answer
+	f.Follow(t, http.MethodDelete, askID, apitest.AnswersSession)
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "open", "expected_answer_at": answer.At,
+	}, "alice")
+	apitest.RequireTaken(t, "withdraw the answer after unfollowing", response, http.StatusOK)
+	rig.Settle(t)
+
+	path := "/api/v2/asks/" + askID + "?include=thread"
+	for _, target := range []string{path, testserver.WithAsOf(t, path, apitest.DatabaseCut(t, f.Database))} {
+		read := apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireTaken(t, target, read, http.StatusOK)
+		ask := apitest.DecodeBody[displaymodel.AskV2](t, read)
+		if ask.Thread == nil || len(ask.Thread.Followers) != 0 {
+			t.Errorf("%s returned thread %+v, want a thread with no followers", target, ask.Thread)
 		}
 	}
 }
