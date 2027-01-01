@@ -88,8 +88,14 @@ func NewServer(options Options) (*mcp.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "envoy", Version: options.Version}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
-	if off := offReason(options.Config); off != "" {
+	implementation := &mcp.Implementation{Name: "envoy", Version: options.Version}
+	serverOptions := &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}}
+	off := offReason(options.Config)
+	if off == "" {
+		serverOptions.Instructions = instructions
+	}
+	server := mcp.NewServer(implementation, serverOptions)
+	if off != "" {
 		refusal := "Envoy is off for this session: " + off
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {

@@ -5,6 +5,10 @@ import (
 	"strings"
 )
 
+const instructions = "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
+	"For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
+	"Load the `using-dispatch` skill for the workflow."
+
 var publishableKinds = []string{"slack", "legion", "ghostwispr", "whatsapp", "team"}
 
 var storedKinds = append([]string{"agent", "dispatch", "github"}, publishableKinds...)
