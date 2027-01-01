@@ -597,11 +597,12 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
-	run := w.Ends(t, path)
+	state, reason := w.StoredEnd(t, path)
 	want, _ := apiMoveGoing.GoingEndReason(apiMoveGoing.GoingGrantSourceLostForTest, "")
-	if run.State != "stopped" || run.StopReason == nil || *run.StopReason != want {
-		t.Fatalf("the run is %s %v, want it stopped with %q", run.State, run.StopReason, want)
+	if state != "stopped" || reason != want {
+		t.Fatalf("the stored run is %s %q, want it stopped with %q", state, reason, want)
 	}
+	requireRunGoneTo(t, w.Alice, path, true, "alice lost VAULT, which the filing was given a paragraph of", "violet-tide")
 	w.Unchanged(t, before)
 }
 
@@ -636,16 +637,17 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
-	run := w.Ends(t, path)
+	state, reason := w.StoredEnd(t, path)
 	if !revoked.Load() {
-		t.Fatalf("control: the run reached no create to lose its record before: %s %v", run.State, run.StopReason)
+		t.Fatalf("control: the run reached no create to lose its record before: %s %q", state, reason)
 	}
-	if run.Plan == nil || len(run.Plan.Rows) != 1 {
-		t.Fatalf("the run's plan is %+v, want its one create", run.Plan)
+	var rows int
+	var create string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*), coalesce(max(state) filter (where row = 0), '') from going_plan_rows
+		where run_id = $1::uuid and plan = (select max(plan) from going_plans where run_id = $1::uuid)`, apitest.RunIDOf(path)).Scan(&rows, &create); err != nil || rows != 1 || create != "skipped" {
+		t.Fatalf("the run's stored plan holds %d rows and its create is %q (%v), want its one create skipped for the record alice lost", rows, create, err)
 	}
-	if row := run.Plan.Rows[0]; row.State != "skipped" || row.Reason != apiMoveGoing.GoingWordsHidden {
-		t.Fatalf("the create row is %s with %q, want it skipped for the record alice lost", row.State, row.Reason)
-	}
+	requireRunGoneTo(t, w.Alice, path, true, "alice lost VAULT, which the filing was given a paragraph of", "violet-tide")
 	w.Unchanged(t, before)
 }
 

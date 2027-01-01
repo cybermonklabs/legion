@@ -163,15 +163,7 @@ func TestAFollowUpRechecksWhatAnEarlierWorkersReadWasMadeFrom(t *testing.T) {
 			id := strings.TrimPrefix(earlier, apitest.CommandBarRuns+"/")
 			if lost {
 				w.LeaveVault(t, private)
-				before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
-				res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns,
-					apiMoveGoing.GoingRunInputForTest{Words: "and who wrote it", Line: "ask", Continues: id}, "")
-				if body := res.Body.String(); res.Code != http.StatusNotFound || !strings.Contains(body, `"GOING_RUN_NOT_FOUND"`) || strings.Contains(body, title) || strings.Contains(body, private) {
-					t.Errorf("after alice lost VAULT, a follow-up of the worker's run that read %s answers %d %s; want 404 GOING_RUN_NOT_FOUND without %q or %s", private, res.Code, body, title, private)
-				}
-				if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
-					t.Errorf("%d runs began as follow-ups of a run whose project alice lost", after-before)
-				}
+				requireFollowUpRefused(t, w, w.Alice, id, "after alice lost VAULT, the worker's run that read "+private, title, private)
 				requireRunGoneTo(t, w.Alice, earlier, true, "after alice lost VAULT, the worker's run that read "+private, title, "VAULT")
 				return
 			}

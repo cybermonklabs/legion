@@ -41,9 +41,7 @@ func barRunReply(t *testing.T, as http.Handler, run string) string {
 func requireRunWithheld(t *testing.T, what string, read func(path string) *httptest.ResponseRecorder) {
 	t.Helper()
 	for _, path := range []string{"", "/events"} {
-		if res := read(path); res.Code != http.StatusNotFound || !strings.Contains(res.Body.String(), apicode.GoingRunNotFound.Name()) {
-			t.Errorf("%s reads GET %s of the run: %d %s, want 404 %s", what, path, res.Code, res.Body, apicode.GoingRunNotFound.Name())
-		}
+		requireRunNotFoundWithout(t, what+" reads GET "+path+" of the run", read(path))
 	}
 }
 
@@ -57,6 +55,19 @@ func requireRunNotFoundWithout(t *testing.T, what string, res *httptest.Response
 		if strings.Contains(body, word) {
 			t.Errorf("%s: the answer says %q: %s", what, word, body)
 		}
+	}
+}
+
+func requireFollowUpRefused(t *testing.T, w testserver.CommandWitness, as http.Handler, run, what string, lost ...string) {
+	t.Helper()
+	before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
+	for _, line := range []string{"ask", "do"} {
+		res := apitest.DispatchRequest(t, as, http.MethodPost, apitest.CommandBarRuns,
+			apiMoveGoing.GoingRunInputForTest{Words: "and who wrote it", Line: line, Continues: run}, "")
+		requireRunNotFoundWithout(t, what+": a follow-up on the "+line+" line", res, lost...)
+	}
+	if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
+		t.Errorf("%s: %d runs began as follow-ups", what, after-before)
 	}
 }
 

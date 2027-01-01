@@ -386,15 +386,16 @@ func TestAConversationShowsNoSelectedTextOfADocumentItsReaderLost(t *testing.T) 
 	t.Parallel()
 	for _, tc := range []struct {
 		name, project, words string
+		projectLost          bool
 		lose                 func(t *testing.T, w testserver.CommandWitness, spec model.Issue)
 	}{
-		{"its document is deleted", apitest.CommandWitnessProject, "The ferry leaves at noon.", func(t *testing.T, w testserver.CommandWitness, spec model.Issue) {
+		{"its document is deleted", apitest.CommandWitnessProject, "The ferry leaves at noon.", false, func(t *testing.T, w testserver.CommandWitness, spec model.Issue) {
 			apitest.MarkDeleted(t, w.Db, spec.PrimaryArtifactID, 1)
 		}},
-		{"its project becomes another person's", "VAULT", "The vault opens at dawn.", func(t *testing.T, w testserver.CommandWitness, _ model.Issue) {
+		{"its project becomes another person's", "VAULT", "The vault opens at dawn.", true, func(t *testing.T, w testserver.CommandWitness, _ model.Issue) {
 			apitest.SeedExec(t, w.Db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessBob)
 		}},
-		{"its block is a finding of a lens", apitest.CommandWitnessProject, "The lens finds the leak.", func(t *testing.T, w testserver.CommandWitness, _ model.Issue) {
+		{"its block is a finding of a lens", apitest.CommandWitnessProject, "The lens finds the leak.", false, func(t *testing.T, w testserver.CommandWitness, _ model.Issue) {
 			finding := "dispatch://lens/80720000-0000-4000-8000-000000000501#b-finding"
 			changed, err := w.Db.Pool.Exec(t.Context(), `update going_runs set context = context || jsonb_build_object('block', $1::text, 'blocks', jsonb_build_array($1::text)) where context ? 'selection'`, finding)
 			if err != nil || changed.RowsAffected() != 1 {
@@ -428,6 +429,10 @@ func TestAConversationShowsNoSelectedTextOfADocumentItsReaderLost(t *testing.T) 
 			tc.lose(t, w, spec)
 			for _, read := range reads {
 				res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, read, nil, "")
+				if tc.projectLost && read != apitest.GoingConversations {
+					requireRunNotFoundWithout(t, "alice lost "+tc.project+", which the conversation was given text of, so GET "+read, res, tc.words, block)
+					continue
+				}
 				apitest.RequireCommandStatus(t, "read "+read, res, http.StatusOK)
 				if said := res.Body.String(); strings.Contains(said, tc.words) || strings.Contains(said, block) {
 					t.Errorf("alice lost %s, and GET %s still gives its selected text or its block: %s", spec.Key, read, said)
