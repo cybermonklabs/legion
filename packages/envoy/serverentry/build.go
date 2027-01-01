@@ -25,31 +25,31 @@ const DevelopmentVersion = "development"
 
 // ResolveBuildIdentity returns the identity of the running build. A production identity, one whose
 // VersionText and Metadata are both set, is returned as it is, whatever Go's build information
-// holds. One with only one of the two set, a VersionText with a line break, or Metadata that is not
-// a JSON object, is an error. With no production identity, the identity comes from Go's build
-// information: the main module's release version where Go recorded one, otherwise the recorded
-// VCS revision and whether the tree was modified, otherwise DevelopmentVersion. It invents no
-// release and runs no git.
+// holds. A production identity with either field set is checked whole: a blank field, a VersionText
+// with a line break, or Metadata that is not a JSON object is an error. With neither field set, the
+// identity comes from Go's build information: the main module's release version where Go recorded
+// one, otherwise the recorded VCS revision and whether the tree was modified, otherwise
+// DevelopmentVersion. A pseudo-version or a version that Go marked dirty is not a release. It
+// invents no release and runs no git.
 func ResolveBuildIdentity(production BuildIdentity) (BuildIdentity, error) {
 	return resolveBuildIdentity(production, debug.ReadBuildInfo)
 }
 
-var pseudoVersion = regexp.MustCompile(`(^|[-.])\d{14}-[0-9a-f]{12}(\+incompatible)?(\+dirty)?$`)
+var pseudoVersion = regexp.MustCompile(`^v[0-9]+\.(0\.0-|\d+\.\d+-([^+]*\.)?0\.)\d{14}-[A-Za-z0-9]+(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
 
 func resolveBuildIdentity(production BuildIdentity, read func() (*debug.BuildInfo, bool)) (BuildIdentity, error) {
-	text, meta := strings.TrimSpace(production.VersionText), bytes.TrimSpace(production.Metadata)
-	switch {
-	case text != "" && len(meta) > 0:
+	if production.VersionText != "" || len(production.Metadata) > 0 {
+		if strings.TrimSpace(production.VersionText) == "" || len(bytes.TrimSpace(production.Metadata)) == 0 {
+			return BuildIdentity{}, errors.New("the production build identity is incomplete: it needs both the version text and the metadata")
+		}
 		if strings.ContainsAny(production.VersionText, "\r\n") {
 			return BuildIdentity{}, errors.New("the production build identity's version text holds a line break")
 		}
 		var record map[string]json.RawMessage
-		if json.Unmarshal(meta, &record) != nil || record == nil {
+		if json.Unmarshal(production.Metadata, &record) != nil || record == nil {
 			return BuildIdentity{}, errors.New("the production build identity's metadata is not a JSON object")
 		}
 		return production, nil
-	case text != "" || len(meta) > 0:
-		return BuildIdentity{}, errors.New("the production build identity is incomplete: it needs both the version text and the metadata")
 	}
 	info, ok := read()
 	if ok && info != nil {
@@ -78,7 +78,11 @@ func resolveBuildIdentity(production BuildIdentity, read func() (*debug.BuildInf
 }
 
 func release(version string) bool {
-	return version != "" && version != "(devel)" && !strings.HasSuffix(version, "+dirty") && !pseudoVersion.MatchString(version)
+	if version == "" || version == "(devel)" || strings.Count(version, "-") >= 2 && pseudoVersion.MatchString(version) {
+		return false
+	}
+	_, build, ok := strings.Cut(version, "+")
+	return !ok || build != "dirty" && !strings.HasSuffix(build, ".dirty")
 }
 
 func goIdentity(text string, record map[string]any) BuildIdentity {

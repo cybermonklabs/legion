@@ -48,6 +48,10 @@ func TestVersionBuildInfo(t *testing.T) {
 			"metadata null":      {VersionText: "v1", Metadata: json.RawMessage(`null`)},
 			"metadata not JSON":  {VersionText: "v1", Metadata: json.RawMessage(`release v1`)},
 			"line break":         {VersionText: "v1\nv2", Metadata: json.RawMessage(`{}`)},
+			"blank version text": {VersionText: " \t", Metadata: json.RawMessage(`{}`)},
+			"blank metadata":     {VersionText: "v1", Metadata: json.RawMessage(" \n")},
+			"blank text alone":   {VersionText: " "},
+			"blank meta alone":   {Metadata: json.RawMessage(" ")},
 		} {
 			if got, err := serverentry.ResolveBuildIdentityFrom(id, buildInfo("v9.9.9")); err == nil {
 				t.Fatalf("%s: got %q %s; want an error, not Go's or a development identity", name, got.VersionText, got.Metadata)
@@ -64,6 +68,11 @@ func TestVersionBuildInfo(t *testing.T) {
 		{"pseudo-version", "v0.0.0-20261231120000-0123456789ab", []string{"vcs.revision", revision, "vcs.modified", "false"}, "revision " + revision, map[string]any{"source": "go-build-info", "module": "example.test/server", "revision": revision, "modified": false}},
 		{"pre-release pseudo-version", "v1.2.4-0.20261231120000-0123456789ab+dirty", []string{"vcs.revision", revision, "vcs.modified", "true"}, "revision " + revision + " (modified)", map[string]any{"source": "go-build-info", "module": "example.test/server", "revision": revision, "modified": true}},
 		{"dirty release", "v1.2.3+dirty", []string{"vcs.revision", revision, "vcs.modified", "true"}, "revision " + revision + " (modified)", map[string]any{"source": "go-build-info", "module": "example.test/server", "revision": revision, "modified": true}},
+		{"dirty incompatible release", "v2.1.3+incompatible.dirty", []string{"vcs.revision", revision, "vcs.modified", "true"}, "revision " + revision + " (modified)", map[string]any{"source": "go-build-info", "module": "example.test/server", "revision": revision, "modified": true}},
+		{"incompatible release", "v2.1.3+incompatible", []string{"vcs.revision", revision}, "v2.1.3+incompatible", map[string]any{"source": "go-build-info", "module": "example.test/server", "version": "v2.1.3+incompatible"}},
+		{"incompatible pseudo-version", "v2.0.0-20261231120000-0123456789ab+incompatible", []string{"vcs.revision", revision}, "revision " + revision, map[string]any{"source": "go-build-info", "module": "example.test/server", "revision": revision, "modified": false}},
+		{"release pseudo-version", "v1.2.4-0.20261231120000-0123456789ab", []string{"vcs.revision", revision}, "revision " + revision, map[string]any{"source": "go-build-info", "module": "example.test/server", "revision": revision, "modified": false}},
+		{"tagged pre-release with a timestamp", "v1.2.3-20261231120000-0123456789ab", []string{"vcs.revision", revision}, "v1.2.3-20261231120000-0123456789ab", map[string]any{"source": "go-build-info", "module": "example.test/server", "version": "v1.2.3-20261231120000-0123456789ab"}},
 		{"devel with revision", "(devel)", []string{"vcs.revision", revision}, "revision " + revision, map[string]any{"source": "go-build-info", "module": "example.test/server", "revision": revision, "modified": false}},
 		{"devel alone", "(devel)", nil, serverentry.DevelopmentVersion, map[string]any{"source": "development"}},
 		{"no version", "", []string{"vcs.modified", "true"}, serverentry.DevelopmentVersion, map[string]any{"source": "development"}},

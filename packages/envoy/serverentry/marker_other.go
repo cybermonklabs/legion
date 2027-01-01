@@ -2,4 +2,4 @@
 
 package serverentry
 
-func markParsingEnded() {}
+func markParsingEnded() { markerCalls.Add(1) }
