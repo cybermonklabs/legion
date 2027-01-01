@@ -527,12 +527,13 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 }
 
 type issueStepsFacts struct {
-	steps        model.IssueSteps
-	versions     []workflowstore.MadePlan
-	selectedPlan *workflowstore.MadePlan
-	passes       map[string]workflowstore.RecordedStepPass
-	allRuns      map[string][]model.StepRecord
-	privatePulls map[string][]workflowstore.StepPullRequest
+	steps                   model.IssueSteps
+	versions                []workflowstore.MadePlan
+	selectedPlan            *workflowstore.MadePlan
+	passes                  map[string]workflowstore.RecordedStepPass
+	visiblePositionalPasses map[string]*time.Time
+	allRuns                 map[string][]model.StepRecord
+	privatePulls            map[string][]workflowstore.StepPullRequest
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
@@ -595,9 +596,16 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 				facts.passes[task] = workflowstore.RecordedStepPass{RunID: pass.ID, At: pass.EndedAt}
 			}
 		}
+		facts.visiblePositionalPasses = make(map[string]*time.Time)
+		for _, task := range read.Tasks {
+			if pass := positionalTaskPass(task.Steps); pass != nil && !nativeTasks[task.Task] {
+				facts.visiblePositionalPasses[task.Task] = pass.EndedAt
+			}
+		}
 		if selected := facts.selectedPlan; selected != nil && selected.Plan.TaskForm() {
 			for _, task := range selected.Plan.Tasks {
 				delete(facts.passes, task.ID)
+				delete(facts.visiblePositionalPasses, task.ID)
 			}
 		}
 		maps.Copy(facts.passes, nativePasses)

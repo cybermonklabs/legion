@@ -231,7 +231,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	plannedTasks := retainedTimelinePlanTasks(selected.Plan, facts.versions)
 	for i := range answer.Tasks {
 		task := &answer.Tasks[i]
-		done, at := timelineCompletion(facts.passes[task.Key], plannedTasks[task.Key],
+		done, at := timelineCompletion(facts.passes[task.Key], facts.visiblePositionalPasses[task.Key], plannedTasks[task.Key],
 			facts.allRuns[task.Key], visibleRuns[task.Key], completion[i], issueDoneAt)
 		task.Done, task.DoneAt = new(done), at
 	}

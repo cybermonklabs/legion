@@ -36,21 +36,25 @@ func latestTimelineTime(a, b *time.Time) *time.Time {
 	return a
 }
 
-func timelineCompletion(pass workflowstore.RecordedStepPass, plan timelinePlannedTask, allRuns, visibleRuns []model.StepRecord, pulls timelineTaskPulls, issueClosedAt *time.Time) (bool, *time.Time) {
-	if pass.RunID != "" && (pass.At == nil || !timelineRunStartedAfter(allRuns, *pass.At)) {
-		if pass.At != nil && slices.ContainsFunc(visibleRuns, func(step model.StepRecord) bool { return step.ID == pass.RunID }) {
-			return true, pass.At
+func timelineCompletion(pass workflowstore.RecordedStepPass, visiblePassAt *time.Time, plan timelinePlannedTask, allRuns, visibleRuns []model.StepRecord, pulls timelineTaskPulls, issueClosedAt *time.Time) (bool, *time.Time) {
+	recordedPassStands := pass.RunID != "" && (pass.At == nil || !timelineRunStartedAfter(allRuns, *pass.At))
+	if !recordedPassStands {
+		if pulls.associated != pulls.settled || pulls.associated != 0 && !pulls.merged {
+			return false, nil
 		}
-		return true, visibleTimelineDoneAt(visibleRuns, nil, cmp.Or(pass.ClosedAt, issueClosedAt))
+		passed := timelinePlannedPass(plan, allRuns)
+		if passed == nil || timelineRunStartedAfter(allRuns, *passed) {
+			return false, nil
+		}
 	}
-	if pulls.associated != pulls.settled || pulls.associated != 0 && !pulls.merged {
-		return false, nil
+	if visiblePassAt == nil && pass.RunID != "" && pass.At != nil &&
+		slices.ContainsFunc(visibleRuns, func(step model.StepRecord) bool { return step.ID == pass.RunID }) {
+		visiblePassAt = pass.At
 	}
-	passed := timelinePlannedPass(plan, allRuns)
-	if passed == nil || timelineRunStartedAfter(allRuns, *passed) {
-		return false, nil
+	if visiblePassAt != nil && !timelineRunStartedAfter(visibleRuns, *visiblePassAt) {
+		return true, visiblePassAt
 	}
-	return true, visibleTimelineDoneAt(visibleRuns, pulls.lastVisibleMerge, issueClosedAt)
+	return true, visibleTimelineDoneAt(visibleRuns, pulls.lastVisibleMerge, cmp.Or(pass.ClosedAt, issueClosedAt))
 }
 
 func visibleTimelineDoneAt(steps []model.StepRecord, mergedAt, closedAt *time.Time) *time.Time {

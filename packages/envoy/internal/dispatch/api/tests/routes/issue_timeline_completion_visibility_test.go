@@ -178,6 +178,72 @@ func TestIssueTimelineCompletionDateIgnoresPrivatePassTime(t *testing.T) {
 	}
 }
 
+func TestIssueTimelineCompletionDateIgnoresHiddenRunOrder(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	private := tour.Project(t)
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, private)
+	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
+	issueWithPlan := func(t *testing.T) apitest.TourIssue {
+		t.Helper()
+		issue := tour.Issue(t)
+		tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "work", "steps": []string{"implementer"}}}})
+		return issue
+	}
+	mergeRun := func(t *testing.T, issue apitest.TourIssue, begun, ended int) string {
+		t.Helper()
+		id := uuid.NewString()
+		tour.WriteStep(t, issue, id, map[string]any{
+			"task": "work", "generation": 1, "step": 0, "kind": "merge", "role": "merger",
+			"session": "merger", "started_at": at(begun), "result": "passed", "ended_at": at(ended),
+		})
+		return id
+	}
+	outsiderTask := func(t *testing.T, issue apitest.TourIssue, runs int) timelineTestTask {
+		t.Helper()
+		owner := timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "alice"), "work")
+		outsider := timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "work")
+		if len(owner.Runs) != runs+1 || len(outsider.Runs) != runs {
+			t.Fatalf("want %d visible runs and one private run, got %d for the outsider and %d for the owner", runs, len(outsider.Runs), len(owner.Runs))
+		}
+		return outsider
+	}
+	t.Run("visible pull request with a private recorded pass", func(t *testing.T) {
+		const repo, number = "example/widgets", 22
+		merged := at(20)
+		apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: number, State: "merged", MergedAt: &merged})
+		for _, minute := range []int{4, 11} {
+			issue := issueWithPlan(t)
+			builder := timelineRun(t, tour, issue, "work", "builder", at(6), map[string]any{"repo": repo, "pull_request": number})
+			tour.WriteStep(t, issue, builder, map[string]any{"result": "passed", "ended_at": at(10)})
+			hidden := mergeRun(t, issue, minute, minute+1)
+			setTimelineEstimateWriterProject(t, tour, hidden, private)
+
+			outsider := outsiderTask(t, issue, 1)
+			if len(outsider.Outputs) != 1 || outsider.Outputs[0].Kind != "pull_request" {
+				t.Fatalf("the outsider must see the merged pull request, got %+v", outsider.Outputs)
+			}
+			requireTimelineTaskCompletion(t, outsider, true, &merged)
+		}
+	})
+	t.Run("visible recorded pass with a private rerun", func(t *testing.T) {
+		passed := at(10)
+		for _, minute := range []int{7, 11} {
+			issue := issueWithPlan(t)
+			mergeRun(t, issue, 6, 10)
+			reviewer := timelineRun(t, tour, issue, "work", "reviewer", at(8), map[string]any{"step": 2, "role": "reviewer"})
+			tour.WriteStep(t, issue, reviewer, map[string]any{"result": "passed", "ended_at": at(12)})
+			hidden := timelineRun(t, tour, issue, "work", "private-builder", at(minute), nil)
+			tour.WriteStep(t, issue, hidden, map[string]any{"result": "passed", "ended_at": at(minute + 2)})
+			setTimelineEstimateWriterProject(t, tour, hidden, private)
+
+			requireTimelineTaskCompletion(t, outsiderTask(t, issue, 2), true, &passed)
+		}
+	})
+}
+
 func TestIssueTimelineKeepsPrivateNativePass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
