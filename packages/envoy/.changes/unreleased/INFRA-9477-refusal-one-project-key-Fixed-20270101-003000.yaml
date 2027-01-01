@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
-  Where the broker's refusal of a trade names one project key, `agent-secrets` and the other Go
-  clients of the broker print it only if one key stands there, as the `dispatch` command does. Before,
-  they printed up to 17 words of capitals and digits in that place. They print the refusal again where
-  the one session that an entry fixes has a comma and more than 8 digits in its name, and now also
-  where a Legion daemon's session is one of several.
+  Where the broker's refusal of a trade names one project key, the Go programs that can trade as a
+  GitHub Actions workflow, such as `envoy-probe`, print it only if one key stands there, as the
+  `dispatch` command does. Before, they printed up to 17 words of capitals and digits in that place.
+  The broker's Go clients print the refusal again where the one session that an entry fixes has a comma
+  and more than 8 digits in its name, and now also where a Legion daemon's session is one of several.
 time: 2027-01-01T00:30:00Z
 custom:
   Issue: INFRA-9477
