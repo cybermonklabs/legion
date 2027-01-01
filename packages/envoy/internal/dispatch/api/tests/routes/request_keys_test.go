@@ -164,7 +164,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 				if run == 1 {
-					core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "SOMETHING", Error: "this attempt"})
+					core.WriteJSON(w, status, apitest.RefusalAnswer{Code: "SOMETHING", Error: "this attempt"})
 					return
 				}
 				testserver.AnswerRun(run, w, r)
@@ -184,7 +184,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "REFUSED", Error: "refused"})
+				core.WriteJSON(w, status, apitest.RefusalAnswer{Code: "REFUSED", Error: "refused"})
 			})
 			first := rig.Send(t, "a", nil, "alice", "k")
 			again := rig.Send(t, "a", nil, "alice", "k")
@@ -211,7 +211,7 @@ func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *test
 	} {
 		rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 			if run == 1 {
-				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: row.code, Error: "the first attempt"})
+				core.WriteJSON(w, http.StatusServiceUnavailable, apitest.RefusalAnswer{Code: row.code, Error: "the first attempt"})
 				return
 			}
 			testserver.AnswerRun(run, w, r)
@@ -358,7 +358,7 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.PathValue("thing") == "broken":
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "BROKEN", Error: "the handler's own failure"})
+			core.WriteJSON(w, http.StatusInternalServerError, apitest.RefusalAnswer{Code: "BROKEN", Error: "the handler's own failure"})
 		case r.PathValue("thing") == "empty":
 			w.WriteHeader(http.StatusNoContent)
 		case r.PathValue("thing") == "large":
@@ -426,7 +426,7 @@ func TestV2KeyOutcomesEchoTheCurrentRequest(t *testing.T) {
 		if response.Code != status || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
 			t.Errorf("%s: status=%d key=%q body=%s, want %d naming %q", name, response.Code, response.Header().Get(contracts.IdempotencyKeyHeader), response.Body.String(), status, key)
 		}
-		if code != "" && apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != code {
+		if code != "" && apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != code {
 			t.Errorf("%s: body=%s, want %s", name, response.Body.String(), code)
 		}
 	}
@@ -612,7 +612,7 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
-		core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
+		core.WriteJSON(w, http.StatusInternalServerError, apitest.RefusalAnswer{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
 	})
 	if first := rig.Send(t, "a", nil, "alice", "half"); first.Code != http.StatusInternalServerError {
 		t.Fatalf("first: status=%d, want 500", first.Code)
@@ -691,7 +691,7 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, core.ErrRequestKeyTakenOverForTest)
 		}, http.StatusConflict},
 		{"it_answers_a_refusal_of_its_own", func(_ *api.ServerForTest, w http.ResponseWriter, _ *http.Request, _ testserver.RigWrite) {
-			core.WriteJSON(w, http.StatusBadRequest, core.ErrorBodyForTest{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
+			core.WriteJSON(w, http.StatusBadRequest, apitest.RefusalAnswer{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
 		}, http.StatusBadRequest},
 		{"it_fails", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ testserver.RigWrite) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, errors.New("the old holder fails"))

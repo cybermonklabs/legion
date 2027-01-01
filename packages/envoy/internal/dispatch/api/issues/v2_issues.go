@@ -172,7 +172,7 @@ var (
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,milestones"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -199,6 +199,7 @@ type IssueReadV2 struct {
 	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 	CheckIn              json.RawMessage                  `json:"check_in,omitempty"`
 	CheckInReminders     *[]CheckInReminderView           `json:"check_in_reminders,omitempty"`
+	Timeline             *issueTimeline                   `json:"timeline,omitempty"`
 	Milestones           *[]MilestoneRead                 `json:"milestones,omitempty" nullable:"false"`
 }
 

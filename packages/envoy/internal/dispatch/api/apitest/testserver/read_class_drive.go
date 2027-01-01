@@ -363,10 +363,10 @@ func (w *DriveWorld) drivePair(t *testing.T, name, row, target string, drive api
 		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
 			what, drive.Statement, len(statements), apitest.StatementList(statements))
 	}
-	for _, statement := range drive.AlsoStatements {
-		if !apitest.HoldsStatement(statements, statement) {
+	for _, also := range drive.AlsoStatements {
+		if !apitest.HoldsStatement(statements, also) {
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
-				what, statement, len(statements), apitest.StatementList(statements))
+				what, also, len(statements), apitest.StatementList(statements))
 		}
 	}
 	if drive.ProvenDaemon {

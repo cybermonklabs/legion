@@ -308,6 +308,9 @@
       ],
       "type": "string"
     },
+    "timeline": {
+      "$ref": "#/components/schemas/IssueTimeline"
+    },
     "title": {
       "type": "string"
     },
