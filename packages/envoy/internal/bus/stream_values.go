@@ -144,7 +144,7 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		err = refuseOutside(filter, stored.Subject)
 	}
 	if err == nil && stored.Seq < seq {
-		err = fmt.Errorf("the stream's answer is message %d", stored.Seq)
+		err = fmt.Errorf("%w: the stream's answer is message %d", ErrOtherAnswer, stored.Seq)
 	}
 	if LeaderReturnedNoMessage(err) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
@@ -223,9 +223,25 @@ func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, 
 
 func refuseOutside(asked, answered string) error {
 	if !SubjectContains(asked, answered) {
-		return fmt.Errorf("the stream's answer names subject %q, outside %q", answered, asked)
+		return fmt.Errorf("%w: the stream's answer names subject %q, outside %q", ErrOtherAnswer, answered, asked)
 	}
 	return nil
+}
+
+// HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports
+// whether the leader of stream holds a message at seq, though it cannot read it.
+func HoldsSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (bool, error) {
+	held, err := holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+		info, err := leaderInfo(ctx, api, stream, removed)
+		return info.State, err
+	}, func() (uint64, error) {
+		first, err := NextValue(ctx, api, stream, ">", 1)
+		return first.Seq, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
+	}
+	return held, nil
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
@@ -239,8 +255,6 @@ type leaderAnswer struct {
 	State  jetstream.StreamState
 	Config jetstream.StreamConfig
 }
-
-var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
 
 func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
 	var body []byte
@@ -259,11 +273,11 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	if page.Config.Name != stream {
-		return leaderAnswer{}, fmt.Errorf("the answer is about stream %q", page.Config.Name)
+	if page.Type != "io.nats.jetstream.api.v1.stream_info_response" || page.Config.Name != stream {
+		return leaderAnswer{}, fmt.Errorf("%w: the question for stream %s was answered with %q of %q", ErrOtherAnswer, stream, page.Type, page.Config.Name)
 	}
-	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
-		return leaderAnswer{}, errNotLeader
+	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
+		return leaderAnswer{}, err
 	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
 }
@@ -303,7 +317,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		return StreamValue{}, got.Error
 	}
 	if got.Message == nil {
-		return StreamValue{}, errors.New("the stream's answer holds no message")
+		return StreamValue{}, fmt.Errorf("%w: the stream's answer holds no message", jetstream.ErrInvalidJetStreamResponse)
 	}
 	value := StreamValue{
 		Subject: got.Message.Subject, Seq: got.Message.Sequence,

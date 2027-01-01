@@ -744,7 +744,6 @@ func TestFanoutMaximumValues(t *testing.T) {
 		{func() (string, error) { return native.FanoutOwnerKey(last) }, native.FanoutOwnerSubjectMaxBytes},
 		{func() (string, error) { return native.FanoutSignKey(last) }, native.FanoutSignSubjectMaxBytes},
 		{func() (string, error) { return native.FanoutLossKey(native.FanoutLossStoreMailboxes) }, native.FanoutLossSubjectMaxBytes},
-		{func() (string, error) { return native.MailKey(strings.Repeat("a", native.MarkOwnerMaxBytes), sid) }, native.FanoutMailSubjectMaxBytes},
 	} {
 		value, err := key.build()
 		if subject := "$KV." + native.FanoutBucket + "." + value; err != nil || len(subject) != key.max {

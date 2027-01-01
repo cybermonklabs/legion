@@ -258,7 +258,7 @@ func callerOf(msg *nats.Msg, verb string) (caller calls.Caller, replies string, 
 	if err != nil {
 		return caller, replies, errors.New("its header of the rights cannot be read")
 	}
-	verified, err := native.ValidateRoleAuthority(native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: caller.Session, ContextID: caller.ContextID}, authority, nil)
+	verified, _, err := native.ValidateRoleAuthority(native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: caller.Session, ContextID: caller.ContextID}, authority, nil)
 	if err != nil {
 		return caller, replies, errors.New("its header of the rights does not give the context of its subject")
 	}

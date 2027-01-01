@@ -2,7 +2,6 @@
 # package: ./internal/kvpublish/
 # must fail: TestAWriteToABucketTakesOnlyItsStream/update
 # must fail: TestAWriteToABucketTakesOnlyItsStream/update_with_headers
-# must fail: TestAWriteToABucketTakesOnlyItsStream/update_that_expires
 # must fail: TestAWriteToABucketTakesOnlyItsStream/delete
 # must fail: TestAWriteToABucketTakesOnlyItsStream/put
 # must fail: TestAWriteToABucketTakesOnlyItsStream/remove

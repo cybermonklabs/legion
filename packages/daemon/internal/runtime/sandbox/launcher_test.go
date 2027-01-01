@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -410,8 +411,8 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	slot, _ := spec.Claim.Slot()
 	if !named || server.Command != "/usr/local/bin/bun" ||
 		!slices.Equal(server.Args, []string{"/opt/legion/claude-envoy/dist/envoy-channel.js"}) ||
-		server.Env["CLAUDE_PLUGIN_DATA"] != claudeConfigDir(slot)+"/envoy-plugin-data" {
-		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, claudeConfigDir(slot))
+		server.Env["CLAUDE_PLUGIN_DATA"] != rolestart.ClaudeConfigDir(slot)+"/envoy-plugin-data" {
+		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, rolestart.ClaudeConfigDir(slot))
 	}
 	if got := slices.Index(start.Argv, "--mcp-config"); got < 0 || start.Argv[got+1] != generationDir(spec.Generation)+"/"+claudeMCPFile {
 		t.Errorf("the start command's argv %q does not read the document where the launcher writes it", start.Argv)

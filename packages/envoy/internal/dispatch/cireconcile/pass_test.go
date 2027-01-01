@@ -119,13 +119,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
-func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, cause string) error {
+func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -437,7 +437,7 @@ func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 		t.Fatalf("the head given up is named at no line:\n%s", h.logs.String())
 	}
 	got := reads.take()
-	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded || !strings.Contains(got[0].cause, "502") {
+	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded || !strings.Contains(got[0].failure.Cause, "502") {
 		t.Fatalf("the pass recorded %+v, want one failed attempt whose cause is the 502", got)
 	}
 
@@ -1002,7 +1002,7 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	if len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone" || number(t, lines[0], "count") != 1 {
 		t.Fatalf("the first pass logged %v, want one line naming acme/gone alone", lines)
 	}
-	advance(AppCheckInterval - time.Second)
+	advance(delivery.AppCheckInterval - time.Second)
 	h.pass()
 	if lines := h.lines(warning); len(lines) != 1 {
 		t.Fatalf("a pass inside the hour logged the warning again: %v", lines)
@@ -1042,7 +1042,10 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded {
 		t.Fatalf("the pass recorded %+v, want one failed CI reconcile attempt", got)
 	}
-	cause := got[0].cause
+	if kind := got[0].failure.Kind; kind != githubreads.Refused {
+		t.Errorf("the failure is recorded as %q, want %q", kind, githubreads.Refused)
+	}
+	cause := got[0].failure.Cause
 	if !strings.Contains(cause, "the App installation on Frozen is suspended") || !strings.Contains(cause, "frozen/tools") {
 		t.Errorf("the cause was %q, want a suspended installation cause for Frozen and frozen/tools", cause)
 	}
@@ -1063,7 +1066,7 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	if calls := h.github.sincePath(0, "/app/installations/2/access_tokens"); len(calls) != 0 {
 		t.Fatalf("the pass tried to mint a token for a suspended installation: %v", calls)
 	}
-	advance(AppCheckInterval - time.Second)
+	advance(delivery.AppCheckInterval - time.Second)
 	h.pass()
 	if absent, frozen, unread := h.lines(missing), h.lines(suspended), h.lines(unreadable); len(absent) != 1 || len(frozen) != 1 || len(unread) != 1 {
 		t.Fatalf("a pass inside the hour logged %d missing, %d suspended and %d unreadable lines in all, want one each", len(absent), len(frozen), len(unread))

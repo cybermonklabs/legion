@@ -117,6 +117,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -127,14 +128,6 @@ import (
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-
-// DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
-// DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
-// //packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
-// the URL its service gives of a Postgres of its own that preloads pg_stat_statements. Where the
-// variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
-// DatabaseURLEnv still chooses the server.
-const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
 // WithoutOwableIndexes reports whether store.WithoutOwableIndexesEnv is 1 in this process, for a harness
 // that starts processes on its databases: cmd/dispatch's starts each with the index build job off,
@@ -306,14 +299,14 @@ func templateLocking(end time.Time, bounded bool) pgmigrate.Locking {
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
-// directory laid out as the embedded one (store.Store.MigrateSet), on production's lock
+// directory laid out as the embedded one (MigrateSet), on production's lock
 // discipline, and then runs each of templateSteps on it, in order (runTemplateSteps): a build of
 // OpenAtSendRequestKeyColumn's template and of the question revision templates, over the sets of
 // their database histories. It closes its pool before it returns, so the database is left with no
 // connection.
 func migrateWith(databaseURL string, set fs.FS) error {
 	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
-		return database.MigrateSet(ctx, set)
+		return MigrateSet(ctx, database, set)
 	})
 }
 
@@ -326,19 +319,26 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 	})
 }
 
-// migrateTemplate runs this tree's migrations and then each of templateSteps, in order
-// (runTemplateSteps).
+// migrateTemplate runs this tree's migrations, then each of templateSteps, in order
+// (runTemplateSteps), and loads facts.HandWrittenRows, which the templates of an older schema
+// cannot hold.
 func migrateTemplate(ctx context.Context, database *store.Store) error {
 	if err := database.Migrate(ctx); err != nil {
 		return err
 	}
-	return runTemplateSteps(ctx, database)
+	if err := runTemplateSteps(ctx, database); err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, facts.HandWrittenRows); err != nil {
+		return fmt.Errorf("load the facts of the rows that a test writes by hand: %w", err)
+	}
+	return nil
 }
 
 // runTemplateSteps runs each of templateSteps on database, in order.
 func runTemplateSteps(ctx context.Context, database *store.Store) error {
 	for _, step := range templateSteps {
-		if _, err := database.Pool.Exec(ctx, step); err != nil {
+		if err := RunScript(ctx, database.Pool, step); err != nil {
 			return fmt.Errorf("run the template step %q: %w", step, err)
 		}
 	}
@@ -410,7 +410,11 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
-		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
+		idle, err := idleConnections(ctx, opened.Pool)
+		if err != nil {
+			return err
+		}
+		for _, connection := range idle {
 			closed.record(connection.Conn())
 			connection.Release()
 		}
@@ -618,7 +622,7 @@ func ready(t testing.TB) {
 	}
 }
 
-// SkipWithoutDatabase skips t when no test database is set (serverVariable names no URL), with the
+// SkipWithoutDatabase skips t when no test database is set (DatabaseURLEnv names no URL), with the
 // reason every Postgres-backed test here skips with, for a test that opens no database itself, such
 // as one whose cases each open their own. On GitHub Actions, where the target starts the server, no
 // database is a misconfiguration and a skip would test nothing, so it fails there instead
@@ -626,32 +630,22 @@ func ready(t testing.TB) {
 func SkipWithoutDatabase(t testing.TB) {
 	t.Helper()
 	if _, set, _ := serverFromEnv(); !set {
-		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", DatabaseURLEnv)
 	}
 }
 
-// serverVariable is the variable that names the server: the one DISPATCH_TEST_DATABASE_URL_FROM
-// names where that one is set and not empty, and DISPATCH_TEST_DATABASE_URL otherwise.
-func serverVariable() string {
-	if from := os.Getenv(DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
-		return from
-	}
-	return DatabaseURLEnv
-}
-
-// serverFromEnv reads the server's variable (serverVariable) for ready, eagerServer and
+// serverFromEnv reads the server's variable (DatabaseURLEnv) for ready, eagerServer and
 // findOrMakeOpen: raw is its value, set is whether it names one, and err, where it does not parse,
 // is a fixed text that carries nothing of the URL. url.Parse's error quotes the URL, and even the
 // error it wraps can (an invalid port's quotes what follows the authority's last colon, which for a
 // password holding an unescaped '#', '/' or '?' is the password's first part).
 func serverFromEnv() (raw string, set bool, err error) {
-	variable := serverVariable()
-	raw = os.Getenv(variable)
+	raw = os.Getenv(DatabaseURLEnv)
 	if raw == "" {
 		return "", false, nil
 	}
 	if _, err = url.Parse(raw); err != nil {
-		return "", true, errors.New(variable + " does not parse")
+		return "", true, errors.New(DatabaseURLEnv + " does not parse")
 	}
 	return raw, true, nil
 }
@@ -1056,6 +1050,14 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {
 		return makeBuilt(built, end, bounded)
 	}, nil)
+}
+
+// OpenSnapshot clones a prepared template on the test server and drops the writable clone
+// after t ends. The caller selects the template that matches the test's inputs.
+func OpenSnapshot(t testing.TB, template string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, template, nil)
 }
 
 // openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
@@ -1539,6 +1541,8 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // with no Dispatch processes; RunProcesses takes them for a package that runs some). Where
 // MainSlots refuses the run it answers 1 and runs neither run nor the template setup.
 //
+// The tests run under the write oracle (UnderWriteOracle).
+//
 // Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
 // URL's host and port alone: `storetest: Open's template <name> on <host:port> found in <d>`,
@@ -1705,7 +1709,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 	shared.dropMu.Lock()
 	shared.teardownEnd = testdb.TeardownDeadline(started)
 	shared.dropMu.Unlock()
-	code := run(processes)
+	code := UnderWriteOracle(func() int { return run(processes) })
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
 	ended := true
@@ -1736,7 +1740,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager, RunEagerFrom and
-// RunEagerBuilt make their templates on: the one serverVariable's variable names. It answers
+// RunEagerBuilt make their templates on: the one DatabaseURLEnv names. It answers
 // false where they make none: the variable is unset or cannot be parsed, for which ready skips or
 // fails each test that asks, or the command line names -test.list, under which m.Run lists the
 // tests and runs none. It parses the command line when nothing has yet, as m.Run would.

@@ -92,8 +92,12 @@ func askEvent(seq int64, eventType string, actor dispatch.Actor, payload map[str
 }
 
 func issueEvent(key string, seq int64, eventType string, actor dispatch.Actor, payload map[string]any) json.RawMessage {
+	return issueEventWithID(1000+seq, key, seq, eventType, actor, payload)
+}
+
+func issueEventWithID(id int64, key string, seq int64, eventType string, actor dispatch.Actor, payload map[string]any) json.RawMessage {
 	raw, err := json.Marshal(map[string]any{
-		"id": 1000 + seq, "issue_key": key, "seq": seq, "type": eventType, "notify": true,
+		"id": id, "issue_key": key, "seq": seq, "type": eventType, "notify": true,
 		"actor": map[string]any{"kind": actor.Kind, "id": actor.ID}, "created_at": time.Date(2026, 10, 23, 17, 0, int(seq), 0, time.UTC),
 		"payload": payload,
 	})

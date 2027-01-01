@@ -201,6 +201,9 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 		}
 		hears := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, bus.TransferReplyPrefix+">")
 		require.Equal(t, u.Name != "example-edge" && slices.Contains(recordReaders, u.Name), hears, "%s subscribes to the replies about the records of moves", u.Name)
+		reply := natsgrant.DispatchReplyPrefix("example-dispatch") + ".>"
+		holds := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, reply)
+		require.Equal(t, u.Name == "example-dispatch", holds, "%s's subscribe allow holds %s", u.Name, reply)
 	}
 
 	require.NotContains(t, text, "accounts {")

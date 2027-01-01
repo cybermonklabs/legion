@@ -253,6 +253,8 @@
       "packages/envoy/tlsalert/",
       "packages/envoy/tlstimeout/",
       "packages/envoy/topology/",
+      "packages/atefake/go.mod",
+      "packages/atefake/go.sum",
       "packages/envoy/go.mod",
       "packages/envoy/go.sum",
       "packages/envoy/infra/go.mod",

@@ -300,13 +300,13 @@ The account joins the owners later launches are told in their addressing.
 An issue pod that lacks the account's projected directory keeps running until replaced; the controller's pod picks up its new directory at its next launch.
 An uninstall opens no round and replaces no pod:
 the next bundle built from a read of the installations holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
-A daemon that mints with its own App key reads them again at most five minutes after its last read, so that bundle comes within about six minutes of the uninstall.
+The daemon reads them again at most five minutes after its last read, whether it mints with its own App key or through `token_command`, so that bundle comes within about six minutes of the uninstall.
 The one exception is the account that holds the role's own issue repository:
 that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for that role succeeds and the refresh keeps writing the role's Secret, that directory holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner;
 from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
-The controller's default owner is refused once `ControllerCredential` reads the installations without it: at once on `token_command`, and within about six minutes with an App key, when the kept list ends.
+The controller's default owner is refused once `ControllerCredential` reads the installations without it: within about six minutes, when the kept list ends.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
 The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.
 
@@ -375,7 +375,7 @@ A mount under `/home/legion` is allowed, and reaches the role at its own path.
 
 What a role writes without being told where is not on the node's disk:
 the issue's temporary directory, its cache and data homes and bun's install cache are one set on the issue's volume, every role of the pod told the same four, and the two Go caches are one pair on that volume shared by the issue's roles (below).
-The one directory of that scratch named for an agent is its state home, `XDG_STATE_HOME=/legion/scratch/state/<agent>` (`roleStateHome`, `manifest.go`), which every role of the issue can still write (below), and its shim makes Oh My Pi's profile directory under it, `omp/profiles/legion`, before Oh My Pi starts (`podsafety.EnsureStateHome`;
+The one directory of that scratch named for an agent is its state home, `XDG_STATE_HOME=/legion/scratch/state/<agent>` (`StateHome`, `packages/daemon/internal/runtime/rolestart/env.go`), which every role of the issue can still write (below), and its shim makes Oh My Pi's profile directory under it, `omp/profiles/legion`, before Oh My Pi starts (`podsafety.EnsureStateHome`;
 Oh My Pi reads the variable only where that directory already exists, falling back to the profile's config root otherwise).
 The roles share the pod's network namespace, the workspace path and the Oh My Pi profile path, and Oh My Pi's browser broker lock is an abstract unix socket named from the lock path under its state root
 — with one state root that name would be the same for every role, the first role's lock would block every other role's broker, and their `browser.open` would fail (`Shared browser daemon unavailable`).
@@ -606,13 +606,13 @@ The `appauth` lease re-mints 20 minutes before its token expires, so a new token
 A `task` subagent inherits its agent's environment, so its `gh` acts as the same App.
 
 Every role is told where to put what it writes without being told where, and every one of those values names a path on the issue's volume.
-Four of them are the issue's, one directory each that every role of it is told the same, under the issue's scratch `/legion/scratch` (`scratchRoot`, `manifest.go`):
-`TMPDIR=/legion/scratch/tmp`, `XDG_CACHE_HOME=/legion/scratch/cache`, `XDG_DATA_HOME=/legion/scratch/data` and `BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache` (`roleEnvironment`, `manifest.go`).
+Four of them are the issue's, one directory each that every role of it is told the same, under the issue's scratch `/legion/scratch` (`ScratchRoot`, `packages/daemon/internal/runtime/rolestart/env.go`):
+`TMPDIR=/legion/scratch/tmp`, `XDG_CACHE_HOME=/legion/scratch/cache`, `XDG_DATA_HOME=/legion/scratch/data` and `BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache` (`RoleEnvironment`, `packages/daemon/internal/runtime/rolestart/env.go`).
 A directory per role is what those four replace:
 the issue's roles already share the pod, the pod's disk whole, the one workspace they all work in, uv's Pythons and cache and the two Go caches, and each can read and write what the others write, so a cache per role bought an isolation the pod does not have and cost a copy of every cache per role.
 `XDG_STATE_HOME=/legion/scratch/state/<agent>` is the one directory of the scratch named for an agent (the state home above), and a sibling can write it too.
 The two Go caches are the issue's as they already were, one pair every role of the issue is told:
-`GOCACHE=/legion/go/build` and `GOMODCACHE=/legion/go/mod` (`goBuildCache` and `goModCache`, `manifest.go`), beside the workspaces rather than under the scratch, on the same volume beside uv's cache.
+`GOCACHE=/legion/go/build` and `GOMODCACHE=/legion/go/mod` (`goBuildCache` and `goModCache`, `packages/daemon/internal/runtime/rolestart/env.go`), beside the workspaces rather than under the scratch, on the same volume beside uv's cache.
 Both are empty on a new disk, which every fresh pod gets unless its volume is kept ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), and the module cache fills from the image rather than from `proxy.golang.org`:
 `/opt/go/go.env` names the image's own copy of this repository's modules first in `GOPROXY` ([Worker image](worker-image.md#worker-image)).
 Both hold content addressed by its hash, and the roles of one issue may fill them at once:
@@ -655,8 +655,8 @@ Sharing `BUN_INSTALL_CACHE_DIR` gives them one bun install cache, which no lock 
 filling a cold entry of it from several roles at once races.
 Six concurrent `bun add --backend=copyfile --exact chalk@5.3.0 lodash@4.17.21` into six separate directories against one empty cache left one exit 0 and five exit 1 with `ENOENT: failed copying files from cache to destination`, measured twice in this issue's own container on bun 1.3.14, where the same six against the cache they had just filled all exited 0
 — the race is the cold fill of an entry, not the install out of it, and `--backend=copyfile` governs only how files leave the cache.
-The install Legion renders for an installing launch takes `/usr/bin/flock` on the cache directory, after a `mkdir -p` of it so the lock's inode exists before anything fills the cache, and retries the install once (`installBlock`, `packages/daemon/internal/runtime/sandbox/plugins.go`), so a plugin-version bump, which makes the pair cold for every role of a kept pod at once, does not fail their launches.
-That wait is bounded (`installLockWait`), since `flock` otherwise waits forever and one stalled install would be charged to every role of the pod:
+The install Legion renders for an installing launch takes `/usr/bin/flock` on the cache directory, after a `mkdir -p` of it so the lock's inode exists before anything fills the cache, and retries the install once (`installBlock`, `packages/daemon/internal/runtime/rolestart/argv.go`), so a plugin-version bump, which makes the pair cold for every role of a kept pod at once, does not fail their launches.
+That wait is bounded (`InstallLockWait`), since `flock` otherwise waits forever and one stalled install would be charged to every role of the pod:
 the bound is a third of the registration deadline that configuration gives
 — `worker_boot_timeout_seconds` times `worker_boot_registration_deadline_intervals`, so 120 seconds at the defaults
 — floored at one second, since a wait that rounded down to zero would render `-w 0`, which is `-n`: no wait at all, and the cold-fill race back.
@@ -880,7 +880,7 @@ done
 
 A roll forward puts the marks back at its boot without needing any manual step.
 Where templates kept their counters across a rollback and roll forward (so every record starts at `1` again, below those kept counters), the boot queues a write for each such Sandbox whose run raises the record's counter past the template's so the mark follows the record again.
-To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql` in its place among [the ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), with every daemon of the database stopped.
+To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql`, with every daemon of the database stopped.
 
 ## Provision step times
 

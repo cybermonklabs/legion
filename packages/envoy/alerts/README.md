@@ -144,6 +144,7 @@ The rule's silence is no proof that the read service answers:
 
 A heartbeat that stands says nothing of mail.
 `envoy_probe_delivery_overdue` watches the probe's messages, which do not take the native path.
+
 ## The read service's rules
 
 Each of these rules has the owner `catchup`.

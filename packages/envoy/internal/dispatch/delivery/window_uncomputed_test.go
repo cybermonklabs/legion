@@ -322,3 +322,77 @@ func TestAMergeableAnswerReadAgainEndsTheRepairThatOwesOnlyIt(t *testing.T) {
 		t.Errorf("after GitHub answered the second question the owed repairs = %v, want none", owed)
 	}
 }
+
+// The answer to the second question also ends a repair owed for more than that answer, of a pull
+// request that the same complete read wrote whole: #100's repair is owed for its mergeable answer and
+// then a marker, so it holds no mark of a mergeability-only debt (mergeability_owed_at), and the list
+// answers UNKNOWN, which ends no such repair. GitHub answers UNKNOWN to the first question and
+// MERGEABLE to the second, and the repair ends in that pass, with or without an approval. Control: a
+// pull request event that intake applies between the two questions, while #100's facts hold no
+// mergeable answer, owes #100's read again, so the second answer is stored and the repair stays owed.
+//
+// Fails where only a repair that owes the answer alone ends on it: #100's repair stays owed.
+func TestAMergeableAnswerReadAgainEndsTheRepairOfAPullRequestReadWhole(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		approved bool
+		event    bool
+		owed     []int
+	}{
+		{"a pull request with no approval", false, false, []int{}},
+		{"an approved pull request", true, false, []int{}},
+		{"a pull request event between the questions", false, true, []int{100}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, _, _ := uncomputedRig(t)
+			ctx := t.Context()
+			listed := seedWindowRepairFreshnessPull(t, r, 100, row.approved)
+			listed["mergeable"] = "UNKNOWN"
+			if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 100, windowRepairMarker); err != nil {
+				t.Fatal(err)
+			}
+			var reason string
+			var mark *time.Time
+			if err := r.pool.QueryRow(ctx, `select reason, mergeability_owed_at from merge_window_repairs where repo = 'acme/widgets' and number = 100`).
+				Scan(&reason, &mark); err != nil || reason != windowRepairMergeable || mark != nil {
+				t.Fatalf("control: #100's repair has the reason %q and the mark %v (%v), want %q and none", reason, mark, err, windowRepairMergeable)
+			}
+			asked := windowTestPull(100, "main")
+			asked["mergeable"] = "UNKNOWN"
+			questions := 0
+			labeled := windowDeadlockSource(t, `{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"100","head_sha":"head-100","draft":"false","base_ref":"main","state":"open","stack_read":"true"}`)
+			fake.mu.Lock()
+			fake.pulls = append(fake.pulls, listed)
+			fake.direct[100] = asked
+			fake.beforeDirect = func() {
+				fake.mu.Lock()
+				questions++
+				first := questions == 1
+				if !first {
+					asked["mergeable"] = "MERGEABLE"
+				}
+				fake.mu.Unlock()
+				if first && row.event {
+					if err := applyWindowSource(ctx, r.pool, nil, mergewindow.ApprovalCheck{}, slog.Default(), labeled, nil); err != nil {
+						t.Errorf("apply a pull request event between the questions as intake does: %v", err)
+					}
+				}
+			}
+			fake.mu.Unlock()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("the complete read: %v", err)
+			}
+			fake.mu.Lock()
+			asks := questions
+			fake.mu.Unlock()
+			if got := windowMergeableOf(t, r, 100); asks != 2 || got != "head-100" {
+				t.Errorf("control: the pass asked for #100's mergeable answer %d times and stored it at %s, want 2 times and head-100", asks, got)
+			}
+			if owed := windowRepairNumbers(t, r); !slices.Equal(owed, row.owed) {
+				t.Errorf("after the pass the owed repairs = %v, want %v", owed, row.owed)
+			}
+		})
+	}
+}

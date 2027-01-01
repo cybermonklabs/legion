@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,7 +28,7 @@ func (a *streamAnswers) RequestWithContext(_ context.Context, subject string, da
 	require.NotEmpty(a.t, a.replies)
 	next := a.replies[0]
 	a.replies = a.replies[1:]
-	return &nats.Msg{Data: []byte(next)}, nil
+	return &nats.Msg{Data: bustest.NamedInfo(subject, []byte(next))}, nil
 }
 
 func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
@@ -132,10 +133,6 @@ func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
 		},
 		"index": func(api bus.JetStreamAPI) error {
 			_, err := bus.ListSubjects(t.Context(), api, "S", "s.>")
-			return err
-		},
-		"subject": func(api bus.JetStreamAPI) error {
-			_, err := bus.ReadSubject(t.Context(), api, "S", "s.a", "test")
 			return err
 		},
 	} {

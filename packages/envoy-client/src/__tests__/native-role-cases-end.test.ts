@@ -102,7 +102,7 @@ describe("the end", () => {
       await bench.run(10);
       await closed;
       expect(bench.asked("heartbeat", "end")).toEqual(["heartbeat", "end", "end"]);
-      expect(bench.askedAt("end").at(-1)).toBeCloseTo(from + lateBy / 1_000, 1);
+      expect(bench.askedAt("end").at(-1)).toBeCloseTo(from + Math.max(lateBy, 250) / 1_000, 1);
       expect(bench.service.isLive(SESSION, "process-1")).toBe(false);
     }
   });

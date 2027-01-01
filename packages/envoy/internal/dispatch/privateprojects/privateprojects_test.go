@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -345,6 +346,16 @@ func await(t *testing.T, writer *Writer, project string) <-chan wait {
 	return ended
 }
 
+func awaitGoingOn(t *testing.T, what string, listed <-chan wait) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, what, "the wait", listed, func() ([]string, bool) {
+		parked := slices.DeleteFunc(goroutinetest.Traces(), func(trace string) bool {
+			return !goroutinetest.ParkedAt(trace, "select", "privateprojects.(*Writer).AwaitListed(")
+		})
+		return parked, len(parked) > 0
+	})
+}
+
 var (
 	listedPrivate = wait{visibility: "private"}
 	foundPublic   = wait{visibility: "public"}
@@ -372,9 +383,7 @@ func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
 	require.Equal(t, first, r.newestRow(t, "PRIV"), "the newest switch after the same one was sent again")
 	writer.listWait = time.Minute
 	listed := await(t, writer, "PRIV")
-	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
-		t.Fatalf("the wait ended before a pass wrote the key: %+v", ended)
-	}
+	awaitGoingOn(t, "the wait to go on with no pass to write the key", listed)
 	wake <- struct{}{}
 	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait to end once the key stands", listed))
 	require.Equal(t, first, r.value(t, "PRIV"))
@@ -386,9 +395,7 @@ func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
 	require.Equal(t, notListed, testwait.Receive(t, "the wait with no bucket", await(t, writer, "PUB")))
 	writer.listWait = time.Minute
 	listed = await(t, writer, "PUB")
-	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
-		t.Fatalf("the wait ended with no bucket and the project private: %+v", ended)
-	}
+	awaitGoingOn(t, "the wait to go on with no bucket and the project private", listed)
 	r.setVisibility(t, "PUB", "public")
 	require.Equal(t, foundPublic, testwait.Receive(t, "the wait to end with no pass, once the project is public", listed))
 }
@@ -402,8 +409,15 @@ func TestASwitchDuringTheListenersReadIsAwaitedToo(t *testing.T) {
 	wake := make(chan struct{}, 1)
 	writer := r.writer(time.Hour, wake)
 	writer.listWait, writer.listenersRead = time.Minute, time.Minute
+	reads := new(storetest.StatementCounter)
+	writer.DB = storetest.Traced(t, r.database.Pool, reads, nil)
 	start(t, writer)
 	r.awaitKeys(t, "PRIV")
+	testwait.Until(t, "the writer to note the key that it wrote", func() (map[string]int64, bool) {
+		listed, _ := writer.lastListed()
+		_, noted := listed["PRIV"]
+		return listed, noted
+	})
 	pass := func(what, visibility string) {
 		t.Helper()
 		_, passed := writer.lastListed()
@@ -413,9 +427,7 @@ func TestASwitchDuringTheListenersReadIsAwaitedToo(t *testing.T) {
 	}
 
 	listed := await(t, writer, "PRIV")
-	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
-		t.Fatalf("the wait ended before the listeners had their time: %+v", ended)
-	}
+	awaitGoingOn(t, "the wait to give the listeners their time", listed)
 	r.setVisibility(t, "PRIV", "public")
 	require.Equal(t, foundPublic, testwait.Receive(t, "the wait to end once the project is public", listed))
 
@@ -423,13 +435,14 @@ func TestASwitchDuringTheListenersReadIsAwaitedToo(t *testing.T) {
 	pass("the pass after the switch to private", "private")
 	writer.listenersRead = read
 	listed = await(t, writer, "PRIV")
-	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
-		t.Fatalf("the wait ended before the listeners had their time: %+v", ended)
-	}
+	awaitGoingOn(t, "the wait to give the listeners their time", listed)
+	judged := reads.Count()
 	require.NoError(t, switchTo(t.Context(), r.database, "PRIV", "public", "private"))
-	if ended, early := testwait.Within(listed, read+time.Second); early {
-		t.Fatalf("the wait ended on the key of the switch before the newest: %+v", ended)
-	}
+	testwait.UntilBeforeAnswer(t, "the wait to read the project again until the time of the key before the newest is over", "the wait", listed, func() (int64, bool) {
+		again := reads.Count() - judged
+		return again, again >= int64(read/readAgain)
+	})
+	awaitGoingOn(t, "the wait to go on past the time of the key before the newest", listed)
 	woken := time.Now()
 	wake <- struct{}{}
 	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait to end once the newest key has stood", listed))

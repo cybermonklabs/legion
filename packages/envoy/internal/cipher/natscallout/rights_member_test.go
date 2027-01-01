@@ -149,6 +149,32 @@ func TestAnUnreadKindIsTriedAgain(t *testing.T) {
 	}
 }
 
+func TestASignInWithoutDispatchGoesByTheAddress(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		domains []string
+		label   string
+	}{
+		{"the domain of the person", []string{"example.com"}, ""},
+		{"another domain", []string{"example.net"}, labelMemberLimited},
+		{"no domain", nil, labelPathTryAgain},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, "ses_a", 15*time.Minute).saysMember(t, native.TokenMemberFull)
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Member: projectaccess.Members(nil, row.domains)}, nil, s.request(t, "nonce"))
+			if row.label != "" {
+				_ = requirePathRefusal(t, err, "ses_a", row.label)
+				require.Equal(t, Decision{}, decision)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, sessionAnswer(t, s), decision.Grant)
+		})
+	}
+}
+
 func TestASessionsAnswerIsHeldToItsDeadlineAfterItsKind(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

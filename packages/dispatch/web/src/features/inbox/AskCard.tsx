@@ -16,7 +16,6 @@ import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/u
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
-import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { type ApprovalFootPress, AskBody, answerTakesQuote } from "../ask-body/AskBody";
@@ -31,7 +30,7 @@ import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import { askRepliesOwner, newestAskWrite, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import type { AskCardHeadFrameComponent } from "./AskCardHeadFrame";
 import type { AskCardHead } from "./AskFrameHead";
 import { AskThread, askUploadOwner } from "./AskThread";
@@ -160,14 +159,11 @@ export const AskCard = memo(function AskCard({
   useEffect(() => nearRef(article), [article, nearRef]);
   const currentAsk = completed ?? displayedAsk;
   const referencedByCount = displayedAsk.referenced_by_count ?? 0;
-  const newestReply = (threadQuery.data?.replies ?? []).at(-1);
-  const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
-  const answerIsNewest =
-    recordedAnswer !== null &&
-    (newestReply === undefined || compareTimestamps(recordedAnswer.at, newestReply.created_at) > 0);
+  const newestWrite = newestAskWrite(completed, threadQuery.data?.replies ?? []);
+  const answerIsNewest = newestWrite?.kind === "answer";
   const threadRead = useMarkThreadRead({
     enabled: markRead,
-    newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
+    newestShownAt: newestWrite?.at,
     owner: askRepliesOwner(displayedAsk),
     threadId: displayedAsk.id,
     writes: threadQuery.data?.replies ?? undefined,

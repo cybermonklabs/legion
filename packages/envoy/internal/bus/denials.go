@@ -80,12 +80,11 @@ type publishViolation struct {
 	at        time.Time
 }
 
-func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
+func (c *Client) recordPublishDenial(nc *nats.Conn, violation error, at time.Time) bool {
 	subject, ok := RefusedPublishSubject(violation)
 	if !ok {
 		return false
 	}
-	at := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn && nc != c.installing {
@@ -122,6 +121,16 @@ func (c *Client) deniedPublish(subject string, sentAt time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.deniedPublishLocked(subject, sentAt)
+}
+
+func (c *Client) deniedSend(subject string, sent *errorWatch) error {
+	if sent == nil {
+		return nil
+	}
+	if from, known := sent.refusalsFrom(); known {
+		return c.deniedPublish(subject, from)
+	}
+	return nil
 }
 
 func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {

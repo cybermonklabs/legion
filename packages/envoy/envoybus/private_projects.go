@@ -42,18 +42,18 @@ type ForeignEntry struct {
 	Found string
 }
 
-// PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed
-// after that, whether another process wrote or deleted a key or the mark that it was about to, whether the
-// bucket carries the mark without which a listener that has just started takes every project for public, the
-// project keys it wrote and deleted, the entries that Dispatch did not write and that it replaced, and the
-// projects it left as they were because no switch explains them. A key that it wrote over such an entry is
-// in Put too, and a deletion of one is in Foreign alone. Rewritten names the keys that it wrote again as
-// they stood, a deletion as a deletion, because the stream's leader listed them and did not give them, or
-// because somebody else than Dispatch deleted the key. Refused names the keys, the mark among them, whose
-// write the leader refused because it finds no number for them. Where another process moved the mark, a Sync
-// has not compared the two stores. Complete says that the mark stands for this comparison, so the bucket holds
-// each private project: Marked is true for an older mark too. NoProject names the keys that it wrote again, and
-// that are not in Put, because the key's deletion is not Dispatch's and the database does not have the project.
+// PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed after that,
+// whether another process wrote or deleted a key or the mark that it was about to, whether the bucket carries
+// a completion marker that counts, the project keys it wrote and deleted, the entries that Dispatch did not
+// write and that it replaced, and the projects it left as they were because no switch explains them. A key
+// that it wrote over such an entry is in Put too, and a deletion of one is in Foreign alone. Rewritten names
+// the keys that it wrote again as they stood, a deletion as a deletion, because the stream's leader listed
+// them and did not give them, or because somebody else than Dispatch deleted the key. Refused names the keys,
+// the mark among them, whose write the leader refused because it finds no number for them. Where another
+// process moved the mark, a Sync has not compared the two stores. Complete says that the mark stands for this
+// comparison, so the bucket holds each private project: Marked is true for an older mark too. NoProject names
+// the keys that it wrote again, and that are not in Put, because the key's deletion is not Dispatch's and the
+// database does not have the project.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Overtaken    bool

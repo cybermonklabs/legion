@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -72,7 +73,7 @@ func TestAnUnreadableValueGivesNoIdentity(t *testing.T) {
 type answersBySubject func(subject string) string
 
 func (a answersBySubject) RequestWithContext(_ context.Context, subject string, _ []byte) (*nats.Msg, error) {
-	return &nats.Msg{Data: []byte(a(subject))}, nil
+	return &nats.Msg{Data: bustest.NamedInfo(subject, []byte(a(subject)))}, nil
 }
 
 func TestANewValueNeverStandsBesideTheEndThatItsLossTook(t *testing.T) {

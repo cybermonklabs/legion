@@ -59,11 +59,13 @@ func newRoleClaimRetryRig(t *testing.T, url string, clk clock.Clock, sessionIDs 
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	for _, sessionID := range sessionIDs {
 		if err := sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
@@ -74,6 +76,7 @@ func newRoleClaimRetryRig(t *testing.T, url string, clk clock.Clock, sessionIDs 
 	if err != nil {
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
+	t.Cleanup(outside.StopWatch)
 	waitForRegistry(t, outside)
 	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	if clk == nil {
@@ -276,7 +279,7 @@ func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *tes
 						conn := testnats.Connect(t, url)
 						t.Cleanup(conn.Close)
 						if _, err := conn.Subscribe("leaderless.claim.guard", func(msg *natsgo.Msg) {
-							_ = msg.Respond([]byte(`{"config":{"name":"KV_` + bus.RoleClaimBucket + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`))
+							_ = msg.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + "KV_" + bus.RoleClaimBucket + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`))
 						}); err != nil {
 							t.Fatal(err)
 						}
@@ -387,7 +390,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 							committed <- winner
 						}
 						if fault.leaderless {
-							snapshot.Data = []byte(`{"config":{"name":"KV_` + bus.RoleClaimBucket + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`)
+							snapshot.Data = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + "KV_" + bus.RoleClaimBucket + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`)
 						} else if last && fault.unreadInfo {
 							snapshot.Data = []byte(`{"error":{"code":503,"err_code":10008,"description":"guard unavailable"}}`)
 						}

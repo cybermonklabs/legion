@@ -2,7 +2,6 @@
 # package: ./internal/kvpublish/
 # must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/update
 # must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/update_with_headers
-# must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/update_that_expires
 # must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/delete
 --- a/packages/envoy/internal/kvpublish/kvpublish.go
 +++ b/packages/envoy/internal/kvpublish/kvpublish.go

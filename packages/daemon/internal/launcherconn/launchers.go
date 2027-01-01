@@ -25,6 +25,9 @@ const (
 	cancelBound = 30 * time.Second
 )
 
+// AgentNewTries is how many times in a row an agent run tries again after a model error.
+const AgentNewTries = 6
+
 // Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.
 type Launchers struct {
@@ -48,6 +51,7 @@ type Session struct {
 	resumesBySession bool
 	ReadsWorkspace   bool
 	CredentialWait   bool
+	NestedFiles      bool
 	agentPrograms    []string
 	orders           []string
 	sequence         uint64
@@ -73,7 +77,7 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms,
+		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()

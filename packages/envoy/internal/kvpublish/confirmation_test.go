@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,9 +21,6 @@ var atRevision = map[string]write{
 	},
 	"update_with_headers": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
 		return kvpublish.UpdateHeaders(ctx, conn, "KV_MARKS", subject, []byte("x"), nil, 7)
-	},
-	"update_that_expires": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
-		return kvpublish.UpdateExpiring(ctx, conn, subject, []byte("x"), 7, time.Hour)
 	},
 	"delete": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
 		return 0, kvpublish.Delete(ctx, conn, subject, 7)
