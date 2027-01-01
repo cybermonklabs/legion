@@ -45,11 +45,12 @@ type fixture struct {
 	*store.Store
 	handler   http.Handler
 	documents *docs.Service
+	reading   context.Context
 }
 
 func openFixture(t *testing.T, dropped bool) *fixture {
 	t.Helper()
-	f := &fixture{Store: storetest.Open(t)}
+	f := &fixture{Store: storetest.Open(t), reading: testwait.ReadingContext(t)}
 	exec(t, f.Pool, enqueuesTable)
 	if dropped {
 		exec(t, f.Pool, kepttriggers.DropSQL)
@@ -75,7 +76,7 @@ const upkeepSwitch = 20261230232000
 
 func openBeforeUpkeepSwitch(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{Store: storetest.OpenWithout(t, upkeepSwitch)}
+	f := &fixture{Store: storetest.OpenWithout(t, upkeepSwitch), reading: testwait.ReadingContext(t)}
 	exec(t, f.Pool, enqueuesTable)
 	return f
 }
@@ -271,14 +272,14 @@ func exec(t *testing.T, db executer, statement string, args ...any) {
 func number(t *testing.T, f *fixture, sql string, args ...any) int {
 	t.Helper()
 	var n int
-	must(t, f.Pool.QueryRow(t.Context(), sql, args...).Scan(&n))
+	must(t, f.Pool.QueryRow(f.reading, sql, args...).Scan(&n))
 	return n
 }
 
 func textAt(t *testing.T, f *fixture, sql string, args ...any) string {
 	t.Helper()
 	var text string
-	must(t, f.Pool.QueryRow(t.Context(), sql, args...).Scan(&text))
+	must(t, f.Pool.QueryRow(f.reading, sql, args...).Scan(&text))
 	return text
 }
 
