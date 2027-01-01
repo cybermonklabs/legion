@@ -41,7 +41,7 @@ import (
 
 const (
 	retryDelay   = 5 * time.Second
-	killTimeout  = 10 * time.Second
+	killTimeout  = 20 * time.Second // more than the launcher gives a program to end by itself
 	drainTimeout = 2 * time.Second
 	closeTimeout = 10 * time.Second
 	savedTimeout = 4 * time.Second
