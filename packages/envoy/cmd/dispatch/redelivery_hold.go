@@ -149,6 +149,9 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 // the rate limits, which another process may have carried (ledgerHeld), its App calls go out one at
 // a time again until GitHub answers one without a refusal: the first call takes the slot, the
 // others wait for its answer, and a refusal holds them all (held). Then they go out freely again.
+// The rate limits name a hold's end after it has passed too (githubapp.LimitEnds), in the read each
+// App call makes anyway, so this holds in a process that never read the hold while it held: its
+// first App call past the end goes alone, once for each end.
 // A call that took no slot checks again after its last read of a hold, just before it goes out
 // (sending), and takes the slot where such an end is set, come or not: so a call that read the
 // bucket just before the end and the rate limits just past it still goes one at a time. The answer
@@ -188,6 +191,9 @@ type listenerAppHolds struct {
 	// limit a carry handed the process, so that a limit the bucket still owes, carried again, arms
 	// nothing.
 	carriedUntil map[bool]time.Time
+	// ledgerEnd is the latest end, on the rate limits' clock, of an App hold a call of the process
+	// read there and armed (ledgerHeld), so that each end arms once.
+	ledgerEnd time.Time
 }
 
 // newListenerAppHolds answers the App holds of githubapp.WithAppHolds for the listener's sweep of
@@ -363,17 +369,28 @@ func (h *listenerAppHolds) armLocked(end time.Time) {
 	}
 }
 
-// ledgerHeld takes an App hold a call of the process read in the rate limits, held from now for
-// wait, which the client counts from when its read began (githubapp.AppAdmission.LedgerHold), so
-// the end comes no later than the one the rate limits measured on their clock. That end may come
-// early: another process may have carried the hold and measured GitHub's wait on the sweep's clock.
-// So it arms the end at once: from now each App call of the process takes the slot before it goes
-// out (sending), and past the end read takes it too, until GitHub answers one without a refusal, as
+// ledgerHeld takes an App hold a call of the process read in the rate limits: end, its end on
+// their clock, which names it (zero where they name none), and wait, the wait until then, which
+// the client counts from when its read began (githubapp.AppAdmission.LedgerHold), so the end comes
+// no later than the one the rate limits measured on their clock. That end may come early: another
+// process may have carried the hold and measured GitHub's wait on the sweep's clock. So it arms
+// the end at once: from now each App call of the process takes the slot before it goes out
+// (sending), and past the end read takes it too, until GitHub answers one without a refusal, as
 // past the end of a limit this process carried. It does not hold the calls itself, since each reads
-// the rate limits.
-func (h *listenerAppHolds) ledgerHeld(wait time.Duration) {
+// the rate limits. A wait that is not positive is a hold that has ended, which the rate limits
+// name after its end too (githubapp.LimitEnds): so the first App call of a process that never read
+// the hold while it held still goes alone. It arms each end once (ledgerEnd): a later read of an
+// end the process took, or of an earlier one, changes nothing, so the calls go freely again once
+// GitHub has answered one past it, and a read whose answer comes late does not arm it again.
+func (h *listenerAppHolds) ledgerHeld(end time.Time, wait time.Duration) {
 	h.ends.Lock()
 	defer h.ends.Unlock()
+	if !end.IsZero() {
+		if !end.After(h.ledgerEnd) {
+			return
+		}
+		h.ledgerEnd = end
+	}
 	h.armLocked(h.now().Add(wait))
 }
 

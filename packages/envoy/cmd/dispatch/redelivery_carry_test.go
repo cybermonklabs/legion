@@ -106,7 +106,7 @@ func TestAtMostOneAppCallIsRefusedWhileTheBucketCannotBeRead(t *testing.T) {
 	}
 }
 
-func checkOneAppCallAtATime(t *testing.T, limits *ratelimit.Store, holds githubapp.AppHolds) {
+func checkOneAppCallAtATime(t *testing.T, limits githubapp.Limits, holds githubapp.AppHolds) {
 	t.Helper()
 	ctx := t.Context()
 	const callers = 3
@@ -534,9 +534,12 @@ func TestAnAppDebtReadFromTheBucketHoldsTheCallWhenItsRecordFails(t *testing.T) 
 // process queue at that end: the first must take the slot and the others wait for its answer, so
 // GitHub's refusal of it holds them all, and GitHub must get exactly 1 request, not 3. The limit is
 // then: on the carry path with skew over 1 min, at most 1 refused request per early end, on the App
-// JWT. Does not build at 565d02db, whose calls went out together at the early end, and fails with
-// the control that drops the serialization after a carried end (controls/round5/fb6-early-end.patch,
-// which replaces round4/6-early-end.patch).
+// JWT. The calls read the rate limits as an earlier build did, with no end named once it has passed
+// (waitOnly), so that the arm at an ended hold read there does not stand in for the carry's own arm,
+// which still holds where the carry's record in the rate limits failed. Does not build at 565d02db,
+// whose calls went out together at the early end, and fails with the control that drops the
+// serialization after a carried end (controls/round5/fb6-early-end.patch, which replaces
+// round4/6-early-end.patch).
 func TestAppCallsAtTheEarlyEndOfACarriedLimitMeetAtMostOneRefusal(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
@@ -555,8 +558,13 @@ func TestAppCallsAtTheEarlyEndOfACarriedLimitMeetAtMostOneRefusal(t *testing.T) 
 	// The carried hold ends, early: in the ledger, and on the process's clock, which reads 91 s on.
 	h.age(githubapp.AppScope, 91*time.Second)
 	holds.now = func() time.Time { return time.Now().Add(91 * time.Second) }
-	checkOneAppCallAtATime(t, h.limits, holds.read)
+	checkOneAppCallAtATime(t, waitOnly{h.limits}, holds.read)
 }
+
+// waitOnly is the rate limits with no read that names a hold's end once it has passed
+// (githubapp.LimitEnds), as an earlier build's were: a test of another mechanism reads them so that
+// the App holds' arm at an ended hold (ledgerHeld) does not stand in for it.
+type waitOnly struct{ githubapp.Limits }
 
 // B2 in a process that did not carry the hold: the carried hold's early end is in the rate limits,
 // where every Dispatch process reads it, and the bound is 1 refused request per early end in each
@@ -567,7 +575,7 @@ func TestAppCallsAtTheEarlyEndOfACarriedLimitMeetAtMostOneRefusal(t *testing.T) 
 // others wait for its answer, so GitHub's refusal of it holds them all, and GitHub must get exactly
 // 1 request, not 3. Fails at 93aa4698, whose process B let its calls go out together, since only a
 // carry of its own or a refusal it met made them go one at a time, and with the control that arms
-// only on those (controls/round5/1-ledger-end.patch).
+// only on those (controls/round5/fb7-1-ledger-end.patch, which replaces round5/1-ledger-end.patch).
 func TestAppCallsAtTheEarlyEndOfALimitAnotherProcessCarriedMeetAtMostOneRefusal(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
@@ -591,6 +599,134 @@ func TestAppCallsAtTheEarlyEndOfALimitAnotherProcessCarriedMeetAtMostOneRefusal(
 	h.age(githubapp.AppScope, 91*time.Second)
 	processB.now = func() time.Time { return time.Now().Add(91 * time.Second) }
 	checkOneAppCallAtATime(t, h.limits, processB.read)
+}
+
+// B2 in a process that never read the hold: main's Dispatch held the App in the rate limits for
+// GitHub's whole wait, where every process read it, so no process sent before GitHub's end. Here a
+// carried hold's end can come early, and a process that never read the hold while it held learns
+// of it only from the rate limits, which name a hold's end after it has passed too
+// (githubapp.LimitEnds), in the read each App call makes anyway. Process A, the server's periodic
+// carry, carries GitHub's 120 s limit as 90 s (the listener's clock is 90 s behind) and clears it
+// from the bucket, and the hold ends, early, before process B makes any App call. Three App calls
+// of B then queue: the first must go alone and the others wait for its answer, so GitHub's refusal
+// of it holds them all, and GitHub must get exactly 1 request, not 3. Fails at 96fc6c15, whose
+// process B went one at a time only past an end it carried, met or read while the hold held, and
+// with the control whose read of the rate limits names no hold that has ended
+// (controls/round5/fb7-1-ended-unread.patch).
+func TestAProcessThatNeverReadAnEarlyCarriedEndMeetsAtMostOneRefusal(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	h.clock.Set(time.Now().Add(-90 * time.Second))
+	h.listenerLimitAwaitingForwarding("120")
+	h.carryOnce()
+	if owed := h.owedAppLimits(); len(owed) != 0 {
+		t.Fatalf("UNKNOWN: the bucket still owes Dispatch %v after process A's carry reported it", owed)
+	}
+	carried, found, err := h.limits.InForce(t.Context(), githubapp.AppScope)
+	if err != nil || !found || carried.Wait <= 80*time.Second || carried.Wait > 90*time.Second {
+		t.Fatalf("UNKNOWN: the App's ledger holds %+v (present %t, %v), want the carried hold of about 90 s, 30 s short of GitHub's 120 s", carried, found, err)
+	}
+	// The carried hold ends, early, in the ledger, before process B makes any App call. B's clock
+	// agrees with the database's.
+	h.age(githubapp.AppScope, 91*time.Second)
+	if held, found, err := h.limits.InForce(t.Context(), githubapp.AppScope); err != nil || found {
+		t.Fatalf("UNKNOWN: the App's ledger holds %+v (present %t, %v) after its end, want no hold in force", held, found, err)
+	}
+	processB := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	checkOneAppCallAtATime(t, h.limits, processB.read)
+}
+
+// The cost of the rule above where GitHub answers: it adds no read (each App call reads the rate
+// limits once, as before), and it makes a process's App calls wait at most once for each end, for
+// one call's round trip. Here the App's hold in the rate limits has ended before process B makes
+// any App call. Three App calls of B queue: the first goes alone, and GitHub answers it only once
+// the other two wait for the slot; then those two go. Three more App calls of B then go with none
+// waiting for the slot, since GitHub answered one past that end. Does not build at 96fc6c15, whose
+// rate limits name no end (ratelimit.Store.WaitEnd), and fails with the control that arms an end
+// again at each read of it (controls/round5/fb7-2-rearm.patch) and with the control that reads the
+// rate limits twice for each App call (controls/round5/fb7-3-second-read.patch).
+func TestAnEndedHoldCostsAProcessAtMostOneRoundTripAndNoRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	if _, err := h.limits.Record(ctx, githubapp.AppScope, time.Minute, githubrate.CauseSecondaryLimit); err != nil {
+		t.Fatalf("UNKNOWN: record the App's hold: %v", err)
+	}
+	h.age(githubapp.AppScope, 61*time.Second)
+	processB := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	var waited atomic.Int64
+	processB.queued = func() { waited.Add(1) }
+	limits := &countedReads{Store: h.limits}
+	var requests atomic.Int64
+	firstAnswer := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			select {
+			case <-firstAnswer:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(installationAnswer))
+	}))
+	t.Cleanup(server.Close)
+	const callers = 3
+	ended := make(chan error, callers)
+	call := func(client *githubapp.Client) {
+		_, err := client.Installed(ctx, "acme", "widgets")
+		ended <- err
+	}
+	endAll := func() {
+		for range callers {
+			if err := testwait.Receive(t, "an App call to end", ended); err != nil {
+				t.Errorf("an App call answered %v, want GitHub's answer", err)
+			}
+		}
+	}
+	go call(newAppClient(t, server.URL, limits, processB.read))
+	testwait.Until(t, "the first App call to reach GitHub", func() (int64, bool) {
+		return requests.Load(), requests.Load() == 1
+	})
+	for range callers - 1 {
+		go call(newAppClient(t, server.URL, limits, processB.read))
+	}
+	testwait.Until(t, "the two later App calls to wait for the slot", func() (int64, bool) {
+		return waited.Load(), waited.Load() == callers
+	})
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("GitHub got %d requests before it answered the first App call past the end, want 1: the first goes alone", got)
+	}
+	close(firstAnswer)
+	endAll()
+	for range callers {
+		go call(newAppClient(t, server.URL, limits, processB.read))
+	}
+	endAll()
+	if got, slotWaits := requests.Load(), waited.Load(); got != 2*callers || slotWaits != callers {
+		t.Fatalf("GitHub got %d requests and App calls waited for the slot %d times, want %d requests and %d waits: the first call past the end and the two queued behind it, and none after GitHub answered",
+			got, slotWaits, 2*callers, callers)
+	}
+	if reads, got := limits.reads.Load(), requests.Load(); reads != got {
+		t.Fatalf("the App calls read the rate limits %d times for %d requests, want one read for each, as before", reads, got)
+	}
+}
+
+// countedReads counts each read of the rate limits an App call makes (githubapp.LimitEnds, or
+// Limits.Wait).
+type countedReads struct {
+	*ratelimit.Store
+	reads atomic.Int64
+}
+
+func (l *countedReads) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	l.reads.Add(1)
+	return l.Store.Wait(ctx, scope)
+}
+
+func (l *countedReads) WaitEnd(ctx context.Context, scope string) (time.Duration, time.Time, time.Time, error) {
+	l.reads.Add(1)
+	return l.Store.WaitEnd(ctx, scope)
 }
 
 // B2 at the early end itself: a call reads the bucket and then the rate limits, and the end can come
@@ -692,7 +828,8 @@ func TestAppCallsThatReadTheBucketJustBeforeAnEarlyEndGoOutOneAtATime(t *testing
 // answer takes time to come back. A process that reads the hold must arm its end no later than the
 // rate limits' own end, not a read's latency past it. Here the read of the rate limits answers one
 // second late. Fails at 2b2065ae, which counted the wait from when the answer came, a second past
-// the end, and with the control that does so again (controls/round5/fb6-2-read-began.patch).
+// the end, and with the control that does so again (controls/round5/fb7-2-read-began.patch, which
+// replaces round5/fb6-2-read-began.patch).
 func TestALedgerHoldArmsItsEndFromWhenItsReadBegan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -906,7 +1043,7 @@ func newAppClient(t *testing.T, base string, limits githubapp.Limits, holds gith
 }
 
 // slowLimits answers each read of the rate limits late: the read runs at once, and its answer takes
-// late to come back.
+// late to come back. It slows both reads an App call may make (githubapp.LimitEnds).
 type slowLimits struct {
 	*ratelimit.Store
 	late time.Duration
@@ -916,6 +1053,12 @@ func (l slowLimits) Wait(ctx context.Context, scope string) (time.Duration, time
 	wait, recorded, err := l.Store.Wait(ctx, scope)
 	time.Sleep(l.late)
 	return wait, recorded, err
+}
+
+func (l slowLimits) WaitEnd(ctx context.Context, scope string) (time.Duration, time.Time, time.Time, error) {
+	wait, recorded, end, err := l.Store.WaitEnd(ctx, scope)
+	time.Sleep(l.late)
+	return wait, recorded, end, err
 }
 
 // slowRecords answers each record of a limit in the rate limits late, whatever its context: the

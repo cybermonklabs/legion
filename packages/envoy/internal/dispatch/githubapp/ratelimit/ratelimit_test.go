@@ -643,6 +643,40 @@ func TestClearLeavesAWriteMadeAfterItsReadInTheSameMicrosecond(t *testing.T) {
 	}
 }
 
+// WaitEnd answers, from one read, what Wait answers and the end of the scope's hold on the
+// database's clock, whether or not it has passed: so a reader learns that a hold ended as well as
+// that one holds (githubapp.LimitEnds). It answers the hold's until while it holds, the same until
+// once it has passed, and nothing where the scope has no row.
+func TestWaitEndNamesAHoldsEndAfterItHasPassed(t *testing.T) {
+	ctx := t.Context()
+	store := New(storetest.Open(t).Pool)
+	const app = "app"
+	if wait, recorded, end, err := store.WaitEnd(ctx, app); err != nil || wait != 0 || !recorded.IsZero() || !end.IsZero() {
+		t.Fatalf("WaitEnd of a scope with no row answered %s, %s, %s, %v; want nothing", wait, recorded, end, err)
+	}
+	limit, err := store.Record(ctx, app, time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("UNKNOWN: record the App's hold: %v", err)
+	}
+	wait, recorded, end, err := store.WaitEnd(ctx, app)
+	waitOfWait, recordedOfWait, errOfWait := store.Wait(ctx, app)
+	if err != nil || errOfWait != nil || !within(wait, time.Minute) || !within(waitOfWait, time.Minute) || !recorded.Equal(recordedOfWait) || !end.Equal(limit.Until) {
+		t.Fatalf("WaitEnd of a hold in force answered %s, %s, %s, %v, and Wait %s, %s, %v; want Wait's wait and record, and the hold's end %s",
+			wait, recorded, end, err, waitOfWait, recordedOfWait, errOfWait, limit.Until)
+	}
+	if _, err := store.pool.Exec(ctx, `update github_rate_limits set until = until - interval '2 minutes' where scope = $1`, app); err != nil {
+		t.Fatalf("UNKNOWN: end the App's hold: %v", err)
+	}
+	if waitOfWait, _, err := store.Wait(ctx, app); err != nil || waitOfWait != 0 {
+		t.Fatalf("UNKNOWN: Wait answered %s, %v after the hold's end, want none", waitOfWait, err)
+	}
+	wait, recorded, ended, err := store.WaitEnd(ctx, app)
+	if err != nil || wait != 0 || !recorded.IsZero() || !ended.Equal(end.Add(-2*time.Minute)) {
+		t.Fatalf("WaitEnd of a hold that has ended answered %s, %s, %s, %v; want no wait and the hold's end %s",
+			wait, recorded, ended, err, end.Add(-2*time.Minute))
+	}
+}
+
 func within(got, want time.Duration) bool {
 	if want == 0 {
 		return got == 0
