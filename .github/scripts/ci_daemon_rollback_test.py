@@ -328,8 +328,9 @@ class JudgeTest(unittest.TestCase):
 
 class WaitTest(InRepository):
     def env(self, merge):
-        return {"LEGION_BASE_SHA": self.base, "TESTED_SHA": merge, "GITHUB_REPOSITORY": "o/r", "PR_HEAD": "h" * 40,
-                "PR_NUMBER": "5", "GH_TOKEN": "t"}
+        """ci's env on the first attempt, which tests the event's merge commit."""
+        return {"LEGION_BASE_SHA": self.base, "TESTED_SHA": merge, "GITHUB_SHA": merge, "GITHUB_REPOSITORY": "o/r",
+                "PR_HEAD": "h" * 40, "PR_NUMBER": "5", "GH_TOKEN": "t"}
 
     def fake(self, answers):
         calls = []
@@ -416,6 +417,14 @@ class WaitTest(InRepository):
                 self.assertIn("the template replay's Go closure is unknown, so the wait needs the template replay "
                               "where the Daemon rollback run ran it: the module proxy is down", printed)
                 self.assertIn(f"this merge needs 'plan', and {TEMPLATE_JOB!r} if the run ran it", printed)
+        # Reviewer19718's R3-M1 of round 3: a re-run of ci after the base moved tests another merge than the
+        # event's, whose closure no run listed (ci-merge.py), so the wait needs the template replay there.
+        tested = self.env(merge)
+        with unknown(), patch.object(self, "env", lambda _: dict(tested, GITHUB_SHA="e" * 40)):
+            result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"})
+        self.assertEqual(1, result, printed)
+        self.assertIn("the template replay's Go closure is unknown, so it runs: the module proxy is down", printed)
+        self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
         # Controls: the plan job runs the template replay for an unknown closure, and the wait needs it for a
         # closure it lists that changes, though the run skipped it.
         with unknown():

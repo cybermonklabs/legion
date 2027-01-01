@@ -943,9 +943,9 @@ def needed_jobs(jobs, outputs):
 def ran_jobs(jobs, outputs):
     """The names of the jobs that an unknown (None) output gates: the merge needs each where the run ran it.
 
-    Only the template replay's output is unknown, in ci's wait, when the wait cannot list the Go closure
-    (plan). The run's plan job listed the closure of the pull request's merge: it skips the template
-    replay only when that listing succeeded and found no change, and else runs it."""
+    Only the template replay's output is unknown, in ci's wait, when the wait cannot list the Go closure of
+    the merge that the run's plan job listed: the event's merge commit, GITHUB_SHA (run_wait). That job skips
+    the template replay only when its listing succeeded and found no change, and else runs it."""
     return [name for name, key in jobs if key is not None and key in outputs and outputs[key] is None]
 
 
@@ -975,10 +975,13 @@ def judge(run, jobs, needed, ran=()):
 
 
 def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
-    # Where the wait cannot list the template replay's Go closure, it takes the run's plan for that job
-    # (ran_jobs): a cause outside the merge, such as Go's module proxy, fails no pull request whose run
-    # skipped the job.
-    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"], unknown=None)
+    # Where the wait cannot list the template replay's Go closure of the merge that the run's plan job listed,
+    # the event's merge commit, it takes the run's plan for that job (ran_jobs): a cause outside the merge,
+    # such as Go's module proxy, fails no pull request whose run skipped the job. A re-run of ci after the
+    # base moved tests another merge (ci-merge.py), whose closure no run listed: an unknown closure of that
+    # merge needs the job (Reviewer19718's R3-M1).
+    tested = env["TESTED_SHA"]
+    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], tested, unknown=None if tested == env.get("GITHUB_SHA") else True)
     if not reasons:
         print("The daemon rollback check does not apply: the merge changes no daemon migration, rollback check or "
               "Go closure of the template replay.")

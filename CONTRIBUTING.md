@@ -326,7 +326,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The plan takes each such path from the directory of the file's package and from the directory of each replayed package, where its test binary runs; it does not see a path that a test makes in another way, such as from a walk of the tree.
   A `.gitattributes` counts when `git archive` applies it to a file that counts, in the tree the replay builds in: one in or above the directory of a closure package, of an embedded file or of a named path, or one in a directory whose files count, such as the `testdata` of a replayed package.
   As a test can name any path, the plan lists the closure for every change, and when it cannot list that closure, it runs that job.
-  `ci`'s wait lists the closure again; when the wait cannot list it, the wait needs that job only if the pull request's run ran it, because the run's plan skips the job only when its own listing found no change.
+  `ci`'s wait lists the closure again; when the wait cannot list the closure of the pull request's merge commit, which the run's plan listed, the wait needs that job only if the run ran it, because the run's plan skips the job only when its own listing found no change.
+  On a re-run of `ci` that tests the head merged into a newer base, the wait needs that job when it cannot list the closure.
 
 - From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
