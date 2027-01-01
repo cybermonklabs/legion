@@ -625,10 +625,11 @@ In a second run that fails, a test with missing output is not flaky, and another
 A second run that an earlier version recorded with only one missing output, or whose failed result does not list its failed and blocked targets, writes no flaky test, because it does not say which tests passed.
 The bot judges the failures of the second run, a second run of the full list included, and of each later push by the rules below, and a result that the bot judges schedules no further second run.
 A target that fails in a second run and did not fail so in the first run has failed once, for example one that Bazel blocked or whose output was missing there, or one whose first failure the base already has: no member leaves on it.
-A member still leaves on a failure that both runs show, and the others are tested again together; with no such failure the group splits.
+A member still leaves on a failure that both runs show, and the others are tested again together; with no such failure the cause splits the group, and a group of one unit follows the rule in [Holds and cooldowns](#holds-and-cooldowns).
 After a first run that an earlier version journaled without its list of failed targets, no failure of the second run makes a member leave.
 A second run leaves out the failures of the base build that the first run's comparison chose, also when it gave none of the first run's failures, read again from the journal and not from `main`'s list of full runs, so a base failure stays out as it would have in the first run.
-If that build stays unreadable or is gone for 30 minutes after the second run's result, the staging ends as stalled, and no member is judged.
+When that comparison read no base build, because `main` listed none at the base or none with a result yet, the second run reads `main`'s list of full runs at the base, as a first run does.
+The bot reads the base only for a run with a failed test that has failure records; if the build that the comparison chose stays unreadable or is gone for 30 minutes after the second run's result, the staging ends as stalled, and no member is judged.
 A second run with no result runs again with the same targets, and the first of those runs with a result decides the group.
 When the second run passes, the group merges; the landing proves each check from a named second run where it ran that target, and from the first run otherwise, and from a second run of the full list alone.
 A named second run's target reports cover only its targets, so the target reports of the whole commit leave out each named run; a full run of the same commit, a second run of the full list included, stays among them.

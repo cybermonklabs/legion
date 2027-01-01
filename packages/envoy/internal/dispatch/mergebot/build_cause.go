@@ -103,7 +103,7 @@ func secondRunCause(cause Cause, first []BuildEvent, comparison *BuildEvent) Cau
 		if cause.Unknown != "" {
 			why = cause.Unknown + "; " + why
 		}
-		cause.Unknown, cause.UnknownJobsOnly = why, false
+		cause.Unknown, cause.UnknownNamesOnlyMembers, cause.UnknownJobsOnly = why, false, false
 	}
 	return cause
 }
@@ -139,12 +139,15 @@ func (t *BuildTester) firstCause(ctx context.Context, reads CauseReads, s Stagin
 	var baseBuild *BuildRunRef
 	if read.Failures.hasFailureRecords() {
 		var err error
+		var pinned []BuildRunRef
 		if comparison != nil {
-			refs := comparison.BaseComparison.BaseBuilds
-			if comparison.Base != nil && !slices.Contains(refs, *comparison.Base) {
-				refs = append(slices.Clone(refs), *comparison.Base)
+			pinned = comparison.BaseComparison.BaseBuilds
+			if comparison.Base != nil && !slices.Contains(pinned, *comparison.Base) {
+				pinned = append(slices.Clone(pinned), *comparison.Base)
 			}
-			if base, baseBuild, err = t.pinnedBaseFiles(ctx, s, refs, resultAge(read, dbNow)); err != nil {
+		}
+		if len(pinned) > 0 {
+			if base, baseBuild, err = t.pinnedBaseFiles(ctx, s, pinned, resultAge(read, dbNow)); err != nil {
 				return Cause{}, SecondRunPlan{}, err
 			}
 		} else if base, baseBuild, err = t.buildBaseFiles(ctx, s); err != nil {
