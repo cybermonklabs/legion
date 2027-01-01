@@ -89,7 +89,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	whole, err := wholeSet(ctx, in.repo, source, filepath.Join(scratch, "whole"))
+	whole, _, err := wholeSet(ctx, in.repo, source, filepath.Join(scratch, "whole"))
 	if err != nil {
 		return "", err
 	}

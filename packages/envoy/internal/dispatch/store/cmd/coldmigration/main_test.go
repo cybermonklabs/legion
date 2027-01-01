@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The verdict holds at its boundary: a cold migration of exactly the bound's blocks passes, one
@@ -44,6 +45,31 @@ func TestTheProcessorAndTheLoadAreReadFromTheTextsOfLinux(t *testing.T) {
 	} {
 		if processor, lastMinute := processorOf(row.cpus), lastMinuteOf(row.load); processor != row.processor || lastMinute != row.lastMinute {
 			t.Errorf("a record of %q and %q names %q and %q; want %q and %q", row.cpus, row.load, processor, lastMinute, row.processor, row.lastMinute)
+		}
+	}
+}
+
+func TestACalibrationNeedsEachFileThatTheNewestBaselineCovers(t *testing.T) {
+	t.Parallel()
+	covered := func(names ...string) (covers []pgmigrate.Covered) {
+		for i, name := range names {
+			covers = append(covers, pgmigrate.Covered{Version: i + 1, Identity: pgmigrate.Identity{Name: name}})
+		}
+		return covers
+	}
+	older := pgmigrate.Migration{Version: 10, Name: "0010_baseline.up.sql", Baseline: &pgmigrate.Baseline{Covers: covered("0001_a.up.sql")}}
+	newest := pgmigrate.Migration{Version: 20, Name: "0020_baseline.up.sql", Baseline: &pgmigrate.Baseline{Covers: covered("0001_a.up.sql", "0002_b.up.sql", "0003_c.up.sql")}}
+	a, b, c := pgmigrate.Migration{Version: 1}, pgmigrate.Migration{Version: 2}, pgmigrate.Migration{Version: 3}
+	if err := refuseLackingSet([]pgmigrate.Migration{a, b, c, older, newest}, newest); err != nil {
+		t.Errorf("a set with each covered file is refused: %v", err)
+	}
+	err := refuseLackingSet([]pgmigrate.Migration{a, older, newest}, newest)
+	if err == nil {
+		t.Fatal("a set without two covered files is not refused")
+	}
+	for _, word := range []string{"lacks 2 of the 3 files", newest.Name, "the first of them 0002_b.up.sql", calibration.CutCommand + " --calibrate"} {
+		if !strings.Contains(err.Error(), word) {
+			t.Errorf("the refusal %q does not hold %q", err, word)
 		}
 	}
 }

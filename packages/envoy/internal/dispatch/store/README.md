@@ -112,6 +112,7 @@ A calibration times the migration in three CI jobs, each on a runner of its own,
 The jobs run on `ubuntu-24.04`, the runner of the job `ci`, also while `ci` sends those tests to the build service.
 The correction gives each record the pace of `ci`, and `ciOverReference` is that of its slower place.
 No test target runs a calibration, because it replays every migration file, and its time grows with each one.
+Where the set lacks files that its newest baseline covers, the lines that the command prints put them back on the scratch branch from Git history, and a calibration of a set that still lacks one is refused.
 The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
 Both T and c count for a machine as slow as those of `ci`, because other work on a machine makes each block slower: one set took 7.72 s to 10.35 s on three machines with the same processor and the same count of CPUs.
 The reference is a replay on the busiest machine that a calibration met, at a load average of 112: 1,241,008 blocks in 26.65 s, on which the set as built took 10.35 s for 1,037,501 blocks (`reference` in `cmd/coldmigration/calibration/calibration.go`).

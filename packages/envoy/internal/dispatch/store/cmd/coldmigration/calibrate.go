@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,9 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 	baseline, ok := pgmigrate.NewestBaseline(set)
 	if !ok {
 		return record, nil, errors.New("the set holds no baseline")
+	}
+	if err := refuseLackingSet(set, baseline); err != nil {
+		return record, nil, err
 	}
 	record.Baseline = baseline.Name
 	record.Set.Files = migrationCount(set)
@@ -110,6 +114,17 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 		return record, nil, fmt.Errorf("the whole set without its baselines: %w", err)
 	}
 	return record, files[len(files)-tailFiles:], nil
+}
+
+func refuseLackingSet(set []pgmigrate.Migration, baseline pgmigrate.Migration) error {
+	covers := baseline.Baseline.Covers
+	gone := slices.DeleteFunc(slices.Clone(covers), func(c pgmigrate.Covered) bool {
+		return slices.ContainsFunc(set, func(m pgmigrate.Migration) bool { return m.Version == c.Version })
+	})
+	if len(gone) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the set lacks %d of the %d files that its newest baseline %s covers, the first of them %s, and a calibration replays each of them: `%s --calibrate` prints the lines that put them on the scratch branch", len(gone), len(covers), baseline.Name, gone[0].Identity.Name, calibration.CutCommand)
 }
 
 func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) error) (err error) {

@@ -25,9 +25,10 @@
 //
 // With --calibrate it takes a calibration and writes its record to the file the flag names: the
 // time and the blocks of a cold migration of the set as built, and of a replay of the whole set
-// without its baselines, on two empty databases. The workflow calibration.workflow.yaml beside this
-// file runs it on CI runners, race-built as the store's tests are, and gives the commit, the job and
-// the runner class that the record names. It exits 0 measured and 2 unmeasured. Only a
+// without its baselines, on two empty databases. It refuses a set that lacks a file that the newest
+// baseline covers, because the replay needs each one. The workflow calibration.workflow.yaml beside
+// this file runs it on CI runners, race-built as the store's tests are, and gives the commit, the
+// job and the runner class that the record names. It exits 0 measured and 2 unmeasured. Only a
 // calibration prints a time: coldmigration_test's result is reused from a cache, and a time in a
 // reused log describes no run.
 package main

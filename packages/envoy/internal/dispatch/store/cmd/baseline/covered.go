@@ -41,10 +41,10 @@ func holdsVersion(set []pgmigrate.Migration, version int) bool {
 	return slices.ContainsFunc(set, func(m pgmigrate.Migration) bool { return m.Version == version })
 }
 
-func wholeSet(ctx context.Context, repo string, set []pgmigrate.Migration, dir string) ([]pgmigrate.Migration, error) {
+func wholeSet(ctx context.Context, repo string, set []pgmigrate.Migration, dir string) (whole []pgmigrate.Migration, commits []string, err error) {
 	newest, ok := pgmigrate.NewestBaseline(set)
 	if !ok {
-		return set, nil
+		return set, nil, nil
 	}
 	gone := map[int]string{}
 	for _, c := range newest.Baseline.Covers {
@@ -54,35 +54,40 @@ func wholeSet(ctx context.Context, repo string, set []pgmigrate.Migration, dir s
 		delete(gone, m.Version)
 	}
 	if len(gone) == 0 {
-		return set, nil
+		return set, nil, nil
 	}
-	whole := slices.Clone(set)
+	whole = slices.Clone(set)
 	for from := newest.Baseline.From; len(gone) > 0; {
 		files, err := archivedSet(ctx, repo, from, filepath.Join(dir, from))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		older, err := pgmigrate.Load(files, "migrations")
 		if err != nil {
-			return nil, fmt.Errorf("the set of %s: %w", from, err)
+			return nil, nil, fmt.Errorf("the set of %s: %w", from, err)
 		}
+		held := len(whole)
 		for _, m := range older {
 			if gone[m.Version] != "" && m.Baseline == nil {
 				whole = append(whole, m)
 				delete(gone, m.Version)
 			}
 		}
+		if len(whole) > held {
+			commits = append(commits, from)
+		}
 		if before, ok := pgmigrate.NewestBaseline(older); ok {
 			from = before.Baseline.From
 		} else if len(gone) > 0 {
-			return nil, fmt.Errorf("the baseline %s names %s, which the set lacks, and %s, the oldest commit that can hold it, lacks it too", newest.Name, gone[slices.Min(slices.Collect(maps.Keys(gone)))], from)
+			return nil, nil, fmt.Errorf("the baseline %s names %s, which the set lacks, and %s, the oldest commit that can hold it, lacks it too", newest.Name, gone[slices.Min(slices.Collect(maps.Keys(gone)))], from)
 		}
 	}
 	slices.SortFunc(whole, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) })
 	if err := pgmigrate.ValidateBaselines(whole); err != nil {
-		return nil, fmt.Errorf("the set with the covered files of its history: %w", err)
+		return nil, nil, fmt.Errorf("the set with the covered files of its history: %w", err)
 	}
-	return whole, nil
+	slices.Reverse(commits)
+	return whole, commits, nil
 }
 
 var baselineFile = regexp.MustCompile(`^\d+_baseline\.up\.sql$`)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -546,6 +547,33 @@ func TestTheScratchBranchHoldsTheWorkflowAndIsOfOneCommit(t *testing.T) {
 	c.runLines(stdout, "scratch=", "  git push origin --delete ")
 	if left := c.git("ls-remote", "origin", "refs/heads/20261210000000_baseline-*"); left != "" {
 		t.Errorf("the last line left the scratch branches %q", left)
+	}
+}
+
+func TestTheScratchBranchGetsEachCoveredFileBack(t *testing.T) {
+	t.Parallel()
+	const second, kept, keptDown = "20261205000000_baseline.up.sql", "20261203000000_kept.up.sql", "20261203000000_kept.down.sql"
+	c := newBaselinedCheckout(t)
+	c.hold(".github/workflows/ci.yaml", "name: CI\n")
+	later := crafted{nextC: "create table next_c (id integer primary key);\n", kept: "create table kept (id integer primary key);\n"}
+	source := c.commit(later.with(crafted{nextOlder: c.set[nextOlder], keptDown: "drop table kept;\n"}))
+	left := crafted{second: c.baselineFrom(source, covered.with(later)), kept: later[kept], keptDown: "drop table if exists kept;\n"}
+	c.setMain(c.commit(left))
+	_, stdout, _ := c.run("--calibrate")
+	c.runLines(stdout, "scratch=")
+
+	c.git("fetch", "-q", "origin", "20261205000000_baseline-"+c.git("rev-parse", "--short=12", "HEAD")+"-cold-migration-calibration")
+	want := c.set.with(later).with(left)
+	if held := strings.Fields(c.git("ls-tree", "--name-only", "FETCH_HEAD:"+migrationsPath)); !slices.Equal(held, slices.Sorted(maps.Keys(want))) {
+		t.Errorf("the scratch branch holds the migrations %q; want %q", held, slices.Sorted(maps.Keys(want)))
+	}
+	for name, text := range want {
+		if held := c.gitText("cat-file", "blob", "FETCH_HEAD:"+migrationsPath+"/"+name); held != strings.TrimSuffix(text, "\n") {
+			t.Errorf("the scratch branch holds %s with the text %q; want %q", name, held, text)
+		}
+	}
+	if changes := c.changes(); len(changes) > 0 {
+		t.Errorf("the printed lines changed the checkout: %q", changes)
 	}
 }
 

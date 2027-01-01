@@ -24,19 +24,19 @@ func namesIn(set []pgmigrate.Migration) []string {
 
 const wholeA, wholeB, wholeC, wholeD, wholeNewest = "0001_a.up.sql", "0002_b.up.sql", "0004_c.up.sql", "0006_d.up.sql", "0005_baseline.up.sql"
 
-func deletedTwice(repo *scratchRepo) (set, files crafted, from string) {
+func deletedTwice(repo *scratchRepo) (set, files crafted, from []string) {
 	first := crafted{wholeA: "select 1;\n", wholeB: "select 2;\n"}
 	root := repo.commit(first)
 	second := crafted{"0003_baseline.up.sql": baselineBetween(repo.t, root, root, first), wholeC: "select 4;\n"}
-	from = repo.commit(second)
+	from = []string{root, repo.commit(second)}
 	files = first.with(crafted{wholeC: second[wholeC]})
-	return crafted{wholeNewest: baselineBetween(repo.t, root, from, files), wholeD: "select 6;\n"}, files, from
+	return crafted{wholeNewest: baselineBetween(repo.t, root, from[1], files), wholeD: "select 6;\n"}, files, from
 }
 
 func TestTheWholeSetHoldsEachFileThatTheNewestBaselineNames(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
-	twice, files, _ := deletedTwice(repo)
+	twice, files, from := deletedTwice(repo)
 	withAll := repo.commit(files)
 	withOneText := repo.commit(files.with(crafted{wholeB: "select 22;\n"}))
 	lacksOne := repo.commit(files.without(wholeB))
@@ -47,18 +47,20 @@ func TestTheWholeSetHoldsEachFileThatTheNewestBaselineNames(t *testing.T) {
 		name  string
 		repo  string
 		set   crafted
+		from  []string
 		fails []string
 	}{
-		{"the commit of the newest baseline holds the files", repo.dir, newestFrom(withAll), nil},
-		{"one file is missing", repo.dir, files.with(newestFrom(withAll)).without(wholeC), nil},
-		{"the commit of the newest baseline lacks files that its own newest baseline names", repo.dir, twice, nil},
-		{"nothing is missing, and there is no repository", filepath.Join(t.TempDir(), "absent"), files.with(newestFrom(withAll)), nil},
-		{"the commit holds another text of a file", repo.dir, newestFrom(withOneText), []string{wholeNewest, "pins the identity", wholeB}},
-		{"no commit holds a file", repo.dir, newestFrom(lacksOne), []string{wholeNewest, wholeB, lacksOne}},
+		{"the commit of the newest baseline holds the files", repo.dir, newestFrom(withAll), []string{withAll}, nil},
+		{"one file is missing", repo.dir, files.with(newestFrom(withAll)).without(wholeC), []string{withAll}, nil},
+		{"the commit of the newest baseline lacks files that its own newest baseline names", repo.dir, twice, from, nil},
+		{"the commit of the newest baseline holds none of the missing files", repo.dir, twice.with(crafted{wholeC: files[wholeC]}), from[:1], nil},
+		{"nothing is missing, and there is no repository", filepath.Join(t.TempDir(), "absent"), files.with(newestFrom(withAll)), nil, nil},
+		{"the commit holds another text of a file", repo.dir, newestFrom(withOneText), nil, []string{wholeNewest, "pins the identity", wholeB}},
+		{"no commit holds a file", repo.dir, newestFrom(lacksOne), nil, []string{wholeNewest, wholeB, lacksOne}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			whole, err := wholeSet(context.Background(), row.repo, row.set.load(t), t.TempDir())
+			whole, commits, err := wholeSet(context.Background(), row.repo, row.set.load(t), t.TempDir())
 			if row.fails != nil {
 				if err == nil || !inOrder(err.Error(), row.fails[0]) {
 					t.Fatalf("the whole set ends with %v; want a refusal", err)
@@ -71,6 +73,9 @@ func TestTheWholeSetHoldsEachFileThatTheNewestBaselineNames(t *testing.T) {
 			}
 			if names, want := namesIn(whole), []string{wholeA, wholeB, wholeC, wholeNewest, wholeD}; !slices.Equal(names, want) {
 				t.Fatalf("the whole set holds %q; want %q", names, want)
+			}
+			if !slices.Equal(commits, row.from) {
+				t.Errorf("the missing files come from the commits %q; want %q", commits, row.from)
 			}
 			for _, m := range whole {
 				if text, covered := files[m.Name]; covered && m.SQL != text {
@@ -88,7 +93,7 @@ func TestTheWholeSetStopsAtACallOfGitThatFails(t *testing.T) {
 	set := twice.load(t)
 	git := newCountedGit(t)
 	var err error
-	whole := func() { _, err = wholeSet(context.Background(), repo.dir, set, t.TempDir()) }
+	whole := func() { _, _, err = wholeSet(context.Background(), repo.dir, set, t.TempDir()) }
 	calls := git.calls(0, whole)
 	if err != nil || len(calls) < 2 {
 		t.Fatalf("the whole set calls git with %q and ends with %v; want a read of two commits", calls, err)

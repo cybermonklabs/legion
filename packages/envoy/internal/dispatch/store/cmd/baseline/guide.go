@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/template"
@@ -396,8 +397,14 @@ After the commit of step 1, nothing uses the PostgreSQL server or the files of t
      git ls-remote origin refs/heads/{{.scratch}}
    If the answer holds a line, this step is done. Go to step 3.
    If the answer is empty, push the branch. The push starts the three jobs. It also prints a link that opens a pull request. Do not use the link, because the scratch branch never merges:
+{{- if .back}}
+   The jobs run each file that the baseline covers, and the checkout does not hold all of them. So the lines with "checkout" put these files on the scratch branch, from older commits. The last one of them keeps each file that the checkout holds as it is.
+{{- end}}
      scratch=$(mktemp -d) &&
        git worktree add --detach "$scratch" HEAD &&
+{{- range .back}}
+       git -C "$scratch" checkout {{.}} -- {{$.migrations}} &&
+{{- end}}
        cp {{.workflow}} "$scratch/.github/workflows/cold-migration-calibration.yaml" &&
        git -C "$scratch" add .github/workflows/cold-migration-calibration.yaml &&
        git -C "$scratch" commit -m "ci: calibrate $(git rev-parse --short=12 HEAD) with {{.name}}" &&
@@ -430,7 +437,15 @@ func scratchOf(baseline pgmigrate.Migration, commit string) string {
 	return strings.TrimSuffix(baseline.Name, ".up.sql") + "-" + commit + "-cold-migration-calibration"
 }
 
-func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress, covered changesInCovered) string {
+func (c *nextCut) calibrationSteps(ctx context.Context, main *trunk, set []pgmigrate.Migration, done progress, covered changesInCovered) (string, error) {
+	baseline, _ := pgmigrate.NewestBaseline(set)
+	_, back, err := wholeSet(ctx, c.repo, set, filepath.Join(main.dir, "covered"))
+	if err != nil {
+		return "", fmt.Errorf("the migrations that %s covers: %w", baseline.Name, err)
+	}
+	if len(back) > 0 {
+		back = append(back, "HEAD")
+	}
 	again := calibration.CutCommand
 	if c.calibrate || !done.goesOn {
 		again += " --calibrate"
@@ -438,6 +453,7 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress, 
 	values := commitOf(baseline, done)
 	maps.Copy(values, map[string]any{
 		"goesOn":           done.goesOn,
+		"back":             back,
 		"statements":       covered.statements,
 		"from":             baseline.Baseline.From,
 		"tip":              mainRef,
@@ -452,7 +468,7 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress, 
 		"rows":             rowsDir,
 		"undo":             undoOf(baseline.Name, done.base, done.entry),
 	})
-	return printed(calibrationText, values)
+	return printed(calibrationText, values), nil
 }
 
 var calibratedText = steps(`
