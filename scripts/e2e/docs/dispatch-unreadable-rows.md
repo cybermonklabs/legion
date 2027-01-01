@@ -15,9 +15,9 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 It signs a person in through `dev-oidc-issuer` and takes seven callers: the browser sign-in, a personal token with the person scope, a broker token of that person held to project SRV, the broker's delegation of SRV to a session of that person, the person's approve-only token, and two broker tokens of a restricted member, one held to the public project PUB and one held to no project.
 Project SRV is private, with another person as its owner and an empty access list, so the person reads none of it; no access list names the restricted member, so it reads no project, PUB included.
 An issue of SRV holds a comment, an issue message, a question and an approval request of its spec, each made by an agent session, and a result of its check; a child issue of PUB holds a result recorded against that check; another issue of PUB holds the same four rows and a result of its own, which only the restricted member may not read.
-Rows of no project: two conversations, each a direct message SRV's owner sends a session and a comment and a question of that session on a file of its own conversation, one of a session that no proved write ties to anybody and that a stored row places in SRV, and one of a session whose credential names SRV alone and acts for SRV's owner, which uploads its file on that credential; a thread between SRV's owner and another person; and a message whose parties are absent.
-No route writes a comment or an ask on a conversation's file, a message between two people or one whose node names no party, so the test writes those in the database as an older build left them.
-The row that places the first session in SRV is written there too, on both servers.
+Rows of no project: two conversations, each a direct message SRV's owner sends a session and a comment and a question of that session on a file of its own conversation, one of a session that no proved write ties to anybody and that a stored row places in SRV, and one of a session whose credential names SRV alone and acts for SRV's owner, which uploads its file on that credential; a direct message from SRV's owner to a session that a stored row places in PUB; and a direct message whose graph node names no party.
+No route writes a comment or an ask on a conversation's file, and none leaves a direct message's graph node with no party, so the test writes those in the database as an older build left them.
+The rows that place the first session in SRV and the other one in PUB are written there too, on both servers.
 
 The test logs the path and SHA-256 of the program each side runs, and fails where the two are one program, since a pair of its answers would then compare nothing.
 Both are production builds, without `-tags testhooks`.
@@ -31,7 +31,7 @@ It asks the head's read check with each caller's own credential, through a test 
 That process runs a second build of the head, with `-tags testhooks`, which `DISPATCH_TEST_HOOKED_BIN` names.
 The test fails unless the Go build information of the head's two builds differs in that tag alone, and the environments of their processes differ only in each process's own directories, port and listening socket.
 The read check must refuse every caller each row of both session conversations, and must admit a row of the readable issue to exactly the callers the test sends a readable row.
-The full member's two-person thread comparisons require read admission independently of the hook's answer; the message whose parties are absent follows the head's actual read rule.
+The full member's comparisons for the message to PUB's session require read admission independently of the hook's answer; the message whose parties are absent follows the head's actual read rule.
 If it fails, no other subtest runs.
 
 Its `hidden-rows` subtest sends each route to the head as each caller, once for an id that no row holds and once for each row of the route's kind that the caller may not read, each naming its row by its full id.
@@ -39,7 +39,7 @@ The routes are PATCH and DELETE `/api/v1/comments/{id}`, its resolve, accept, re
 Each ask route sends the question and the approval request apart.
 The approve-only token is sent POST `/api/v1/asks/{id}/answer` and each state of PUT `/api/v2/asks/{id}/state` alone, each with an `Idempotency-Key`.
 Any state but `answered` answers it 403 APPROVE_ONLY_TOKEN with the state-gate reason that names the sent state, not the route-list or ask-kind refusal that shares that code.
-Every caller is sent SRV's rows and both conversations' rows; the restricted member's tokens are sent PUB's rows too; the restricted member's tokens, the token held to SRV and the delegation are sent the thread between two people; and each caller is sent the message whose parties are absent where the head's rule refuses it.
+Every caller is sent SRV's rows and both conversations' rows; the restricted member's tokens are sent PUB's rows too; the restricted member's tokens, the token held to SRV and the delegation are sent the message to PUB's session; and each caller is sent the message whose parties are absent where the head's rule refuses it.
 The two tokens held to a project and the delegation send each pair a second time with a body the route's decoder refuses.
 The two v1 ask-resolution kinds share one decoder-refused payload, which runs with `resolved`, not again with `retracted`.
 Each pair must answer one status, code and body, with the request's own id written `{id}` in the body.
@@ -48,8 +48,8 @@ On `/api/v1` the answer with the route's own body must also be the base's answer
 A `/api/v1` route that needs the person scope refuses a token held to a project 403 OAUTH_SCOPE_REQUIRED before the project check, whatever its id names.
 A failed pair names the route, its version, the caller, the body and both answers, and says so where the answer names the row's author or the ask's kind.
 
-Its `admitted-rows` subtest sends each message route to both builds for the full-member two-person comparisons and for each caller the head's read check admits to the message whose parties are absent.
-The head must answer the base's status, a refusal's code and, on `/api/v1`, a refusal's body: today's 403 NOT_AUTHOR for the browser and the personal token, whose person is a full member and no party, and 403 PROJECT_SCOPE for the token held to SRV, which names no project the thread belongs to.
+Its `admitted-rows` subtest sends each message route to both builds for the full member's comparisons on the message to PUB's session and for each caller the head's read check admits to the message whose parties are absent.
+The head must answer the base's status, a refusal's code and, on `/api/v1`, a refusal's body: today's 403 NOT_AUTHOR for the browser and the personal token, whose person is a full member and no party, and 403 PROJECT_SCOPE for the token held to SRV, which names no project the message belongs to.
 
 Its `readable-rows` subtest sends each route to both builds as the browser, the personal token, the token held to SRV and the delegation, and on the two ask routes as the approve-only token, each time for a PUB row made for that request alone on each, so no request meets a row an earlier one changed.
 The head must answer the base's status, a refusal's code and, on `/api/v1`, a refusal's body.
@@ -123,4 +123,4 @@ The same build fails `TestUnreadableRowsLiveTester` in the same `go test`: `hidd
 Without the read check of the approve-only gate (`RequireCallerReads` in `gateApproveOnlyAskAnswer`, `approve_policy.go`), `hidden-rows` fails on POST `/api/v1/asks/{id}/answer` and PUT `/api/v2/asks/{id}/state` answered for the approve-only token under an Idempotency-Key, each hidden question answered 403 APPROVE_ONLY_TOKEN naming the ask's kind.
 With the project check reading a row its caller may not read only after the decoder (`withinProjectScope` in `project_scope.go`, a second check after the decoder's row in `route_layers.go`), `hidden-rows` fails on the `/api/v2` routes for the two tokens held to a project with a body the decoder refuses, 400 against 403 PROJECT_SCOPE.
 Without the read check of the message edit's worker (`requireMessageReads` in `editMessageAs`, `message_corrections.go`), `hidden-rows` fails on PATCH `/api/v1/messages/{id}`, each direct message answered 403 NOT_AUTHOR naming its author.
-With every row of no project hidden from each caller who is not a party (the open viewer's terms of `PartyClause`, `packages/envoy/internal/dispatch/access/access.go`, which `MessageClause` and the sight statements read), `admitted-rows` fails: the full member's answer on the thread between two people is 404 NOT_FOUND where the base's is 403 NOT_AUTHOR.
+With every row of no project hidden from each caller who is not a party (the open viewer's terms of `PartyClause`, `packages/envoy/internal/dispatch/access/access.go`, which `MessageClause` and the sight statements read), `admitted-rows` fails: the full member's answer on the message to PUB's session is 404 NOT_FOUND where the base's is 403 NOT_AUTHOR.

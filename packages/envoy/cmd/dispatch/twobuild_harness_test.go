@@ -212,7 +212,7 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			_, nats := multiprocessNATS(t)
 			declareClickHouseDurable(t, nats)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
-			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
+			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page, Env: startSeedListener(t)}
 			var p *dispatchProcess
 			if step.binary.input == (twoBuildInput{}) {
 				options.Binary = step.binary.path

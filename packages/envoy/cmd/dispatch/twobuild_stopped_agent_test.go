@@ -100,31 +100,6 @@ func (l *handoffListener) sent() []string {
 	return append([]string{}, l.sends...)
 }
 
-type servedDelivery struct {
-	Attempt   int     `json:"attempt"`
-	SessionID string  `json:"session_id"`
-	State     string  `json:"state"`
-	ReplyID   *string `json:"reply_id"`
-}
-
-func messageDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []servedDelivery {
-	t.Helper()
-	var rows []struct {
-		Message struct {
-			ID         string           `json:"id"`
-			Deliveries []servedDelivery `json:"deliveries"`
-		} `json:"message"`
-	}
-	getJSON(t, p, "/api/v1/issues/"+key+"/messages", &rows)
-	for _, row := range rows {
-		if row.Message.ID == id {
-			return row.Message.Deliveries
-		}
-	}
-	t.Fatalf("GET /api/v1/issues/%s/messages holds no message %s", key, id)
-	return nil
-}
-
 type servedMention struct {
 	attempt  deliveryAttempt
 	answered bool
@@ -169,7 +144,6 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 	t.Parallel()
 	listener := startHandoffListener(t)
 	builds := newTwoBuilds(t)
-	previousWritesComments := builds.previousWritesComments(t)
 	dispatchSlots.reserve(t, 2)
 	env := map[string]string{"ENVOY_URL": listener.URL}
 	previous := builds.startPrevious(t, env)
@@ -195,13 +169,9 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 		}
 		return attempts[0]
 	}
-	const messageAttempts = `
-		select state, coalesce(error, ''), session_id, envelope_id is not null
-		from message_deliveries where message_id = $1 order by attempt`
 	const commentAttempts = `
 		select state, coalesce(error, ''), coalesce(session_id, ''), envelope_id is not null
 		from comment_deliveries where comment_id = $1 order by attempt`
-	writesComments := map[*dispatchProcess]bool{previous: previousWritesComments, current: true}
 
 	wantSends := 0
 	for _, row := range []struct{ writer, other *dispatchProcess }{{current, previous}, {previous, current}} {
@@ -218,21 +188,10 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 		}
 		message := posted.ID
 		comment := writer.mention(t, key, "Can the planner explain this?", target)
-		asComment := writesComments[writer]
 
-		messageQuery := messageAttempts
-		if asComment {
-			messageQuery = commentAttempts
-		}
 		got := stoppedAgentOutcome{
-			message: oneAttempt("the "+name+"'s message to "+target, messageQuery, message),
+			message: oneAttempt("the "+name+"'s message to "+target, commentAttempts, message),
 			mention: oneAttempt("the "+name+"'s mention of "+target, commentAttempts, comment),
-		}
-		if !asComment {
-			if twin := oneAttempt("the comment twin of the "+name+"'s message to "+target, commentAttempts, message); twin != got.message {
-				t.Errorf("the comment twin of the %s's message to %s holds the attempt %v, and the message %v: want the bridge to carry the attempt as the message holds it",
-					name, target, twin, got.message)
-			}
 		}
 		switch {
 		case got == handedOff:
@@ -252,47 +211,28 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 				name, sends, wantSends)
 		}
 		for _, reader := range []*dispatchProcess{writer, other} {
-			if asComment {
-				want := got.message
-				want.Envelope = false
-				if served := mentionDeliveriesOn(t, reader, key, message); len(served) != 1 || served[0].attempt != want {
-					t.Errorf("the %s serves the %s's message to %s, stored as a comment, as %v, want one attempt %v",
-						builds.buildName(reader), name, target, served, want)
-				}
-			} else {
-				served := messageDeliveriesOn(t, reader, key, message)
-				if len(served) != 1 || served[0].State != got.message.State || served[0].SessionID != got.message.Session {
-					t.Errorf("the %s serves the %s's message to %s as %+v, want one attempt %s to %q",
-						builds.buildName(reader), name, target, served, got.message.State, got.message.Session)
-				}
+			want := got.message
+			want.Envelope = false
+			if served := mentionDeliveriesOn(t, reader, key, message); len(served) != 1 || served[0].attempt != want {
+				t.Errorf("the %s serves the %s's message to %s, stored as a comment, as %v, want one attempt %v",
+					builds.buildName(reader), name, target, served, want)
 			}
-			want := got.mention
+			want = got.mention
 			want.Envelope = false
 			if served := mentionDeliveriesOn(t, reader, key, comment); len(served) != 1 || served[0].attempt != want {
 				t.Errorf("the %s serves the %s's mention of %s as %v, want one attempt %v",
 					builds.buildName(reader), name, target, served, want)
 			}
 		}
-		replyPath := "/api/v1/messages/" + message + "/reply"
-		answer := map[string]any{"actor": map[string]string{"kind": "session", "id": agent}, "attempt": 1, "body": "I did."}
-		if asComment {
-			replyPath = "/api/v1/comments/" + message + "/reply"
-			answer["target"] = target
-		}
+		replyPath := "/api/v1/comments/" + message + "/reply"
+		answer := map[string]any{"actor": map[string]string{"kind": "session", "id": agent}, "attempt": 1, "body": "I did.", "target": target}
 		reply := other.send(t, http.MethodPost, replyPath, jsonBody(t, answer), http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
 		if reply.status != http.StatusCreated {
 			t.Errorf("the %s answered the agent's reply to the %s's attempt at %s %s, want 201", builds.buildName(other), name, replyPath, reply)
 		}
 		for _, reader := range []*dispatchProcess{writer, other} {
-			if asComment {
-				if served := mentionDeliveriesOn(t, reader, key, message); len(served) != 1 || !served[0].answered {
-					t.Errorf("the %s serves the %s's message, stored as a comment, after the agent's reply as %+v, want its attempt answered",
-						builds.buildName(reader), name, served)
-				}
-				continue
-			}
-			if served := messageDeliveriesOn(t, reader, key, message); len(served) != 1 || (served[0].ReplyID != nil) != (reader == current) {
-				t.Errorf("the %s serves the %s's message after the agent's reply as %+v, want one attempt, answered on the current build alone",
+			if served := mentionDeliveriesOn(t, reader, key, message); len(served) != 1 || !served[0].answered {
+				t.Errorf("the %s serves the %s's message, stored as a comment, after the agent's reply as %+v, want its attempt answered",
 					builds.buildName(reader), name, served)
 			}
 		}

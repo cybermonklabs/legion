@@ -64,7 +64,7 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('RANK', 'Ranking', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('RANK-1', 'RANK', 1, 'Lantern on the harbor wall', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into comments (issue_key, author, body) values ('RANK-1', '{"kind":"user","id":"alice"}', 'The lantern needs a new wick.')`,
-		`insert into messages (id, issue_key, author, body) values ('`+message+`', 'RANK-1', '{"kind":"user","id":"alice"}', 'The lantern was lit at dusk.')`)
+		`insert into comments (id, issue_key, author, body, moved) values ('`+message+`', 'RANK-1', '{"kind":"user","id":"alice"}', 'The lantern was lit at dusk.', true)`)
 	items := []rankedItem{{Kind: "issue", ID: "RANK-1"}, {Kind: "comment", ID: message}}
 
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey})

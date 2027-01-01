@@ -428,7 +428,7 @@ func (r *workerAloneRig) checkCoverageReport() {
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{
-		`insert into messages (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.')`,
+		`insert into comments (issue_key, author, body, moved) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.', true)`,
 		`insert into broadcasts (author, body, delivery) values (` + workerAloneActor + `, 'Display tree broadcast.', 'all')`,
 		`insert into asks (issue_key, author, question, options, state, answer) values ('ACME-1', ` + workerAloneActor + `,
 			'Display tree question?', '[{"id":"o1","label":"Display tree option","description":"Display tree option detail."}]',
