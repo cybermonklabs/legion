@@ -383,7 +383,7 @@ function freePort(): Promise<number> {
   return promise;
 }
 
-const rig: Rig = JSON.parse(readFileSync(process.argv[3] ?? "/dev/null", "utf8") || "{}");
+const rig: Rig = process.argv[2] === "run" ? JSON.parse(readFileSync(process.argv[3], "utf8")) : ({} as Rig);
 const E = rig.evidence;
 const parts = new Set(String(rig.only ?? "").split(/[ ,]+/).filter(Boolean));
 const results: Json = { startedAt: 0, versions: {}, daemon: {} };
