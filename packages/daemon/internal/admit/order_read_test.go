@@ -252,6 +252,41 @@ func TestAPassThatRunsAgainGivesTheSlotAlthoughATickRanMeanwhile(t *testing.T) {
 	}
 }
 
+func TestAPassThatCannotGiveALeftSlotPaysNoDebtForIt(t *testing.T) {
+	t.Parallel()
+	const waiting = "LEGION-1"
+	r := newOrderRig(t, 1)
+	now := fixedNow
+	r.admission.UseClock(func() time.Time { now = now.Add(time.Second); return now })
+	r.admission.UseOrderRead(time.Hour, func(context.Context) error { return nil })
+	seedWaiting(t, r.pool, waiting, waiting)
+	if err := r.commit(waiting); err != nil {
+		t.Fatal(err)
+	}
+	known := r.known(waiting)
+	if err := r.tick(known); err != nil {
+		t.Fatal(err)
+	}
+	_, _, left := r.admission.OwedPasses()
+	if err := r.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if owed, paid, _ := r.admission.OwedPasses(); owed <= paid {
+		t.Fatalf("a tick that read no issue left the slot free and paid %d of %d owed passes, want one still owed", paid, owed)
+	}
+	if err := r.admission.GiveByReadOrder(known, func(ctx context.Context) error {
+		return r.apply(ctx, intake.OwedPass{Since: left.Began})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := slottedKeys(t, r.pool); !slices.Equal(got, []string{waiting}) {
+		t.Errorf("the slots are at %v once the owed pass ran, want %s: the tick that ran since gave it to nobody", got, waiting)
+	}
+	if owed, paid, _ := r.admission.OwedPasses(); owed != paid {
+		t.Errorf("the pass that gave the slot left %d of %d owed passes unpaid", owed-paid, owed)
+	}
+}
+
 func TestAPassThatRunsAgainCountsAFailedReadOfAnIssueOnce(t *testing.T) {
 	t.Parallel()
 	const answered, waiting = "LEGION-100", "LEGION-1"

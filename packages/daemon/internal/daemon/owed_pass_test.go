@@ -1139,7 +1139,7 @@ func TestAdmissionRecoveryDoesNotPostponeAReopenedRootsOwedPass(t *testing.T) {
 	}
 }
 
-func TestTheWaitForTheOrderAddsNoRestAfterAnOwedPass(t *testing.T) {
+func TestAnOwedPassThatGivesALeftSlotIsNotDelayed(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-206"
 	r := &admissionStateRig{stateRig: newStateRig(t)}
@@ -1169,16 +1169,19 @@ func TestTheWaitForTheOrderAddsNoRestAfterAnOwedPass(t *testing.T) {
 	r.waiting(t, root, "A")
 	r.mirror(t, root, "todo")
 	known := r.admission.ReadTaskAdmission(t.Context(), []string{root})
-	if err := store.TransactAdmission(known, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.admission.Apply(ctx, tx, intake.ControllerTick{})
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	for _, ctx := range []context.Context{known, t.Context(), t.Context(), t.Context()} {
+		clock.Advance(owedPassRest / 4)
+		if err := store.TransactAdmission(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.admission.Apply(ctx, tx, intake.ControllerTick{})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	clock.Advance(owedPassRest)
 	due, owed := timer.due()
-	if !owed {
-		t.Fatal("the tick left the free slot and owes no pass that gives it")
+	if at := due.ended.Add(due.rest); !owed || at.After(clock.Now()) {
+		t.Fatalf("the first tick left the slot, the next three cannot give it, and the owed pass is due at %s (owed=%t), want it due now at %s",
+			at, owed, clock.Now())
 	}
 	if _, err := w.applyOwedAdmissionPass(known, due.eventID(w.dispatchProject, w.bootID), intake.OwedPass{Since: due.since}); err != nil {
 		t.Fatal(err)

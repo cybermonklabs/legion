@@ -251,6 +251,7 @@ func TestTheDaemonsStartGivesAFreeSlotByTheCommittedOrderWithNoEvent(t *testing.
 	t.Parallel()
 	r := newLateOrderRig(t)
 	r.restart(func() {
+		r.board.listing()
 		for _, key := range []string{r.earlier, r.first} {
 			r.board.show(key, "todo")
 			r.storeNext(key, func(seq int64) busEvent { return r.issueUpdated(key, "todo", seq) })

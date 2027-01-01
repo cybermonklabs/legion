@@ -69,6 +69,7 @@ type Admission struct {
 	lastPass     PassReport
 	unsettled    PassReport
 	leftQueued   []string
+	slotLeft     bool
 	owedTimer    OwedPassTimer
 
 	answeredReadFailures map[string]int
@@ -2811,6 +2812,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				if !follows {
 					a.fact.owes = true
+					if run != nil {
+						run.report.LeftSlot = true
+					}
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
 					stopped = true

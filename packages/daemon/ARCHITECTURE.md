@@ -220,6 +220,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An order from before the pass does not count, and the pass reads the order again if another slot came free during the read.
   Only the owed pass reads the order.
   An event or a listing gives no such slot itself but leaves it to that pass, so no event waits for the order, a stop acts at once while Dispatch cannot give it, and what a listing records is written once.
+  While a slot is left to the owed pass, another pass neither counts as that pass nor delays it, since it cannot give the slot.
   A read that fails, or reads of one pass that together take longer than `OrderReadLimit`, hold no slot back: the daemon writes a warning and gives the slot by the order it has.
   Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
