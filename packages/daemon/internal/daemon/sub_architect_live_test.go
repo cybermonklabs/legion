@@ -334,6 +334,15 @@ func (r *subArchitectLive) failureStep() {
 		t.Fatalf("%s's launch is held until %s, want still until %s", architect, still.DueAt, hold.DueAt)
 	}
 	sessionLost := func(n record.Notice) bool { return n.Kind == "session-lost" }
+	testwait.Eventually(t, "the session-lost of "+c+"'s planner to be tried and kept queued, or told", func() bool {
+		var kept bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox
+			where kind = $1 and issue = $2 and payload->>'kind' = 'session-lost' and attempts > 0)`,
+			string(record.OutboxKindNotice), c).Scan(&kept); err != nil {
+			t.Fatalf("read the queued session-lost of %s's planner: %v", c, err)
+		}
+		return kept || slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost)
+	})
 	if slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost) {
 		t.Fatalf("the session-lost of %s's planner was told while %s's own architect, which holds the role, waits for its held launch, want it held for that architect", c, c)
 	}
@@ -348,15 +357,15 @@ func (r *subArchitectLive) failureStep() {
 	if err != nil {
 		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
 	}
-	r.clock.pass(hold.DueAt.Add(time.Second).Sub(r.clock.Now()) + time.Millisecond)
+	r.clock.passBeyond(hold.DueAt)
 	release()
 	mark = len(r.rt.Calls())
 	r.clock.passTheHold(hold.DueAt)
 	r.note("advanced the daemon's clock past %s, the end of the hour of the failed launches, and fired the held launch's timer", hold.DueAt.Format(time.RFC3339Nano))
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
-	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {
-		t.Fatalf("the end of the hold launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
+	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile || relaunch.ResumeSessionID != booted.Session {
+		t.Fatalf("the end of the hold launched %s %+v, want one resume of its session %s from its file %s", architect, launches, booted.Session, booted.SessionFile)
 	}
 	r.note("read back: the fake runtime was asked to resume %s from %s (launch %d)", architect, relaunch.ResumeSessionFile, relaunch.Generation)
 	r.childArchitect = r.register(c, claim.RoleArchitect, booted.Session, mark)
@@ -481,8 +490,6 @@ func (r *subArchitectLive) waitClaim(token claim.Token, what string, want func(a
 	testwait.Eventually(r.t, string(token)+" "+what, func() bool { return want(r.d.claim(token)) })
 }
 
-// launchHeld waits for GET /legion/v1/state to show key's architect with its launch held for its failed
-// launches, and returns that wake. The state's own list of waiting wakes leaves held launches out.
 func (r *subArchitectLive) launchHeld(key string) api.WakeView {
 	r.t.Helper()
 	var held api.WakeView

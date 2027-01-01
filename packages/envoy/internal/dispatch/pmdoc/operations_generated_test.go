@@ -166,11 +166,11 @@ var generatedOperations = []struct {
 
 func placesOf(d ValidDocument, quote string, occurrence *int, a operationArgs) map[string][]any {
 	finder := d.EditQuoteFinder()
-	found, _, _ := finder.FindSpelling(quote, occurrence, nil)
+	found, _, _ := finder.FindSpelling(quote, occurrence)
 	item, _, _ := finder.FindListItem(quote, occurrence)
 	_, spans := d.MarksCovering(a.over)
 	return map[string][]any{
-		"FindSpelling":                     all(finder.FindSpelling(quote, occurrence, nil)),
+		"FindSpelling":                     all(finder.FindSpelling(quote, occurrence)),
 		"OccurrenceOf":                     all(finder.OccurrenceOf(quote, found)),
 		"FindWritten":                      all(finder.FindWritten(quote, occurrence)),
 		"FindListItem":                     all(finder.FindListItem(quote, occurrence)),

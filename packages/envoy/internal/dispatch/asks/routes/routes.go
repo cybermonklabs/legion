@@ -4,6 +4,7 @@ package routes
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -56,7 +57,7 @@ type Kit interface {
 	// has let them name it.
 	ChargeActing(r *http.Request, session string) error
 	UnderReader(r *http.Request) (model.Actor, error)
-	// MayNameSession refuses a session that person names and that acts for somebody else.
+	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
@@ -70,6 +71,7 @@ type Kit interface {
 	// MayBeAsked returns the canonical login of a person whom the caller may ask something in a
 	// project, and refuses any other. project is read only where the answer needs it.
 	MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error)
+	MayNotBeAsked(ctx context.Context, named *string, person string) error
 	// SignedIn returns the canonical login of a person who has signed in, and refuses any other.
 	SignedIn(ctx context.Context, login string) (string, error)
 
@@ -87,8 +89,9 @@ type Kit interface {
 	ReserveRewrite() (*duty.Reservation, error)
 
 	// RunRewrite records that a person asked for a rewording by a method on a route, and starts the
-	// model where a run began.
-	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model)
+	// model where a run began. refused is why none could begin, or nil: a request that the server runs
+	// again after refused is recorded by its next run.
+	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model, refused error)
 
 	// Stream is the request and the source that answer r with a stream of what read finds. The time
 	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
@@ -257,4 +260,12 @@ func textOf(text *string) string {
 		return ""
 	}
 	return *text
+}
+
+func (h *Routes) unreadRefused(ctx context.Context, named *string, err error) error {
+	var unread asks.Unread
+	if errors.As(err, &unread) {
+		return h.Kit.MayNotBeAsked(ctx, named, unread.Person)
+	}
+	return err
 }

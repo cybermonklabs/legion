@@ -48,7 +48,6 @@ go_library(
         "project_scope.go",
         "references.go",
         "reply_blocks.go",
-        "request_keys.go",
         "responds_to.go",
         "rewrite_define.go",
         "server_embedding.go",

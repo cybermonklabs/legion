@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. " +
 			"An issue that does not exist when the upload reads it after the body, before the upload takes the issue's " +
 			"owner lock, is answered 404 NOT_FOUND.",
-		Handler:  (&Server{Server: s}).uploadIssueArtifactV2,
+		Recovery: core.RecoverableWrite[core.UploadRecovery]{Write: (&Server{Server: s}).uploadIssueArtifactV2, Replay: Of(s).ReplayUpload(Of(s).ReplayedUploadV2), KeepsAnswer: true}.On(s),
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyUpload, Type: documentkit.JsonArtifactUpload{}},
 		Shape: core.RouteShape{
@@ -29,7 +29,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		WritesContent:      true,
-		Replay:             core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
 		RefusesClosedOwner: true,
 		Refusals: DocumentUploadRefusals(core.PlanDocumentWriteRefusals(documentkit.IssueMissingRefusal, documentkit.DocumentPreconditionRefusal, documentkit.RevisionMissingRefusal, roleDocumentNameRefusal,
 			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal,

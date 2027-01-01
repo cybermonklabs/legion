@@ -75,14 +75,18 @@ func (s *Server) RelatedBounds(ctx context.Context) (context.Context, context.Ca
 }
 
 func (s *Server) RelatedCheckNotRun(ctx context.Context, input RelatedInput, reason, text string) *displaymodel.Suggestions {
-	suggestions := NotMadeSuggestions(text)
+	row := NotRunRelatedCheck(input, reason, text)
 	if input.Record {
-		s.RecordRelatedChecks(ctx, RelatedCheckRecord{
-			Source: input.Source, Suggestions: suggestions,
-			Record: RelatedRecord{Project: input.Project, Reason: reason, Terms: []string{}},
-		})
+		s.RecordRelatedChecks(ctx, row)
 	}
-	return suggestions
+	return row.Suggestions
+}
+
+func NotRunRelatedCheck(input RelatedInput, reason, text string) RelatedCheckRecord {
+	return RelatedCheckRecord{
+		Source: input.Source, Suggestions: NotMadeSuggestions(text),
+		Record: RelatedRecord{Project: input.Project, Reason: reason, Terms: []string{}},
+	}
 }
 
 func NotMadeSuggestions(text string) *displaymodel.Suggestions {
@@ -269,7 +273,7 @@ func (s *Server) RunRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &RelatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan RelatedStage, 1)
-	if !s.GoReadWorker(func() {
+	if !s.GoReadWorker(ctx, func() {
 		var stage RelatedStage
 		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
 			pick.chose(RelatedTerms{}, stage.err)
@@ -320,7 +324,7 @@ func (s *Server) RunRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan RelatedStage, 1)
-		if !s.GoReadWorker(func() {
+		if !s.GoReadWorker(ctx, func() {
 			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, input.Embedding, viewer, pick, excluded, input.Trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage

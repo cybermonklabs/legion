@@ -380,6 +380,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
+		plan.podTriesStopped = workflow.podTriesStopped
 		if workflow.taskIssues != nil {
 			plan.checkProcessStart = workflow.checkProcessStart
 			plan.orderProcessStart = workflow.orderArchitectStart
@@ -392,6 +393,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.stateRun = runID
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
 		st.QueueNewsLooks(workflow.queueNewsAgain)
+		st.QueueStoppedSteps(workflow.queueStoppedStep)
 		plan.workerEvent = workflow.enqueueWorkerEvent
 		plan.workerEventsWith = workflow.writeWithWorkerEvents
 		plan.workerPrompt = workflow.enqueueWorkerPrompt
@@ -420,6 +422,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			workflow.stopLaunchMarks = plan.launchMarks.bind(ctx, workflow.enqueueGatewayClass, log)
 		}
 	}
+	planRole = planRole.withOpenPlans(st)
 	if cfg.Runtime.Name == "tmux" {
 		var paneEnvPath string
 		if block := cfg.Runtime.Tmux; block != nil {

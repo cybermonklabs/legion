@@ -60,6 +60,8 @@ type relayHeldAtRegistered struct {
 
 func (r *relayHeldAtRegistered) pathChanged(string) {}
 
+func (r *relayHeldAtRegistered) cameBack(string, bool) {}
+
 func (r *relayHeldAtRegistered) registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor) {
 	if !r.done {
 		r.done = true

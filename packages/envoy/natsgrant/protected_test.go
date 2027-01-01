@@ -8,13 +8,11 @@ import (
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -365,12 +363,9 @@ func TestTheTopologyStepMakesEachConsumerThatItDeclares(t *testing.T) {
 	t.Parallel()
 	protected, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"})
 	require.NoError(t, err)
-	mailboxes := topology.Store{Stream: &nats.StreamConfig{Name: native.MailboxStream}, Consumers: []topology.Consumer{topology.CatchupOldMail()}}
+	grant := natsgrant.FamilyDeny(protected.Deny(natsgrant.Topology(), natsgrant.TopologyOwner()), natsgrant.FamilyGrantNone)
 	var made []string
-	for _, store := range append(topology.Declared(), mailboxes) {
-		grant := natsgrant.Topology()
-		grant.Publish = append(grant.Publish, natsgrant.DeclaredConsumerCalls(store)...)
-		grant = natsgrant.FamilyDeny(protected.Deny(grant, natsgrant.TopologyOwner()), natsgrant.FamilyGrantNone)
+	for _, store := range topology.Declared() {
 		for _, consumer := range store.Consumers {
 			create := "$JS.API.CONSUMER.CREATE." + store.Name() + "." + consumer.Config.Durable
 			if consumer.Config.FilterSubject != "" {

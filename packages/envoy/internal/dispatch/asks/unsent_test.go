@@ -21,17 +21,26 @@ func TestAReopeningTakesBackTheAnswerQueuedBeforeIt(t *testing.T) {
 	ask := seedAsk(t, database, question("Who follows?"))
 	x := begin(t, database)
 	for _, settlement := range []struct {
+		from   string
 		change Change
 		leaves string
 	}{
-		{Answered(model.AskAnswer{User: alice.ID, Text: new("Ship it on Monday."), At: followLockAt}), StateAnswered},
-		{Reopened(), StateOpen},
+		{StateOpen, Answered(model.AskAnswer{User: alice.ID, Text: new("Ship it on Monday."), At: followLockAt}), StateAnswered},
+		{StateAnswered, Reopened(), StateOpen},
 	} {
-		settled, err := x.unsent.planSettle(ctx, ask, by(settlement.change, alice, followLockAt))
+		change := by(settlement.change, alice, followLockAt)
+		change.From = settlement.from
+		settled, err := x.unsent.planSettle(ctx, ask, change)
 		if err != nil {
 			t.Fatalf("plan the ask %s: %v", settlement.leaves, err)
 		}
-		if err := x.writes.Queue(settled.queue); err != nil {
+		if err := x.writes.Queue(func(b *store.WriteBatch) error {
+			if err := settled.queue(b); err != nil {
+				return err
+			}
+			graphstore.QueueCaused(b, settled.Held, graphstore.NoEvent)
+			return nil
+		}); err != nil {
 			t.Fatalf("queue the ask %s: %v", settlement.leaves, err)
 		}
 		if last, planned := x.unsent.Settled(ask); !planned || last.State != settlement.leaves {
