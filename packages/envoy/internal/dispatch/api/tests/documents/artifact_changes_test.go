@@ -559,7 +559,7 @@ func TestTheChangeSetRefusesFromNotBelowTo(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("?%s: status=%d body=%s, want 400", query, response.Code, response.Body.String())
 		}
-		if refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response); refusal.Code != "INVALID_VERSION" || refusal.Error == "" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "INVALID_VERSION" || refusal.Error == "" {
 			t.Fatalf("?%s: refusal = %+v, want INVALID_VERSION with a message", query, refusal)
 		}
 	}
@@ -577,15 +577,15 @@ func TestTheChangeSetAnswersAMissingVersionNotFound(t *testing.T) {
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("version 3 of a document of two: status=%d body=%s, want 404", missing.Code, missing.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, missing); refusal.Code != "NOT_FOUND" || refusal.Error != "the document has no version 3" {
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, missing); refusal.Code != "NOT_FOUND" || refusal.Error != "the document has no version 3" {
 		t.Fatalf("version 3 of a document of two: refusal = %+v, want NOT_FOUND naming version 3", refusal)
 	}
-	if direct := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/3", artifactID), nil, "alice"); direct.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusedAnswer](t, direct).Code != "NOT_FOUND" {
+	if direct := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/3", artifactID), nil, "alice"); direct.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, direct).Code != "NOT_FOUND" {
 		t.Fatalf("the version route on version 3: status=%d body=%s, want the same 404 NOT_FOUND", direct.Code, direct.Body.String())
 	}
 
 	unknown := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ChangesPath("00000000-0000-0000-0000-00000000c0de", 1, 2), nil, "alice")
-	if unknown.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusedAnswer](t, unknown).Code != "ARTIFACT_NOT_FOUND" {
+	if unknown.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, unknown).Code != "ARTIFACT_NOT_FOUND" {
 		t.Fatalf("an id that names no artifact: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND", unknown.Code, unknown.Body.String())
 	}
 }
@@ -638,7 +638,7 @@ func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {
 		{"/api/v2/artifacts/00000000-0000-0000-0000-00000000c0de/changes?version_from=1&version_to=2", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, refused.path, nil, "alice")
-		if refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response); response.Code != refused.status || refusal.Code != refused.code || refusal.Error == "" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != refused.status || refusal.Code != refused.code || refusal.Error == "" {
 			t.Errorf("GET %s: status=%d body=%s, want %d %s with a message", refused.path, response.Code, response.Body.String(), refused.status, refused.code)
 		}
 	}
