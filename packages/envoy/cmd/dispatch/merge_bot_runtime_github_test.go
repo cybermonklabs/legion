@@ -135,9 +135,10 @@ func (h *mergeBotRuntime) stagingPushesRead(s mergebot.Staging, attempts bool) [
 }
 
 // assertSecondRun proves the second run of staging s's failed push run (spec R5): the bot asked
-// GitHub once to rerun the run's failed jobs, through the stage profile, or not at all where GitHub
-// already held a newer attempt (advanced); the staging API with attempts=true gives the push's one
-// rerun as the bot journaled it, ended at the newer attempt, and without attempts=true gives none.
+// GitHub once to rerun the run's failed jobs, with a token of the stage profile, or not at all where
+// GitHub already held a newer attempt (advanced); the staging API with attempts=true gives the
+// push's one rerun as the bot journaled it, ended at the newer attempt, and without attempts=true
+// gives none.
 func (h *mergeBotRuntime) assertSecondRun(s mergebot.Staging, advanced bool) {
 	h.t.Helper()
 	run := s.Pushes[0].Run
@@ -146,19 +147,15 @@ func (h *mergeBotRuntime) assertSecondRun(s mergebot.Staging, advanced bool) {
 	if advanced {
 		want = 0
 	}
-	asks := 0
+	asks, profiles := 0, []string{}
 	for _, call := range h.recorder.all() {
 		if path, _, _ := strings.Cut(call.URL, "?"); path == rerun && call.Method == http.MethodPost && call.Status == http.StatusCreated {
 			asks++
+			token, _ := strings.CutPrefix(call.Bearer, "Bearer ")
+			profiles = append(profiles, h.broker.TokenProfile(token))
 		}
 	}
 	h.assert("rerun-asked", "c-second-run", nil, asks == want, map[string]int{"asks": asks, "want": want})
-	profiles := []string{}
-	for _, seen := range h.broker.Seen() {
-		if seen.Method == http.MethodPost && seen.Path == rerun {
-			profiles = append(profiles, seen.Profile)
-		}
-	}
 	h.assert("rerun-profile", "c-second-run", nil, len(profiles) == want && (want == 0 || profiles[0] == brokertokens.GITHUB_MERGE_BOT_STAGE), profiles)
 	pushes := h.stagingPushesRead(s, true)
 	ok := len(pushes) == 1 && len(pushes[0].Reruns) == 1
