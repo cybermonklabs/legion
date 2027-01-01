@@ -72,12 +72,29 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
   ).toBe(true);
 });
 
-for (const { key, name } of [
-  { key: "/", name: "Search" },
-  { key: "c", name: "Create issue" },
-  { key: "?", name: "Keyboard shortcuts" },
-]) {
-  test(`after a press on the words of ${name} Tab and Shift+Tab stay in it`, async ({ page }) => {
+for (const { first, key, last, name } of [
+  {
+    first: ["combobox", "Search"],
+    key: "/",
+    last: ["button", "Filter"],
+    name: "Search",
+  },
+  {
+    first: ["button", /^Project/],
+    key: "c",
+    last: ["button", "Create"],
+    name: "Create issue",
+  },
+  {
+    first: ["searchbox", "Filter shortcuts"],
+    key: "?",
+    last: ["button", "Close"],
+    name: "Keyboard shortcuts",
+  },
+] as const) {
+  test(`after a press on the words of ${name} Tab goes to its first control and Shift+Tab to its last`, async ({
+    page,
+  }) => {
     await createProject({ key: "CORE", name: "Core" });
     await createIssue({ project: "CORE", title: "A row behind the dialog" });
     await page.goto("/projects/CORE/issues");
@@ -90,19 +107,26 @@ for (const { key, name } of [
         : dialog.getByRole("heading", { name, exact: true });
     const inHand = dialog.locator(":focus");
     await expect(inHand).toHaveCount(1);
-    for (const tab of ["Tab", "Shift+Tab"]) {
+    for (const [tab, [role, control]] of [
+      ["Tab", first],
+      ["Shift+Tab", last],
+    ] as const) {
       await words.click({ position: { x: 3, y: 3 } });
       await expect(inHand).toHaveCount(0);
       await page.keyboard.press(tab);
-      await expect.soft(inHand, `${tab} after a press on the dialog's words`).toHaveCount(1);
+      await expect
+        .soft(
+          dialog.getByRole(role, { exact: true, name: control }),
+          `${tab} after a press on the dialog's words`
+        )
+        .toBeFocused();
     }
   });
 }
 
-test("on a window 320 px wide the filter of the keyboard shortcuts has room for a word", async ({
+test("on a narrow window the filter of the keyboard shortcuts has room for words", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 800, width: 320 });
   await page.goto("/");
   await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
   await page.keyboard.press("?");
@@ -110,5 +134,25 @@ test("on a window 320 px wide the filter of the keyboard shortcuts has room for 
     .getByRole("dialog", { name: "Keyboard shortcuts" })
     .getByRole("searchbox", { name: "Filter shortcuts" });
   await expect(filter).toBeFocused();
-  expect((await filter.boundingBox())?.width).toBeGreaterThan(150);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ height: 800, width });
+    await expect
+      .poll(async () => (await filter.boundingBox())?.width, `the filter's width at ${width} px`)
+      .toBeGreaterThan(200);
+  }
+});
+
+test("a search for one long word without a hit breaks it and does not widen Search", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 800, width: 390 });
+  await page.goto("/");
+  await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await page.keyboard.press("/");
+  const dialog = page.getByRole("dialog", { name: "Search" });
+  await dialog
+    .getByRole("combobox", { name: "Search" })
+    .fill(`https://example.com/${"q".repeat(90)}`);
+  await expect(dialog.getByText(/^No results for/)).toBeVisible();
+  expect(await dialog.evaluate((box) => box.scrollWidth - box.clientWidth)).toBe(0);
 });

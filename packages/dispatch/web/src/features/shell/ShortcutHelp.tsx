@@ -185,7 +185,7 @@ export function ShortcutHelp({
     >
       <div className={`flex flex-wrap items-center gap-3 border-b p-3 ${borderDefault}`}>
         <AppDialogTitle>Keyboard shortcuts</AppDialogTitle>
-        <div className="flex min-w-40 flex-1 items-center gap-3">
+        <div className="flex min-w-56 flex-1 items-center gap-3">
           <SearchBox
             beside
             label="Filter shortcuts"

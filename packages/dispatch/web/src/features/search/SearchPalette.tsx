@@ -881,7 +881,7 @@ function PaletteContents({
           />
         </div>
       ) : results.length === 0 ? (
-        <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
+        <p className={`shrink-0 px-3 py-3 text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
           No results for &quot;{searchText}&quot;
         </p>
       ) : search.data?.total !== undefined &&

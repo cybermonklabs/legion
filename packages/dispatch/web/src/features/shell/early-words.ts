@@ -1,4 +1,4 @@
-import { type RefCallback, type RefObject, useCallback, useRef, useState } from "react";
+import { type RefCallback, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 type Caret = Pick<HTMLInputElement, "selectionDirection" | "selectionEnd" | "selectionStart">;
 
@@ -16,8 +16,11 @@ export const NOTHING_SAID: Said = { entered: false, sendsTo: undefined, text: ""
 
 export type SayEarly = (part: Partial<Said>) => void;
 
-export function useEarlyWords(): [EarlyWords, SayEarly] {
+export function useEarlyWords(open = true): [EarlyWords, SayEarly] {
   const caret = useRef<Caret | null>(null);
+  useEffect(() => {
+    if (!open) caret.current = null;
+  }, [open]);
   const [said, setSaid] = useState<Said>(NOTHING_SAID);
   const say = useCallback<SayEarly>((part) => setSaid((before) => ({ ...before, ...part })), []);
   return [{ caret, ...said }, say];
