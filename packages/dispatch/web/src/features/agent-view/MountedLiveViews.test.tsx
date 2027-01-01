@@ -169,6 +169,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) liveSocketFor(client).close();
   sockets.restore();
   window.__dispatchLiveViews = undefined;
+  columnWidths.splice(0);
 });
 
 function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgentState> {
@@ -193,6 +194,7 @@ let shellDraws = 0;
 
 let browserBack = () => {};
 let browserForward = () => {};
+const columnWidths: number[] = [];
 
 function Shell({ login }: { login: string }): ReactNode {
   useLayoutEffect(() => {
@@ -231,7 +233,7 @@ function Shell({ login }: { login: string }): ReactNode {
           compact={false}
           onCollapsedChange={() => {}}
           onSheetClose={() => {}}
-          onWidthChange={() => {}}
+          onWidthChange={(next) => columnWidths.push(next)}
           sheetOpen={false}
           width={240}
           workspace={workspace}
@@ -866,6 +868,39 @@ test("reload restores the open order and pane share while keyboard reorder does 
       .map((row) => row.dataset.openAgent)
   ).toEqual([TESTER, REVIEWER, PLANNER]);
   expect(screen.getByTestId("address")).toHaveTextContent(path);
+});
+
+test("beside a second view the open agents column grows no wider than the room the two panes leave it, also once that room changes", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  areaWidth = 1_100;
+  renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  const handle = screen.getByRole("separator", { name: "Resize open agents" });
+  expect(handle).toHaveAttribute("aria-valuemax", "296");
+  areaWidth = 1_050;
+  act(() => resize.resize());
+  expect(handle).toHaveAttribute("aria-valuemax", "246");
+  act(() => handle.focus());
+  await user.keyboard("{ArrowLeft}");
+  expect(columnWidths).toEqual([246]);
+});
+
+test("a keyboard move of an open agent is said, and is not said again when the reader comes back to the live views", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER, TESTER, PLANNER]));
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  await user.keyboard("j{Shift>}J{/Shift}");
+  expect(screen.getByText("Moved to position 2 of 3.")).toBeInTheDocument();
+  await user.click(screen.getByRole("link", { name: "Leave for Agents" }));
+  await screen.findByRole("heading", { name: "Agents" });
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER)).toHaveAttribute("data-front", "true"));
+  expect(column().getAllByTestId("open-agent-row")).toHaveLength(3);
+  expect(screen.queryByText("Moved to position 2 of 3.")).toBeNull();
 });
 
 test("a mounted workspace uses the new login's divider share", async () => {

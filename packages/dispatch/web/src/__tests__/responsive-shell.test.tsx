@@ -716,6 +716,32 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   ).toBeInTheDocument();
 });
 
+test("on a phone j in the open agents sheet moves to its next row, and does nothing while the focus is outside the sheet", async () => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  renderShellAt(
+    390,
+    0,
+    0,
+    [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
+    "/agents/planner-session/live?beside=reviewer-session"
+  );
+  await screen.findByTestId("agent-conversation");
+  await user.click(screen.getByRole("button", { name: "Open agents" }));
+  const sheet = screen.getByRole("dialog", { name: "Open agents" });
+  await within(sheet).findByRole("link", { name: "Reviewer" });
+  const rows = within(sheet).getAllByTestId("open-agent-row");
+  await user.keyboard("j");
+  expect(rows[0]).toHaveFocus();
+  await user.keyboard("j");
+  expect(rows[1]).toHaveFocus();
+  act(() => rows[1]?.blur());
+  await user.keyboard("j");
+  expect(rows[1]).not.toHaveFocus();
+  expect(rows[0]).not.toHaveFocus();
+});
+
 function expectRailControls(bar: HTMLElement, names: readonly string[]) {
   for (const name of names) within(bar).getByRole("button", { name });
   for (const button of within(bar).getAllByRole("button")) {

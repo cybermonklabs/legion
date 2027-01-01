@@ -230,6 +230,18 @@ function OpenAgentRow({
   );
 }
 
+function splitColumnLimit(
+  panes: HTMLElement | null,
+  box: HTMLElement | null,
+  split: boolean
+): number {
+  if (!split || panes === null) return MAX_COLUMN_WIDTH;
+  const paneWidth = panes.getBoundingClientRect().width;
+  const room =
+    box === null ? railInsetRoom(remPixels() / 4) : box.getBoundingClientRect().width + PANE_GAP;
+  return maxSplitColumnWidth(paneWidth, room);
+}
+
 export function OpenAgentsColumn({
   compact,
   empty,
@@ -270,29 +282,21 @@ export function OpenAgentsColumn({
   const split = workspace.right !== null;
   const [splitMax, setSplitMax] = useState(MAX_COLUMN_WIDTH);
   const columnMax = split ? Math.max(MIN_COLUMN_WIDTH, splitMax) : MAX_COLUMN_WIDTH;
-  const measureLimit = useCallback(() => {
-    const panes = area.current;
-    if (!split || panes === null) return MAX_COLUMN_WIDTH;
-    const box = rowsShown ? column.current : null;
-    const paneWidth = panes.getBoundingClientRect().width;
-    const room =
-      box === null ? railInsetRoom(remPixels() / 4) : box.getBoundingClientRect().width + PANE_GAP;
-    return maxSplitColumnWidth(paneWidth, room);
-  }, [area, rowsShown, split]);
   useLayoutEffect(() => {
     const panes = area.current;
     if (!split || !shown || compact || panes === null) return;
     const box = column.current;
-    const measure = () => setSplitMax(measureLimit());
+    const measure = () =>
+      setSplitMax(splitColumnLimit(area.current, rowsShown ? column.current : null, split));
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(panes);
     if (box !== null) observer.observe(box);
     return () => observer.disconnect();
-  }, [area, compact, measureLimit, shown, split]);
+  }, [area, compact, rowsShown, shown, split]);
   const resize = (next: number) => {
-    const max = measureLimit();
+    const max = splitColumnLimit(area.current, rowsShown ? column.current : null, split);
     if (max >= MIN_COLUMN_WIDTH) onWidthChange(Math.min(next, max));
   };
   const openSheetRow = (sessionId: string) => {
@@ -309,7 +313,7 @@ export function OpenAgentsColumn({
       onSheetClose();
     }
   };
-  const dialog = useDialog<HTMLElement>({
+  const { containerRef } = useDialog<HTMLElement>({
     initialFocusRef: toggle,
     onClose: onSheetClose,
     open: sheetShown,
@@ -359,8 +363,8 @@ export function OpenAgentsColumn({
   useLayoutEffect(() => {
     if (sheetShown) navigatingFromSheet.current = false;
     if (!shown || rowsShown) virtualRow.current = null;
-    if (!shown) setAnnouncement("");
   }, [rowsShown, sheetShown, shown]);
+  if (!shown && announcement !== "") setAnnouncement("");
   useDndMonitor({
     onDragEnd: ({ active, over }) => {
       const sessionId = active.data.current?.sessionId;
@@ -371,84 +375,89 @@ export function OpenAgentsColumn({
     },
   });
 
-  const rowKeys: KeyBinding[] = [
-    {
-      effect: "moves the reader",
-      id: "agent-next-row",
-      keys: "j",
-      label: "Next open agent",
-      palette: false,
-      run: () => step(1),
-      when: () => opened.length > 0,
+  const nextRow: KeyBinding = {
+    effect: "moves the reader",
+    id: "agent-next-row",
+    keys: "j",
+    label: "Next open agent",
+    palette: false,
+    run: () => step(1),
+    when: () => opened.length > 0,
+  };
+  const previousRow: KeyBinding = {
+    effect: "moves the reader",
+    id: "agent-previous-row",
+    keys: "k",
+    label: "Previous open agent",
+    palette: false,
+    run: () => step(-1),
+    when: () => opened.length > 0,
+  };
+  const openRow: KeyBinding = {
+    effect: "moves the reader",
+    id: "agent-open-row",
+    keys: "o",
+    label: "Open selected agent",
+    run: () => openSelected(false),
+    when: () => selectedRow() !== undefined,
+  };
+  const enterRow: KeyBinding = {
+    effect: "moves the reader",
+    id: "agent-enter-row",
+    keys: "Enter",
+    label: "Open selected agent",
+    palette: false,
+    run: () => openSelected(false),
+    when: () =>
+      selectedRow() !== undefined &&
+      !document.activeElement?.closest("a,button,[role=button],[role=separator]"),
+  };
+  const rowDown: KeyBinding = {
+    effect: "moves the reader",
+    id: "agent-row-down",
+    keys: "Shift+J",
+    label: "Move selected agent down",
+    run: () => reorderStep(1),
+    when: () => selectedRow() !== undefined,
+  };
+  const rowUp: KeyBinding = {
+    effect: "moves the reader",
+    id: "agent-row-up",
+    keys: "Shift+K",
+    label: "Move selected agent up",
+    run: () => reorderStep(-1),
+    when: () => selectedRow() !== undefined,
+  };
+  const openSide: KeyBinding = {
+    effect: "moves the reader",
+    id: "agent-open-side",
+    keys: "s",
+    label: "Open selected agent to the side",
+    run: () => openSelected(true),
+    when: () => {
+      const session = selectedRow();
+      return session !== undefined && workspace.besideUnavailable(session) === undefined;
     },
-    {
-      effect: "moves the reader",
-      id: "agent-previous-row",
-      keys: "k",
-      label: "Previous open agent",
-      palette: false,
-      run: () => step(-1),
-      when: () => opened.length > 0,
-    },
-    {
-      effect: "moves the reader",
-      id: "agent-open-row",
-      keys: "o",
-      label: "Open selected agent",
-      run: () => openSelected(false),
-      when: () => selectedRow() !== undefined,
-    },
-    {
-      effect: "moves the reader",
-      id: "agent-enter-row",
-      keys: "Enter",
-      label: "Open selected agent",
-      palette: false,
-      run: () => openSelected(false),
-      when: () =>
-        selectedRow() !== undefined &&
-        !document.activeElement?.closest("a,button,[role=button],[role=separator]"),
-    },
-    {
-      effect: "moves the reader",
-      id: "agent-row-down",
-      keys: "Shift+J",
-      label: "Move selected agent down",
-      run: () => reorderStep(1),
-      when: () => selectedRow() !== undefined,
-    },
-    {
-      effect: "moves the reader",
-      id: "agent-row-up",
-      keys: "Shift+K",
-      label: "Move selected agent up",
-      run: () => reorderStep(-1),
-      when: () => selectedRow() !== undefined,
-    },
-  ];
-  if (!compact) {
-    rowKeys.push({
-      effect: "moves the reader",
-      id: "agent-open-side",
-      keys: "s",
-      label: "Open selected agent to the side",
-      run: () => openSelected(true),
-      when: () => {
-        const session = selectedRow();
-        return session !== undefined && workspace.besideUnavailable(session) === undefined;
-      },
-    });
-  }
-  useKeymap("agent-live", shown ? rowKeys : []);
+  };
+  useKeymap(
+    "agent-live",
+    shown
+      ? [nextRow, previousRow, openRow, enterRow, rowDown, rowUp, ...(compact ? [] : [openSide])]
+      : []
+  );
+  const inSheet = () => containerRef.current?.contains(document.activeElement) === true;
   useKeymap(
     DIALOG_SCOPE,
     sheetShown
-      ? rowKeys.map((key) => ({
-          ...key,
-          when: () =>
-            dialog.containerRef.current?.contains(document.activeElement) === true &&
-            key.when?.() !== false,
-        }))
+      ? [
+          { ...nextRow, when: () => inSheet() && nextRow.when?.() !== false },
+          { ...previousRow, when: () => inSheet() && previousRow.when?.() !== false },
+          { ...openRow, when: () => inSheet() && openRow.when?.() !== false },
+          { ...enterRow, when: () => inSheet() && enterRow.when?.() !== false },
+          { ...rowDown, when: () => inSheet() && rowDown.when?.() !== false },
+          { ...rowUp, when: () => inSheet() && rowUp.when?.() !== false },
+          ...(compact ? [] : [{ ...openSide, when: () => inSheet() && openSide.when?.() !== false }]),
+        ]
       : []
   );
 
@@ -533,7 +542,7 @@ export function OpenAgentsColumn({
           aria-modal="true"
           className={`fixed inset-y-0 right-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
           data-testid="open-agents-sheet"
-          ref={dialog.containerRef}
+          ref={containerRef}
           role="dialog"
           {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
         >
