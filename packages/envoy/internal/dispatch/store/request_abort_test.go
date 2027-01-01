@@ -78,6 +78,9 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			backend := awaitRunning(t, watch, marker, false, 1, request)[0]
 			request.End()
 			err := request.Answer(t, "the aborted sleep")
+			if name == "requests" {
+				raw.Reset()
+			}
 			next := backendRunning(t, raw)
 			if after := raw.Stat().NewConnsCount(); after != before {
 				t.Errorf("the %s pool dialed %d connections after the abort, want none", name, after-before)
