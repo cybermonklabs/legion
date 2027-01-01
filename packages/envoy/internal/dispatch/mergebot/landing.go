@@ -662,9 +662,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		unready, unreadyNamed = rest[absent], []int{}
 		readinessErr = fmt.Errorf("member #%d is not among the open pull requests of the merge window's last read", unready.Number)
 	} else {
-		var err error
-		if guard, err = l.captureLandingGuard(ctx, &seen, rest, prs); err != nil {
-			return false, "", err
+		var guardErr error
+		if guard, guardErr = l.captureLandingGuard(ctx, &seen, rest, prs); guardErr != nil {
+			if _, waits := errors.AsType[*landWait](guardErr); !waits {
+				return false, "", guardErr
+			}
 		}
 		for _, m := range rest {
 			pr := prs[m.Number]
@@ -684,6 +686,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 				delete(l.clock.memberWaits, m.Number)
 			}
 			targets = append(targets, memberGroupTargets{member: m, checks: checks})
+		}
+		if guardErr != nil {
+			return false, "", guardErr
 		}
 	}
 	head, err := l.verifyLandingBase(ctx, seen)
