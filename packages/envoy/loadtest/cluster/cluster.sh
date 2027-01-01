@@ -10485,7 +10485,7 @@ replay_log_follows() {
     replay_log_follow_end
     again=$((again + 1)) silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
     printf '%s\n' "$again" >"$newest.again"
-    "${log[@]}" -follow ${from:+-from="$from"} 2>"$newest.said" &
+    "${log[@]}" -follow  2>"$newest.said" &
     follow=$!
   done
 }
