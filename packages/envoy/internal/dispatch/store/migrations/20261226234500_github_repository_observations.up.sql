@@ -26,6 +26,12 @@ create table public.github_repository_observations (
 );
 create index github_repository_observations_repository_id on public.github_repository_observations (repository_id);
 
+-- No request reads the names that GitHub reported for a repository. The second policy keeps the rows for every other login,
+-- a dump of the database among them.
+alter table public.github_repository_observations enable row level security;
+create policy dispatch_row_security on public.github_repository_observations to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on public.github_repository_observations using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+
 revoke all on public.github_repository_observations from public, dispatch_app, dispatch_row_limited;
 
 do $$
