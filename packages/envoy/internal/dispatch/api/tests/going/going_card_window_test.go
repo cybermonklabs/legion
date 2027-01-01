@@ -136,7 +136,7 @@ func TestAShortCardKeepsNoLeaseOnceItIsStopped(t *testing.T) {
 	lapsed := time.Now().Add(2 * lease)
 	testwait.Eventually(t, "two terms of the lease after the stop", func() bool { return time.Now().After(lapsed) })
 	var live bool
-	if err := db.Pool.QueryRow(t.Context(), `select ends_at > clock_timestamp() from going_requests where id = $1::uuid`, run.ID).Scan(&live); err != nil {
+	if err := db.Pool.QueryRow(t.Context(), `select coalesce(lease_ends_at, ends_at) > clock_timestamp() from going_requests where id = $1::uuid`, run.ID).Scan(&live); err != nil {
 		t.Fatalf("read the stopped card's lease: %v", err)
 	}
 	if live {
@@ -166,7 +166,7 @@ func TestARenewalThatWaitsOnTheRowPastTheLeaseRenewsNothing(t *testing.T) {
 	defer tx.Rollback(ctx)
 	var holder int
 	var held time.Time
-	if err := tx.QueryRow(ctx, `select pg_backend_pid(), ends_at from going_requests where id = $1::uuid for update`, run.ID).Scan(&holder, &held); err != nil {
+	if err := tx.QueryRow(ctx, `select pg_backend_pid(), coalesce(lease_ends_at, ends_at) from going_requests where id = $1::uuid for update`, run.ID).Scan(&holder, &held); err != nil {
 		t.Fatalf("hold the card's row: %v", err)
 	}
 	testwait.Until(t, "a renewal of the lease to wait on the held row", func() (int, bool) {
@@ -188,7 +188,7 @@ func TestARenewalThatWaitsOnTheRowPastTheLeaseRenewsNothing(t *testing.T) {
 	}
 	frames := strings.Join(rig.AwaitTerminal(t, run.ID), "\n")
 	var ends time.Time
-	if err := db.Pool.QueryRow(ctx, `select ends_at from going_requests where id = $1::uuid`, run.ID).Scan(&ends); err != nil {
+	if err := db.Pool.QueryRow(ctx, `select coalesce(lease_ends_at, ends_at) from going_requests where id = $1::uuid`, run.ID).Scan(&ends); err != nil {
 		t.Fatalf("read the card's lease: %v", err)
 	}
 	if !ends.Equal(held) || !strings.Contains(frames, "ANSWER_DID_NOT_ARRIVE") {

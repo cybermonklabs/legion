@@ -105,8 +105,8 @@ var projections = []projection{{
 	note: "one node per row; the digest is the row's author, project, words and created_at, the source" +
 		" going_requests and the author graphstore.AuthorOf reads off it, against the node's made_by, project, words," +
 		" made_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
-		" no difference. The row's ends_at is the run's lease, which the server answering it renews, so the node's" +
-		" ends_at, the lease the run was asked with, is no part of either digest",
+		" no difference. The row's ends_at copies the node's, the end of the run's first lease, and a server of the" +
+		" release before this one renews the lease there, so ends_at is no part of either digest",
 	rows: `
 		select 'interaction ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
 		       md5(r.author::text || '|' || r.project || '|' || r.words || '|' || r.created_at::text
