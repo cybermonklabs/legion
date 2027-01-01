@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,7 +19,7 @@ import (
 
 type searchItemsBatchEnd struct {
 	taken int
-	more  bool
+	held  bool
 	err   error
 }
 
@@ -25,6 +27,7 @@ type searchItemsBatchEnd struct {
 // statement that holds the text before.
 type heldSearchItemsWriter struct {
 	before  string
+	once    sync.Once
 	reached chan uint32
 	release chan struct{}
 	ended   <-chan searchItemsBatchEnd
@@ -32,8 +35,10 @@ type heldSearchItemsWriter struct {
 
 func (h *heldSearchItemsWriter) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, h.before) {
-		h.reached <- conn.PgConn().PID()
-		<-h.release
+		h.once.Do(func() {
+			h.reached <- conn.PgConn().PID()
+			<-h.release
+		})
 	}
 	return ctx
 }
@@ -41,10 +46,14 @@ func (h *heldSearchItemsWriter) TraceQueryStart(ctx context.Context, conn *pgx.C
 func (*heldSearchItemsWriter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func startSearchItemsBatch(ctx context.Context, writer *SearchItemsWriter) <-chan searchItemsBatchEnd {
+	return startSearchItemsBatchOf(ctx, writer, false)
+}
+
+func startSearchItemsBatchOf(ctx context.Context, writer *SearchItemsWriter, worker bool) <-chan searchItemsBatchEnd {
 	ended := make(chan searchItemsBatchEnd, 1)
 	go func() {
-		taken, more, _, err := writer.drainSizedBatch(ctx, versions.HeadForm, false, nil)
-		ended <- searchItemsBatchEnd{taken, more, err}
+		taken, _, held, err := writer.drainSizedBatch(ctx, versions.HeadForm, worker, nil)
+		ended <- searchItemsBatchEnd{taken, held, err}
 	}()
 	return ended
 }
@@ -74,14 +83,24 @@ func firstSearchItemsWriter(s *Store) *SearchItemsWriter {
 	return writer
 }
 
-func holdASearchItemsWriter(t *testing.T, database *Store, before string) (*heldSearchItemsWriter, uint32) {
+func holdABatchBefore(t *testing.T, database *Store, before string, worker bool) (held *heldSearchItemsWriter, writers []*SearchItemsWriter, pid uint32) {
 	t.Helper()
-	held := &heldSearchItemsWriter{before: before, reached: make(chan uint32, 1), release: make(chan struct{})}
+	held = &heldSearchItemsWriter{before: before, reached: make(chan uint32, 1), release: make(chan struct{})}
 	process := searchItemsProcess(t, database, 2, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, held)
 	})
-	held.ended = startSearchItemsBatch(testwait.Context(t), firstSearchItemsWriter(process))
-	return held, testwait.Receive(t, "the held batch to reach "+before, held.reached)
+	writers = process.NewSearchItemsWriters()
+	for _, writer := range writers {
+		writer.searchItemsQueueRows.Store(SearchItemsQueueBatch)
+	}
+	held.ended = startSearchItemsBatchOf(testwait.Context(t), writers[0], worker)
+	return held, writers, testwait.Receive(t, "the held batch to reach "+before, held.reached)
+}
+
+func holdASearchItemsWriter(t *testing.T, database *Store, before string) (*heldSearchItemsWriter, uint32) {
+	t.Helper()
+	held, _, pid := holdABatchBefore(t, database, before, false)
+	return held, pid
 }
 
 func searchItemsWithComments(t *testing.T, comments ...string) *Store {
@@ -109,7 +128,7 @@ func rewriteSearchItemsComment(t *testing.T, database *Store, from, to string) {
 
 func commentsInTheSearchTable(t *testing.T, database *Store) (texts []string) {
 	t.Helper()
-	if err := database.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(text order by text), '{}') from search_items where kind = 'comment'`).Scan(&texts); err != nil {
+	if err := database.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(name order by name), '{}') from (select split_part(text, '|', 1) as name from search_items where kind = 'comment') comments`).Scan(&texts); err != nil {
 		t.Fatalf("read the comments of search_items: %v", err)
 	}
 	return texts
@@ -289,4 +308,132 @@ func TestTwoWritersOfOneProjectNeverWaitForEachOther(t *testing.T) {
 	requireBatchOf(t, "the batch of a changed and a new comment", mixed, 2)
 	requireBatchOf(t, "the batch of another new comment", added, 1)
 	requireWordCountsHoldTheirRows(t, database, "both batches", "SRCH")
+}
+
+func aCommentOf(name string, bytes int) string {
+	return name + "|" + strings.Repeat("word ", bytes/len("word "))
+}
+
+// Where more waits than one batch holds, the shortest texts go in a batch of their own, and the batch
+// after it begins with the oldest waiting item, however long and whatever came meanwhile.
+//
+// Negative control: batches in the queue's order write the first long text before the short ones, and
+// batches by length alone write the third short text before the long one.
+func TestShortTextsAndTheOldestItemTakeTurns(t *testing.T) {
+	t.Parallel()
+	for _, writers := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d writers", writers), func(t *testing.T) {
+			t.Parallel()
+			database := searchItemsWithComments(t, aCommentOf("long 1", SearchItemsBatchBytes+1000), aCommentOf("long 2", SearchItemsBatchBytes+1000), "short 1", "short 2")
+			writer := firstSearchItemsWriter(searchItemsProcess(t, database, writers, func(*pgxpool.Config) {}))
+			found := []string{}
+			for number, batch := range [][]string{{"short 1", "short 2"}, {"long 1"}, {"short 3"}, {"long 2"}, {"short 4", "short 5"}} {
+				requireBatchOf(t, fmt.Sprintf("batch %d", number+1), startSearchItemsBatch(testwait.Context(t), writer), len(batch))
+				found = append(found, batch...)
+				requireComments(t, fmt.Sprintf("after batch %d search_items holds", number+1), commentsInTheSearchTable(t, database), found...)
+				if number < 4 && number != 1 {
+					addSearchItemsComments(t, database, fmt.Sprintf("short %d", 3+number))
+				}
+			}
+		})
+	}
+}
+
+// A batch takes as many items as its bytes hold.
+//
+// Negative control: a batch bounded by its rows alone takes all four comments.
+func TestABatchOfSearchItemsEndsAtItsBytes(t *testing.T) {
+	t.Parallel()
+	each := SearchItemsBatchBytes * 2 / 5
+	database := searchItemsWithComments(t, aCommentOf("1", each), aCommentOf("2", each), aCommentOf("3", each), aCommentOf("4", each))
+	for range 2 {
+		requireBatchOf(t, "a batch of comments that each fill two fifths of it", startSearchItemsBatch(testwait.Context(t), firstSearchItemsWriter(database)), 2)
+	}
+}
+
+// While one writer of the worker's process writes a long text, another writes a comment that came after
+// it, under the lease that the first one holds. No writer of another process runs beside them.
+//
+// Negative control: where each writer needs the lease for itself, the comment waits for the long text.
+func TestACommentIsWrittenWhileAnotherWriterWritesALongText(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := searchItemsWithComments(t, aCommentOf("the long one", SearchItemsBatchBytes+1000))
+	long, writers, _ := holdABatchBefore(t, database, beforeItsWrite, true)
+	addSearchItemsComments(t, database, "a comment")
+	stranger := firstSearchItemsWriter(searchItemsProcess(t, database, 2, func(*pgxpool.Config) {}))
+	if end := testwait.Receive(t, "another process's batch", startSearchItemsBatchOf(ctx, stranger, true)); end.held || end.err != nil {
+		t.Fatalf("another process's worker ran a batch beside this one's: %+v", end)
+	}
+	requireBatchOf(t, "the second writer's batch", startSearchItemsBatchOf(ctx, writers[1], true), 1)
+	requireComments(t, "while the long text is written search_items holds", commentsInTheSearchTable(t, database), "a comment")
+	requireBatchOf(t, "the long text's batch", long.goOn(), 1)
+	requireComments(t, "at the end search_items holds", commentsInTheSearchTable(t, database), "a comment", "the long one")
+}
+
+func holdUntil(t *testing.T, database *Store, statement string, args ...any) (pid uint32, release func()) {
+	t.Helper()
+	tx, err := database.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
+	t.Cleanup(release)
+	if _, err := tx.Exec(testwait.Context(t), statement, args...); err != nil {
+		t.Fatalf("hold %s: %v", statement, err)
+	}
+	return tx.Conn().PgConn().PID(), release
+}
+
+// The fill of the word lists shares the search items lock with the writers. It writes up to the first
+// item that a writer holds, and goes on from there once the writer has committed.
+//
+// Negative control: without the locks of the items the fill's first batch writes all three.
+func TestTheFillOfTheWordListsStopsBeforeAnItemThatAWriterHolds(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := searchItemsWithComments(t, aCommentOf("1", 40_000), aCommentOf("2", 40_000), aCommentOf("3", 40_000))
+	drainSearchItems(t, database)
+	seedSearchItemsExec(t, database, "items without word lists", `delete from search_items_bm25_terms`)
+	seedSearchItemsExec(t, database, "a fill from the start", `update search_items_bm25_terms_fill set kind = '', id = '', done = false`)
+	var second string
+	if err := database.Pool.QueryRow(ctx, `select id from search_items where kind = 'comment' order by id offset 1 limit 1`).Scan(&second); err != nil {
+		t.Fatal(err)
+	}
+	_, release := holdUntil(t, database, `select pg_advisory_xact_lock(hashtext('dispatch-search-item'), hashtext($1))`, "comment "+second)
+	process := searchItemsProcess(t, database, 2, func(*pgxpool.Config) {})
+	for number, want := range []int64{1, 0} {
+		batch, err := process.fillBM25CountsBatch(ctx, BM25CountsFillBatch)
+		if err != nil || batch.written != want || !batch.blocked || batch.finished {
+			t.Fatalf("batch %d of the fill beside the held item: %+v, %v; want %d written and a stop", number+1, batch, err, want)
+		}
+	}
+	release()
+	if written, err := process.FillBM25CountsWhen(ctx, nil); err != nil || written != 2 {
+		t.Fatalf("the fill after the writer's commit wrote %d items (%v), want the other 2", written, err)
+	}
+}
+
+// A recount needs the search items lock alone. It asks for a moment and lets the writers go on, and it
+// runs once they leave a gap. The walk of the word counts takes the lock the same way.
+//
+// Negative control: a recount that waits for the lock without a bound holds up every batch that starts
+// behind it until the running ones end, here for good.
+func TestARecountLetsTheWritersGoOnUntilTheyLeaveAGap(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := searchItemsWithComments(t, "a comment")
+	process := searchItemsProcess(t, database, 2, func(*pgxpool.Config) {})
+	pid, release := holdUntil(t, database, `select pg_advisory_xact_lock_shared(hashtext('dispatch-search-items'), 0)`)
+	recounted := make(chan error, 1)
+	go func() { recounted <- process.RecountSearchWordCounts(ctx, "SRCH") }()
+	awaitASessionBlockedBy(t, database, pid)
+	requireBatchOf(t, "a batch that starts behind the waiting recount", startSearchItemsBatch(ctx, firstSearchItemsWriter(process)), 1)
+	release()
+	if err := testwait.Receive(t, "the recount", recounted); err != nil {
+		t.Fatal(err)
+	}
+	if listed := listedWordCountProjects(t, database); !slices.Equal(listed, []string{"SRCH"}) {
+		t.Fatalf("after the recount the projects listed for the walk are %q, want SRCH", listed)
+	}
 }
