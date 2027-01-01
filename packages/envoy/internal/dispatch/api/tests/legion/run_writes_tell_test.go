@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -132,6 +133,16 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		{name: "a take", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			f := testserver.NewTaskSettlementFixture(t, work)
 			return f.TaskWorkflowRig, send(f.TaskWorkflowRig, http.MethodPost, "/tasks/work/take", apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "work")))
+		}},
+		{name: "the return of a failed task", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("failing"))
+			join := f.Take(t, "join", f.Team)
+			f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+			produced := *apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
+			failing, reviewer := f.Take(t, "failing", f.Team), f.Worker(t, "session-failing")
+			failed := f.ReportReview(t, failing, f.ConfirmAt(t, failing, reviewer, apitest.TaskWorkflowHead), reviewer, "fail")
+			slot, input := f.TaskWorkflowRig.ReadTaskRetry(t, "join", "", produced, []string{failed.ID})
+			return f.TaskWorkflowRig, send(f.TaskWorkflowRig, http.MethodPost, "/tasks/"+url.PathEscape(slot)+"/take?return=true", input)
 		}},
 		{name: "the close of a release", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
