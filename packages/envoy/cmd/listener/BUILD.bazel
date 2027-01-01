@@ -1109,6 +1109,7 @@ go_test(
         "event_queue_gaps_test.go",
         "event_wait_ci_test.go",
         "event_wait_test.go",
+        "event_wait_tester_r2_test.go",
         "expiry_clock_test.go",
         "expiry_create_test.go",
         "expiry_facts_test.go",
@@ -2275,6 +2276,63 @@ go_test_part(
         }],
     })},
     services = [],
+)
+
+# keep
+go_test_part(
+    name = "listener_event_wait_r2_existing_test",
+    size = "small",
+    timeout = "moderate",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestEventWaitReturnsTheFirstMatchStoredSinceItsStart",
+            "TestEventWaitReadsANamedOnlyKindOnlyWhenTheSubjectNamesIt",
+            "TestEventWaitRefusesWhatNoWaitCanAnswer",
+            "TestEventWaitHoldsAnEdgeCallerToItsRepositories",
+            "TestEventWaitStopsAtDirectCredentialExpiry",
+            "TestEventWaitReadsACIKindFromTheCopyStream",
+            "TestEventWaitOnACIKindWithCopiesOff",
+            "TestEventWaitReportsADeniedCopyConsumerGrant",
+            "TestEventWaitRefusesAStartBeforeTheCopiesTheStreamRemoved",
+            "TestEventWaitHoldsAnEdgeCIWaitToTheCopysRepository",
+            "TestEventWaitRechecksTheBrokerGrantBeforeReleasingAnEvent",
+        ]),
+    ],
+    deadline = 180,
+    services = ["postgres"],
+    shared = True,
+    tags = ["manual"],
+)
+
+# keep
+go_test_part(
+    name = "listener_event_wait_r2_cli_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestR2CIWaitThroughTheRealBinary",
+            "TestR2CIRepairAndReceiptLanesWithTheirRealEnvelopes",
+            "TestR2CIWaitThroughGrantsWithoutTheCopyConsumer",
+            "TestR2RefusalsExitTwoThroughTheRealBinary",
+            "TestR2MalformedQueryOverARealConnection",
+            "TestR2AReplacedCopyStreamRefusesAnEarlierStart",
+        ]),
+    ],
+    data = _LISTENER_FIXTURES + ["//packages/daemon/cmd/legion"],
+    deadline = 240,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "legion",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/daemon/cmd/legion)",
+        }],
+    })},
+    services = ["postgres"],
 )
 
 # keep
