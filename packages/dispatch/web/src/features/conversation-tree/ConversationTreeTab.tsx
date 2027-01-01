@@ -66,6 +66,7 @@ import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import { withAnswered } from "./tree-answered";
 import {
   drawnItems,
   editedRow,
@@ -101,7 +102,7 @@ import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError, useConversationTree } from "./useConversationTree";
-import { type NodePlace, useNodeActs } from "./useNodeActs";
+import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
@@ -164,7 +165,7 @@ function ReadersTree({
     treeNow,
   });
   const lines = useClosedIssueLines(issueKey, keptLines, isClosed, read);
-  const { drop, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
+  const { drop, holdDatePicker, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
   const wroteBack = useRef<(row: string, text: string) => boolean>(() => false);
@@ -187,13 +188,16 @@ function ReadersTree({
       kind: "create",
       rows: [storedRowId(stored)],
     });
-  const stepped = useRef(new Set<string>());
+  const openings = useRef(new Map<string, readonly Opening[]>());
+  const untyped = useRef(new Set<string>());
+  const typesIn = useRef<(line: Line) => void>(() => undefined);
   edited.current = (line, edit, answer) => {
     const { stored } = line;
     if (stored === undefined || editedRow(line) === undefined) return;
-    const remember = !stepped.current.has(line.key);
-    stepped.current.add(line.key);
-    acts.edited(stored, edit, remember, answer);
+    const held = openings.current.get(line.key);
+    const of = held === undefined ? [openingBefore(edit)] : held;
+    if (held === undefined) openings.current.set(line.key, of);
+    acts.edited(stored, edit, of, answer);
   };
   const standing = useRef<readonly ConversationNode[]>([]);
   const answered = useNodesWithSentAnswers(read.nodes, reader);
@@ -208,8 +212,9 @@ function ReadersTree({
     return keepStanding(answered, standing.current, needed);
   }, [answered, lines.lines]);
   standing.current = nodes;
-  const tree = useMemo(() => assembleTree(nodes), [nodes]);
-  treeNow.current = tree;
+  const readTree = useMemo(() => assembleTree(nodes), [nodes]);
+  treeNow.current = readTree;
+  const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
@@ -605,11 +610,20 @@ function ReadersTree({
     const row = treeNow.current.rows.get(id);
     const line = row === undefined ? undefined : rowLine(row);
     if (line === undefined) return false;
-    stepped.current.add(line.key);
+    openings.current.set(line.key, []);
     writeLine(line, text);
     if (liveNow.current !== line.key) leaveLine(line.key);
     setCameBack(id);
     return true;
+  };
+  typesIn.current = (row) => {
+    const { key } = row;
+    if (!untyped.current.delete(key)) return;
+    const line = lineOf.get(key) ?? row;
+    const out = line.edit;
+    const now = out === undefined && !unsaved(line) ? undefined : openings.current.get(key);
+    const before = now === undefined && out !== undefined ? [openingBefore(out)] : now;
+    openings.current.set(key, [...(before ?? []), { from: line.text }]);
   };
   const leaveOpen = useRef(() => {});
   leaveOpen.current = () => {
@@ -643,7 +657,7 @@ function ReadersTree({
       const key = rowLineKey(row.id);
       const open = rowOfLineKey(liveNow.current ?? "");
       if (open !== undefined && open !== row.id) leaveRow(open);
-      stepped.current.delete(key);
+      untyped.current.add(key);
       liveNow.current = key;
       setSelected(row.id);
       reopenLine(key);
@@ -956,8 +970,11 @@ function ReadersTree({
       draft: (id: string, text: string) => {
         const row = treeNow.current.rows.get(id);
         const line = row === undefined ? undefined : rowLine(row);
-        if (line !== undefined) writeLine(line, text);
+        if (line === undefined) return;
+        typesIn.current(line);
+        writeLine(line, text);
       },
+      holdDatePicker: (id: string, open: boolean) => holdDatePicker(rowLineKey(id), open),
       leave: leaveRow,
       closeMenu: (id: string) => {
         setMenuRow((now) => (now === id ? null : now));
@@ -1014,6 +1031,7 @@ function ReadersTree({
       acts,
       deleteRow,
       focusRowSoon,
+      holdDatePicker,
       leaveRow,
       moveRow,
       openBeside,

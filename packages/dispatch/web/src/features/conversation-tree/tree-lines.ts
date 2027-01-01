@@ -1,6 +1,6 @@
 import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
-import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
+import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
 
@@ -27,10 +27,17 @@ export interface FrozenEdit extends FrozenWrite {
   readonly clashed?: Partial<LineWords>;
   readonly over: readonly LineWords[];
   readonly readAt?: number;
+  readonly secondTry?: true;
 }
 
 export interface Guess extends LineWords {
   readonly typedOver?: Partial<Record<keyof LineWords, true>>;
+}
+
+export interface Typed {
+  readonly by: string;
+  readonly at: number;
+  readonly left?: true;
 }
 
 export interface Line {
@@ -52,8 +59,10 @@ export interface Line {
   readonly clashedAt?: number;
   readonly failed?: string;
   readonly tried?: boolean;
-  readonly typedAt?: number;
+  readonly typed?: Typed;
   readonly respondsTo?: string;
+  readonly refusedOver?: readonly LineWords[];
+  readonly secondTry?: true;
 }
 
 export function isLineKey(id: string): boolean {
@@ -78,6 +87,10 @@ export function editedRow(line: Line): string | undefined {
   return line.key === rowLineKey(row) ? row : undefined;
 }
 
+export function revisionOf({ node }: TreeRow): string | undefined {
+  return node.kind === "comment" || node.kind === "ask" ? node.words_revision : node.revision;
+}
+
 export function rowLine(row: TreeRow): Line | undefined {
   const { kind, node } = row;
   if (kind === "answer" || kind === "constraint") return undefined;
@@ -90,7 +103,7 @@ export function rowLine(row: TreeRow): Line | undefined {
     return undefined;
   }
   const negative = node.kind === "check" ? node.attributes.negative_control : undefined;
-  const revision = isProposalKind(kind) ? node.revision : undefined;
+  const revision = revisionOf(row);
   return {
     after: null,
     key: rowLineKey(row.id),
@@ -335,7 +348,8 @@ export function withOpened(lines: readonly Line[], line: Line): readonly Line[] 
 }
 
 export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWords): Line {
-  const { after, key, negative, parent, savedNegative, savedText = "", text, typedAt } = line;
+  const { after, key, negative, parent, savedNegative, savedText = "", text, typed } = line;
+  const revision = line.stored?.revision;
   return {
     after,
     guess: wordsOf(guess),
@@ -345,9 +359,9 @@ export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWor
     parent,
     savedNegative,
     savedText,
-    stored: { id, kind },
+    stored: revision === undefined ? { id, kind } : { id, kind, revision },
     text,
-    typedAt,
+    typed,
   };
 }
 
@@ -520,11 +534,20 @@ export function editLineRequest(
 
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
   const id = encodeURIComponent(stored.id);
+  const named = stored.revision === undefined ? {} : { words_revision: stored.revision };
   if (stored.kind === "comment") {
-    return { body: { body: text.trim() }, method: "PATCH", path: `/api/v1/comments/${id}` };
+    return {
+      body: { body: text.trim(), ...named },
+      method: "PATCH",
+      path: `/api/v1/comments/${id}`,
+    };
   }
   if (stored.kind === "ask") {
-    return { body: { question: text.trim() }, method: "PATCH", path: `/api/v2/asks/${id}` };
+    return {
+      body: { question: text.trim(), ...named },
+      method: "PATCH",
+      path: `/api/v2/asks/${id}`,
+    };
   }
   return undefined;
 }
@@ -533,7 +556,13 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   if (typeof answer !== "object" || answer === null) return undefined;
   if (kind === "post" || kind === "question") {
     const id = Reflect.get(answer, "id");
-    return typeof id === "string" ? { id, kind: kind === "post" ? "comment" : "ask" } : undefined;
+    if (typeof id !== "string") return undefined;
+    const revision: unknown = Reflect.get(answer, "words_revision");
+    return {
+      id,
+      kind: kind === "post" ? "comment" : "ask",
+      ...(typeof revision === "string" ? { revision } : {}),
+    };
   }
   const nodes = Reflect.get(answer, "nodes");
   if (!Array.isArray(nodes)) return undefined;
@@ -549,12 +578,22 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   };
 }
 
+type KeptLine = Line & { readonly typedAt?: unknown };
+
+function withTyped({ typedAt, ...line }: KeptLine): Line {
+  if (typeof typedAt !== "number" || (line.typed?.at ?? Number.NEGATIVE_INFINITY) >= typedAt) {
+    return line;
+  }
+  return { ...line, typed: { at: typedAt, by: "" } };
+}
+
 export function linesOfKept(raw: string | null): readonly Line[] {
   if (raw === null) return [];
   try {
     const held: unknown = JSON.parse(raw);
     if (!Array.isArray(held)) return [];
-    return withoutRested((held as Line[]).filter((line) => isLineKey(line.key)));
+    const kept = (held as KeptLine[]).filter((line) => isLineKey(line.key));
+    return withoutRested(kept.map(withTyped));
   } catch {
     return [];
   }
