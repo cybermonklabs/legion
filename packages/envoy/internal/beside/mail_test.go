@@ -28,8 +28,9 @@ import (
 )
 
 const (
-	ownSession = "session-1"
-	stream     = "stream-1"
+	ownSession  = "session-1"
+	ownInstance = "instance-1"
+	stream      = "stream-1"
 )
 
 type inbox struct {
