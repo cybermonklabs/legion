@@ -53,6 +53,7 @@ const VIEWPORT = { height: 900, width: 1360 };
 const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
 const STILL_PX = 1;
+const SETTLED_FRAMES = 12;
 const AFTER_END_MS = 5_000;
 const DRAWING_MS = 9_000;
 
@@ -2368,7 +2369,13 @@ for (const { action, place, fits } of [
       if (!fits) {
         const answerDraft = opened.card.locator("[data-ask-answer]");
         await answerDraft.fill(words);
-        if (action === "Answer") await option.check();
+        if (action === "Answer") {
+          await option.check();
+          await expect(
+            opened.card.getByRole("button", { exact: true, name: "Clear selection" }),
+            "the pick draws Clear selection under the options"
+          ).toBeVisible();
+        }
         await answerDraft.evaluate((field: HTMLTextAreaElement) => {
           field.focus({ preventScroll: true });
           field.setSelectionRange(9, 15);
@@ -2386,6 +2393,12 @@ for (const { action, place, fits } of [
           timeout: DRAWING_MS,
         })
         .toBeLessThanOrEqual(STILL_PX);
+      await page.waitForFunction((run) => {
+        const frames = window.__mountedRewrite?.frames.slice(-run) ?? [];
+        return (
+          frames.length === run && frames.every((frame) => frame.scrollMax === frames[0]?.scrollMax)
+        );
+      }, SETTLED_FRAMES);
       await markMountedRewrite(page, "scroll through the held draft");
       await wheelMountedDecision(page, place, 10_000);
       await page.waitForFunction(
