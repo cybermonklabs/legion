@@ -210,7 +210,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	coverageCtx, cancelCoverage := context.WithTimeout(githubrate.WithCaller(ctx, AppCoverageCaller), time.Minute)
 	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	cancelCoverage()
-	r.pruneChangeLog(ctx)
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -325,12 +324,6 @@ func (r *Reconcile) pruneReceipts(ctx context.Context, now time.Time) {
 	}
 }
 
-func (r *Reconcile) pruneChangeLog(ctx context.Context) {
-	if _, err := PruneChanges(ctx, r.pool); err != nil {
-		slog.Error("dispatch delivery: prune the change log", "error", err)
-	}
-}
-
 func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 	ctx = githubrate.WithCaller(ctx, string(githubreads.DeliveryReconcile))
 	if r.withoutApp == nil {
@@ -355,7 +348,6 @@ func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 	r.pruneDeliveries(ctx, now)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
-	r.pruneChangeLog(ctx)
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	settings, err := GetSettings(ctx, r.pool)
 	switch {

@@ -128,7 +128,7 @@ _CONTROLS = [
         patch = "faults/" + fault + ".patch",
         services = [],
         target_compatible_with = ["@platforms//os:linux"],
-        test = ":copywrite_test",
+        test = ":copywrite_test_shard_1",
     )
     for fault, case, message in _CONTROLS
 ]
