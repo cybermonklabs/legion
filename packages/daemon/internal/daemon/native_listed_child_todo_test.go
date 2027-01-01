@@ -1058,3 +1058,178 @@ func checkListedTodoStopsReoffering(t *testing.T, w *workflowRuntime, queue *tas
 		}
 	}
 }
+
+func TestAListingReadmitsARootAfterASupersededTodo(t *testing.T) {
+	t.Parallel()
+	const listed = 7
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newNativeReadmitRig(t, []json.RawMessage{
+		nativeStatusMove(nativeReadmitKey, 5, person, "todo", nil),
+		nativeStatusMove(nativeReadmitKey, 6, session, "in_progress", nil),
+		nativeStatusMove(nativeReadmitKey, listed, session, "todo", nil),
+	}, nil)
+	summary := dispatch.IssueSummary{Key: nativeReadmitKey, Title: nativeReadmitKey, Status: "todo", Rank: "A",
+		HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed}
+	r.client.listed = []dispatch.IssueSummary{summary}
+	r.client.issues = map[string]dispatch.Issue{nativeReadmitKey: {
+		Key: nativeReadmitKey, Project: "LEGION", Title: nativeReadmitKey, Status: "todo", Rank: "A",
+		HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed,
+	}}
+	r.w.dispatch = heldChildLog{r.client}
+	root := r.issue()
+	entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: 1,
+		Checks: []record.WaitCheck{{ID: "c-root", When: "merge", Answer: "no result", Since: entered}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.LastDispatchSeq = 4
+	root.Phase, root.Status, root.DispatchStatus = phase.Verifying, "testing", "in_progress"
+	root.CloseWaitSince, root.CloseWait = &entered, wait
+	putOutboxIssue(t, r.w.pool, r.w.records, root)
+	r.queue.client = missedCancellationSnapshots{snapshot: dispatch.WorkflowSnapshot{
+		Issue: nativeReadmitKey, Project: "LEGION", Open: true, Status: "todo", Revision: listed,
+		Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+	}}
+
+	// Allow the listing to leave earlier events to the worker. A second listing must settle
+	// the last todo even if the worker skipped an earlier move.
+	ready := make(chan struct{})
+	r.queue.ready = ready
+	close(ready)
+	for pass := range 2 {
+		if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("after-superseded-todo-%d", pass),
+			intake.OwedPass{Since: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the issue worker finishes without a replay retry", func() bool {
+			r.queue.mu.Lock()
+			defer r.queue.mu.Unlock()
+			return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+		})
+	}
+	got := r.issue()
+	if got.Generation != 2 || got.ReadmittedSeq != listed || got.LastDispatchSeq != listed || got.StoppedBy != "" {
+		t.Fatalf("after two listings the root stands at generation %d, readmitted at %d, cursor %d, stopped by %q; want generation 2 at todo %d",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, listed)
+	}
+}
+
+func TestAListingReadmitsAClosedChildAfterAnInapplicableStop(t *testing.T) {
+	t.Parallel()
+	const listed = 7
+	parent := writeRoot
+	child := record.Issue{Key: writeChild, Parent: &parent, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+		Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B",
+		LastDispatchSeq: 4, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	r := newListedProofRig(t, []json.RawMessage{
+		listedProofNotice(5, 9),
+		listedProofMove(6, daemon, "in_progress", false),
+		listedProofMove(listed, daemon, "todo", false),
+	}, child, liveProofRoot())
+	for range 2 {
+		r.listing(listed, false)
+	}
+	got := r.child()
+	if got.Generation != 2 || got.ReadmittedSeq != listed || got.LastDispatchSeq != listed || got.StoppedBy != "" {
+		t.Fatalf("after two listings the closed child stands at generation %d, readmitted at %d, cursor %d, stopped by %q; want generation 2 at todo %d",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, listed)
+	}
+}
+
+func TestListedTodoReplayRunsBeforeANotificationAlreadyReading(t *testing.T) {
+	t.Parallel()
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newProbeRig(t, "in_progress", []probeMove{
+		{seq: 5, by: person, status: "todo"},
+		{seq: 6, by: session, status: "in_progress"},
+		{seq: 7, by: session, status: "todo"},
+	}, nil)
+	reading := make(chan struct{})
+	paused, finishRead := context.WithCancel(t.Context())
+	defer finishRead()
+	var first atomic.Bool
+	r.queue.prepare = func(ctx context.Context, _ string) error {
+		if first.Swap(true) {
+			return nil
+		}
+		close(reading)
+		select {
+		case <-paused.Done():
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if !r.queue.offer(t.Context(), nativeLifecycleHint(writeChild, 7), nil) {
+		t.Fatal("the issue worker refused the later todo")
+	}
+	testwait.Receive(t, "the later todo has entered the issue worker", reading)
+	listedTodoRig{t: t, w: r.w, queue: r.queue, seq: 7}.listed()
+	finishRead()
+	testwait.Eventually(t, "the issue worker finishes the notification and listed replay", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+	})
+	got := readIssue(t, r.w.pool, writeChild)
+	if got.Generation != 2 || got.ReadmittedSeq != 5 || got.LastDispatchSeq != 7 {
+		t.Fatalf("after replay beside the later todo the child stands at generation %d, readmitted at %d, cursor %d; want generation 2 from 5 at cursor 7",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
+	}
+}
+
+func TestAListingReadmitsAnUnboundChildAfterASupersededTodo(t *testing.T) {
+	t.Parallel()
+	const listed = 7
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	r := newProbeRig(t, "in_progress", []probeMove{
+		{seq: 5, by: session, status: "todo"},
+		{seq: 6, by: session, status: "in_progress"},
+		{seq: listed, by: daemon, status: "todo"},
+	}, nil)
+	r.snaps.snapshot.Parent = nil
+	for range 2 {
+		r.listing(listed)
+	}
+	got := readIssue(t, r.w.pool, writeChild)
+	if got.Generation != 2 || got.ReadmittedSeq != listed || got.LastDispatchSeq != listed || got.StoppedBy != "" {
+		t.Fatalf("after two listings the unbound child stands at generation %d, readmitted at %d, cursor %d, stopped by %q; want generation 2 at todo %d",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, listed)
+	}
+}
+
+// A listing can read a todo before Dispatch stores a stop after it. The last listed move applies as
+// its own notification does, so the worker also takes the stop stored after the listing.
+func TestAListedReplayTakesAStopStoredAfterTheListing(t *testing.T) {
+	t.Parallel()
+	const listed = 6
+	parent := writeRoot
+	child := record.Issue{Key: writeChild, Parent: &parent, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B",
+		LastDispatchSeq: 4, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newListedProofRig(t, []json.RawMessage{
+		listedProofMove(5, daemon, "in_progress", false),
+		listedProofMove(listed, session, "todo", false),
+		listedProofNotice(listed+1, 9),
+	}, child, liveProofRoot())
+	// The worker reads the issue at 7, after Dispatch stored the stop notice that the listing at 6 did not see.
+	r.snaps.at(listed+1, false)
+	listAndWaitForReplay(t, listedTodoRig{t: t, w: r.w, queue: r.queue, seq: listed}, 2)
+	got := r.child()
+	t.Logf("after the replay %s stands at generation %d, readmitted at %d, cursor %d, stopped by %q at %d",
+		writeChild, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, got.StopSeq)
+	if got.StoppedBy != listedProofSource || got.StopSeq != listed+1 {
+		t.Fatalf("after the replay of the history listed at %d, %s is stopped by %q at %d; want the stop of %s stored at %d",
+			listed, writeChild, got.StoppedBy, got.StopSeq, listedProofSource, listed+1)
+	}
+}

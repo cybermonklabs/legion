@@ -77,7 +77,10 @@ type taskIssueQueue struct {
 	pass                *rosterPass
 	retryReplays        []listedReplay
 	statusReplayRelists map[string]bool
-	retryAdmissions     map[string]bool
+	// statusReplayed is the listed revision through which the worker has passed each issue's listed
+	// status history (applyListedStatusReplay).
+	statusReplayed  map[string]int64
+	retryAdmissions map[string]bool
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -3137,12 +3140,21 @@ func (q *taskIssueQueue) offerListedStatusReplay(ctx context.Context, replay lis
 	}
 }
 
+// applyListedStatusReplay applies the listed status history one event at a time. Each event but the
+// last takes only the stops stored up to it, so a later stop cannot pass an earlier move. The last
+// event applies as its own notification does and takes each stop stored after it, also after the
+// listed revision. Once the worker has passed every event, the next listing at that revision decides
+// what the worker did not take (statusReplayed), as it does after the events.
 func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *listedReplay) error {
 	issue := replay.listed.Issue
 	behind := false
 	for len(replay.events) > 0 {
 		hint := replay.events[0]
-		if err := q.reconcileWithStopLimit(ctx, hint, hint.Revision); err != nil {
+		stopThrough := hint.Revision
+		if len(replay.events) == 1 {
+			stopThrough = 0
+		}
+		if err := q.reconcileWithStopLimit(ctx, hint, stopThrough); err != nil {
 			return fmt.Errorf("replay status event %d at revision %d: %w", hint.Event, hint.Revision, err)
 		}
 		if len(replay.events) == 1 {
@@ -3158,12 +3170,27 @@ func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *li
 	q.mu.Lock()
 	relist := q.statusReplayRelists[issue]
 	delete(q.statusReplayRelists, issue)
+	if q.statusReplayed == nil {
+		q.statusReplayed = make(map[string]int64)
+	}
+	q.statusReplayed[issue] = max(q.statusReplayed[issue], replay.listed.Revision)
 	q.mu.Unlock()
 	if relist || behind {
 		q.work.wakeIssueReconcile(issue)
 	}
 	return nil
 }
+
+// statusReplayedThrough reports whether the worker has passed the listed status history of issue
+// through revision. A listing at that revision then decides the todo itself: the worker took what it
+// could, and a second replay of the same history would change nothing and list the issue again.
+func (q *taskIssueQueue) statusReplayedThrough(issue string, revision int64) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	through, replayed := q.statusReplayed[issue]
+	return replayed && through >= revision
+}
+
 func (q *taskIssueQueue) deferAdmissionRead(issue string) {
 	q.mu.Lock()
 	if q.retryAdmissions == nil {
