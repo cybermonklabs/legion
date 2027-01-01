@@ -1211,6 +1211,7 @@ go_test(
         "interest_record_unreadable_write_test.go",
         "interest_removal_completion_test.go",
         "interest_row_held_test.go",
+        "interest_row_unread_list_test.go",
         "interest_subject_list_test.go",
         "interest_subject_query_test.go",
         "issuer_health_test.go",
