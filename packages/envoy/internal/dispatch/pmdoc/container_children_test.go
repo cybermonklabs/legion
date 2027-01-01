@@ -159,7 +159,7 @@ func TestWhichChildrenOfAContainerAreRead(t *testing.T) {
 			after := *before
 			after.Children = test.edit(slices.Clone(before.Children))
 
-			small, ok := containerOfChangedChildren(before, &after)
+			small, ok := new(PairReads).containerOfChangedChildren(before, &after)
 
 			if ok != (test.want != nil) {
 				t.Fatalf("the container is read in part: %t, want %t", ok, test.want != nil)
