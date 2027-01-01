@@ -1855,6 +1855,68 @@ describe("the time of a follow", () => {
     }
   );
 
+  describe("beside the time of another process's follow in the other spelling", () => {
+    const OWN_AT = FOLLOWED_AT;
+    const TAKEN_AT = FOLLOWED_AT + MINUTE_MS;
+    const ask = (turns: TopicTurns, at: number): void => {
+      const waiting = turns.wait([ISSUE], at);
+      turns.follow([ISSUE], at, waiting.turn);
+      waiting.end();
+    };
+    const followedAfter = (turns: TopicTurns, ...times: readonly number[]): readonly boolean[] =>
+      times.map((askedAt) => turns.isFollowedAfter(ISSUE, askedAt));
+
+    test.each([
+      ["is the time that counts where it is the later one", [TAKEN_AT]],
+      ["stays the time that counts where an earlier one comes after it", [TAKEN_AT, OWN_AT]],
+    ])("the other one %s, with its own rule for two clocks", (_what, taken) => {
+      const turns = createTopicTurns();
+      ask(turns, OWN_AT);
+      for (const at of taken) turns.takeOver(OTHER_ISSUE, at);
+      const last = TAKEN_AT + FOLLOW_CLOCK_ALLOWANCE_MS;
+      expect(followedAfter(turns, OWN_AT, last, last + 1)).toEqual([true, true, false]);
+    });
+
+    test("the own one counts where it is the later one, with its own rule for two clocks", () => {
+      const turns = createTopicTurns();
+      ask(turns, TAKEN_AT);
+      turns.takeOver(OTHER_ISSUE, TAKEN_AT - 1);
+      const first = TAKEN_AT - FOLLOW_CLOCK_ALLOWANCE_MS;
+      expect(followedAfter(turns, first - 1, first)).toEqual([true, false]);
+    });
+
+    test("the other one is no ask of this process", () => {
+      const turns = createTopicTurns();
+      turns.takeOver(OTHER_ISSUE, TAKEN_AT);
+      expect(turns.ownAskAt(ISSUE, OWN_AT)).toBeUndefined();
+      ask(turns, OWN_AT);
+      turns.takeOver(OTHER_ISSUE, TAKEN_AT);
+      expect(turns.ownAskAt(ISSUE, OWN_AT + 1)).toBe(OWN_AT);
+    });
+
+    test("a later ask of this process counts alone, also where its clock is behind, and a start's follow does not", () => {
+      const turns = createTopicTurns();
+      turns.takeOver(OTHER_ISSUE, TAKEN_AT);
+      turns.follow([ISSUE], 0);
+      expect(followedAfter(turns, OWN_AT)).toEqual([true]);
+      ask(turns, OWN_AT);
+      expect(followedAfter(turns, OWN_AT)).toEqual([false]);
+    });
+
+    test.each([
+      ["a removal", (turns: TopicTurns) => void turns.remove([ISSUE])],
+      ["a move to another session", (turns: TopicTurns) => turns.forgetFollowTimes()],
+    ])("%s forgets both, and a follow that is taken over after it counts", (_what, forget) => {
+      const turns = createTopicTurns();
+      ask(turns, OWN_AT);
+      turns.takeOver(OTHER_ISSUE, TAKEN_AT);
+      forget(turns);
+      expect(followedAfter(turns, OWN_AT - MINUTE_MS)).toEqual([false]);
+      turns.takeOver(OTHER_ISSUE, TAKEN_AT);
+      expect(followedAfter(turns, OWN_AT)).toEqual([true]);
+    });
+  });
+
   test("is forgotten with the session that made it, and its number and the wait for a late call stay", () => {
     let now = FOLLOWED_AT;
     const turns = createTopicTurns(() => now);

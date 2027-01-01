@@ -199,7 +199,7 @@ interface TopicWish {
   readonly leftAt?: number;
   readonly followedAt?: number;
   readonly asks?: readonly number[];
-  readonly isTakenOver?: true;
+  readonly takenOverAt?: number | undefined;
 }
 
 interface AskedFollow {
@@ -318,13 +318,14 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
           removed,
           followedAt: Math.max(Math.min(followedAt, latest), at),
           asks: [...asks.filter((ask) => ask <= latest), at].slice(-ASKS_KEPT),
+          takenOverAt: asked > followed ? undefined : wish.takenOverAt,
         });
       }
     },
     takeOver(topic, at) {
       const wish = wishFor(topic);
-      if (wish.followed > wish.removed) return;
-      open.wishes.set(interestOf(topic), { ...wish, followedAt: at, isTakenOver: true });
+      const takenOverAt = Math.max(wish.takenOverAt ?? at, at);
+      open.wishes.set(interestOf(topic), { ...wish, takenOverAt });
     },
     wait(named, at) {
       turn += 1;
@@ -404,20 +405,21 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     newest: () => turn,
     forgetFollowTimes() {
       const { wishes } = open;
-      for (const [interest, { followedAt: _, asks: __, ...wish }] of wishes)
+      for (const [interest, { followedAt: _, asks: __, takenOverAt: ___, ...wish }] of wishes)
         wishes.set(interest, wish);
     },
     isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,
     isLeftSince: (topic, turn) => (wishFor(topic).leftAt ?? 0) > turn,
     isFollowedAfter(topic, askedAt) {
-      const { followedAt = Number.NEGATIVE_INFINITY, isTakenOver } = wishFor(topic);
-      return isTakenOver === true
-        ? askedAt <= followedAt + FOLLOW_CLOCK_ALLOWANCE_MS
+      const never = Number.NEGATIVE_INFINITY;
+      const { followedAt = never, takenOverAt = never } = wishFor(topic);
+      return takenOverAt > followedAt
+        ? askedAt <= takenOverAt + FOLLOW_CLOCK_ALLOWANCE_MS
         : askedAt < followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
     ownAskAt(topic, leftAt) {
-      const { followedAt, asks, isTakenOver } = wishFor(topic);
-      return isTakenOver === true ? undefined : (asks?.find((at) => at >= leftAt) ?? followedAt);
+      const { followedAt, asks } = wishFor(topic);
+      return asks?.find((at) => at >= leftAt) ?? followedAt;
     },
     expectLateCall(sessionID, topics) {
       const { lateCallsUntil } = turnsOf(sessionID);

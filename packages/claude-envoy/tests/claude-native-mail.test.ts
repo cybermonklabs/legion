@@ -69,6 +69,7 @@ const QUESTION = "99999999-9999-4999-8999-999999999999"
 const KEPT = "77777777-7777-4777-8777-777777777777"
 const GIVEN_BACK = "88888888-8888-4888-8888-888888888888"
 const REMOVAL = "66666666-6666-4666-8666-666666666666"
+const LATER_REMOVAL = "66666666-6666-4666-8666-666666666667"
 const LISTED_AT = { logId: "log-a", listSeq: 1n, write: "write-a" }
 const LATER_QUESTIONS = 10
 const LATER_CARDS = 20
@@ -1563,6 +1564,81 @@ test.each(
   } finally {
     setSystemTime()
   }
+})
+
+describe("an issue's topic that another process of the session follows later in its other spelling", () => {
+  async function endsOnlyWithANewerRequest(
+    { give, shown }: CardPath,
+    run: NativeRun,
+    askedBefore: number,
+  ): Promise<void> {
+    const followed = issueTopicsOf(run)
+    expect(await give(run, removalNotice([FULL_ISSUE_TOPIC], askedBefore))()).toBe(shown)
+    expect(issueTopicsOf(run)).toEqual(followed)
+    const newer = removalNotice([FULL_ISSUE_TOPIC], Date.now() + 5_000)
+      .replaceAll(REMOVAL, LATER_REMOVAL)
+      .replaceAll("card-removal", "card-later-removal")
+    expect(await give(run, newer, 2, 2)()).toBe(shown)
+    expect(issueTopicsOf(run)).toEqual([])
+  }
+
+  test.each(
+    CARD_PATHS,
+  )("stays through a person's unsubscribe from before that follow, on $path", async (on) => {
+    const other = await startNative()
+    const own = await on.start(other.machine)
+    await tool(own, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const { length } = issueTopicsOf(own)
+    const betweenTheFollows = Date.now()
+    await tool(other, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+    await tool(own, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    expect(issueTopicsOf(own)).toHaveLength(2 * length)
+    await endsOnlyWithANewerRequest(on, own, betweenTheFollows)
+  })
+
+  test("stays through that unsubscribe where the time of that follow is saved late, and Envoy refuses the first spelling", async () => {
+    const [onRelay] = CARD_PATHS
+    if (onRelay === undefined) throw new Error("no path is the relay")
+    const other = await onRelay.start(await new Machine().create())
+    const own = await onRelay.start(other.machine)
+    await tool(own, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const older = issueTopicsOf(own)
+    await tool(other, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    const betweenTheFollows = Date.now()
+    const time = other.process.holdSave(
+      ({ kind, payload }) =>
+        kind === "relay-position" && payload.follows?.[FULL_ISSUE_TOPIC] !== undefined,
+    )
+    const following = tool(other, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+    await time.reached
+    await tool(own, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    expect(issueTopicsOf(own)).toHaveLength(2 * older.length)
+    time.letIn()
+    await following
+
+    await other.envoy.moveToNative()
+    await until("the native path to open", () => other.envoy.libraries.length > 0)
+    const refused = older.map((topic) => ({ topic, reason: "not_allowed" }))
+    await other.envoy.library.save({ refused })
+    await tool(own, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+    expect(issueTopicsOf(own)).toHaveLength(older.length)
+    await endsOnlyWithANewerRequest(onRelay, own, betweenTheFollows)
+  })
+})
+
+test("a person's unsubscribe from just after a follow on the native path ends the topic also where the process has read its saved follows on the relay since", async () => {
+  const run = await startNative()
+  await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+  const afterTheFollow = Date.now()
+  await run.envoy.moveToRelay()
+  await relayOpens(run.envoy)
+  await tool(run, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  expect(issueTopicsOf(run)).not.toEqual([])
+  const reply = "_INBOX.removal"
+  const raw = removalNotice([ISSUE_TOPIC], afterTheFollow)
+  run.envoy.relay.emitRelay(SESSION, { subject: legacyAgentSubject(SESSION), seq: 1, raw, reply })
+  expect(await run.envoy.relay.settled(reply)).toBe("done")
+  expect(issueTopicsOf(run)).toEqual([])
 })
 
 test("a session that a resume leaves stays at Envoy, and the next one takes its role and replaces none", async () => {

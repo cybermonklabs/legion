@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In Claude Code and Codex, where two processes of one session follow an issue's topic, each in its
+  own spelling, the topic stays when a person had asked in Dispatch to remove it before the later of
+  the two subscriptions. Before, the process that had subscribed first did not take the later time
+  of the other one into account, so the older request ended the topic in both spellings. A request
+  from after both subscriptions still ends it.
+time: 2027-01-01T23:30:00Z
+custom:
+  Issue: INFRA-9352
