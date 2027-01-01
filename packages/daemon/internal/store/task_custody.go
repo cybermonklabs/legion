@@ -757,14 +757,18 @@ func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (S
 }
 
 // EndLostTaskSession ends a launch whose session its claim gave up, at the time the claim gave it up.
-// It ends although its claim runs, since Dispatch refuses a second session on a launch.
+// Dispatch may be the only record of that session. In that case the launch must still be unbound and
+// the claim must have no live process. The end records the session so retirement can be retried.
 func (s *Store) EndLostTaskSession(ctx context.Context, saved SavedTaskLaunch, at time.Time) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = $5
-			from claims c where c.token = l.claim_token and c.issue = l.issue and l.session <> '' and l.session <> c.session
-			and l.session = c.abandoned_session->>'session' and l.ended_at is null
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = $5, session = $6
+			from (select token, issue, session, abandoned_session, `+claimMayRun+` as may_run
+				from claims where token = $7 for update) c
+			where c.token = l.claim_token and c.issue = l.issue and $6 <> '' and $6 <> c.session
+			and $6 = c.abandoned_session->>'session' and l.ended_at is null and l.prepared_pod is null
+			and (l.session = $6 or (l.session = '' and l.process_generation = 0 and l.process_locator is null and not c.may_run))
 			and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, at)
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, at, saved.Session, saved.Claim)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
