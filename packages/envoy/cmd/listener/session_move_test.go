@@ -1119,7 +1119,9 @@ func TestARestartWhoseCreateGotNoAnswerAsksAgain(t *testing.T) {
 			t.Parallel()
 			const session = "ses_create_unanswered"
 			calls := testnats.StartProxy(t, testnats.URL(t))
-			rig, fake := newRelayRigUnownedOn(t, relayRigClient(t, testnats.URL(t)), calls.URL(), relayPauseFirst, relayPauseMax), clocktest.New(time.Unix(0, 0))
+			fake, creates := clocktest.New(time.Unix(0, 0)), clocktest.New(time.Now())
+			consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, testnats.URL(t)), calls.URL(), calls.URL(), nil, []bus.ConnectOption{bus.WithClock(creates)})
+			rig := relayRigOver(t, consumers, calls.URL(), relayPauseFirst, relayPauseMax, nil)
 			rig.relays.clock = fake
 			records := followMoves(t, rig.sessionConsumerRig)
 			consumer := rig.registerInTheMiddleOfADelivery(t, session).Name
@@ -1140,6 +1142,11 @@ func TestARestartWhoseCreateGotNoAnswerAsksAgain(t *testing.T) {
 				t.Fatal("a restart whose create got no answer pulls")
 			}
 			create.Drop()
+			creates.Advance(time.Minute)
+			made := rig.deps.consumers.consumers
+			if _, err := made.Info(testwait.Context(t), session); !errors.Is(err, bus.ErrSessionConsumerNotFound) || made.CreateUnderWay(session) {
+				t.Fatalf("the read of the consumer = %v, want none, and its create to count as lost", err)
+			}
 
 			records.reads.fail.Store(c.fails)
 			if c.moves {
