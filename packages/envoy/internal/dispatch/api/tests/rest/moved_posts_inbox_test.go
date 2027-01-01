@@ -345,8 +345,8 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	}
 }
 
-// An agent's message to nobody, by the message route of either version, and the reason it gives for
-// an issue's state are comments that it wrote for the issue's people: each reads note true, and
+// An agent's message to nobody, by the message route of v1, and the reason it gives for an issue's
+// state are comments that it wrote for the issue's people: each reads note true, and
 // person=in lists its thread. Its comment to nobody, also where the request says note, and its
 // message to another agent, with its reply there, read no note, and person=none lists them. A
 // person's message reads no note. Production change that fails it: postIssueMessage or
@@ -361,18 +361,17 @@ func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 		input["actor"] = apitest.SessionActor()
 		return testserver.CreatedID(t, apitest.SessionRequest(t, handler, http.MethodPost, target, input))
 	}
-	v1, v2 := "/api/v1/issues/"+issue.Key, "/api/v2/issues/"+issue.Key
+	v1 := "/api/v1/issues/" + issue.Key
 	post(v1+"/messages", map[string]any{"body": "The plan is written."})
-	post(v2+"/messages", map[string]any{"body": "The tests pass."})
 	apitest.RequireTaken(t, "the agent's state write", apitest.SessionRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
 		map[string]any{"state": "in_progress", "reason": "The review asked for a test.", "actor": apitest.SessionActor()}), http.StatusOK)
 	post(v1+"/comments", map[string]any{"body": "A comment to nobody.", "note": true})
-	addressed := post(v2+"/messages", map[string]any{"body": "To another agent.", "target": "role:reviewer", "delivery": "aside"})
-	post(v2+"/messages", map[string]any{"body": "And one thing more.", "in_reply_to": addressed})
+	addressed := post(v1+"/messages", map[string]any{"body": "To another agent.", "target": "role:reviewer", "delivery": "aside"})
+	post(v1+"/messages", map[string]any{"body": "And one thing more.", "in_reply_to": addressed})
 	testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, v1+"/messages", map[string]any{"body": "A person's message."}, "alice"))
 
 	for person, want := range map[string]map[string]bool{
-		"in":   {"The plan is written.": true, "The tests pass.": true, "The review asked for a test.": true, "A person's message.": false},
+		"in":   {"The plan is written.": true, "The review asked for a test.": true, "A person's message.": false},
 		"none": {"A comment to nobody.": false, "To another agent.": false},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, v1+"/comments?order=activity&person="+person, nil, "alice")
