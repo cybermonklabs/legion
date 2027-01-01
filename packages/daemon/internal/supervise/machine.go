@@ -2585,12 +2585,16 @@ func (m *Machine) ForgetStartRow(row int64) {
 	delete(m.taskStartRows, row)
 }
 
-// TaskStartWaitOf is TaskStartWait for start row row: when it answers a wait, it marks the row as one that waited for
-// this claim's task start (WaitedForTaskStart).
+// TaskStartWaitOf is TaskStartWait for start row row: when it answers a wait for the claim's task start, it marks the
+// row as one that waited for that start (WaitedForTaskStart). It also answers a wait, with no mark, for a claim whose
+// launch the machine lost (launchDropped): the row runs again once the claim moves on, and asks for the start again.
 func (m *Machine) TaskStartWaitOf(row int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.taskStartAskStands() {
+		if m.launchDropped() {
+			return wait.Routine(errLaunchDropped)
+		}
 		return nil
 	}
 	if row != 0 {
@@ -2602,14 +2606,31 @@ func (m *Machine) TaskStartWaitOf(row int64) error {
 	return wait.Routine(errTaskStartAsked)
 }
 
+var errLaunchDropped = wait.Errorf("the claim is launching over its ended process, and a restart or a rebuild of its machine dropped that launch; " +
+	"the start waits for the machine's look at the ended process")
+
+// launchDropped reports whether the claim is launching over its ended process, with no death charged and nothing in
+// the machine's memory to make the launch: no wake waits and no relaunch is armed. waitOnMachine writes a claim queued
+// over its ended process launching while its wake waits (the wake pacing holds a start that the task roster's pass
+// handed back, say), and a daemon restart or a rebuild of the machine drops the wake and the handed-back start. Boot
+// relaunch takes such a claim neither as an unfinished launch (it records a process) nor as a recorded death. The
+// rebuilt machine's boot timer looks at the process (build, bootInterval), and the process's end queues an exact task
+// claim for the task roster again (taskProcessDied) or relaunches another claim. A start row that finished first would
+// leave the claim with no start, so the row waits, with no mark, and asks for the start again at its next run.
+func (m *Machine) launchDropped() bool {
+	c := m.claim
+	return c.State == StateLaunching && !c.ProcessEndedAt().IsZero() && !c.DeathCharged && m.wake == nil && m.relaunch == nil
+}
+
 // TaskStartWait tells a durable start caller (the outbox's start row) whether this exact task claim still asks the
 // task roster for a start (askTaskStart) that is still the machine's to make (taskStartAskStands). The caller keeps
 // its row open, as a routine wait, until the start is made or no longer stands. A start the roster's pass handed back
 // to the machine stands until a process starts, also while its launch waits (a pod's update round, a full launch
 // failure hold), but only while that launch is under way: an end of the claim's session that clears the launch ends
 // the start. The ask lives in the machine's memory, so a daemon restart or a rebuild of the machine drops it, but
-// not the row: boot recovery queues a claim whose launch made no process again (recoverUnfinishedTaskProcess), the row
-// runs again, and its retry starts the claim, which then holds the row's task (launchGated).
+// not the row: boot recovery queues a claim whose launch made no process again (recoverUnfinishedTaskProcess), the
+// boot timer's look at an ended process queues a claim written launching over it (launchDropped, TaskStartWaitOf), the
+// row runs again, and its retry starts the claim, which then holds the row's task (launchGated).
 func (m *Machine) TaskStartWait() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
