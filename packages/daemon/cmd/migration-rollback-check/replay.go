@@ -241,10 +241,17 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
+	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, nil)
+}
+
+// replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
+// the candidate-migrated one, and compares the runs. added holds each column that the candidate
+// migrations add, as <table>.<column>.
+func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
-	baseline, baselineErr := runReplayTests(out, tree, base, binary, "", pending)
+	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
-	migrated, migratedErr := runReplayTests(out, tree, base, binary, migrationsDir, pending)
+	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending)
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 

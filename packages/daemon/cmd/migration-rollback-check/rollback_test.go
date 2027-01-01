@@ -2008,6 +2008,167 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	}
 }
 
+// replayStandIn is the source of a test binary that stands in for each previous daemon package. Its
+// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement reads the integer columns of the
+// schema it runs on and runs one subtest named <table>.<column> for each, as 49.0.0's test reads them
+// from information_schema. It fails the subtest of a column it has no write for, as that test fails on
+// a column that a newer migration adds, and the subtest of a column whose write the schema refuses.
+// Each file it reads holds names for the untouched schema or for the candidate-migrated one, which
+// LEGION_ROLLBACK_MIGRATIONS tells apart. The two old catalog assertions fail if they run.
+var replayStandIn = `package standin
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+func names(t *testing.T, file string) []string {
+	schema := "untouched"
+	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
+		schema = "candidate-migrated"
+	}
+	contents, err := os.ReadFile(file + "." + schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(contents))
+}
+
+func TestOldRead(t *testing.T) {
+	fmt.Fprintln(os.Stderr, "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7")
+	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
+		fmt.Println(` + strconv.Quote(replayCloneLine) + `)
+	}
+}
+
+func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T) {
+	refused := map[string]bool{}
+	for _, column := range names(t, "refused") {
+		refused[column] = true
+	}
+	for _, column := range names(t, "columns") {
+		t.Run(column, func(t *testing.T) {
+			switch {
+			case column != "claims.deaths":
+				t.Fatalf("%s is an integer column of a claim write with no write in this test", column)
+			case refused[column]:
+				t.Fatalf("the schema refused the write of %s", column)
+			}
+		})
+	}
+}
+
+func TestMigrateAppliesNothingASecondTime(t *testing.T) {
+	t.Fatal("the replay ran an old catalog assertion")
+}
+
+func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
+	t.Fatal("the replay ran an old catalog assertion")
+}
+`
+
+// TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun runs replaySchemas over the replayStandIn
+// test binary. On the candidate-migrated schema the replay leaves out each subtest that names, as
+// <table>.<column>, a column that the candidate migrations add, when no subtest of that name ran on the
+// untouched schema: the previous daemon cannot know that column, and its subtest has nothing to be
+// compared with. The replay says so in its output. It still refuses a failure on a column both schemas
+// have, a subtest with no untouched result that names no column the candidate adds, and a failure on a
+// column that the candidate adds but the untouched schema already has. It runs no old catalog assertion.
+func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
+	t.Parallel()
+	module := t.TempDir()
+	for name, source := range map[string]string{"go.mod": "module standin\n\ngo 1.22\n", "doc.go": "package standin\n", "standin_test.go": replayStandIn} {
+		if err := os.WriteFile(filepath.Join(module, name), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standIn := filepath.Join(t.TempDir(), "standin.test")
+	build := exec.Command("go", "test", "-c", "-o", standIn, ".")
+	build.Dir, build.Env = module, append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build the stand-in test binary: %v", err)
+	}
+	binary, err := os.ReadFile(standIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const test = replayModule + "internal/store/TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement"
+	failed := func(name string) string { return "previous daemon test failed after the candidate migrations: " + name }
+	for _, tc := range []struct {
+		name string
+		// untouched and migrated are the store package's integer columns on each schema; refused names
+		// each column whose write the candidate-migrated schema refuses.
+		untouched, migrated, refused string
+		added                        []string
+		wantRefusals                 []string
+		wantNotRun                   []string
+	}{
+		{name: "a subtest named for an integer column the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak", added: []string{"claims.architect_exit_streak"},
+			wantNotRun: []string{"claims.architect_exit_streak"}},
+		{name: "a failure on a column both schemas have",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak", refused: "claims.deaths", added: []string{"claims.architect_exit_streak"},
+			wantRefusals: []string{failed(test), failed(test + "/claims.deaths")}, wantNotRun: []string{"claims.architect_exit_streak"}},
+		{name: "a subtest with no untouched result that names no column the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.other", added: []string{"claims.architect_exit_streak"},
+			wantRefusals: []string{failed(test), "UNKNOWN: " + test + "/claims.other has no untouched result"}, wantNotRun: []string{"claims.architect_exit_streak"}},
+		{name: "a failure on a column the candidate adds that the untouched schema already has",
+			untouched: "claims.deaths", migrated: "claims.deaths", refused: "claims.deaths", added: []string{"claims.deaths"},
+			wantRefusals: []string{failed(test), failed(test + "/claims.deaths")}},
+		{name: "no column the candidate adds", untouched: "claims.deaths", migrated: "claims.deaths"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree, buildDir := t.TempDir(), t.TempDir()
+			for _, pkg := range replayPackages {
+				dir := filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				files := map[string]string{"columns.untouched": "", "columns.candidate-migrated": "", "refused.untouched": "", "refused.candidate-migrated": ""}
+				if filepath.Base(pkg) == "store" {
+					files["columns.untouched"], files["columns.candidate-migrated"], files["refused.candidate-migrated"] = tc.untouched, tc.migrated, tc.refused
+				}
+				for name, contents := range files {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := testexec.WriteFile(filepath.Join(buildDir, filepath.Base(pkg)+".test"), binary, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out strings.Builder
+			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, tc.added)
+			var refusals []string
+			if err != nil {
+				for line := range strings.SplitSeq(err.Error(), "\n") {
+					if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "--- ") {
+						refusals = append(refusals, line)
+					}
+				}
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(refusals)), slices.Sorted(slices.Values(tc.wantRefusals))) {
+				t.Errorf("replaySchemas refused %q, want %q\nerror: %v", refusals, tc.wantRefusals, err)
+			}
+			for _, column := range tc.wantNotRun {
+				want := "Subtests named " + column + " not covered: the candidate migrations add that column, and no subtest of that name ran on the untouched v49.0.0 schema\n"
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output does not say %q:\n%s", want, out.String())
+				}
+			}
+			if got := strings.Count(out.String(), "Subtests named "); got != len(tc.wantNotRun) {
+				t.Errorf("output names %d left-out subtests, want %d:\n%s", got, len(tc.wantNotRun), out.String())
+			}
+			if strings.Contains(out.String(), "the replay ran an old catalog assertion") {
+				t.Errorf("the replay ran an old catalog assertion:\n%s", out.String())
+			}
+		})
+	}
+}
+
 // TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites reads the file that rollbackReplayDatabase
 // appends to. Each line must be one name that testdb.RandomName draws; any other content, a last
 // line without its newline, or a missing file stops the replay.
