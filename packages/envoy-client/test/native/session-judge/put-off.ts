@@ -1,12 +1,11 @@
 import { isToldByList } from "./answer-gaps";
+import { isOnlyLive, isUnfit } from "./delivery";
 import { type Facts, PUT_OFF_MS } from "./facts";
 import { gapName } from "./host";
 import type { Seen } from "./judge";
 
-function inMemory(
-  { copies, forgottenThrough, heard, link, passed, putOff, rights, settled, store }: Facts,
-  { host }: Seen
-): readonly string[] {
+function inMemory(facts: Facts, { copies: stored, host }: Seen): readonly string[] {
+  const { copies, forgottenThrough, heard, link, passed, putOff, rights, settled, store } = facts;
   const first = new Map<string, bigint>();
   for (const { copy, isPast, link: cameOn, store: own } of copies) {
     const { message_id: id, seq } = copy;
@@ -20,6 +19,7 @@ function inMemory(
       last.rights !== rights ||
       (last.call ?? 0) < forgottenThrough ||
       (host.handled.has(id) && !putOff.has(id)) ||
+      (isOnlyLive(facts, id) && stored.some((one) => one.id === id && isUnfit(one, host))) ||
       [host.refused, passed, settled].some((done) => done.has(id))
     )
       continue;
@@ -36,7 +36,8 @@ export const isGap = (name: string): boolean => name.startsWith("gap/");
  * has not open, so one that is open can stand on either side of a copy that was put off since. It need not stand before a copy of an
  * earlier page, and it may wait with a later gap until the 5 seconds of that one are over. Where the reading begins anew, no copy
  * comes again before its page. The library does not know what another program of the host has handled, so such a copy that was put
- * off here holds what stands behind it too. */
+ * off here holds what stands behind it too. A message that has only come live is refused once the host takes its mode no
+ * more, so it does not come again. */
 export function putOffDemands(facts: Facts, seen: Seen, hostCalls: number): readonly string[] {
   const { droppedThrough, ending, gaps, heard, page, pageThrough, putOff } = facts;
   const { host, now } = seen;

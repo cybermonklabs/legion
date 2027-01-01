@@ -49,7 +49,8 @@ function right(mail: (call: Call) => Answer = () => ({ result: page() })): Servi
 function play(
   rig: Rig,
   service: Service,
-  until = Infinity
+  until = Infinity,
+  word: "handled" | "never" = "handled"
 ): { readonly calls: Call[]; readonly answered: number } {
   const open = new Set(rig.state.attempts.map(({ call }) => call));
   const calls = rig.acts.filter((act): act is Call => act.kind === "call" && open.has(act.call));
@@ -64,7 +65,7 @@ function play(
         calls.push(act);
         out.push({ at: rig.now + ANSWER_MS, call: act });
       } else if (act?.kind === "give")
-        rig.event({ kind: "word", call: act.call, word: "handled" }).run();
+        rig.event({ kind: "word", call: act.call, word }).run();
       else if (act?.kind === "whole")
         rig.event({ kind: "whole", words: [{ id: "host", topic: T, kind: "follow" }] }).run();
       saveAll(rig);
@@ -166,39 +167,29 @@ describe("calls whose answers settle nothing", () => {
     const rig = idle();
     saveAll(rig);
     takenOff(rig);
-    play(rig, twoAnswers(), 10 * MINUTE);
+    play(rig, otherTopicsLater(), 10 * MINUTE);
     const lines = () =>
       rig.acts.filter((act) => act.kind === "line" && act.what.includes("calls go slower"));
     expect(lines()).toHaveLength(1);
     reconnect(rig);
     takenOff(rig);
-    play(rig, twoAnswers(), rig.now + 10 * MINUTE);
+    play(rig, otherTopicsLater(), rig.now + 10 * MINUTE);
     expect(lines()).toHaveLength(2);
   });
 });
 
-const higher =
-  (copies: (n: number) => readonly ReturnType<typeof copy>[], more: boolean) => (): Service => {
-    let n = 5;
-    return right(() => ({ result: page(copies(++n), BigInt(n), { more }) }));
-  };
+test("pages with a higher number each time that say no more are asked for at most 88 times in a minute", () => {
+  let n = 5;
+  const rig = idle();
+  saveAll(rig);
+  beat(rig, known(9_999n));
+  const service = right(() => ({ result: page([], BigInt(++n)) }));
+  const { calls } = play(rig, service, rig.now + MINUTE);
+  const reads = calls.filter(({ request }) => request.verb === "mail");
+  expect(reads.length).toBeLessThanOrEqual(88);
+});
 
-test.each([
-  ["no copy, and none says more", higher(() => [], false)],
-  ["one known message", higher((n) => [copy(n, { message_id: "known" })], true)],
-])(
-  "pages with a higher number each time are asked for at most 88 times in a minute: %s",
-  (_name, service) => {
-    const rig = idle();
-    saveAll(rig);
-    beat(rig, known(9_999n));
-    const { calls } = play(rig, service(), rig.now + MINUTE);
-    const reads = calls.filter(({ request }) => request.verb === "mail");
-    expect(reads.length).toBeLessThanOrEqual(88);
-  }
-);
-
-test("a page without a copy settles something where its mailbox had a page before, with a lower number", () => {
+test("a page that says more settles something where its mailbox had a page before, with a lower number", () => {
   const rig = idle();
   saveAll(rig);
   const spent = () => rig.state.bound.spentTo.mail ?? 0;
@@ -316,30 +307,39 @@ describe("a right service is never held back", () => {
     expectFree(rig, 0, played);
   });
 
-  test("a message behind 20,000 copies that the rights hide is read as fast as the pages come", () => {
-    const hidden = 20_000;
+  test.each([
+    ["20,000 copies that the rights hide", 20_000, 100, () => []],
+    ["500 copies that the rights hide, one to a page,", 500, 1, () => []],
+    [
+      "300 copies of one message, one to a page,",
+      300,
+      1,
+      (n: number) => [copy(n, { message_id: "one" })],
+    ],
+  ])("a message behind %s is read as fast as the pages come", (_name, before, step, copies) => {
     const rig = idle();
     saveAll(rig);
-    beat(rig, known(BigInt(hidden + 1)));
+    beat(rig, known(BigInt(before + 1)));
     const played = play(
       rig,
       right(({ request }) => {
         if (request.verb !== "mail") throw new Error("no read");
-        const from = Number(request.request.after.get(session) ?? 0n);
+        const next = Number(request.request.after.get(session) ?? 0n) + step;
         return {
           result:
-            from < hidden
-              ? page([], BigInt(Math.min(from + 100, hidden)), { more: true })
-              : page([copy(hidden + 1)]),
+            next <= before
+              ? page(copies(next), BigInt(next), { more: true })
+              : page([copy(before + 1)]),
         };
       })
     );
-    expect(messages(rig)).toEqual([`m${hidden + 1}`]);
-    expect(rig.state.mailbox.answered?.seq).toBe(BigInt(hidden + 1));
+    expect(messages(rig).filter((id) => id !== "one")).toEqual([`m${before + 1}`]);
+    expect(rig.state.mailbox.answered?.seq).toBe(BigInt(before + 1));
     const count = (verb: string) =>
       played.calls.filter(({ request }) => request.verb === verb).length;
-    expect(count("mail")).toBe(201);
+    expect(count("mail")).toBe(before / step + 1);
     expect(count("receipt")).toBeGreaterThan(64);
+    expect(rig.acts.filter(({ kind }) => kind === "tell" || kind === "line")).toEqual([]);
     expectFree(rig, 0, played);
   });
 
@@ -357,9 +357,30 @@ describe("a right service is never held back", () => {
         result: page(copies, BigInt(from + copies.length), { more: from + copies.length < 256 }),
       };
     });
-    const played = play(rig, pages);
+    const played = play(rig, pages, Infinity, "never");
     expect(played.calls.filter(({ request }) => request.verb === "refuse")).toHaveLength(256);
     expectFree(rig, 0, played);
+  });
+
+  test("256 messages that the host turns away beside lists that go round are refused at once, and the lists stay slow", () => {
+    const rig = idle();
+    saveAll(rig);
+    takenOff(rig);
+    play(rig, otherTopicsLater(), 2 * MINUTE);
+    expect(isHeld(rig)).toBe(true);
+    const from = rig.now;
+    beat(rig, known(256n));
+    const lists = otherTopicsLater();
+    const other = right(onePerPage(256));
+    const { calls } = play(
+      rig,
+      (call) => (call.request.verb === "list" ? lists(call) : other(call)),
+      from + MINUTE,
+      "never"
+    );
+    const count = (verb: string) => calls.filter(({ request }) => request.verb === verb).length;
+    expect(count("refuse")).toBe(256);
+    expect(count("list")).toBeLessThanOrEqual(25);
   });
 
   test("a new connection has the whole row again, for all that is owed after a round without an end", () => {
