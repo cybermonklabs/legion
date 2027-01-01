@@ -314,7 +314,7 @@ func New(cfg Config) (*Client, error) {
 	if oauthwire.ValidProjects(cfg.Projects) != nil {
 		return nil, fmt.Errorf("brokerclient: the projects to trade for are not at most %d project keys, sorted and each named once", oauthwire.MaxProjects)
 	}
-	if _, device := cfg.Subject.(*DeviceLoginIdentity); device && cfg.Session == "" {
+	if _, device := cfg.Subject.(*DeviceLoginIdentity); device && cfg.Session == "-" {
 		thumbprint, err := proof.Thumbprint(&cfg.Key.PublicKey)
 		if err != nil {
 			return nil, err
