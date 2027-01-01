@@ -162,9 +162,7 @@ const AskReply = memo(function AskReply({
     >
       <div className={textPrimaryOnSurfaceMuted}>{words}</div>
       {failures}
-      <p
-        className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
-      >
+      <p className={`mt-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
         {}
         <span>
           <AgentName actor={comment.author} inline />
@@ -254,7 +252,7 @@ export function UnsentBox({
   }
   return (
     <div
-      className={`rounded-xl border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
+      className={`rounded-lg border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
       data-testid={testId}
     >
       <p className={`text-xs ${ON_PAGE.quiet}`}>{why}</p>
