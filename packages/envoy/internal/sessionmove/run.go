@@ -760,6 +760,10 @@ func (r *run) writeOnce(ctx context.Context, record native.Transfer) (uint64, En
 	if wrote == nil || isRecordFault(wrote) {
 		return revision, Entry{}, wrote
 	}
+	if !errors.Is(wrote, ErrRevision) {
+		r.unsure = true
+		return 0, Entry{}, wrote
+	}
 	entry, err := r.Records.Read(limited, r.Session)
 	if err == nil && entry.Revision == r.revision {
 		err = wrote
