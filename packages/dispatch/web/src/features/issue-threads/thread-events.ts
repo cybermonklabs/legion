@@ -1,8 +1,7 @@
+import type { DispatchEvent } from "@legion/contracts";
 import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
-
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import type { DispatchEvent } from "../../api/types";
 
 export const EVENTS_PAGE = 200;
 
