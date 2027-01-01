@@ -33,6 +33,7 @@ import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
+import { isDecisionAsk } from "../inbox/ask-decision";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
@@ -155,6 +156,7 @@ export interface IssueThreadList {
   readonly error: boolean;
   readonly failure: unknown;
   readonly left: number | undefined;
+  readonly listed: ReadonlyMap<string, AskRead>;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => Promise<unknown>) | undefined;
@@ -356,6 +358,24 @@ export function useIssueThreads(
       ),
     [asks.data, issue, section]
   );
+  const listed = useMemo(
+    () =>
+      new Map(
+        (asks.data?.pages ?? []).flatMap((page) =>
+          (page.threads ?? []).flatMap((row) => {
+            const { last_activity_at: _activity, last_reply: _reply, thread, ...ask } = row;
+            return thread === undefined ||
+              thread === null ||
+              ask.kind === "approval" ||
+              (ask.approval !== undefined && ask.approval !== null) ||
+              isDecisionAsk(ask)
+              ? []
+              : [[ask.id, { ...thread, ask }] as const];
+          })
+        )
+      ),
+    [asks.data]
+  );
   const waiting = useMemo(
     () =>
       replyRows === undefined || inboxRows === undefined
@@ -502,6 +522,7 @@ export function useIssueThreads(
     error: failed,
     failure: errorWorthRetry(failedReads.map((read) => firstPageError(read) ?? read.error)),
     left: olderUnread ? undefined : drawnLeft,
+    listed,
     loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
     more:
