@@ -66,6 +66,34 @@ func TestAWriteToATargetItsCallerDoesNotSee(t *testing.T) {
 		requireCall(t, naming, "dispatch_issue_update", map[string]any{"issue": apitest.WriteIssueTitled, "parent": apitest.WriteIssuePrivate},
 			apitest.CallRefused("PARENT_INPUT"))
 	})
+	t.Run("a closed issue and a deleted document of a project its caller does not read", func(t *testing.T) {
+		owner := rig.Class(t, "browser")
+		requireCall(t, owner, "dispatch_artifact", map[string]any{"issue": apitest.WriteIssuePrivate, "name": "gone.md", "content": "alpha"}, apitest.CallTaken())
+		deleted := rig.RowID(t, `select id::text from artifacts where issue_key = '`+apitest.WriteIssuePrivate+`' and name = 'gone.md'`)
+		apitest.MarkDeleted(t, rig.Database, deleted, 1)
+		requireCall(t, owner, "dispatch_issue_update", map[string]any{"issue": apitest.WriteIssuePrivate, "status": "done"}, apitest.CallTaken())
+		testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+		outsider := browserClassOf(t, "browser-outsider", apitest.UnlistedPerson, rig)
+		for _, write := range []struct {
+			command, argument string
+			pair              hiddenTargetPair
+			arguments         map[string]any
+			owner             apitest.CallWant
+		}{
+			{"dispatch_artifact", "issue", hiddenTargetPair{hidden: apitest.WriteIssuePrivate, missing: apitest.MissingIssue},
+				map[string]any{"name": "more.md", "content": "# More"}, apitest.CallRefused("ISSUE_CLOSED")},
+			{"dispatch_doc_edit", "artifact", hiddenTargetPair{hidden: deleted, missing: writeMissingID},
+				map[string]any{"ops": matrixEditOps}, apitest.CallRefused("ARTIFACT_DELETED")},
+		} {
+			of := func(target string) map[string]any {
+				return mergeMap(write.arguments, map[string]any{write.argument: target})
+			}
+			requireCall(t, owner, write.command, of(write.pair.hidden), write.owner)
+			requireCall(t, outsider, write.command, of(write.pair.hidden), targetHidden)
+			requireHiddenMissingPair(t, write.command, write.pair, rig.MakeCall(t, outsider, write.command, of(write.pair.hidden), nil),
+				rig.MakeCall(t, outsider, write.command, of(write.pair.missing), nil))
+		}
+	})
 }
 
 const (
