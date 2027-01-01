@@ -78,6 +78,8 @@ func TestEachDecoderTellsAWrongKindOfValueWithNoGoName(t *testing.T) {
 			"INVALID_JSON", "invalid JSON body: parent block link must be a string"},
 		{"a parent approval's links", token("words-session"), http.MethodPost, v2Issue + "/parent-approvals", `{"spec_version":1,"divides":[]}`,
 			"INVALID_JSON", "invalid JSON body: parent block links must be a JSON object"},
+		{"a markdown of the wrong kind", person, http.MethodPost, "/api/v2/markdown-round-trips", `{"markdown":1234}`,
+			"INVALID_JSON", "invalid JSON body: markdown takes a string, not a number"},
 		{"a file of the wrong kind", person, http.MethodPost, "/api/v2/markdown-file-round-trips", `{"file":1234}`,
 			"INVALID_JSON", "invalid JSON body: file takes base64 text, not a number"},
 		{"a file that is no base64", person, http.MethodPost, "/api/v2/markdown-file-round-trips", `{"file":"aGVsbG8!"}`,
