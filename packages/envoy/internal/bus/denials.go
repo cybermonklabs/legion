@@ -1194,7 +1194,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			replyRefused = refusals.replyRefusal(reply)
 		}
 		if replyRefused != nil && lastRead {
-			return nil, refusals.answerOnceHeard(ctx, nc, reply, subject, replyRefused)
+			return nil, replyRefused
 		}
 		select {
 		case answer := <-replies:
