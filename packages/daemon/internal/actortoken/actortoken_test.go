@@ -1,6 +1,7 @@
 package actortoken
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -331,6 +332,38 @@ func TestVerify(t *testing.T) {
 			t.Fatalf("50 tokens with unknown key IDs, one a second, caused %d key-set fetches; want 1 to %d", sequential, bound)
 		}
 		t.Logf("key-set fetches: 1 for 50 concurrent unknown key IDs, %d for 50 sequential ones over 50s (bound %d)", sequential, bound)
+	})
+
+	t.Run("a cached key verifies while another token's unknown key waits for its fetch", func(t *testing.T) {
+		f := setup(t)
+		raw := mint(t, es, actorClaims(f.idp.url(), start))
+		accepted(t, f.verifier, raw)
+		entered, release := f.idp.holdKeySets(t)
+		f.clock.Advance(keySetRefetchSpacing)
+		unknown := mint(t, stranger.withKID("es-unknown"), actorClaims(f.idp.url(), start))
+		waited := make(chan error, 1)
+		go func() {
+			_, err := f.verifier.Verify(t.Context(), unknown, launcherAudience)
+			waited <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the unknown key's fetch has not reached the issuer after 10s")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		actor, err := f.verifier.Verify(ctx, raw, launcherAudience)
+		if err != nil {
+			t.Fatalf("a token whose key is cached waited for the fetch another token's unknown key started: %v", err)
+		}
+		if actor.UID != actorUID {
+			t.Fatalf("Verify returned %+v; want the actor %s", actor, actorUID)
+		}
+		release()
+		if err := <-waited; !errors.Is(err, ErrUnknownKey) {
+			t.Fatalf("the token with the unknown key: Verify returned %v after its fetch; want %q", err, ErrUnknownKey)
+		}
 	})
 
 	t.Run("a key the issuer removes stops verifying once the cached set is five minutes old", func(t *testing.T) {
@@ -754,6 +787,9 @@ type issuerServer struct {
 
 	discoveries atomic.Int32
 	keySets     atomic.Int32
+
+	keySetHold    chan struct{}
+	keySetEntered chan struct{}
 }
 
 func newIssuerServer(t *testing.T, ca *testCA, keys ...signingKey) *issuerServer {
@@ -836,8 +872,30 @@ func (s *issuerServer) serveKeySet(w http.ResponseWriter, _ *http.Request) {
 	s.keySets.Add(1)
 	s.mu.Lock()
 	set := jose.JSONWebKeySet{Keys: append([]jose.JSONWebKey(nil), s.keys...)}
+	hold, entered := s.keySetHold, s.keySetEntered
 	s.mu.Unlock()
+	if hold != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-hold
+	}
 	writeJSON(w, set)
+}
+
+// holdKeySets makes each key-set request wait until release: entered gets a value when one
+// arrives. The test's cleanup releases them, before the server closes.
+func (s *issuerServer) holdKeySets(t *testing.T) (entered <-chan struct{}, release func()) {
+	t.Helper()
+	hold, arrived := make(chan struct{}), make(chan struct{}, 1)
+	s.mu.Lock()
+	s.keySetHold, s.keySetEntered = hold, arrived
+	s.mu.Unlock()
+	var once sync.Once
+	release = func() { once.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	return arrived, release
 }
 
 func writeJSON(w http.ResponseWriter, value any) {
