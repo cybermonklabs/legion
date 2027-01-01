@@ -907,6 +907,42 @@ for (const under of PAGES) {
       console.log(`at ${width} px in ${drawn} Back after o reached the list and put the row back`);
     });
   }
+
+  // SLOW(>=2s): it seeds a document and twenty threads, and follows o out of the reading view and back.
+  test(`on ${under.name} on a phone at 390 px, Enter on a row, o from its open thread, Back and Back to the issue's threads put the row where it stood @phone`, async ({
+    page,
+  }) => {
+    test.slow();
+    const seeded = await seedMany();
+    const threads = under.threads(seeded.key);
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threads);
+    await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+      "data-issue-threads",
+      "single"
+    );
+    const later = replyRowId(seeded.later);
+    const row = threadsRow(page, later);
+    await walkToThread(page, later);
+    await expectInView(row, "the row before Enter");
+    const top = await topOf(row);
+    await page.keyboard.press("Enter");
+    await expect(readingViewOf(page, later), "Enter opened the row's thread").toBeVisible();
+    await page.keyboard.press("o");
+    await expectCommentLanded(page, seeded);
+    await page.goBack();
+    await expect(readingViewOf(page, later), "Back returned to the open thread").toBeVisible();
+    await readingView(page)
+      .getByRole("button", { exact: true, name: "Back to the issue's threads" })
+      .click();
+    await expect(readingView(page)).toHaveCount(0);
+    await expectInView(row, "the row the reader left");
+    const back = await topOf(row);
+    expect(
+      Math.abs(back - top),
+      `the row stood at ${top} px and is back at ${back} px`
+    ).toBeLessThanOrEqual(4);
+  });
 }
 
 for (const [conversation, reader] of INBOX_READERS) {
