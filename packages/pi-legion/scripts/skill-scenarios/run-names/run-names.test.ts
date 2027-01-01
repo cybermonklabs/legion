@@ -39,6 +39,7 @@ test("run-fields.ts reads the owner cases that the contracts read, and loads onl
 
 test("run-fields.ts refuses each owner case list whose names the contracts refuse", () => {
   const valid = OWNER_CASES[0];
+  const malformedIssue = valid.issue.replace("-", "");
   expect(ownerCaseNames("valid", [valid])).toEqual([valid.case]);
   for (const list of [
     {},
@@ -51,12 +52,17 @@ test("run-fields.ts refuses each owner case list whose names the contracts refus
     [{ ...valid, case: "Madeup" }],
     [{ ...valid, case: "9lives" }],
     [{ ...valid, case: "different" }],
-    [{ ...valid, issue: "INFRA5690" }],
+    [{ ...valid, issue: malformedIssue, plans: [malformedIssue, ...valid.plans.slice(1)] }],
     [{ ...valid, set: "unrecognized" }],
   ]) {
     expect(() => OwnerCases.parse(list)).toThrow();
     expect(() => ownerCaseNames("refused", list)).toThrow("refused");
   }
+  const b3 = { issue: "INFRA-493", set: "b3" };
+  expect(() => ownerCaseNames("refused", [{ ...b3, case: "different" }])).toThrow(
+    "the case of INFRA-493 in b3 is named infra493b3"
+  );
+  expect(ownerCaseNames("valid", [{ ...b3, case: "infra493b3" }])).toEqual(["infra493b3"]);
 }, 5_000);
 
 test("runFields reads back the parts of each name that the scenario and case tables make, and refuses the rest", () => {

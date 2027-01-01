@@ -1398,14 +1398,24 @@ withViewAndGit.test(
 
 test("a mapped run whose case is absent from the tables makes the scan UNKNOWN", () => {
   const missingCase = "owner-cases-infra9999-h-claude-head-1";
+  const unknownScenario = "frobnicate-head-1";
   const uncased = "tester-proof-head-2";
   const work = path.join(works.missing, "unknown-run-case");
   const run = runIn(work, {}, [
     [missingCase, "0123456789abcdef"],
+    [unknownScenario, "abcdef0123456789"],
     [uncased, "fedcba9876543210"],
   ]);
   const { code, out } = search(run);
-  expect(out).toContain(`UNKNOWN map: ${missingCase} `);
+  expect(out).toContain(
+    `UNKNOWN map: ${missingCase} does not resolve to a known run name. No case search terms were derived from this run.`
+  );
+  expect(out).toContain(
+    `UNKNOWN map: ${unknownScenario} does not resolve to a known run name. No scenario or case search terms were derived from this run.`
+  );
+  const terms = termsOfOutput(out);
+  expect(terms).toContainEqual({ kind: "scenario", own: true, text: "owner-cases" });
+  expect(terms.some((term) => term.kind === "case")).toBe(false);
   expect(out).not.toContain(`UNKNOWN map: ${uncased} `);
   expect(out).toContain("hits: 0");
   expect(code).toBe(3);
