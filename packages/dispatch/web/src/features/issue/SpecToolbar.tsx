@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -47,7 +47,9 @@ export function SpecToolbar({
     ])
   );
   return (
-    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto xl:any-pointer-coarse:gap-y-4">
+    <div
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto ${CLEARANCE_FOR_28}`}
+    >
       {}
       <MultiSelect
         afterOptions={afterOptions}

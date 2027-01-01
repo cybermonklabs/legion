@@ -58,8 +58,8 @@ type HeldLeases interface {
 	All(ctx context.Context) (map[string][]byte, error)
 }
 
-// GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
-// nobody knows which roles are in it, so the rest is SideMissing too.
+// GroupRecords says who serves the roles. Without the small group's record nobody knows which roles are in it, so the
+// rest is SideMissing too.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
 }
@@ -68,7 +68,8 @@ type GroupRecords interface {
 type Side uint8
 
 const (
-	// SideMissing is a group without a record. Nobody serves it.
+	// SideMissing is a group without a record that counts, so nobody serves it: it has none, it is older than one that
+	// was read, another one contradicts it, or a later release wrote it.
 	SideMissing Side = iota
 	// SideMoving is a group that nobody serves now.
 	SideMoving
