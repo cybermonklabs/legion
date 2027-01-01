@@ -84,7 +84,7 @@ mb_main_test_env() {
 	local helper=$MB_SUITE_GO_SDK_HELPER go_env go_path goroot output_base
 	if [[ ! -f $helper ]]; then
 		echo "merge-bot: the checkout has no $helper, which gives main's GOROOT; the part tests without main's test settings" >&2
-		return 0
+		exit 2
 	fi
 	go_env=$(mktemp "$RUNNER_TEMP/mb-go-env.XXXXXX")
 	go_path=$(mktemp "$RUNNER_TEMP/mb-go-path.XXXXXX")
