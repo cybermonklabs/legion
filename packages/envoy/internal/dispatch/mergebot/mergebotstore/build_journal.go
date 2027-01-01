@@ -179,12 +179,18 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
  where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
+var errEarlierBuildResult = errors.New("an earlier result of the run stands")
+
 // RecordBuildResult records e, a result of its run, where the run has no accepted result yet, and
 // reports whether it did. A run's accepted result is its first replayable result row
 // (BuildEvent.ReplayableResult). A step whose result was not recorded continues with the accepted
 // one (BuildEvents), so two steps of one run never act on two results. It writes under the lock
 // that RecordBuildCause and the start of a staging take, and under a staging step's lease only
-// while that lease's generation stands.
+// while that lease's generation stands. A process from before this lock appends its result
+// without it; where that result comes in between the check and the insert, the read of the first
+// result after the insert finds it, and this call records nothing and answers false. That read
+// makes the gap smaller but does not close it: a result of such a process that commits after the
+// read, at an earlier id, is still the accepted one.
 func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (bool, error) {
 	if !e.ReplayableResult() || e.Staging == uuid.Nil {
 		return false, fmt.Errorf("the build result %q of %s staging %s push %d is not one a later step can replay", e.Result, e.Repo, e.Staging, e.Push)
@@ -198,16 +204,28 @@ func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (b
 		if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
 			return err
 		}
-		var accepted bool
-		if err := tx.QueryRow(ctx, `select exists (select from merge_bot_build_journal
-			where repo=$1 and staging=$2 and push=$3 and kind='result' and `+replayableBuildResultSQL+`)`,
-			e.Repo, e.Staging, e.Push).Scan(&accepted); err != nil || accepted {
+		const first = `select id from merge_bot_build_journal
+			where repo=$1 and staging=$2 and push=$3 and kind='result' and ` + replayableBuildResultSQL + ` order by id limit 1`
+		var accepted int64
+		if err := tx.QueryRow(ctx, first, e.Repo, e.Staging, e.Push).Scan(&accepted); !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		_, err := tx.Exec(ctx, appendBuildEventSQL, e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload)
-		recorded = err == nil
-		return err
+		var id int64
+		if err := tx.QueryRow(ctx, appendBuildEventSQL+` returning id`, e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload).Scan(&id); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, first, e.Repo, e.Staging, e.Push).Scan(&accepted); err != nil {
+			return err
+		}
+		if accepted != id {
+			return errEarlierBuildResult
+		}
+		recorded = true
+		return nil
 	})
+	if errors.Is(err, errEarlierBuildResult) {
+		return false, nil
+	}
 	return recorded && err == nil, err
 }
 
