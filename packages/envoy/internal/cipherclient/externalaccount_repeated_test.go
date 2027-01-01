@@ -141,8 +141,12 @@ func configRepeatRefusal(t *testing.T, byDefault bool) string {
 		return `{"cert_configs":{"workload":{"cert_path":"` + f.cert + `","cert_path":"` + f.cert + `","key_path":"` + f.key + `"}}}`
 	})
 	empty := clause(func(x509Files) string { return `{"cert_configs":{}}` })
-	if !strings.Contains(repeated, "credential_source") || repeated == empty {
-		t.Fatalf("the refusal of a configuration that repeats a key ends %q, and of one with no workload %q; want each to name the credential_source, and the two to differ", repeated, empty)
+	names := "credential_source"
+	if byDefault {
+		names = certificateConfigVar
+	}
+	if !strings.Contains(repeated, names) || repeated == empty {
+		t.Fatalf("the refusal of a configuration that repeats a key ends %q, and of one with no workload %q; want each to name %s, and the two to differ", repeated, empty, names)
 	}
 	return repeated
 }
