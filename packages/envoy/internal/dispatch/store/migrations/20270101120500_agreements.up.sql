@@ -13,13 +13,16 @@
 -- more. A row whose question has no key yet stays without keys, and the key fill gives them.
 --
 -- The key fill walks tables by their names. A running one would find a view where its table was, so this refuses one that
--- has started and has not ended. agreements takes the marks of answer_agreements in key_fills, and the old row stays as done.
+-- has started and has not ended. A fill starts and ends a step in two transactions. A row with one time for both is no start:
+-- the migration that made its table stored it, because a new table has no row to fill. agreements takes the marks of
+-- answer_agreements in key_fills, and the old row stays as done.
 --
 -- It locks one table, for changes of the catalog and for the few rows that it holds, and waits for that lock 1.5 s at most.
 set local lock_timeout = '1500ms';
 
 do $$ begin
-  if exists (select from key_fills where started_at is not null) and exists (select from key_fills where done_at is null) then
+  if exists (select from key_fills where started_at is not null and done_at is distinct from started_at)
+    and exists (select from key_fills where done_at is null) then
     raise 'a key fill has started and has not ended every step, and agreements takes the place of a table that it walks. Let the servers of the release before end the key fill, and then run migrate again';
   end if;
 end $$;

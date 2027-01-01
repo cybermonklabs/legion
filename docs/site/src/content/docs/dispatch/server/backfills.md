@@ -60,6 +60,7 @@ The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 `key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there or not known; `started_at`, when the step first began; and `done_at`, when it was done.
 A server that runs the job stores a row for every step that it knows when it starts, also while the job is paused, so the rows without a `done_at` are what is left to do.
 Such a row is no beginning: a step has begun once its row has a `started_at`.
+The migration that makes a table can also store a row whose `started_at` and `done_at` are the same time, because a new table has no row to fill, and that is no beginning either.
 A further step also sets the `started_at` of its table's row, because the triggers of the table ask for that one.
 A server of an earlier release leaves the row of a step that it does not know as it is, and does not call the fill done while that row has no `done_at`; a server of the later release fills the step.
 A row can name a row that was deleted or is not saved yet, and the fill then marks it.
@@ -119,7 +120,7 @@ A server of the release before this one records no session's use, and one of a l
 
 To run the fill, as the tables' owner:
 
-1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills;`: the fill has not begun while they say true and 0.
+1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where done_at is distinct from started_at;`: the fill has not begun while they say true and 0.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 

@@ -57,7 +57,7 @@ func TestAPausedKeyFillStartsNothing(t *testing.T) {
 	if err := traced.fillKeys(ctx, discardLog, classes, fills); !errors.Is(err, ErrKeyFillPaused) {
 		t.Fatalf("the paused fill answers %v, want %v", err, ErrKeyFillPaused)
 	}
-	if rows := countRowSecurityRows(t, database, "key_fills", "table_name <> 'answer_agreements'"); rows != 0 || sent.takesATransactionID() {
+	if rows := countRowSecurityRows(t, database, "key_fills", "t.started_at is not null and t.done_at is null"); rows != 0 || sent.takesATransactionID() {
 		t.Errorf("the paused fill recorded %d tables and took a transaction id: %t, want neither", rows, sent.takesATransactionID())
 	}
 
