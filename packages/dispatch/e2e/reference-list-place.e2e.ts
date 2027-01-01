@@ -209,17 +209,14 @@ test("an open list takes the room that a taller window gives, in an answer box a
 test("rows that come late bring the longer list into the window, but not once the reader has scrolled away from it", async ({
   page,
 }) => {
-  const held: (() => void)[] = [];
+  let gate = Promise.withResolvers<void>();
   await page.route(
     (url) => isAgentList(url) || searchPath(url),
     async (route) => {
-      await new Promise<void>((resolve) => held.push(resolve));
+      await gate.promise;
       await route.continue().catch(() => undefined);
     }
   );
-  const release = () => {
-    for (const go of held.splice(0)) go();
-  };
   const card = await answerCard(page, LONG_QUESTION);
   const lamps = await createIssue({ project: "CORE", title: "Quayside lamps" });
   await searchable("quayside", "issue", lamps.key);
@@ -230,6 +227,7 @@ test("rows that come late bring the longer list into the window, but not once th
     { away: true, late: "Hal", text: "@" },
     { away: true, late: lamps.title, text: "#quayside" },
   ]) {
+    gate = Promise.withResolvers<void>();
     await page.reload();
     const list = await openFresh(field, text);
     await expect(list.getByRole("option", { name: late })).toHaveCount(0);
@@ -241,7 +239,7 @@ test("rows that come late bring the longer list into the window, but not once th
       await expect(list).not.toBeInViewport();
     }
     const rests = await whereItRests(field);
-    release();
+    gate.resolve();
     await expect(list.getByRole("option", { name: late })).toBeAttached();
     if (away) expect(await topOf(field), text).toBe(rests);
     else await expect(list).toBeInViewport({ ratio: 0.99 });
