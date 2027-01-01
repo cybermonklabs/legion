@@ -248,7 +248,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if sameCode {
 		say(progress, "both sides are the same code: the run judges no change")
 	}
-	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL, testSlots)
+	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL, testSlots, noWriteOracle)
 	list, err := listMounts(ctx, binaries[comparison.Base], opts, env)
 	if err != nil {
 		return report{}, err
@@ -309,6 +309,10 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 }
 
 const testSlots = "DISPATCH_TEST_SLOTS=1000"
+
+// noWriteOracle is for the change log: each row that it writes would stand as a write that the record of
+// its transaction lacks.
+const noWriteOracle = "DISPATCH_TEST_WRITE_ORACLE=off"
 
 type sharedWriter struct {
 	mu sync.Mutex
