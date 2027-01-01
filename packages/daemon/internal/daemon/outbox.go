@@ -499,7 +499,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	if finished != nil && finished.told != nil {
 		finishing = func(ctx context.Context, _ record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
-			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
+			return store.TransactKept(ctx, r.pool, "finish an outbox row that tells of the design", write)
 		}
 	}
 	if err := finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
