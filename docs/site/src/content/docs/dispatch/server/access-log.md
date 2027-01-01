@@ -99,7 +99,7 @@ It counts only the reads of the page that `limit` and `offset` choose, since the
 It names each route once, in the form of `route`, with the number of its reads: `/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1`.
 `unmatched` counts the reads that the request took no route for, and the line never holds their text.
 A read inside such a request has a line of its own, with `member_of`, only when it answers `500` or more.
-Each of these reads is a `GET`, so to count the `GET` calls of a route, add its lines with the method `GET` and without `member_of` to its counts in `member_routes`.
+Each of these reads is a `GET`, so to count the calls of a `GET` route, add its lines with the method `GET` or `HEAD` and without `member_of` to its counts in `member_routes`.
 
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
