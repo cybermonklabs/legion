@@ -341,7 +341,7 @@ export function PendingWritesIndicator(): ReactNode {
       {named.length === 0 ? null : (
         <section
           aria-label="Each pending change"
-          className={`-m-1 max-h-50 overflow-y-auto p-1 xl:any-pointer-coarse:py-2 ${out.length === 0 ? "" : "mt-1"}`}
+          className={`-m-1 max-h-50 overflow-y-auto p-1 in-data-dialog-foot:narrow-or-short:max-h-24 xl:any-pointer-coarse:py-2 ${out.length === 0 ? "" : "mt-1"}`}
         >
           <ul className={`space-y-1 ${pressClearanceStack}`}>
             {named.map((row) => (
