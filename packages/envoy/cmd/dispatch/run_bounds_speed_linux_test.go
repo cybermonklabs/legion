@@ -468,6 +468,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	loadedCost := s.costNow(t).since(before)
 	calls, written = s.model.calls.Load()-calls, len(s.words.Requests())-written
 	_, loadedSampled := s.sampledWindow(t, fixed, fixedStatements)
+	switched := time.Now()
 	s.model.set(0, 0)
 	s.model.setFirst(0)
 	s.writerInstant.Store(true)
@@ -493,6 +494,29 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost)
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost.runtimeWords())
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instant.servedSplit(fixed))
+	if rows, err := s.memory.database.Pool.Query(ctx, `select state, count(*),
+		coalesce(percentile_cont(0.5) within group (order by (budget_used->>'working_ms')::float8), -1),
+		coalesce(percentile_cont(0.9) within group (order by (budget_used->>'working_ms')::float8), -1),
+		coalesce(percentile_cont(0.5) within group (order by (extract(epoch from finished_at - first_step_at) * 1000)::float8), -1),
+		coalesce(percentile_cont(0.9) within group (order by (extract(epoch from finished_at - first_step_at) * 1000)::float8), -1),
+		coalesce(percentile_cont(0.5) within group (order by (extract(epoch from first_text_at - first_step_at) * 1000)::float8), -1),
+		coalesce(percentile_cont(0.5) within group (order by (extract(epoch from first_step_at - created_at) * 1000)::float8), -1)
+		from going_runs where first_step_at is not null and coalesce(finished_at, statement_timestamp()) < $1 group by state order by state`, switched); err != nil {
+		t.Logf("c29 runs: %v", err)
+	} else {
+		for rows.Next() {
+			var state string
+			var n int
+			var working50, working90, finish50, finish90, text50, queued50 float64
+			if err := rows.Scan(&state, &n, &working50, &working90, &finish50, &finish90, &text50, &queued50); err != nil {
+				t.Logf("c29 runs: %v", err)
+				break
+			}
+			t.Logf("c29 runs ended before the stand-ins answered at once, %s: %d; working_ms p50 %.0f p90 %.0f; first step to finish p50 %.0fms p90 %.0fms; first step to first text p50 %.0fms; created to first step p50 %.0fms",
+				state, n, working50, working90, finish50, finish90, text50, queued50)
+		}
+		rows.Close()
+	}
 	if explaining {
 		for _, line := range explains.explainWords(idleFrom, idleTo) {
 			t.Logf("c29 idle, explained: %s", line)
@@ -500,6 +524,17 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 		for _, line := range explains.explainWords(loadedFrom, loadedTo) {
 			t.Logf("c29 loaded, explained: %s", line)
 		}
+	}
+	for _, window := range []struct {
+		name  string
+		reads []time.Duration
+	}{{"idle", idle.reads}, {"loaded", loaded.reads}, {"instant", instant.reads}} {
+		sorted := slices.Sorted(slices.Values(window.reads))
+		parts := make([]string, len(sorted))
+		for i, read := range sorted {
+			parts[i] = strconv.FormatInt(read.Microseconds(), 10)
+		}
+		t.Logf("c29 %s sorted µs: %s", window.name, strings.Join(parts, " "))
 	}
 	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2); with the stand-in models answering at once it is %.2f times (no bound)",
 		float64(p99(loaded.reads))/float64(p99(idle.reads)), float64(p99(instant.reads))/float64(p99(idle.reads)))
