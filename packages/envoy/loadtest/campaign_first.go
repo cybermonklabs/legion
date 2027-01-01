@@ -3,6 +3,8 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -25,7 +27,22 @@ const (
 	firstVerdictUnusable = "unusable"
 
 	campaignFirstPriority = "ep-32-cache"
+
+	campaignFirstWordConfigMap = "-first-word"
+	campaignFirstWordFile      = "first-word.json"
 )
+
+// campaignFirstWord is the verdict on the first run's measured step that a process with a Google identity
+// brings while that run's later steps go on. Its sums name files which only that process holds.
+type campaignFirstWord struct {
+	Run          string    `json:"run"`
+	Verdict      string    `json:"verdict"`
+	ReportSHA256 string    `json:"report_sha256"`
+	GroupSHA256  string    `json:"group_sha256"`
+	Shapes       []string  `json:"shapes"`
+	Reference    string    `json:"reference"`
+	At           time.Time `json:"at"`
+}
 
 type campaignFirstGate struct {
 	Kind           string     `json:"kind"`
@@ -42,6 +59,8 @@ type campaignFirstGate struct {
 	Reason         string     `json:"reason,omitempty"`
 	Priority       string     `json:"priority,omitempty"`
 	BlockedShapes  []string   `json:"blocked_shapes,omitempty"`
+
+	Word *campaignFirstWord `json:"word,omitempty"`
 }
 
 type campaignFirstDecision struct {
@@ -392,6 +411,76 @@ func (c *campaign) readFirstVerdict(ctx context.Context, d *campaignDump) error 
 	return c.save()
 }
 
+func (w campaignFirstWord) check(first *campaignJob, waiting []string, now time.Time) error {
+	isSum := func(s string) bool {
+		b, err := hex.DecodeString(s)
+		return err == nil && len(b) == sha256.Size
+	}
+	shapes := slices.Clone(w.Shapes)
+	slices.Sort(shapes)
+	switch {
+	case w.Run != first.Name:
+		return fmt.Errorf("it is on the run %q, not on %s", w.Run, first.Name)
+	case w.Verdict != firstVerdictPass && w.Verdict != firstVerdictUnusable:
+		return fmt.Errorf("its verdict is %q, and only %s and %s release the other runs", w.Verdict, firstVerdictPass, firstVerdictUnusable)
+	case !isSum(w.ReportSHA256) || !isSum(w.GroupSHA256):
+		return fmt.Errorf("its report_sha256 %q and group_sha256 %q are not two SHA-256 sums", w.ReportSHA256, w.GroupSHA256)
+	case strings.TrimSpace(w.Reference) == "":
+		return errors.New("it names no reference")
+	case w.At.Before(first.CreatedAt) || w.At.After(now):
+		return fmt.Errorf("it was given at %s, which is not between the creation of %s and now", stampUTC(w.At), first.Name)
+	case !slices.Equal(shapes, waiting):
+		return fmt.Errorf("it releases %s, and %s wait", strings.Join(shapes, ","), strings.Join(waiting, ","))
+	}
+	return nil
+}
+
+// takeFirstWord gives the gate the verdict that a process with a Google identity brings, since this one
+// reads no run before its end. It touches the gate alone, never the first run.
+func (c *campaign) takeFirstWord(ctx context.Context, d *campaignDump) error {
+	g, first := c.st.FirstGate, c.firstRunOf(d, c.st.Config.FirstAlone)
+	if !c.googleLater || g.Verdict != "" || first == nil || first.State != jobRunning {
+		return nil
+	}
+	var waiting []string
+	for _, j := range c.st.Jobs {
+		if j.Role == campaignRoleShape && j.State == jobQueued && c.firstHolds(j.Shape) {
+			waiting = append(waiting, j.Shape)
+		}
+	}
+	slices.Sort(waiting)
+	waiting = slices.Compact(waiting)
+	name := c.st.ID + campaignFirstWordConfigMap
+	if awaited := fmt.Sprintf("run=%s shapes=%s", first.Name, strings.Join(waiting, ",")); awaited != c.wordAwaited {
+		c.wordAwaited = awaited
+		c.say("FIRST WORD AWAITED in the ConfigMap %s: %s", name, awaited)
+	}
+	word, err := c.kube.FirstWord(ctx, name)
+	if err == nil && word == nil {
+		return nil
+	}
+	if err == nil {
+		err = word.check(first, waiting, c.now())
+	}
+	if err != nil {
+		if err.Error() != c.wordRefused {
+			c.wordRefused = err.Error()
+			c.say("the word in the ConfigMap %s is not taken, and the other runs wait on: %v", name, err)
+		}
+		return nil
+	}
+	g.Verdict, g.Word = word.Verdict, word
+	c.say("the word %s calls %s's measured step %s, its report %s: the run %s goes on as it was", word.Reference, first.Shape, word.Verdict, word.ReportSHA256, first.Name)
+	return c.save()
+}
+
+// keepsItsSteps is true of the first run that a word judged while it went on. The word releases the other
+// runs and changes nothing of that one, so none that waits for its place cuts its later steps.
+func (c *campaign) keepsItsSteps(j *campaignJob) bool {
+	g := c.st.FirstGate
+	return g != nil && g.Word != nil && g.Word.Run == j.Name
+}
+
 func (c *campaign) firstReleased() bool {
 	g := c.st.FirstGate
 	return g != nil && g.Kind == firstGateReleased && len(g.BlockedShapes) == 0
@@ -401,6 +490,9 @@ func (c *campaign) updateFirstGate(ctx context.Context) error {
 	g, d := c.st.FirstGate, c.st.Dumps[len(c.st.Dumps)-1]
 	if g == nil || g.Kind == firstGateReleased || g.ComputedCutoff == nil || d.Done != "" {
 		return nil
+	}
+	if err := c.takeFirstWord(ctx, d); err != nil {
+		return err
 	}
 	if err := c.readFirstVerdict(ctx, d); err != nil {
 		return err
@@ -423,6 +515,9 @@ func (c *campaign) updateFirstGate(ctx context.Context) error {
 		}
 	}
 	g.Kind, g.ReleasedAt, g.Reason = firstGateReleased, &now, decision.why
+	if g.Word != nil {
+		g.Reason += ", by the word " + g.Word.Reference
+	}
 	if decision.priority {
 		g.Priority = campaignFirstPriority
 	}

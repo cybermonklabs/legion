@@ -282,6 +282,7 @@ type fakeCampaignCluster struct {
 	polls            int
 	outcomes         map[string][]string
 	givenFlags       func() (*productionFlags, error)
+	firstWord        func(*campaignState) (*campaignFirstWord, error)
 	attempts         map[string]int
 	jobs             map[string]*fakeCampaignJob
 	creates          []string
@@ -536,6 +537,17 @@ func (f *fakeCampaignCluster) GivenFlags(_ context.Context, configMap string) (*
 		return nil, nil
 	}
 	return f.givenFlags()
+}
+
+func (f *fakeCampaignCluster) FirstWord(_ context.Context, configMap string) (*campaignFirstWord, error) {
+	st, err := readCampaignState(f.state)
+	if err != nil || configMap != st.ID+campaignFirstWordConfigMap {
+		f.t.Errorf("the word is read from the ConfigMap %s, want <campaign>%s of the state (%v)", configMap, campaignFirstWordConfigMap, err)
+	}
+	if f.firstWord == nil {
+		return nil, nil
+	}
+	return f.firstWord(st)
 }
 
 func (f *fakeCampaignCluster) SwapAsked(_ context.Context, name string) (bool, error) {
