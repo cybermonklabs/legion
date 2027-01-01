@@ -597,16 +597,26 @@ func (r *tasksRig) attach() {
 	for _, token := range order {
 		spec := last[token]
 		c, ok := r.claims[token]
+		if ok && c.bootToken == spec.BootToken {
+			continue
+		}
+		held, found, err := r.st.ReadClaim(r.t.Context(), token)
+		if err != nil {
+			r.t.Fatalf("read the claim before attaching %s: %v", token, err)
+		}
+		if !found || held.State == supervise.StateQueued || held.Generation != spec.Generation || held.Locator == nil ||
+			!bytes.Equal(held.BootTokenHash, supervise.HashBootToken(spec.BootToken)) {
+			continue
+		}
 		switch {
 		case !ok:
 			r.agentOf(spec)
-		case c.bootToken == spec.BootToken:
 		case r.ended[token]:
 			delete(r.ended, token)
 			c.closeConn()
 			r.agentOf(spec)
 		case restartsReviewer(calls, c, spec):
-			r.paneAgain(c)
+			c.attach(spec)
 		default:
 			r.t.Fatalf("the daemon launched %s again (generation %d) after the rig met its agent", token, spec.Generation)
 		}
