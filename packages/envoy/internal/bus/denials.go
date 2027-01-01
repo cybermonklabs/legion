@@ -832,8 +832,7 @@ func definiteSettings(refused chan<- error, refusals *askRefusals) nats.Option {
 			if sub != nil {
 				return
 			}
-			if subject, ok := publishRefusalOf(err); ok {
-				refusals.refusePublish(subject, err)
+			if _, ok := publishRefusalOf(err); ok {
 				select {
 				case refused <- err:
 				default:
