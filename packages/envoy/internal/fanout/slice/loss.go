@@ -211,7 +211,7 @@ func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, mis
 		switch {
 		case err != nil:
 			return next, err
-		case verdict == look.NoLoss && next.Before != "":
+		case verdict == look.NoLoss:
 			next.Value, next.Through, next.At = s.now, through, at
 			return next, nil
 		case verdict == look.Sign:
@@ -259,7 +259,7 @@ func (l *losses) firstLost(ctx context.Context, s *lossOf, lost string) (time.Ti
 	if noted, err := l.earliestSign(ctx, lost); err != nil {
 		return time.Time{}, err
 	} else if noted != 0 {
-		first = time.Unix(0, noted)
+		first = time.UnixMilli(int64(noted))
 	}
 	if s != l.log {
 		return first, nil
@@ -306,8 +306,8 @@ func (s *lossOf) standing(ctx context.Context, through uint64) (route.Message, e
 	return route.Message{}, nil
 }
 
-func (l *losses) earliestSign(ctx context.Context, store string) (int64, error) {
-	var earliest int64
+func (l *losses) earliestSign(ctx context.Context, store string) (uint64, error) {
+	var earliest uint64
 	for slice := range native.FanoutSlices {
 		sign, _, err := l.d.Kept.ReadSign(ctx, slice)
 		switch {

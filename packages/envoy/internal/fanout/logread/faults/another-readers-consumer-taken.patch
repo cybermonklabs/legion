@@ -1,15 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-<<<<<<< 9b25c30badbb76337b27523af0a05cc2ed9d6d41
-@@ -373,7 +373,7 @@
-=======
 @@ -433,7 +433,7 @@
->>>>>>> 45d2bd94e79e20859ef19bebe454c61b3b16738d
  	if err != nil {
  		return err
  	}
 -	if made := handle.CachedInfo(); made.Stream != r.stream || made.Name != name {
 +	if made := handle.CachedInfo(); made.Name == "" {
+ 		r.leave(name)
  		return fmt.Errorf("%w: the making of consumer %s of %s was answered with %s of %s", bus.ErrOtherAnswer, name, r.stream, made.Name, made.Stream)
  	}
- 	r.handle, r.consumer = handle, name

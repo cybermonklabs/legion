@@ -256,7 +256,7 @@ func TestARowsListThatNobodyHoldsStopsTheTakeover(t *testing.T) {
 		return place, place.Stopped != nil && place.Stopped.Cause == native.FanoutStopSignNote
 	})
 	note, revision, err := rig.states.ReadSign(rig.ctx, rig.slice)
-	if err != nil || note.Store != rig.logID || note.Seq != list || note.WriteID != row.List.WriteID || note.StoredAt != row.List.StoredAt {
+	if err != nil || note.Store != rig.logID || note.Seq != list || note.WriteID != row.List.WriteID || note.StoredAt != millis(row.List.StoredAt) {
 		t.Fatalf("a row whose list neither the record nor the log holds left the note %+v (%v), want the list at %d that was stored at %d, not at %d", note, err, list, row.List.StoredAt, stood)
 	}
 	cancel()

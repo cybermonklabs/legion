@@ -166,7 +166,7 @@ func (c *core) load(start Start) {
 		s := c.session(name)
 		s.passed = &list
 		if named := s.row.List; named == nil || named.LogID != c.logID || named.LogSeq < list.Entry.Seq {
-			applyList(&s.row, c.accepted(list))
+			state.ApplyList(&s.row, c.accepted(list))
 		}
 	}
 	for name, row := range start.Rows {
@@ -355,7 +355,7 @@ func (c *core) message(m route.Message) error {
 		if s.row.List == nil {
 			s.entry, s.judged = &list, false
 		}
-		applyList(&s.row, c.accepted(list))
+		state.ApplyList(&s.row, c.accepted(list))
 		if missing := s.missing; missing != nil && missing.at == m.Seq {
 			s.missing = nil
 			gap := native.FanoutGap{Reason: native.FanoutGapListMissing, LastLostLogSeq: missing.last, Since: c.sincePlace()}

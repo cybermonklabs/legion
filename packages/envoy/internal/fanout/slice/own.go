@@ -75,7 +75,7 @@ func (c *core) doubtEnds(s *session, newest storedEntry, verdict look.Verdict, e
 	case verdict == look.Sign:
 		slog.ErrorContext(c.ctx, "fanout: the mailboxes show a sign of loss at a session's newest copy, so the slice copies nothing",
 			"slice", c.cfg.Slice, "session", s.name, "copy", s.row.Copy)
-		c.noteLoss(native.FanoutSign{Store: c.mailboxID, Seq: s.row.Copy, PublicationDigest: s.row.MessageID, StoredAt: s.row.StoredAt})
+		c.noteLoss(native.FanoutSign{Store: c.mailboxID, Seq: s.row.Copy, PublicationDigest: s.row.MessageID, StoredAt: millis(s.row.StoredAt)})
 		c.later(func() { c.doubtAgain(s) })
 		return
 	case verdict == look.Uncounted:

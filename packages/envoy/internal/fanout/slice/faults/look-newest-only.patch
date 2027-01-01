@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/reads.go b/packages/envoy/internal/fanout/slice/reads.go
 --- a/packages/envoy/internal/fanout/slice/reads.go
 +++ b/packages/envoy/internal/fanout/slice/reads.go
-@@ -68,10 +68,7 @@
+@@ -67,10 +67,7 @@
  }
  
  func (r *reads) due(lead look.Lead) []look.Known {

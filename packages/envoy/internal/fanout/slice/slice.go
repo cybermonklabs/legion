@@ -273,7 +273,7 @@ func (r *Runner) Owed(session string, turn uint64, m route.Message, copies []rou
 // compares it too. It does not block.
 func (r *Runner) Read(m route.Message) {
 	known := look.Known{LogID: m.LogID, Seq: m.Seq, StoredAt: m.StoredAt}
-	digest := digestAt(known, &m)
+	digest := digestOf(known, &m)
 	r.queue.put(func() { r.core.reads.add(readMessage{Known: known, digest: digest}) })
 }
 
