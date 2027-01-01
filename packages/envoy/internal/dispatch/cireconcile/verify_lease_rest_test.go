@@ -309,7 +309,7 @@ func (p leasedPass) run(t *testing.T) (began, ended, due time.Time) {
 		s.clock.Set(s.clock.Armed()[0])
 	}
 	loop.waits(t)
-	if held, err := duty.LeaseHeld(s.h.ctx, s.h.pool, VerifyLease); err != nil || held {
+	if held, err := dutytest.LeaseHeld(s.h.ctx, s.h.pool, VerifyLease); err != nil || held {
 		t.Fatalf("verify lease held after the pass = %t, %v; want it free", held, err)
 	}
 	ended = s.clock.Now()

@@ -9,7 +9,6 @@ import { dispatch_architecture_sync } from "./dispatch_architecture_sync";
 import { dispatch_artifact } from "./dispatch_artifact";
 import { dispatch_artifact_delete } from "./dispatch_artifact_delete";
 import { dispatch_artifact_rename } from "./dispatch_artifact_rename";
-import { dispatch_artifact_restore } from "./dispatch_artifact_restore";
 import { dispatch_ask } from "./dispatch_ask";
 import { dispatch_check } from "./dispatch_check";
 import { dispatch_comment } from "./dispatch_comment";
@@ -126,7 +125,6 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_results(),
       dispatch_artifact(),
       dispatch_artifact_delete(),
-      dispatch_artifact_restore(),
       dispatch_artifact_rename(),
       dispatch_read(),
       dispatch_search(),

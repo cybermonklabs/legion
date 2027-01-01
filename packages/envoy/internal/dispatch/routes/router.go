@@ -757,12 +757,30 @@ var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
 const unmatchedRoute = "unmatched"
 
 var addressWords = sync.OnceValue(func() *logform.Words {
-	patterns := text.PagePatterns()
+	patterns := append(text.PagePatterns(), endedV1Forms...)
 	for _, route := range api.DeclaredRoutes() {
 		patterns = append(patterns, route.Pattern)
 	}
+	for route := range EndedV2Routes {
+		_, pattern, _ := strings.Cut(route, " ")
+		patterns = append(patterns, pattern)
+	}
 	return logform.WordsOf(patterns...)
 })
+
+var endedV1Forms = []string{
+	"/api/v1/ci-reconcile/passes",
+	"/api/v1/delivery/measures",
+	"/api/v1/delivery/pipeline",
+	"/api/v1/delivery/session-groups/{id}",
+	"/api/v1/delivery/timeline",
+	"/api/v1/going/catalogue",
+	"/api/v1/going/requests/{id}/stream",
+	"/api/v1/me/asks/{id}/snooze",
+	"/api/v1/merge-window/repos/{owner}/{name}/tail",
+	"/api/v1/related-checks",
+	"/api/v1/schema/blocks",
+}
 
 var assetRoots = []string{"/assets"}
 

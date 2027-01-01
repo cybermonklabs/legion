@@ -19,10 +19,6 @@ var (
 	IssueMissing = shared("issue missing", IssueNotFound)
 )
 
-var (
-	NearCopyCheckMissing = shared("near-copy check missing", NearCopyCheckNotFound)
-)
-
 // The conditions of an issue's tree.
 var (
 	TreeQueryInvalid = Condition{"invalid issue tree query or continuation"}

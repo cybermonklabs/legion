@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,39 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestInvocationReadUnionsAllStoredStepsWithoutTruncating(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	if _, err := database.Pool.Exec(t.Context(), `insert into request_invocations (login, invocation_id, generation, digest)
-		values ('alice', 'many-steps', '40000000-0000-4000-8000-000000000001', $1)`, strings.Repeat("a", 64)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `with keys as (
-		insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status)
-		select 'alice', '/40000000-0000-4000-8000-000000000001/step-' || lpad(n::text, 3, '0'), 'digest', 'POST', '/test', null, 204
-		from generate_series(1, 201) n returning login, idempotency_key
-	)
-	insert into request_invocation_steps (login, generation, step_key, physical_key)
-	select login, '40000000-0000-4000-8000-000000000001', split_part(idempotency_key, '/', 3), idempotency_key from keys`); err != nil {
-		t.Fatal(err)
-	}
-	var keys, states []string
-	var statuses []*int
-	for n := 1; n <= 201; n++ {
-		keys = append(keys, fmt.Sprintf("step-%03d", n))
-		states = append(states, "answered")
-		statuses = append(statuses, new(204))
-	}
-	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/many-steps", nil, "alice"), "many-steps", new(strings.Repeat("a", 64)), keys, states, statuses)
-	keys, states, statuses = append(keys, "unsent"), append(states, "none"), append(statuses, nil)
-	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/many-steps?step_key=unsent&step_key=step-001&step_key=unsent", nil, "alice"), "many-steps", new(strings.Repeat("a", 64)), keys, states, statuses)
-	for _, query := range []string{"?step_key=", "?step_key=bad/key", "?step_key=%22quoted%22", "?step_key=" + strings.Repeat("a", 129), "?unknown=step"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/many-steps"+query, nil, "alice"); response.Code != http.StatusBadRequest {
-			t.Errorf("query %q: %d %s, want 400", query, response.Code, response.Body)
-		}
-	}
-}
 
 func TestInvocationStepRecoveryKeepsItsLogicalEchoAndRunsOnce(t *testing.T) {
 	t.Parallel()

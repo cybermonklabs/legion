@@ -517,13 +517,6 @@ export const WRITE_ROWS = {
       advice,
     })
   ),
-  restoreArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.restoreArtifact", () =>
-    z.looseObject({
-      id: artifactFields.id,
-      slug: artifactFields.slug,
-      name: artifactFields.name,
-    })
-  ),
   conversationNodes: /* @__PURE__ */ lazySchema("WRITE_ROWS.conversationNodes", () =>
     writeObject({
       nodes: z.array(

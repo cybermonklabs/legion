@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,7 +37,7 @@ func TestAScheduledArchitecturePassEndsAndFreesItsLeaseWhileStandardErrorIsHeld(
 				select from duty_passes where lease = $1 and boundary > $2)`, lease, held).Scan(&recorded); err != nil {
 				t.Fatalf("read the pass's record: %v", err)
 			}
-			leased, err := duty.LeaseHeld(reading, database.Pool, lease)
+			leased, err := dutytest.LeaseHeld(reading, database.Pool, lease)
 			if err != nil {
 				t.Fatal(err)
 			}

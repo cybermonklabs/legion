@@ -5,10 +5,9 @@ package sight_test
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
-	"GET /api/internal/openapi":       "the description of the server's internal calls, no project's row",
-	"GET /api/v2":                     "the list of the server's routes, no project's row",
-	"GET /api/v2/me/invocations/{id}": "whether the caller's own earlier call ran and with what status, no project's row",
-	"GET /api/v2/openapi":             "the description of the server's routes, no project's row",
+	"GET /api/internal/openapi": "the description of the server's internal calls, no project's row",
+	"GET /api/v2":               "the list of the server's routes, no project's row",
+	"GET /api/v2/openapi":       "the description of the server's routes, no project's row",
 })
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
@@ -16,7 +15,6 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2",
 	"GET /api/v2/me/inbox",
 	"GET /api/v2/me/inbox: the counts alone",
-	"GET /api/v2/me/invocations/{id}",
 	"GET /api/v2/me/marks",
 	"GET /api/v2/me/marks/{kind}/{id}: agent",
 	"GET /api/v2/me/marks/{kind}/{id}: message",

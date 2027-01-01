@@ -42,13 +42,11 @@ const THROUGH_TOKEN: Readonly<Partial<Record<string, string>>> = { true: "yes", 
 export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/block-links": { under: "links" },
   "/block-schema": { v1: "/schema/blocks" },
-  "/ci-reconcile-passes": { v1: "/ci-reconcile/passes" },
   "/comments/{id}/corrections": { v1: "/comments/{id}/history", under: "entries" },
   "/credential-grants": { under: "grants" },
   "/credential-requests": { under: "pending" },
   "/deploys": { under: "deploys" },
   "/events": { v1: "/events/log" },
-  "/going-actions": { v1: "/going/catalogue", under: "actions" },
   "/issues": {
     under: "issues",
     query: {
@@ -74,7 +72,6 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/priorities/{id}/acts": { v1: "/priorities/{id}/history" },
   "/reference-targets": { under: "targets" },
   "/references": { under: "edges" },
-  "/related-check-stats": { v1: "/related-checks" },
   "/repositories/{owner}/{repo}/app-installation": {
     v1: "/github/app-installation/{owner}/{repo}",
   },
@@ -98,7 +95,6 @@ export const NO_V1_FORM: ReadonlySet<string> = new Set([
   "/me/marks",
   "/me/marks/{kind}/{id}",
   "/nodes",
-  "/projects/{key}/near-copy-checks",
   "/projects/{key}/plans",
 ]);
 
@@ -861,11 +857,6 @@ function priorityList(read: Read, template: string): Json {
   };
 }
 
-function relatedCheckStats(read: Read, template: string): Json {
-  const stats = movedRead(read, template);
-  return { ...stats, project: typeof stats.project === "string" ? [stats.project] : null };
-}
-
 function movedRead(read: Read, template: string): Json {
   const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
@@ -910,7 +901,6 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/priorities": priorityList,
   "/projects": projectList,
   "/projects/{key}/artifacts": artifactList,
-  "/related-check-stats": relatedCheckStats,
   "/search-results": searchResults,
 };
 

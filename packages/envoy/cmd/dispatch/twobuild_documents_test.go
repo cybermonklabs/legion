@@ -1855,7 +1855,7 @@ func requireNoDeletionState(t *testing.T, builds *twoBuilds, when string, seeded
 	}
 }
 
-func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
+func TestTwoBuildsRemoveOnlyAnUntouchedDocument(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
@@ -1881,25 +1881,10 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 		t.Errorf("the upload under the removed document's name stored itself as %s, the removed id, want a new document", again)
 	}
 	written := cases[5].id
-	for _, restore := range []struct {
-		what, id string
-		status   int
-		code     string
-	}{
-		{"a live document", written, http.StatusConflict, "RESTORE_NOT_AVAILABLE"},
-		{"a removed document's id", removed.id, http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
-	} {
-		for _, version := range []string{"v1", "v2"} {
-			answer := current.send(t, http.MethodPost, "/api/"+version+"/artifacts/"+restore.id+"/restores", "", asUser(dispatchTestLogin))
-			if answer.status != restore.status || answer.code() != restore.code {
-				t.Errorf("the %s answers the restore of %s at /api/%s with %s, want %d %s", builds.currentName(), restore.what, version, answer, restore.status, restore.code)
-			}
-		}
-	}
 	if text := current.send(t, http.MethodGet, "/api/v1/artifacts/"+removed.id+"/text", "", asUser(dispatchTestLogin)); text.status != http.StatusNotFound || text.code() != "ARTIFACT_TEXT_NOT_FOUND" {
 		t.Errorf("the %s answers the by-id text of the removed document with %s, want 404 ARTIFACT_TEXT_NOT_FOUND", builds.currentName(), text)
 	}
-	requireNoDeletionState(t, builds, "after the "+builds.currentName()+"'s deletes and restores", seeded...)
+	requireNoDeletionState(t, builds, "after the "+builds.currentName()+"'s deletes", seeded...)
 
 	previousIsThisTree := false
 	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); answer.status {
@@ -1907,7 +1892,7 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 		t.Logf("the %s serves the marked delete and the restore, so it answers its deletes otherwise than legion-envoy-v36.7.0, and the table runs through the %s alone",
 			builds.previousName(), builds.currentName())
 		return
-	case http.StatusConflict:
+	case http.StatusConflict, http.StatusGone:
 		previousIsThisTree = true
 	}
 	for _, version := range []string{"v1", "v2"} {
@@ -1968,7 +1953,7 @@ func pageDeleteHeader(capabilities ...string) http.Header {
 // page, as the CLI does, by a page that names its build and the document-delete capability, and by
 // an earlier page, which names its build alone. The deletes run through this build, and through
 // the previous build too where it answers a restore of a live document 409
-// RESTORE_NOT_AVAILABLE, as a build that serves no restore does: where this build serves the
+// RESTORE_NOT_AVAILABLE or 410, as a build that restores nothing does: where this build serves the
 // marked delete behind a flag that is off, that leg is the only one that judges the build a
 // rollback lands on. Beside a release of the marked delete, which answers that restore 200, and
 // beside a build before the restore route, whose router answers it 404 NOT_FOUND (no route), they
@@ -2015,13 +2000,13 @@ func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 	}
 	servers := []*dispatchProcess{current}
 	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); {
-	case answer.status == http.StatusConflict && answer.code() == "RESTORE_NOT_AVAILABLE":
+	case answer.status == http.StatusConflict && answer.code() == "RESTORE_NOT_AVAILABLE", answer.status == http.StatusGone:
 		servers = append(servers, previous)
 	case answer.status == http.StatusOK, answer.status == http.StatusNotFound && answer.code() == "NOT_FOUND":
 		t.Logf("the %s answers the restore of a live document with %s: a release of the marked delete, or a build before the restore route, so the deletes run through the %s alone",
 			builds.previousName(), answer, builds.currentName())
 	default:
-		t.Fatalf("the %s answers the restore of a live document with %s, which no build answers that serves no restore (409 RESTORE_NOT_AVAILABLE), serves the marked delete (200) or predates the restore route (404 NOT_FOUND)",
+		t.Fatalf("the %s answers the restore of a live document with %s, which no build answers that restores nothing (409 RESTORE_NOT_AVAILABLE, 410), serves the marked delete (200) or predates the restore route (404 NOT_FOUND)",
 			builds.previousName(), answer)
 	}
 	for _, server := range servers {

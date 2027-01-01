@@ -50,12 +50,3 @@ var (
 	// reports the hit.
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
 )
-
-var (
-	// ReaderUnnamed is a read of a reader's words that names no reader (GET /api/v2/words with
-	// no reader).
-	ReaderUnnamed = Condition{"reader unnamed"}
-	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
-	// of another person.
-	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
-)

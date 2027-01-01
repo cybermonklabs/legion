@@ -42,8 +42,6 @@ const (
 
 const NearCopyRecordTimeout = time.Second
 
-const NearCopyChecksPageMax = 1000
-
 type NearCopyCheck struct {
 	Outcome    string            `json:"-" dispatch:"private"`
 	Reason     string            `json:"-" dispatch:"private"`
@@ -51,6 +49,12 @@ type NearCopyCheck struct {
 	Candidates []scoredDuplicate `json:"-" dispatch:"private"`
 	ReadMS     *int              `json:"-" dispatch:"private"`
 	ReadStage  string            `json:"-" dispatch:"private"`
+}
+
+type nearCopyCheckCandidate struct {
+	Key   string  `json:"key"`
+	Title string  `json:"title"`
+	Score float64 `json:"score"`
 }
 
 type NearCopyCheckRow struct {
@@ -67,9 +71,9 @@ type NearCopyCheckRow struct {
 }
 
 func NewNearCopyCheckRow(id, project string, actor model.Actor, title, spec, parent string, check *NearCopyCheck) NearCopyCheckRow {
-	candidates := make([]model.NearCopyCheckCandidate, 0, len(check.Candidates))
+	candidates := make([]nearCopyCheckCandidate, 0, len(check.Candidates))
 	for _, candidate := range check.Candidates {
-		candidates = append(candidates, model.NearCopyCheckCandidate{
+		candidates = append(candidates, nearCopyCheckCandidate{
 			Key: candidate.Key, Title: candidate.Title, Score: candidate.Score,
 		})
 	}
@@ -173,42 +177,4 @@ func (s *Server) RecordNearCopyCheck(ctx context.Context, row NearCopyCheckRow, 
 	}
 	searchkit.Of(s.Server).RetryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.Outcome, "issue", row.Issue, "id", row.id)
-}
-
-const NearCopyCheckColumns = `id::text, created_at, project_key, actor_kind, actor_id, outcome, reason,
-       force, title, spec_sha256, parent_key, issue_key, candidates, refuse_score, nudge_score,
-       build_commit, read_ms, read_stage`
-
-func ScanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) error {
-	return row.Scan(
-		&check.ID, &check.CreatedAt, &check.Project, &check.ActorKind, &check.ActorID,
-		&check.Outcome, &check.Reason, &check.Force, &check.Title, &check.SpecSHA256,
-		&check.Parent, &check.Issue, &check.Candidates, &check.RefuseScore, &check.NudgeScore,
-		&check.BuildCommit, &check.ReadMS, &check.ReadStage, &check.Spec,
-	)
-}
-
-func ProjectNearCopyParents(ctx context.Context, q store.Queryer, checks []model.NearCopyCheck) error {
-	if !core.ViewerHidesRows(ctx) {
-		return nil
-	}
-	var keys []string
-	for i := range checks {
-		if parent := checks[i].Parent; parent != nil {
-			keys = append(keys, *parent)
-		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	hidden, err := core.HiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		return err
-	}
-	for i := range checks {
-		if parent := checks[i].Parent; parent != nil && hidden[*parent] {
-			checks[i].Parent = nil
-		}
-	}
-	return nil
 }

@@ -59,7 +59,7 @@ A window that reads GitHub through the broker instead of a GitHub App is set up 
 `mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its configured merge queue cap, a whole number of at least 1.
 The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
 While it applies, the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.
-Otherwise the effective cap is 0, and `envoy-dispatch merge-window-tail` and `GET /api/v1/merge-window/repos/{owner}/{name}/tail` plan no removal.
+Otherwise the effective cap is 0, and `envoy-dispatch merge-window-tail` plans no removal.
 The component renders the caps in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` as `owner/name=<cap>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and no repository has a cap.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
@@ -1450,8 +1450,7 @@ refuses only a person at a browser; `callerAuthor`, since a workload names an au
 `callerOwnSession` and `callerFollower`, for the session its body names; `callerNamedSession`, for
 the session its request names; `callerLegionDaemon`, `callerRoleHolderDaemon` and
 `callerStepWriter`, the writes of an issue's records, when its body names the daemon session of the
-issue's project, `legion-daemon:<project>`;
-`callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`,
+issue's project, `legion-daemon:<project>`; and `callerProjectRepositoryReader`,
 `callerAccessAccount` and `callerSessionMoveConsumer`, where an entry of
 `DISPATCH_PROJECT_REPOSITORY_READERS`, `DISPATCH_ACCESS_ACCOUNTS` or
 `DISPATCH_SESSION_MOVE_CONSUMERS` names its subject and issuer. While no subject list names an entry,

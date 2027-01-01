@@ -442,10 +442,6 @@ func ParseOptionalRFC3339(query url.Values, name string, fallback time.Time) (ti
 	return wirekit.ParseOptionalRFC3339(query, name, fallback)
 }
 
-func ParseOptionalWindow(query url.Values) (*time.Time, *time.Time, error) {
-	return wirekit.ParseOptionalWindow(query)
-}
-
 func ParseWindow(sinceBound wirekit.WindowBound, untilBound wirekit.WindowBound) (*time.Time, *time.Time, error) {
 	return wirekit.ParseWindow(sinceBound, untilBound)
 }

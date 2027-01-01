@@ -2993,7 +2993,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(keyed.fetchImpl, writeRetry).restoreArtifact("doc-1", actor)
+        retryClient(keyed.fetchImpl, writeRetry).message("DSP-1", { body: "hello", actor })
       );
 
       const keys = keysOf(keyed.requests);

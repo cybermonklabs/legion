@@ -2840,15 +2840,6 @@ export class DispatchClient {
     );
   }
 
-  async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
-    return this.#write(
-      "POST",
-      ["api", "v2", "artifacts", id, "restores"],
-      WRITE_ROWS.restoreArtifact,
-      { actor }
-    );
-  }
-
   async docRead(id: string, version?: undefined, read?: AsOfRead): Promise<ArtifactText>;
   async docRead(id: string, version: number, read?: AsOfRead): Promise<ArtifactVersionText>;
   async docRead(

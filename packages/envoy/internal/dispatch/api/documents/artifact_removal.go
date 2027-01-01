@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -23,42 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
-	if _, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor); !ok {
-		return
-	}
-	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteHandlerError(w, r, RestoreRefusal(artifact))
-}
-
-func RestoreRefusal(artifact model.Artifact) error {
-	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
-		return refusal
-	}
-	return restoreNotAvailable(artifact)
-}
-
 func (s *Server) beginRemovalWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool, bool) {
 	tx, artifact, _, open, ok := s.openArtifactWrite(w, r, true)
 	return tx, artifact, open, ok
-}
-
-func deletedNotDocumentRefusal(artifact model.Artifact) error {
-	switch {
-	case artifact.IssueKey == nil && artifact.Project == "":
-		return core.Errorf(apicode.ArtifactKindMismatch,
-			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is restored",
-			artifact.Slug, artifact.Name)
-	case artifact.Kind != "doc":
-		return core.Errorf(apicode.ArtifactKindMismatch,
-			"artifact %s (%s) is a %s; only a document of an issue or a project is restored",
-			artifact.Slug, artifact.Name, artifact.Kind)
-	}
-	return nil
 }
 
 func lockRemovedDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
@@ -311,11 +277,6 @@ func projectDocumentRemovalRefusal(artifact model.Artifact) error {
 	return core.Errorf(apicode.ArtifactProjectDocument,
 		"artifact %s (%s) belongs to project %s; a project's document is not removed",
 		artifact.Slug, artifact.Name, artifact.Project)
-}
-
-func restoreNotAvailable(artifact model.Artifact) error {
-	return core.Errorf(apicode.RestoreNotAvailable,
-		"artifact %s (%s) is not restored: this Dispatch does not restore documents yet", artifact.Slug, artifact.Name)
 }
 
 type artifactClear struct {

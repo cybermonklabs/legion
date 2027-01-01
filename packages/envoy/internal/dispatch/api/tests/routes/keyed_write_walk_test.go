@@ -24,23 +24,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var besideKeyedWrites = []string{"request_keys", "request_key_steps", "dpop_proofs", "session_owners"}
-
-func keyedRestore(route core.ApiRouteForTest) bool {
-	return route.Method == http.MethodPost &&
-		(route.Pattern == "/api/v1/artifacts/{id}/restores" || route.Pattern == "/api/v2/artifacts/{id}/restores")
-}
 
 func keyedWrite(route core.ApiRouteForTest) bool {
 	method, pattern := route.KeyedAddress()
@@ -444,15 +437,6 @@ func walkDealtKeyedWrites(t *testing.T) {
 	inputs := keyedInputs(t, routes, plain, twin, failing)
 	for _, route := range routes {
 		t.Run(apptest.RouteName(route), func(t *testing.T) {
-			if keyedRestore(route) {
-				for _, input := range requireKeyedInputs(t, route, inputs) {
-					requireRestoreRefused(t, route, input, plain)
-					requireRestoreRefused(t, route, input, twin)
-					requireRestoreRefused(t, route, input, failing)
-				}
-				visits.Add(route)
-				return
-			}
 			landed := false
 			for _, input := range requireKeyedInputs(t, route, inputs) {
 				one, same, retried := input.make(t, plain), input.make(t, twin), input.make(t, failing)
@@ -467,22 +451,6 @@ func walkDealtKeyedWrites(t *testing.T) {
 					apptest.RouteName(route))
 			}
 		})
-	}
-}
-
-func requireRestoreRefused(t *testing.T, route core.ApiRouteForTest, input keyedInput, servers *keyedServers) {
-	t.Helper()
-	call := input.make(t, servers)
-	before := call.stateBefore(t)
-	sent := call.request(t)
-	answer := call.tour.Serve(sent)
-	want, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.RestoreNotAvailable)
-	if code, _ := testserver.RefusalOf(t, answer); answer.Code != status || code != want {
-		t.Fatalf("%s answered %d %s, want %d %s: once Dispatch restores a document, give the walk a restore that writes and drop its exception",
-			input.name, answer.Code, apitest.CutBody(answer.Body.String()), status, want)
-	}
-	for _, problem := range call.refusedProblems(t, sent, before, call.State(t)) {
-		t.Errorf("%s, refused as unavailable, %s", input.name, problem)
 	}
 }
 
@@ -720,7 +688,7 @@ func keyedInputs(t *testing.T, routes []core.ApiRouteForTest, sides ...*keyedSer
 	t.Helper()
 	steps := map[string][]testserver.TourStep{}
 	for _, step := range testserver.TourSteps() {
-		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices || step.Method == http.MethodPost && step.Pattern == "/artifacts/{id}/restores" {
+		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices {
 			steps[step.Route()] = append(steps[step.Route()], step)
 		}
 	}
@@ -737,8 +705,6 @@ func keyedInputs(t *testing.T, routes []core.ApiRouteForTest, sides ...*keyedSer
 			inputs[name] = append(inputs[name], keyedCallerInput(route, write, answers))
 		} else if step, ok := shared[name]; ok && len(sent) == 0 {
 			sent = steps[step.Route()]
-		} else if keyedRestore(route) {
-			sent = steps[testserver.TourStep{Method: route.Method, Pattern: "/artifacts/{id}/restores"}.Route()]
 		}
 		for _, step := range sent {
 			inputs[name] = append(inputs[name], keyedTourInput(route, step))

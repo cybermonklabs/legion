@@ -157,19 +157,17 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
     return Response.json(served(document));
   }
   const byId = (
-    request.method === "GET"
-      ? /^\/api\/v1\/artifacts\/([^/]+)$/
-      : /^\/api\/v2\/artifacts\/([^/]+)(\/restores)?$/
+    request.method === "GET" ? /^\/api\/v1\/artifacts\/([^/]+)$/ : /^\/api\/v2\/artifacts\/([^/]+)$/
   ).exec(pathname);
   const document = documents.find((candidate) => candidate.id === byId?.[1]);
   if (byId !== null && document === undefined) return notFound();
   if (byId !== null && document !== undefined) {
-    if (request.method === "GET" && byId[2] === undefined) {
+    if (request.method === "GET") {
       return document.deleted === undefined
         ? Response.json(served(document))
         : deletedAnswer({ ...document, deleted: document.deleted });
     }
-    if (request.method === "DELETE" && byId[2] === undefined) {
+    if (request.method === "DELETE") {
       deleteKeys.push(request.headers.get("Idempotency-Key"));
       if (deleteAnswer !== undefined) return deleteAnswer();
       if (document.primary) {
@@ -185,15 +183,6 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
         documents = documents.filter((candidate) => candidate.id !== document.id);
       }
       return new Response(null, { status: 204 });
-    }
-    if (request.method === "POST" && byId[2] === "/restores") {
-      return Response.json(
-        {
-          code: "RESTORE_NOT_AVAILABLE",
-          error: `artifact ${document.slug} (${document.name}) is not restored: this Dispatch does not restore documents yet`,
-        },
-        { status: 409 }
-      );
     }
   }
   return Response.json({ code: "NOT_FOUND", error: "no route" }, { status: 404 });
@@ -272,27 +261,24 @@ describe("a command that names a deleted document", () => {
     ]);
   });
 
-  test.each(["artifact-delete", "artifact-restore"])(
-    "%s resolves a deleted project filename through inclusive pages",
-    async (command) => {
-      deletedBefore("runbook-3");
-      const { code, stdout } = await run([command, "--project", "DSP", "--artifact", "runbook.md"]);
-      if (command === "artifact-delete") {
-        expect(code, stdout).toBe(0);
-        expect(stdout).toContain("was already deleted by session ses-other");
-        expect(requests.at(-1)).toBe("DELETE /api/v2/artifacts/runbook-3");
-      } else {
-        expect(code).not.toBe(0);
-        expect(stdout).toContain("RESTORE_NOT_AVAILABLE");
-        expect(requests.at(-1)).toBe("POST /api/v2/artifacts/runbook-3/restores");
-      }
-      expect(requests.slice(0, -1)).toEqual([
-        "GET /api/v1/projects/DSP/artifacts/runbook.md",
-        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&limit=200&offset=0",
-        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&include_deleted=true&limit=200&offset=0",
-      ]);
-    }
-  );
+  test("artifact-delete resolves a deleted project filename through inclusive pages", async () => {
+    deletedBefore("runbook-3");
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--project",
+      "DSP",
+      "--artifact",
+      "runbook.md",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(stdout).toContain("was already deleted by session ses-other");
+    expect(requests).toEqual([
+      "GET /api/v1/projects/DSP/artifacts/runbook.md",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&include_deleted=true&limit=200&offset=0",
+      "DELETE /api/v2/artifacts/runbook-3",
+    ]);
+  });
 
   test("inclusive project ambiguity reads every filtered page before choosing its refusal", async () => {
     documents.push(
@@ -307,7 +293,7 @@ describe("a command that names a deleted document", () => {
       }))
     );
     const { code, stdout } = await run([
-      "artifact-restore",
+      "artifact-delete",
       "--project",
       "DSP",
       "--artifact",
@@ -440,46 +426,4 @@ describe("dispatch artifact-delete", () => {
       expect(deleteKeys).toEqual([expect.any(String), deleteKeys[0] ?? null]);
     }
   );
-});
-
-describe("dispatch artifact-restore", () => {
-  // If this test fails because it is brittle, delete it.
-  test.each([
-    ["its slug", "design-md"],
-    ["its filename", "design.md"],
-    ["its id", "design-2"],
-  ])(
-    "a restore of a deleted document named by %s exits non-zero with Dispatch's hold",
-    async (_by, reference) => {
-      deletedBefore("design-2");
-
-      const { code, stdout } = await run([
-        "artifact-restore",
-        "--issue",
-        "DSP-1",
-        "--artifact",
-        reference,
-      ]);
-
-      expect(code).not.toBe(0);
-      expect(stdout).toContain(
-        "RESTORE_NOT_AVAILABLE: artifact design-md (design.md) is not restored: this Dispatch does not restore documents yet"
-      );
-      expect(requests.slice(-1)).toEqual(["POST /api/v2/artifacts/design-2/restores"]);
-      expect(documents.find((document) => document.id === "design-2")?.deleted).toBeDefined();
-    }
-  );
-
-  test("a restore of a live document is refused too", async () => {
-    const { code, stdout } = await run([
-      "artifact-restore",
-      "--issue",
-      "DSP-1",
-      "--artifact",
-      "design.md",
-    ]);
-
-    expect(code).not.toBe(0);
-    expect(stdout).toContain("RESTORE_NOT_AVAILABLE:");
-  });
 });

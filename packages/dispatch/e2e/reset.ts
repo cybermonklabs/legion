@@ -496,7 +496,7 @@ const kept: Readonly<Record<string, Kept>> = {
   ci_reconcile_passes: {
     class: "server",
     reason:
-      "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
+      "the deleted CI reconcile's past passes, which no process writes or reads now, keyed by no row a scenario writes",
   },
   ci_event_positions: {
     class: "server",

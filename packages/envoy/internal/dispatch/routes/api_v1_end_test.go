@@ -299,11 +299,15 @@ func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
 }
 
 //nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
-func TestAnAPIV1AddressNoRouteServesWritesAnAccessLogLine(t *testing.T) {
+func TestACallOfAnEndedAddressWritesAnAccessLogLine(t *testing.T) {
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.TestHooks = everyRouteHooks() })
 	for _, request := range []struct{ method, path, logged string }{
 		{http.MethodGet, "/api/v1/no-such-route", "/api/v1/{name}"},
 		{http.MethodDelete, "/api/v1/events/log", "/api/v1/events/log"},
+		{http.MethodGet, "/api/v1/going/catalogue", "/api/v1/going/catalogue"},
+		{http.MethodGet, "/api/v2/near-copy-checks/7", "/api/v2/near-copy-checks/7"},
+		{http.MethodGet, "/api/v2/source-maps/index-planted.js.map", "/api/v2/source-maps/{name}"},
+		{http.MethodGet, "/api/v2/near-copy-checks/a-planted-title", "/api/v2/near-copy-checks/{name}"},
 	} {
 		call := fmt.Sprintf("%s %s", request.method, request.path)
 		logged := captureAccessLog(t)

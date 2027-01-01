@@ -302,11 +302,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Path:    map[string]string{"id": "artifact"},
 		Members: map[string]Member{"issue": pathNamed, "project": pathNamed},
 	}},
-	"dispatch_artifact_restore": {{
-		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
-		Path:    map[string]string{"id": "artifact"},
-		Members: map[string]Member{"issue": pathNamed, "project": pathNamed},
-	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 	}},

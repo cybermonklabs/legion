@@ -3,7 +3,6 @@
 package testserver
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -253,7 +252,6 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		Tracer:                   tracer,
 		Metrics:                  metrics.New(),
 		Telemetry:                eventStore.Reader(),
-		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
 		Files:                    filestest.NewMemory(),
@@ -398,12 +396,6 @@ func (tour *RouteTour) EventsBesideReceipts(t *testing.T) int {
 		t.Fatalf("count the events that are no delivery receipt: %v", err)
 	}
 	return count
-}
-
-type StampedCIStamps struct{}
-
-func (StampedCIStamps) Stamp(context.Context, string, string, string, string) (core.CIStamp, bool, error) {
-	return core.CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 func StepWriteOf(issue apitest.TourIssue, run string, body map[string]any) TourRequest {

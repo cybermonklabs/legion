@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"html"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -250,147 +248,6 @@ func TestRelatedRouteBlankTextIsNotMadeAndAnUnknownProjectIs404(t *testing.T) {
 		missing := apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]string{"title": "Zymurgy"}, "alice")
 		if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"PROJECT_NOT_FOUND"`) {
 			t.Fatalf("%s of an unknown project: status=%d body=%s, want 404 PROJECT_NOT_FOUND", target, missing.Code, missing.Body.String())
-		}
-	}
-}
-
-type seededCheck struct {
-	project, issue, kind, outcome, search, reason string
-	keywordMS                                     *int
-	totalMS                                       int
-	at                                            time.Time
-}
-
-func seedRelatedChecks(t *testing.T, database *store.Store, askID string, checks []seededCheck) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), "delete from related_checks"); err != nil {
-		t.Fatalf("clear related_checks: %v", err)
-	}
-	for _, check := range checks {
-		var ask, block any
-		switch check.kind {
-		case "ask":
-			ask = askID
-		case "decision_block":
-			block = "b1"
-		}
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into related_checks
-				(created_at, project_key, source_kind, source_issue_key, source_ask_id, source_block_id, actor_kind, actor_id,
-				 outcome, search, reason, keyword_ms, total_ms)
-			values ($1, $2, $3, $4, $5, $6, 'user', 'alice', $7, $8, $9, $10, $11)
-		`, check.at, check.project, check.kind, check.issue, ask, block, check.outcome,
-			searchkit.NullableTextForTest(check.search), searchkit.NullableTextForTest(check.reason), check.keywordMS, check.totalMS); err != nil {
-			t.Fatalf("seed related_checks %+v: %v", check, err)
-		}
-	}
-}
-
-func timingOf(count, p50, p95, max, over int) model.RelatedCheckTiming {
-	return model.RelatedCheckTiming{Count: count, P50: new(p50), P95: new(p95), Max: new(max), Over300MS: over}
-}
-
-func sameTiming(got, want model.RelatedCheckTiming) bool {
-	same := func(a, b *int) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
-	return got.Count == want.Count && got.Over300MS == want.Over300MS && same(got.P50, want.P50) && same(got.P95, want.P95) && same(got.Max, want.Max)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestRelatedChecksRouteCountsAndPercentilesOverTheWindow(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateSuggestionProject(t, handler, "REC")
-	apitest.CreateSuggestionProject(t, handler, "RECB")
-	issue := apitest.CreateSearchIssue(t, handler, "REC", "Records fixture", "")
-	other := apitest.CreateSearchIssue(t, handler, "RECB", "Other records fixture", "")
-	askResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which one?"}, "alice")
-	if askResponse.Code != http.StatusCreated {
-		t.Fatalf("open the ask: status=%d body=%s", askResponse.Code, askResponse.Body.String())
-	}
-	askID := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, askResponse).ID
-	start := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	hour := func(n int) time.Time { return start.Add(time.Duration(n) * time.Hour) }
-	seedRelatedChecks(t, database, askID, []seededCheck{
-		{"REC", issue, "issue", "found", "meaning_and_keywords", "", new(100), 400, hour(1)},
-		{"REC", issue, "issue", "none", "keywords_only", "no_embedder", new(200), 250, hour(2)},
-		{"REC", issue, "ask", "found", "keywords_only", "meaning_timeout", new(350), 3100, hour(3)},
-		{"REC", issue, "ask", "not_made", "", "timeout", nil, 5000, hour(4)},
-		{"REC", issue, "decision_block", "not_made", "", "blank_text", nil, 1, hour(5)},
-		{"RECB", other, "issue", "found", "keywords_only", "no_embedder", new(50), 60, hour(1)},
-		{"RECB", other, "issue", "not_made", "", "cancelled", nil, 900, hour(6)},
-		{"REC", issue, "issue", "found", "keywords_only", "no_embedder", new(400), 500, hour(30)},
-	})
-	stamp := func(at time.Time) string { return at.Format(time.RFC3339) }
-
-	report, _ := apitest.GetRelatedChecks(t, handler, url.Values{"project": {"REC"}, "from": {stamp(start)}, "to": {stamp(hour(24))}})
-	if report.Project == nil || *report.Project != "REC" || report.SourceKind != nil ||
-		report.From == nil || !report.From.Equal(start) || report.To == nil || !report.To.Equal(hour(24)) {
-		t.Fatalf("filters echoed = project %v source_kind %v from %v to %v, want REC, null, the window", report.Project, report.SourceKind, report.From, report.To)
-	}
-	want := map[string]map[string]int{
-		"source kind": {"issue": 2, "ask": 2, "decision_block": 1},
-		"outcome":     {"found": 2, "none": 1, "not_made": 2},
-		"search":      {"meaning_and_keywords": 1, "keywords_only": 2, "not_made": 2},
-		"reason":      {"no_embedder": 1, "meaning_timeout": 1, "timeout": 1, "blank_text": 1},
-	}
-	got := map[string]map[string]int{
-		"source kind": report.BySourceKind, "outcome": report.ByOutcome, "search": report.BySearch, "reason": report.ByReason,
-	}
-	if report.Total != 5 || report.Completed != 3 || report.SkippedForTime != 1 || fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("report = total %d completed %d skipped %d counts %v, want 5, 3, 1, %v", report.Total, report.Completed, report.SkippedForTime, got, want)
-	}
-	if !sameTiming(report.KeywordMS, timingOf(3, 200, 350, 350, 1)) || !sameTiming(report.TotalMS, timingOf(5, 400, 5000, 5000, 3)) {
-		t.Fatalf("timings = keyword %+v total %+v, want keyword {3 200 350 350 1} and total {5 400 5000 5000 3}", report.KeywordMS, report.TotalMS)
-	}
-
-	for _, filter := range []struct {
-		name   string
-		params url.Values
-		total  int
-	}{
-		{"every project, every time", url.Values{}, 8},
-		{"to is exclusive", url.Values{"project": {"REC"}, "from": {stamp(start)}, "to": {stamp(hour(3))}}, 2},
-		{"from is inclusive, every project", url.Values{"from": {stamp(hour(1))}, "to": {stamp(hour(2))}}, 2},
-		{"from alone", url.Values{"from": {stamp(hour(24))}}, 1},
-		{"one other project", url.Values{"project": {"RECB"}}, 2},
-	} {
-		if report, _ := apitest.GetRelatedChecks(t, handler, filter.params); report.Total != filter.total {
-			t.Errorf("%s (%v): total %d, want %d", filter.name, filter.params, report.Total, filter.total)
-		}
-	}
-
-	asks, _ := apitest.GetRelatedChecks(t, handler, url.Values{"project": {"REC"}, "source_kind": {"ask"}, "to": {stamp(hour(24))}})
-	if asks.SourceKind == nil || *asks.SourceKind != "ask" || asks.Total != 2 || asks.Completed != 1 || asks.SkippedForTime != 1 ||
-		!sameTiming(asks.KeywordMS, timingOf(1, 350, 350, 350, 1)) || !sameTiming(asks.TotalMS, timingOf(2, 3100, 5000, 5000, 2)) {
-		t.Fatalf("ask checks = %+v, want the two ask checks", asks)
-	}
-
-	cancelled, _ := apitest.GetRelatedChecks(t, handler, url.Values{"project": {"RECB"}})
-	if cancelled.Total != 2 || cancelled.Completed != 1 || cancelled.SkippedForTime != 0 ||
-		fmt.Sprint(cancelled.ByReason) != fmt.Sprint(map[string]int{"no_embedder": 1, "cancelled": 1}) {
-		t.Fatalf("RECB checks = total %d completed %d skipped %d reasons %v, want 2, 1, 0 and the cancelled check under by_reason alone",
-			cancelled.Total, cancelled.Completed, cancelled.SkippedForTime, cancelled.ByReason)
-	}
-
-	none, body := apitest.GetRelatedChecks(t, handler, url.Values{"project": {"NOPE"}})
-	if none.Total != 0 || !strings.Contains(body, `"by_outcome":{}`) || !strings.Contains(body, `"keyword_ms":{"count":0,"p50":null,"p95":null,"max":null,"over_300ms":0}`) {
-		t.Fatalf("a project with no checks answers %s, want zero counts, empty maps and null times", body)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestRelatedChecksRouteRefusesABadFilter(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	for _, query := range []string{
-		"source_kind=comment",
-		"from=yesterday",
-		"to=2026-01-01",
-		"from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z",
-	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/related-checks?"+query, nil, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_QUERY"`) {
-			t.Errorf("related-checks?%s: status=%d body=%s, want 400 INVALID_QUERY", query, response.Code, response.Body.String())
 		}
 	}
 }

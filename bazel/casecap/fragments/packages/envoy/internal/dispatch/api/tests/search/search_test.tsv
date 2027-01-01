@@ -166,7 +166,6 @@
 ["TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased"]	300
 ["TestNearCopyChecksARowThatCannotBeWrittenIsLoggedAndTheCreateStands"]	300
 ["TestNearCopyChecksAWriteThatFindsItsOwnRowHasLanded"]	300
-["TestNearCopyChecksPagesAndRefusesBadQueries"]	300
 ["TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate"]	300
 ["TestNearCopyChecksRecordANudge"]	300
 ["TestNearCopyChecksRecordEveryAnswerOfTheGate"]	300
@@ -208,8 +207,6 @@
 ["TestRelatedCheckShowsAnAskClosedWithNoAnswer"]	300
 ["TestRelatedCheckShowsAnOpenAsk"]	300
 ["TestRelatedCheckShowsAnsweredStateAfterAnAnswerIsReplaced"]	300
-["TestRelatedChecksRouteCountsAndPercentilesOverTheWindow"]	300
-["TestRelatedChecksRouteRefusesABadFilter"]	300
 ["TestRelatedItemsListOpenIssuesBeforeAnyOtherItem"]	300
 ["TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer"]	300
 ["TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot"]	300

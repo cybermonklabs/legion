@@ -154,16 +154,6 @@ var callerValueChecks = []callerValueCheck{
 			v.Exec(t, `update graph_nodes set made_by = $3::jsonb where kind = $1 and id = $2`, kind, id, v.Recorded(t, built))
 			return v.Send(t, built.Send, built.Target)
 		}},
-	{code: apicode.ReaderWordsForbidden, check: "the read of a reader's recorded words (reader_words.go)",
-		value: "the reader the query names", why: "a person reads their own words alone, and the query names another person",
-		witness: callerMounted{mount: "GET /api/v2/words"},
-		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
-			var reader model.Actor
-			if err := json.Unmarshal(v.Recorded(t, v.built), &reader); err != nil {
-				t.Fatalf("read the caller's recorded actor: %v", err)
-			}
-			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) { query.Set("reader", reader.ID) }), v.built.Target)
-		}},
 	{code: apicode.IssueCreateScopeRequired, check: "the issue-create scope's project check (refuseIssueCreateWithoutScope)",
 		value: "the body's project", why: "the rule admits a credential that holds issue-create, which creates issues in the one project it names alone",
 		mounts:  callerfixture.CallerIssueCreateMounts,

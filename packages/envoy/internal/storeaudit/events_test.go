@@ -37,12 +37,11 @@ type event struct {
 }
 
 var (
-	reconnect          = event{name: "reconnect", send: (*cluster).reconnect}
-	ciCopyReference    = event{name: "ci-copy-reference", send: (*cluster).ciCopyReference}
-	ciVerificationRead = event{name: "ci-verification-read", send: (*cluster).ciVerificationRead, again: true}
-	issueOutbox        = event{name: "issue-outbox", send: (*cluster).issueOutbox}
-	roleComment        = event{name: "role-comment", send: (*cluster).roleComment, again: true}
-	roleRoutedOutbox   = event{name: "role-routed-outbox", send: (*cluster).roleRoutedOutbox, again: true}
+	reconnect        = event{name: "reconnect", send: (*cluster).reconnect}
+	ciCopyReference  = event{name: "ci-copy-reference", send: (*cluster).ciCopyReference}
+	issueOutbox      = event{name: "issue-outbox", send: (*cluster).issueOutbox}
+	roleComment      = event{name: "role-comment", send: (*cluster).roleComment, again: true}
+	roleRoutedOutbox = event{name: "role-routed-outbox", send: (*cluster).roleRoutedOutbox, again: true}
 )
 
 func (c *cluster) send(t testing.TB, l *launch, s *started, events []event) []sent {
@@ -217,23 +216,6 @@ func newIssue(t testing.TB, s *started, project, fields string) (key string, ste
 		return "", steps, fmt.Errorf("the issue was answered %d: %s", status, body)
 	}
 	return issue.Key, steps, nil
-}
-
-func (c *cluster) ciVerificationRead(t testing.TB, l *launch, s *started) ([]string, error) {
-	t.Helper()
-	s = l.front(s)
-	const owner, repo = "storeaudit", "ci-verification"
-	key, steps, err := newIssue(t, s, "CIREAD", `"title":"CI verification","spec":"A head is read.","repo":"`+owner+"/"+repo+`"`)
-	if err != nil {
-		return steps, err
-	}
-	path := "/api/v2/ci-verification?issue=" + key + "&owner=" + owner + "&repo=" + repo + "&number=1&sha=" + strings.Repeat("a", 40)
-	status, body := s.call(t, http.MethodGet, path, "", dispatchPerson, eventSettle)
-	steps = append(steps, fmt.Sprintf("GET %s: %d", path, status))
-	if status != http.StatusNotFound {
-		return steps, fmt.Errorf("the CI verification of a head that no record holds was answered %d, not 404: %s", status, body)
-	}
-	return steps, nil
 }
 
 func (c *cluster) issueOutbox(t testing.TB, l *launch, s *started) ([]string, error) {

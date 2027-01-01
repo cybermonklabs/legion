@@ -31,6 +31,9 @@ ROUTES = {
 RULE_SOURCES = {'ruleset_id', 'ruleset_source', 'ruleset_source_type'}
 KNOWN_RULES = {'pull_request', 'required_status_checks', 'merge_queue', 'creation', 'update', 'deletion',
                'non_fast_forward', 'required_linear_history'}
+QUEUE_TAIL = re.compile(r'merge-window-tail (?P<repo>\S+): the merge queue as read at (?P<queue_read_at>[^\s,]+), .*\n'
+                        r'the queue holds (?P<queue_entries>\d+) entr(?:y|ies) and its cap is (?P<queue_cap>\d+)\n')
+QUEUE_TAIL_SECONDS = 15 * 60
 QUEUE = '''query($owner:String!,$repo:String!){
  repository(owner:$owner,name:$repo){nameWithOwner defaultBranchRef{name target{oid}}
  mergeQueue{entries(first:100){pageInfo{hasNextPage} nodes{id position
@@ -131,21 +134,32 @@ class Live:
         token = os.environ['GITHUB_PROBE_DISPATCH_TOKEN']
         query = parse.urlencode({'repo': self.repo, 'day': day})
         paths = {key: (f'/api/v2/{path}?{query}', field) for key, (path, field) in ROUTES.items()}
-        if route == 'native':
-            paths = {'decisions': paths['decisions'],
-                     'tail': (f'/api/v2/merge-window/tail?{parse.urlencode({"repo": self.repo})}', None)}
-        opener = request.build_opener(NoRedirect)
         answer = {}
+        if route == 'native':
+            paths = {'decisions': paths['decisions']}
+            answer['tail'] = self.queue_tail()
+        opener = request.build_opener(NoRedirect)
         for key, (path, field) in paths.items():
             req = request.Request(url + path, headers={'Authorization': 'Bearer ' + token})
             try:
                 with opener.open(req, timeout=30) as res:
                     self.need(res.geturl() == req.full_url and res.status == 200, f'candidate {route}/{key} redirected')
                     data = json.load(res)
-                    answer[key] = data if field is None else data[field]
+                    answer[key] = data[field]
             except (error.URLError, ValueError) as exc:
                 raise ValueError(f'cannot read candidate {route}/{key}: {type(exc).__name__}') from None
         return answer
+
+    def queue_tail(self):
+        with open(os.environ['GITHUB_PROBE_QUEUE_TAIL_FILE'], encoding='utf-8') as printed:
+            tail = QUEUE_TAIL.match(printed.read())
+        self.need(tail and tail['repo'] == self.repo.lower(),
+                  'GITHUB_PROBE_QUEUE_TAIL_FILE does not hold the queue that merge-window-tail prints for the repository')
+        read_at = dt.datetime.fromisoformat(tail['queue_read_at']).timestamp()
+        self.need(abs(epoch() - read_at) <= QUEUE_TAIL_SECONDS,
+                  'GITHUB_PROBE_QUEUE_TAIL_FILE holds a queue that was read more than 15 minutes from this capture')
+        return {'repo': self.repo, 'refused': '', 'queue_read_at': tail['queue_read_at'],
+                'queue_entries': int(tail['queue_entries']), 'queue_cap': int(tail['queue_cap'])}
 
     def raw_rules(self):
         # More than one page must not look like a complete restored rule set.

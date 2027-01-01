@@ -167,18 +167,17 @@ The kept `check_in` gives `session_title` only to a caller who may still see the
 ## Named invocations
 
 A command that makes several writes can name them as one invocation, so that a rerun finds what the first run did.
-The [HTTP API reference](/legion/dispatch/reference/api/) describes the invocation headers and the read, `GET /api/v2/me/invocations/{id}`.
+The [HTTP API reference](/legion/dispatch/reference/api/) describes the invocation headers.
 
 An invocation and all its steps expire together, 24 hours after its first step, so a rerun finds either every step or none.
 The key rows behind the steps outlive that moment, so that a handler that was admitted late, and the delivery it owes, can still finish.
 An id used again after that starts a new invocation, which cannot reach the steps of the old one.
 
 A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
-Each has the state that the read gives it.
 The list is never cut.
 The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
-A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
+With a new sign-in or token of the same person, send each step again under its key: a step that landed gets its kept answer, and no step runs twice.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
 Where the repeat comes without the reason, it reads the steps again, so it can name a step that has landed since.
 Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.

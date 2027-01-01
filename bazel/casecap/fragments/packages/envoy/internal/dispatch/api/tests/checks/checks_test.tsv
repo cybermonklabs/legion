@@ -236,15 +236,6 @@
 ["TestCIResultReadsAPaddedCICheckAsTheRunItNames"]	300
 ["TestCIResultReadsEachOutcomeOfTheNamedRun"]	300
 ["TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll"]	300
-["TestCIVerificationAuthorizesBeforeReadingCI"]	300
-["TestCIVerificationDistinguishesMissingAndFailedReads"]	300
-["TestCIVerificationFailsClosedOnAuthorizationReadErrors"]	300
-["TestCIVerificationReadsTheStampOfASHA256Head"]	300
-["TestCIVerificationRefusesAnIncompleteOrInvalidHeadQuery"]	300
-["TestCIVerificationRejectsMutationsWithoutChangingCI"]	300
-["TestCIVerificationReturnsExactDecimalStamps"]	300
-["TestCIVerificationUsesTheIssuesNearestRepository"]	300
-["TestCIVerificationWithoutReaderStillAuthorizesBeforeFailing"]	300
 ["TestCancelledBranchApplicationDiscardsACompletedFetch"]	300
 ["TestCancelledClaimedDiscoveryReleasesTheClaimImmediately"]	300
 ["TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers"]	300

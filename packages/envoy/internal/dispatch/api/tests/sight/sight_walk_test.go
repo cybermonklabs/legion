@@ -3,12 +3,9 @@
 package sight_test
 
 import (
-	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
-
 var sightBlindExempt = map[string]string{
 	"GET /api/v1":                                        "the list of the server's routes, no project's row",
 	"GET /api/v1/credential-grants":                      "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
@@ -41,7 +36,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/me/documents/{id}/read":                 "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
 	"GET /api/v1/me/github-account":                      "the caller's own GitHub account, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
-	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
 	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
 }
 
@@ -452,30 +446,4 @@ func logRowSecurity(t *testing.T, tour *testserver.RouteTour) {
 		t.Fatalf("read the row security of the database: %v", err)
 	}
 	t.Logf("row security: %d of %d tables have it, and the server's pool runs as %s, which bypasses it: %t", held, tables, role, bypasses)
-}
-
-func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {
-	t.Helper()
-	body := response.Body.String()
-	if !slices.Contains(sightEchoedProject, name) || response.Code != http.StatusOK {
-		return body
-	}
-	target, err := url.Parse(call.Target)
-	if err != nil {
-		t.Fatalf("parse %s: %v", call.Target, err)
-	}
-	fields := apitest.DecodeBody[map[string]any](t, response)
-	project := fields["project"]
-	if single, held := project.(string); held {
-		project = []any{single}
-	}
-	if fmt.Sprint(project) != fmt.Sprint(target.Query()["project"]) {
-		return body
-	}
-	delete(fields, "project")
-	rest, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("write the rest of %s: %v", body, err)
-	}
-	return string(rest)
 }

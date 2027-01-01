@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -232,8 +231,6 @@ func CallerReadsOptions(t *testing.T, server CallerServer, fakes CallerFakes, da
 		GithubOAuth:              githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, fakes.GitHubOAuth, fakes.GitHubOAuth),
 		EnvoyURL:                 fakes.Envoy,
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
-		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
-		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     apitest.ServiceVerifierAt(t, fakes.ServiceIssuer),
 		ProjectRepositoryReaders: CallerProjectRepositoryReaders,
 		PrivacyStores:            callerPrivacyStores,
@@ -280,7 +277,6 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 		AgentStream:              agentStream,
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.TourPrincipalLogin, apitest.TourPrincipal),
-		CiStamps:                 testserver.StampedCIStamps{},
 	}
 }
 

@@ -79,25 +79,6 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
-			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Status: http.StatusConflict,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				document := apitest.EmptyDocument(t, tour.Handler, tour.Issue(t).Key, "Tour deleted notes")
-				AwaitSettled(t, tour.Database, document.ID)
-				apitest.MarkDeleted(t, tour.Database, document.ID, 1)
-				return TourRequest{Path: map[string]string{"id": document.ID}, As: alice}
-			},
-			Missing: documentMissing,
-		},
-		{
-			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Name: "a live document", Status: http.StatusConflict,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				document := apitest.EmptyDocument(t, tour.Handler, tour.Issue(t).Key, "Tour live notes")
-				AwaitSettled(t, tour.Database, document.ID)
-				return TourRequest{Path: map[string]string{"id": document.ID}, As: alice}
-			},
-			Missing: documentMissing,
-		},
-		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}", Status: http.StatusOK,
 			Setup: onSpec(nil, nil), Missing: documentMissing,
 		},

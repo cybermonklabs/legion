@@ -323,7 +323,6 @@ function answerFor(
         segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
       );
     if (rest === "" && method === "DELETE") return new Response(null, { status: 204 });
-    if (rest === "restores") return response({ ...artifactBody("design.md"), id: OTHER_UUID });
     if (rest === "" && method === "PATCH") {
       const sent = typeof body === "string" ? (JSON.parse(body) as { name?: unknown }) : {};
       return response({
@@ -570,7 +569,6 @@ const writeCommands = [
   "dispatch_deploy",
   "dispatch_artifact",
   "dispatch_artifact_delete",
-  "dispatch_artifact_restore",
   "dispatch_artifact_rename",
   "dispatch_handoff_write",
   "dispatch_requirement",
