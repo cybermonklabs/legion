@@ -281,6 +281,52 @@ func TestADropThatIsSaidAfterTheNextTurn(t *testing.T) {
 	}
 }
 
+// The launcher can have the message only when the turn after the stop is over too. What it says then decides: the
+// earlier stop holds nothing in the program any more.
+func TestADropOfAMessageThatTheLauncherTookLate(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		turn  acp.StopReason
+		calls []string
+		comes bool
+	}{
+		{"after a turn that ended well", acp.StopReasonEndTurn, nil, true},
+		{"after a turn that failed", legionacp.StopReasonFailed, []string{legionacp.MethodSteering, offeredAndHeld}, false},
+		{"after a turn that a person stopped", acp.StopReasonCancelled, []string{legionacp.MethodSteering}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.begin()
+			h.fates["m1"] = "silent"
+			r := join(t, h)
+			r.put("m1")
+			h.awaitAsked(1)
+			h.end(acp.StopReasonCancelled)
+			h.begin()
+			h.mu.Lock()
+			h.endLocked(row.turn)
+			turns := h.turns
+			h.held["m1"] = !row.comes
+			h.tellLocked("m1")
+			h.late(wentIn)
+			h.dropLocked("m1")
+			h.mu.Unlock()
+			if !row.comes {
+				h.awaitAsked(len(row.calls))
+				testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
+				h.wantCalls("m1", row.calls...)
+				h.begin()
+			}
+			h.waitFor("m1")
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, turns+1, h.turns)
+		})
+	}
+}
+
 func TestADropThatIsSaidAfterANewJoin(t *testing.T) {
 	t.Parallel()
 	good := func(h *hub) { h.begin(); h.end(acp.StopReasonEndTurn) }

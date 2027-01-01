@@ -83,6 +83,7 @@ type Conversation struct {
 	current *handler
 	at      moment
 	runs    bool
+	stopped bool
 	worked  bool
 	closed  time.Time
 	session string
@@ -406,9 +407,11 @@ func (c *Conversation) again(e *entry) {
 	c.change()
 }
 
+// took notes that the launcher has the message. When the last turn ended by a stop, which this program saw after it sent
+// the message, the message waits for the next turn. After a turn that ended otherwise, the launcher's next word decides.
 func (c *Conversation) took(e *entry) {
 	e.state, e.had = sent, true
-	if !c.runs && c.at.stops != e.stops {
+	if !c.runs && c.stopped && c.at.stops != e.stops {
 		e.state = held
 	}
 }
@@ -524,6 +527,7 @@ func (h *handler) Update(u acpclient.Update) {
 		h.c.at.turns++
 		h.c.runs = false
 		stop := holdsBack(line.Update.StopReason)
+		h.c.stopped = stop
 		if stop {
 			h.c.at.stops++
 		}
