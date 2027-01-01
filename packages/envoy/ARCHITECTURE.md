@@ -1052,14 +1052,10 @@ The four share one module, which pins their dependency versions, and one image; 
 - A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
-<<<<<<< eecca7cac251d97c1755a615d107c04b984b7bf1
   The service keeps for each resident room the generation and head that the room last loaded or heard.
   That value is never ahead of the row, except for a document that a build from before the row created or changed last: its row can be missing or hold another head until this build changes the document.
   Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it.
   `readHistoryHead` in `docs/persistence.go` does so in one statement: it takes the head from the stored history, and only the generation from the row.
-=======
-  Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it.
->>>>>>> 65532ff19fe49e5c794f238bd8c5996eea9bdd86
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
 - A person's rebuild keeps the text that the stored updates give as one encoded update, and reads the text's comments from that update again where it needs them, so that the document of the old history does not stay in memory while the new one is written.
