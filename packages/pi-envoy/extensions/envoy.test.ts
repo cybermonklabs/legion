@@ -10764,9 +10764,16 @@ describe("envoy OMP extension", () => {
       const checkedHolders: string[] = [];
       const feedReads: number[] = [];
       const publishedBefore = natsState.published.length;
+      const daemonSends: string[] = [];
       const { agent, context, fixture, sends } = await bootDirectSession("feed-claim-takeover", {
         hostSessionID: () => host,
-        dispatch: (url) => {
+        dispatch: (url, init) => {
+          if (
+            (init?.method ?? "GET") === "POST" &&
+            /^\/v1\/messages\/(publish|send)$/.test(url.pathname)
+          ) {
+            daemonSends.push(`${url.pathname} ${init?.body?.toString() ?? ""}`);
+          }
           if (url.pathname === "/v1/roles/set") {
             return response({
               session_id: holder,
@@ -10886,17 +10893,22 @@ describe("envoy OMP extension", () => {
         expect([...new Set(feedReads)]).toEqual([id]);
       };
       const requireNoRepublication = () => {
-        const republished = natsState.published
-          .slice(publishedBefore)
-          .filter(
-            ({ subject, data }) =>
-              subject.startsWith("notifications.") &&
-              new TextDecoder().decode(data).includes(`dispatch-${id}`)
-          );
+        const carriesFeed = (text: string) =>
+          text.includes(`dispatch-${id}`) || text.includes("controller.feed");
+        const republished = [
+          ...natsState.published
+            .slice(publishedBefore)
+            .filter(
+              ({ subject, data }) =>
+                subject.startsWith("notifications.") && carriesFeed(new TextDecoder().decode(data))
+            )
+            .map(({ subject }) => subject),
+          ...daemonSends
+            .filter(carriesFeed)
+            .map((request) => `the daemon's ${request.split(" ")[0]}`),
+        ];
         if (republished.length > 0) {
-          throw new Error(
-            `a host published dispatch-${id} again to ${republished.map(({ subject }) => subject).join(", ")}`
-          );
+          throw new Error(`a host published dispatch-${id} again to ${republished.join(", ")}`);
         }
       };
       const predecessorShowsFeed = () =>
