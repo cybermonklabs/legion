@@ -531,6 +531,7 @@
       "quint": {
         "main": "stall_notice_envoy.qnt",
         "module": "stall_notice_envoy",
+        "typecheck_main": "stall_notice_envoy_typecheck.qnt",
         "tests": [
           "stall_notice_envoy_test.qnt",
           "review_regressions_test.qnt",
@@ -550,6 +551,7 @@
         { "name": "readsOnEachPush", "kind": "hold" },
         { "name": "noTriggerLost", "kind": "hold" },
         { "name": "told", "kind": "hold", "temporal": true },
+        { "name": "guardsAgree", "kind": "hold", "temporal": true, "depths": ["ci"] },
         { "name": "toldCurrent", "kind": "hold", "temporal": true, "timeout": "25m" },
         { "name": "toldBeforeTheChange", "kind": "violate", "temporal": true },
         { "name": "toldDespiteALostEvent", "kind": "violate", "temporal": true },
@@ -691,14 +693,15 @@
             "seed": "0x51a7",
             "samples": 128,
             "steps": 64,
-            "main": "stall_notice_envoy_checks.qnt",
+            "main": "stall_notice_envoy_fast.qnt",
             "module": "stall_notice_envoy_fast"
           },
           "exhaustive": {
             "workers": 2,
             "heap": "4G",
-            "main": "stall_notice_envoy_checks.qnt",
+            "main": "stall_notice_envoy_fast.qnt",
             "module": "stall_notice_envoy_fast",
+            "temporal_main": "stall_notice_envoy_fast_liveness.qnt",
             "temporal_module": "stall_notice_envoy_fast_liveness",
             "timeout": "1m",
             "timeouts": {

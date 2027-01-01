@@ -124,8 +124,8 @@ func SkippedInCopy(name string) bool {
 }
 
 type Quint struct {
-	Main, Module, TestBackend string
-	Tests                     []string
+	Main, Module, TypecheckMain, TestBackend string
+	Tests                                    []string
 }
 
 type Lean struct {
@@ -320,11 +320,12 @@ func (d Depth) Leg(name string) (Leg, bool) {
 }
 
 type Search struct {
-	Main, Module, TraceModule, TemporalModule, Seed, Heap string
-	Samples, Steps, Workers                               json.Number
-	SimulateTimeout                                       time.Duration
-	Timeouts                                              map[string]string
-	View                                                  string
+	Main, Module, TraceModule, TemporalMain, TemporalModule string
+	Seed, Heap                                              string
+	Samples, Steps, Workers                                 json.Number
+	SimulateTimeout                                         time.Duration
+	Timeouts                                                map[string]string
+	View                                                    string
 }
 
 // The inductive stage's bounds where the manifest omits them.
@@ -374,7 +375,8 @@ func (m Manifest) Models() []Model {
 		}
 		return Model{
 			ID: o.text("id"), Kind: o.text("kind"), Dir: o.text("dir"), Code: texts(o, "code"),
-			Quint: Quint{Main: q.text("main"), Module: q.text("module"), Tests: texts(q, "tests"), TestBackend: q.text("test_backend")},
+			Quint: Quint{Main: q.text("main"), Module: q.text("module"), TypecheckMain: q.text("typecheck_main"),
+				Tests: texts(q, "tests"), TestBackend: q.text("test_backend")},
 			Lean: Lean{Exe: l.text("exe"), Proofs: l.text("proofs"), AxiomsScript: l.text("axioms_script"),
 				ExeEnv: l.text("exe_env"), Cgo: l.get("cgo") == true},
 			Properties: array(o, "properties", func(p object) Property {
@@ -418,8 +420,9 @@ func runnerDepth(o object) Depth {
 			return nil
 		}
 		s := o.obj(stage)
-		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
-			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
+		bounds := entryBounds(s)
+		bounds.Seed, bounds.Heap = s.text("seed"), s.text("heap")
+		bounds.Samples, bounds.Steps, bounds.Workers = number(s, "samples"), number(s, "steps"), number(s, "workers")
 		switch stage {
 		case "simulate":
 			bounds.SimulateTimeout = duration(s.get("timeout"))
@@ -430,7 +433,7 @@ func runnerDepth(o object) Depth {
 				bounds.Timeouts[kind] = tlcTimeout(s, kind)
 			}
 		}
-		return bounds
+		return &bounds
 	}
 	seeds := texts(o, "seeds")
 	for i, seed := range seeds {

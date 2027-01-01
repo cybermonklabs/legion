@@ -53,6 +53,9 @@ func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
 	}
 	if stage == "exhaustive" && p.Temporal && s.TemporalModule != "" {
 		e.Module, e.ModuleField = s.TemporalModule, "temporal_module"
+		if s.TemporalMain != "" {
+			e.Main = s.TemporalMain
+		}
 	}
 	if e.Main != "" {
 		e.Main = filepath.Clean(e.Main)
@@ -62,11 +65,38 @@ func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
 
 func entryBounds(bounds object) Search {
 	return Search{Main: bounds.text("main"), Module: bounds.text("module"),
-		TraceModule: bounds.text("trace_module"), TemporalModule: bounds.text("temporal_module")}
+		TraceModule: bounds.text("trace_module"), TemporalMain: bounds.text("temporal_main"), TemporalModule: bounds.text("temporal_module")}
 }
 
 func entryConfig(config object) Quint {
 	return Quint{Main: config.text("main"), Module: config.text("module")}
+}
+
+// QuintTypecheckFiles lists the entry files checked before the other stages.
+func (d Depth) QuintTypecheckFiles(config Quint) []string {
+	if config.TypecheckMain != "" {
+		return []string{filepath.Clean(config.TypecheckMain)}
+	}
+	files := []string{filepath.Clean(config.Main)}
+	add := func(main string) {
+		if file := filepath.Clean(main); main != "" && !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	if d.Simulate != nil {
+		add(d.Simulate.Main)
+	}
+	if d.Exhaustive != nil {
+		add(d.Exhaustive.Main)
+		add(d.Exhaustive.TemporalMain)
+	}
+	if d.Inductive != nil {
+		add(d.Inductive.Main)
+	}
+	if d.Faults != nil {
+		add(d.Faults.Main)
+	}
+	return files
 }
 
 func SimulationBacked(config Quint, depth Depth, stages []string, p Property) bool {

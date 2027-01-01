@@ -38,6 +38,10 @@ bounds that [Fairness](#fairness) and the premise table below state.
 `told` and `toldCurrent` hold under eight premises, each a conjunct a control removes alone.
 The six fairness premises are weak fairness of the actions they name.
 
+The exhaustive CI stage runs `guardsAgree` on the same graph as `told` for all 13 guard/action pairs.
+Every reachable state can stutter forever. On that suffix, weak fairness holds exactly when the action has no enabled nonstuttering step.
+`guardsAgree` requires the guard to agree with that enablement in both directions.
+
 | Premise | Actions or bound | Control without it |
 | --- | --- | --- |
 | `fairEvents` | `applyHeadEvent`, `applyBaseEvent`: each webhook delivery reaches the listener | `toldWithoutEvents` |
@@ -314,13 +318,15 @@ namespace scenarios classify these bounded inputs rather than implement another 
 the Go boundary tests exercise the production validator. Keeping the inputs as strings also
 avoids TLC's signed-integer limit without dropping its first-out-of-range case.
 
-The fast profile uses `stall_notice_envoy_fast` in `stall_notice_envoy_checks.qnt`. Its unrestricted
+The fast profile uses `stall_notice_envoy_fast.qnt`. Its unrestricted
 cases explore one head push **or** one base push, from both clean/conflicting and
 subscribed/unsubscribed starts, with and without the reader. Additional reachable guided
 prefixes cover publication retries, a recurring conflict, compaction, late subscribers,
 inactive base triggers, offline delivery, canonical namespace inputs, and the three-chunk
 claim clock. These prefixes stop after their case; they do not claim exhaustive coverage of
 every continuation. Deep retains the original scenario unions and the larger histories.
+
+The typecheck entry `stall_notice_envoy_typecheck.qnt` imports the focused safety and liveness files, the main model, and the file that holds the deep and replay modules.
 
 The fast liveness instance uses ordinary initial states and finite, reachable session prefixes:
 the actual model actions first deliver H to S1, then replace it with S2. From that frontier,

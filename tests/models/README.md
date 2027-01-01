@@ -22,6 +22,7 @@ The validator refuses unknown fields.
 | `code` | Files or directories that the model describes. |
 | `quint.main` | Main Quint file relative to `dir`. |
 | `quint.module` | Main module in that file. |
+| `quint.typecheck_main` | Optional Quint file relative to `dir` that imports the main file and every search and fault module entry file across the model's depths. The typecheck stage checks the combined entry once. |
 | `quint.tests` | Files relative to `dir` that contain `quint test` checks, or an empty array. |
 | `quint.test_backend` | Optional `rust` (the default) or `typescript` evaluator for scripted `quint test` checks only. Simulation, Go replays and TLC are unchanged. Test result rows identify the evaluator; only Rust rows include the pinned Rust-evaluator version. The runner calls `quint test` with `--verbosity=3` for Rust and `--verbosity=2` for TypeScript, because the TypeScript evaluator of Quint 0.35.0 crashes in its trace recorder at `--verbosity=3`. At `--verbosity=2` a failing test still prints the count of failures, the test name, its `Error [QNT508]` and its location. |
 | `lean.exe` | Binary that `lake build` produces under `.lake/build/bin/`. |
@@ -58,7 +59,8 @@ The validator refuses unknown fields.
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults, the searches of the faults of `inductive` holds, and the witness run's check of those holds. Other holds keep the stage's `module`. |
 | `depths.<depth>.faults` | Optional fault module at a Quint depth other than `deep` with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks, except a fault of an `inductive` hold, which keeps its patch; `validate` refuses such a fault when `deep` does not check its property, since its patch would then run at no scheduled depth; and "Planted faults" says how `run` uses it. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. TLC always runs with Java's throughput collector (`-XX:+UseParallelGC`). |
-| `depths.<depth>.exhaustive.temporal_module` | Optional module in the effective exhaustive main file for temporal properties and their faults. Other searches keep the stage's `module`. |
+| `depths.<depth>.exhaustive.temporal_main` | Optional Quint file relative to `dir` for `temporal_module`. The typecheck stage checks this file as well as the regular exhaustive main. |
+| `depths.<depth>.exhaustive.temporal_module` | Optional module for temporal properties and their faults, in `temporal_main` when set and otherwise in the regular exhaustive main file. |
 | `depths.<depth>.exhaustive.timeout` | Positive Go duration for each exhaustive check, default `1800s`. See [TLC time bounds](#tlc-time-bounds). |
 | `depths.<depth>.exhaustive.timeouts` | Optional object that overrides `timeout` by run kind: `hold`, `violate`, `temporal`, `witness`, `fault` or `transpile`. `transpile` bounds the one `quint compile --target=tlaplus` of an entry, which its checks share; the others bound one TLC run each. |
 | `depths.<depth>.exhaustive.view` | Optional name of a definition in the effective exhaustive main file and `module`, which TLC reads as its `VIEW` in each run that checks no temporal property. TLC counts two states with the same view as one, so a view that is the same for a state and for that state with its interchangeable values swapped makes TLC check each such pair once. `validate` refuses `view` at a depth whose `exhaustive` stage checks a temporal property. |
@@ -182,7 +184,7 @@ Without `--stage`, `run` selects every stage of each selected model.
 
 | Model | Stage | What it checks |
 | --- | --- | --- |
-| Quint | `typecheck` | Types and effects of the main file, the main file overrides at the chosen depth, and that depth's fault module file. |
+| Quint | `typecheck` | Types and effects of the combined `quint.typecheck_main` when configured. Otherwise, checks the main file, the search main file overrides, and the fault module file at the chosen depth. |
 | Quint | `test` | Declared Quint tests and selected `quint-test` files, using `quint.test_backend`. |
 | Quint | `inductive` | Proves each hold staged `inductive` in every reachable state with Apalache's inductive-invariant check, and checks that the check notices each of their planted faults. See [Quint search](#quint-search). |
 | Quint | `simulate` | Samples executions for invariants, expected violations, witnesses and the depth's fault module, using the pinned Rust evaluator. |

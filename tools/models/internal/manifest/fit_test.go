@@ -312,6 +312,61 @@ func TestWorstCaseCountsEachTranspileAndThePatch(t *testing.T) {
 	}
 }
 
+func TestTemporalSearchUsesItsOwnMain(t *testing.T) {
+	f := newFixture(t)
+	f.declareTemporal()
+	f.write(fixtureDir+"/temporal.qnt", "module live { temporal live = always(true) }\n")
+	ex := f.depth("deep")["exhaustive"].(fields)
+	ex["temporal_main"] = "temporal.qnt"
+	f.refused("depths.deep.exhaustive.temporal_main", "requires temporal_module")
+	ex["temporal_module"] = "live"
+	model := f.load().Models()[0]
+	if got := model.Depths["deep"].Exhaustive.Entry(model.Quint, "exhaustive", Property{Temporal: true}); got.Main != "temporal.qnt" || got.Module != "live" {
+		t.Fatalf("temporal entry = %+v, want temporal.qnt and live", got)
+	}
+	if got := model.Depths["deep"].Exhaustive.Entry(model.Quint, "exhaustive", Property{Kind: "hold"}); got.Main != model.Quint.Main || got.Module != model.Quint.Module {
+		t.Fatalf("regular entry = %+v, want the model defaults", got)
+	}
+	if got := WorstCase(model, "deep", []string{"typecheck"}, 1); got != 20*time.Minute {
+		t.Fatalf("typechecking both entries takes %s, want 20m", got)
+	}
+}
+
+func TestSharedTypecheckCoversAllSearchEntries(t *testing.T) {
+	f := newFixture(t)
+	f.declareTemporal()
+	f.write(fixtureDir+"/temporal.qnt", "module live { temporal live = always(true) }\n")
+	ex := f.depth("deep")["exhaustive"].(fields)
+	ex["temporal_main"], ex["temporal_module"] = "temporal.qnt", "live"
+	quint := f.model["quint"].(fields)
+	quint["typecheck_main"] = "all.qnt"
+	f.write(fixtureDir+"/all.qnt", "module combined { import fixture as Root from \"./fixture\" }\n")
+	f.refused("quint.typecheck_main", "does not import temporal.qnt")
+	f.write(fixtureDir+"/temporal.qnt.qnt", "module live { temporal live = always(false) }\n")
+	f.write(fixtureDir+"/all.qnt", "module combined {\n import fixture as Root from \"./fixture\"\n import live as Liveness from \"./temporal.qnt\"\n}\n")
+	f.refused("quint.typecheck_main", "does not import temporal.qnt")
+	combined := "module combined {\n import fixture as Root from \"./fixture\"\n import live as Liveness from \"./temporal\"\n}\n"
+	f.write(fixtureDir+"/all.qnt", combined)
+	model := f.load().Models()[0]
+	for _, depth := range []string{"ci", "deep"} {
+		if got := model.Depths[depth].QuintTypecheckFiles(model.Quint); len(got) != 1 || got[0] != "all.qnt" {
+			t.Fatalf("%s typecheck files = %v, want [all.qnt]", depth, got)
+		}
+		if got := WorstCase(model, depth, []string{"typecheck"}, 1); got != 10*time.Minute {
+			t.Fatalf("%s shared typecheck time = %s, want 10m", depth, got)
+		}
+	}
+	f.write(fixtureDir+"/nested/all.qnt", combined)
+	if err := os.Symlink("nested/all.qnt", filepath.Join(f.root, fixtureDir, "linked.qnt")); err != nil {
+		t.Fatal(err)
+	}
+	quint["typecheck_main"] = "linked.qnt"
+	model = f.load().Models()[0]
+	if got := model.Depths["ci"].QuintTypecheckFiles(model.Quint); len(got) != 1 || got[0] != "linked.qnt" {
+		t.Fatalf("symlinked typecheck files = %v, want [linked.qnt]", got)
+	}
+}
+
 // A Job's deadline reads WorstCase of the stage it runs, with each run at its own bound.
 func TestWorstCaseTakesPerRunTimeouts(t *testing.T) {
 	f := newFixture(t)

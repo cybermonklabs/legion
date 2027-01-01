@@ -37,7 +37,7 @@ var theorem = regexp.MustCompile(`(?m)^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)
 var quintComments = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"`)
 var quintTokens = regexp.MustCompile(Ident + `(?:::` + Ident + `)*|[{}]`)
 
-var quintImport = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|\bfrom\s+"([^"]+)"`)
+var quintImport = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\bfrom\s+"([^"]+)"`)
 
 func IsIdent(s string) bool { return identPattern.matches(s) }
 
@@ -357,6 +357,9 @@ func (v validator) model(ctx context.Context, m object) error {
 		return err
 	}
 	if kind == "quint" {
+		if err := v.quintTypecheckImports(m.obj("depths"), facts); err != nil {
+			return err
+		}
 		if err := v.quintImports(m, dir); err != nil {
 			return err
 		}
@@ -398,7 +401,7 @@ func (v validator) code(m object, dir string) error {
 
 func (v validator) config(m object, kind, dir string) (object, map[string]string, error) {
 	if kind == "quint" {
-		c, err := v.fields(m.get(kind), kind, "main module tests", "test_backend")
+		c, err := v.fields(m.get(kind), kind, "main module tests", "test_backend typecheck_main")
 		if err != nil {
 			return c, nil, err
 		}
@@ -876,6 +879,52 @@ func (v validator) inputs(m object, facts modelFacts) error {
 	return nil
 }
 
+func quintImportTarget(file, spec string) string {
+	return filepath.Join(filepath.Dir(file), spec+".qnt")
+}
+
+func (v validator) quintTypecheckImports(depths object, facts modelFacts) error {
+	if !facts.config.has("typecheck_main") {
+		return nil
+	}
+	const field = "quint.typecheck_main"
+	if _, err := v.path(facts.config.get("typecheck_main"), field, facts.dir, "file"); err != nil {
+		return err
+	}
+	files := []string{filepath.Join(facts.dir, facts.config.text("typecheck_main"))}
+	seen := make(set)
+	for len(files) > 0 {
+		file := files[0]
+		files = files[1:]
+		if seen[file] {
+			continue
+		}
+		seen[file] = true
+		v.recordPath(file)
+		source, err := ReadSource(file)
+		if err != nil {
+			return v.error(field, err.Error())
+		}
+		for _, match := range quintImport.FindAllStringSubmatch(string(source), -1) {
+			if match[1] != "" {
+				target := quintImportTarget(file, match[1])
+				if Within(facts.dir, target) {
+					files = append(files, target)
+				}
+			}
+		}
+	}
+	config := entryConfig(facts.config)
+	for _, depth := range depths.keys {
+		for _, source := range runnerDepth(depths.obj(depth)).QuintTypecheckFiles(config) {
+			if !seen[filepath.Join(facts.dir, source)] {
+				return v.error(field, "does not import "+source)
+			}
+		}
+	}
+	return nil
+}
+
 type OutsideImport struct{ From, Spec, Path string }
 
 func QuintImportsOutside(root, dir string) ([]OutsideImport, error) {
@@ -906,10 +955,7 @@ func QuintImportsOutside(root, dir string) ([]OutsideImport, error) {
 			if match[1] == "" {
 				continue
 			}
-			target := filepath.Join(filepath.Dir(file), match[1])
-			if !strings.HasSuffix(target, ".qnt") {
-				target += ".qnt"
-			}
+			target := quintImportTarget(file, match[1])
 			if Within(dir, target) {
 				continue
 			}
