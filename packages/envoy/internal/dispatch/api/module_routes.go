@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/http"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -45,17 +44,6 @@ func OperationRoutes(binding routing.Binding) []core.Route {
 		if route, served := operationRoute(binding, version); served {
 			routes = append(routes, core.Route{Route: route, ModuleForAPI: binding.Facts().Module, Binding: &binding})
 		}
-	}
-	return routes
-}
-
-// TestRow is the operation of binding as a row of package api's table, for a test that compares the
-// two forms: the server mounts it with its rows, behind the layers of a row, and handler writes the
-// answer that Huma writes for the operation. A module serves it among its app.Built.Rows.
-func TestRow(binding routing.Binding, handler http.HandlerFunc) []core.Route {
-	routes := OperationRoutes(binding)
-	for index := range routes {
-		routes[index].Route.Handler = handler
 	}
 	return routes
 }
