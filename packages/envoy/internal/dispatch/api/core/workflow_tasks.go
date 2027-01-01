@@ -333,6 +333,11 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	return result, nil
 }
 
+// ErrMergerReportShape refuses a merger report that neither reports the merge of its assigned pull
+// request nor returns the work it merges.
+var ErrMergerReportShape = Errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request, "+
+	"or returns the work it merges with a failed verdict, its head and no pull_request")
+
 // ValidateMergerReturn accepts a bound merger's return for a required check failure or an
 // unresolved conflict at the assigned open pull's unchanged head and current base (R13, R23). A
 // return names the head and no pull request, as every failing report of a merger does. Dispatch
@@ -340,8 +345,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 // legacy workflow asks it of a live converted merger's undecided failing report.
 func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	if facts.PullRequest != nil || facts.ReturnTo != nil {
-		return Errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request, "+
-			"or returns the work it merges with a failed verdict, its head and no pull_request")
+		return ErrMergerReportShape
 	}
 	source, pull, failed := workflow.MergerReturnChecks(attempt)
 	if source == nil && workflowstore.ConvertedMerger(attempt) {
