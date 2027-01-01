@@ -57,9 +57,6 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { IssueReferencedBy } from "../refs/IssueReferencedBy";
-import { useReferencedByMargin } from "../refs/referenced-by-pages";
-import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
@@ -142,7 +139,6 @@ export function IssueHeader({
   const [parentEditing, setParentEditing] = useState(false);
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [referencesOpen, setReferencesOpen] = useState(false);
   const smViewport = useMediaQuery(SM_VIEWPORT_QUERY);
   const agentText = useCachedAgentText();
   const subscribers = useQuery({
@@ -352,9 +348,6 @@ export function IssueHeader({
     apiErrorCodeIn(updateIssue.error, titleRefusals)
       ? updateIssue.error.message
       : null;
-  const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
-  const referencesPanelId = useId();
-  const referencesListed = useReferencedByMargin(issueReference, "header");
   const titleId = useId();
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -658,17 +651,6 @@ export function IssueHeader({
                 {subscribersCounted ? String(subscriberList.length) : "Subscribers"}
               </Button>
             </HeaderDetailsRow>
-            <HeaderDetailsRow id="referenced-by" label="Referenced by">
-              <Button
-                aria-controls={referencesPanelId}
-                aria-expanded={referencesOpen}
-                onClick={() => setReferencesOpen((open) => !open)}
-              >
-                {referencesListed === undefined
-                  ? "Referenced by"
-                  : `Referenced by (${referencesListed})`}
-              </Button>
-            </HeaderDetailsRow>
             <HeaderDetailsRow id="parent" label="Parent">
               <IssueParentDetails
                 drafts={drafts}
@@ -723,13 +705,6 @@ export function IssueHeader({
               ownerLabel={issue.key}
               subscribers={subscriberList}
               unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
-            />
-          ) : null}
-          {referencesOpen ? (
-            <IssueReferencedBy
-              className="mt-3"
-              reference={issueReference}
-              toggle={{ id: referencesPanelId }}
             />
           ) : null}
         </HeaderDetailsPanel>

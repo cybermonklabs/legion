@@ -47,6 +47,7 @@ import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
 import { blockFragment } from "../refs/block-reference";
+import { IssueFootReferences } from "../refs/IssueReferencedBy";
 import {
   buildIssuePath,
   type IssueRoute,
@@ -638,9 +639,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </React.Suspense>
     ) : null;
 
-  return (
+  const views = (
     <section
-      className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
+      className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : "min-h-dvh"}
       ref={page}
     >
       <IssueHeader
@@ -893,5 +894,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
       </KeptPanel>
     </section>
+  );
+  return (
+    <>
+      {views}
+      <IssueFootReferences issueKey={issueKey} shown={activeTab !== "threads"} />
+    </>
   );
 }

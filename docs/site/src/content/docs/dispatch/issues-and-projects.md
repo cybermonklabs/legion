@@ -382,8 +382,6 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
   released agent program can confirm a request yet, so it stays even after the agent has stopped
   listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the agent
   never comes back, you need do nothing. A project document lists its subscribers the same way.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
-  button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
 - **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
@@ -634,6 +632,12 @@ below them, and the open questions stand below the answered ones.
 An issue with no Verification document, or no plan document, shows in that view the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
 Verification view shows the tree instead: the checks are written there, under their requirements.
+
+### What references the issue
+
+**Referenced by**, at the foot of the page in every view but **Threads**, lists every issue,
+document, ask, comment, and message that links here. Its button reads and opens the list, and then
+shows how many there are.
 
 ### Writing in the Conversation
 
