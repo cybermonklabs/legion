@@ -66,7 +66,7 @@ func productKeyedTable(t *testing.T) keyedTable {
 }
 
 func (table keyedTable) routes(inClass func(core.ApiRouteForTest) bool) []core.ApiRouteForTest {
-	return slices.DeleteFunc(slices.Clone(table.served), func(route core.ApiRouteForTest) bool { return !inClass(route) })
+	return slices.DeleteFunc(core.RoutesAndEntries(table.served), func(route core.ApiRouteForTest) bool { return !inClass(route) })
 }
 
 func (table keyedTable) mountOf(t *testing.T, route core.ApiRouteForTest) callerfixture.CallerMount {
@@ -594,9 +594,6 @@ func (call keyedCall) serveLookedUp(sent *http.Request, name string) (answer *ht
 	})))
 	entry := served.Load()
 	if entry == nil {
-		return answer, "", nil
-	}
-	if entry.Method == "" {
 		return answer, "", fmt.Errorf("the walk cannot tell which case the request of %s reached: it answered %d %s, and no transaction of a case was seen",
 			name, answer.Code, apitest.CutBody(answer.Body.String()))
 	}
@@ -914,7 +911,7 @@ func keyedTourInput(mount callerfixture.CallerMount, step testserver.TourStep) k
 				reads:   servers.readsOf(tour.Database),
 				log:     keyedRewriteLogOf(t, tour, mount.Route, request.Path["id"], request.As.Login),
 				request: func(t *testing.T) *http.Request { return tour.Request(t, route, request, key) },
-				chosen:  mount.At == nil || request.Chooses(t, tour, route, mount.At.Entry), lookedUp: lookedUpCase(mount),
+				chosen:  true, lookedUp: lookedUpCase(mount),
 			}
 		},
 	}

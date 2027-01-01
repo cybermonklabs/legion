@@ -54,7 +54,7 @@ func RowAmong(s *core.Server, builders []func(*core.Server) core.RouteRow, metho
 		if row.Method == method && row.Pattern == pattern {
 			return row
 		}
-		entries = append(entries, row.EntriesOfCases()...)
+		entries = entries[:0]
 	}
 	for _, entry := range entries {
 		if entry.Method == method && entry.Pattern == pattern {

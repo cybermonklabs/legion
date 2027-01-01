@@ -145,6 +145,7 @@ func DealCallerRequests(requests map[string]CallerRequest, mounts []CallerMount)
 		if !ok && mount.At != nil {
 			entry := mount.Method + " " + mount.Pattern
 			request, ok = requests[entry]
+			mounted[entry] = true
 		}
 		if !ok {
 			missing = append(missing, mount.Name())
