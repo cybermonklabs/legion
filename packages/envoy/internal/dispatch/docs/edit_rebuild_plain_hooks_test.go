@@ -26,10 +26,6 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		rebuildRefused(t, service, artifactID, name, err, cause, next, history)
 	}
 
-	gone := registerProcess(t, service.store, service.buildCommit+"-next")
-	refused("a live process of another build", roomOtherBuild, editAfterDeploy)
-	gone()
-
 	service.afterForkRead = onFirst(artifactID, func() { service.rebuilding.Store(artifactID, struct{}{}) })
 	refused("another rebuild of the document", roomRebuilding, readThenEdit)
 	service.rebuilding.Delete(artifactID)

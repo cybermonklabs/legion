@@ -2183,13 +2183,13 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				board.answerWorkflow(key, r, w)
 				return
 			}
-			if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+key {
+			if r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+key {
 				w.Header().Set("Content-Type", "application/json")
 				board.takeStatusWrite(key, r, w)
 				return
 			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
-				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2411,7 +2411,7 @@ func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		issue, id, step := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/steps/")
+		issue, id, step := strings.Cut(key, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
@@ -2434,7 +2434,7 @@ func workflowDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", key, err)
 			}
-		case r.Method == http.MethodPut && step && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
+		case r.Method == http.MethodPut && ofIssue && step &&
 			issue != "" && !strings.Contains(issue, "/") && id != "" && !strings.Contains(id, "/"):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"id": id}); err != nil {
@@ -2502,8 +2502,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
-		strings.HasSuffix(r.URL.Path, "/gated-steps") {
+	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -2626,10 +2625,9 @@ func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testi
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",
-		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file",
 		GitOrigin: workspace.GitOrigin{Base: "https://git.example.test", CAFile: "/etc/legion/git-ca.pem"}}
 	names := launchSecretNames(cfg, lookup(nil))
-	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, leakguard.RulesSecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
 		t.Fatalf("launchSecretNames = %v, want %v, every launch secret of a daemon configured with each, in name order", names, want)
 	}
 	for _, name := range names {

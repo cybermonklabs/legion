@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session that is paused on a message whose stored header cannot be decoded gets the message again after the pause,
+  without a header, as at its first delivery.
+  Before, the listener could not read such a message a second time: it sent nothing after the pause, and where the
+  session answered late, it did not acknowledge the message, which then came again.
+time: 2026-12-31T19:54:00Z
+custom:
+  Issue: INFRA-8632

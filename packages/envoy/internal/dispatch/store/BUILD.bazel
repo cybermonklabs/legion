@@ -41,11 +41,11 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 # keep
 _TABLE_CLASSES = [
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
+    "TestARestampTakesRowsInTheOrderOfTheServersStatements",
     "TestEveryTableIsClassedForRowSecurity",
     "TestEveryTableStatesItsClass",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
-    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
 ]
@@ -53,7 +53,10 @@ _TABLE_CLASSES = [
 # keep
 _GENERATED_SQL = [
     "TestContentRowSecurityMigrationMatchesRegistry",
+    "TestEveryFixedKeyTableHasNoMutableProtectionSource",
+    "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
     "TestFunctionsThatHoldOneTextHaveItsClass",
+    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
@@ -127,6 +130,7 @@ go_test(
         ":files_migrations_any",  # keep
         ":table_classes.txt",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
     ],
@@ -173,8 +177,10 @@ go_test(
         "//packages/envoy/internal/dispatch/store/internal/sqlparse",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
@@ -345,6 +351,7 @@ filegroup(
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
+        "//packages/envoy/cmd/dispatch-write-counts-test:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -359,6 +366,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "reads_cmd_dispatch_write_counts_test",
+    srcs = [
+        "embeddings_write_counts.go",
+        "embeddings_write_counts_triggers.go",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch-write-counts-test:__pkg__"],
 )
 
 # keep

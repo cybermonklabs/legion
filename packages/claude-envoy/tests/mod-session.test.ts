@@ -8,7 +8,8 @@ import {
   type ModCallResults,
   type ModEvent,
 } from "../hooks/mod-protocol"
-import { startModLink } from "../src/mod-link"
+import { createModSeat } from "../src/mod-holder"
+import { ModRequestGoneError, startModLink } from "../src/mod-link"
 import {
   ComposerSendRefused,
   ComposerSendUnsure,
@@ -17,7 +18,7 @@ import {
 } from "../src/mod-session"
 import { writeSessionHandoff } from "../src/session-identity"
 import { settled } from "./channel-session-harness"
-import { comesWithinAMinute, heldClock, STARTED_SESSION, startMod } from "./started-mod"
+import { heldClock, STARTED_SESSION, startMod, untilItComes } from "./started-mod"
 
 const CARD = "Dispatch message from alice: the migration is approved."
 const BLOCKS = [{ text: CARD, type: "text" }]
@@ -165,6 +166,45 @@ test("the rows the mod stamped are claimed by their uuids", () => {
   expect(mod.session.runsUnreadPrompt("row-pointer")).toBe(true)
   expect(mod.session.runsUnreadPrompt("row-card")).toBe(false)
 })
+
+test.each([
+  ["while its line waits for a request", false, false],
+  ["before that mod has answered", true, false],
+  ["after its terminal has left the session in which its line waits", false, true],
+] as const)(
+  "a card is not shown where the mod that took it is given up %s, and the next mod's card waits on",
+  async (_, isUnanswered, isLeft) => {
+    const seat = createModSeat(() => session.modGivenUp())
+    let asked = 0
+    const session: ModSession = modSession({
+      link: {
+        connected: () => true,
+        async request(_call, _args, options) {
+          asked += 1
+          options?.taken?.(0)
+          options?.takenBy?.(seat.holder)
+          if (isUnanswered && asked === 1) seat.givesUp()
+          return { as: "row", uuid: `row-${asked}`, waits: true } as never
+        },
+      },
+      warn: () => undefined,
+    })
+    const ends: unknown[] = []
+    const shows = async (eventId: string): Promise<void> => {
+      const { end } = await session.show({ content: BLOCKS, eventId, text: CARD })
+      end?.then(
+        (taken) => ends.push(taken),
+        (error: unknown) => ends.push(error),
+      )
+    }
+    await shows(EVENT)
+    if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
+    if (!isUnanswered) seat.givesUp()
+    await shows("evt-43")
+    await settled()
+    expect(ends).toEqual([expect.any(ModRequestGoneError)])
+  },
+)
 
 test("a person's message answers with the row an append wrote, and with none for a prompt", async () => {
   const stored = driven(() => ({ as: "row", uuid: "row-person" }))
@@ -443,7 +483,7 @@ test.each([
       saveAttempt: async () => undefined,
       attribute: async () => undefined,
     })
-    expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+    await untilItComes(passes, next.connected)
     const { end } = await delivered
     if (when === "after") void reads()
     await request("turn")

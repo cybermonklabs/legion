@@ -24,6 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"without that header and on a read of any other cursor, with the header or without it. " +
 			"A Dispatch older than the header ignores it and answers such a probe 409 AGENT_HISTORY_NO_ANSWER, " +
 			"so a client reads both answers as no history support. " +
+			"A session whose turns the caller may not read answers like one that sends no reply, also where the caller's access ended during the wait. " +
 			"Dispatch does not store or cache the page. A relay failure is 503 STREAM_UNAVAILABLE. " +
 			"Like the live socket, this route does not accept read-only credentials.",
 		Handler:  (&Server{Server: s}).getAgentStreamHistory,

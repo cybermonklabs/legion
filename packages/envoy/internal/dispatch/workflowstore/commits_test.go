@@ -227,11 +227,18 @@ func TestTheProjectReadCountsNativeAndImportedFixesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := make(map[string]int, len(read.Issues))
+	attempts := make(map[string]int, len(read.Issues))
 	for _, issue := range read.Issues {
 		got[issue.Issue] = issue.Fixes
+		attempts[issue.Issue] = issue.Attempts
 	}
 	want := map[string]int{"LEG-1": 3, "LEG-2": 0}
 	if read.Total != 2 || len(read.Issues) != 2 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("the finished project read counts native, imported and legacy fixes as %v across %d rows; want %v", got, read.Total, want)
+	}
+	// LEG-1 ran two step nodes and three attempts, one of them imported under a step node's id,
+	// so four runs; LEG-2 ran one attempt and no step node.
+	if want := map[string]int{"LEG-1": 4, "LEG-2": 1}; !reflect.DeepEqual(attempts, want) {
+		t.Fatalf("the finished project read counts the runs as %v; want each step node and attempt once, %v", attempts, want)
 	}
 }

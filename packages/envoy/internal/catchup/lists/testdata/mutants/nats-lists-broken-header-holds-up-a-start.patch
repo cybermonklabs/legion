@@ -1,0 +1,14 @@
+# nats-lists-broken-header-holds-up-a-start: a message with a broken header at an end of its thousand keeps every session of that thousand from starting.
+# package: ./internal/catchup/calls/
+# must fail: TestASessionGoesOnBesideABrokenHeader/a_start_with_one_at_the_first_number_of_its_thousand
+--- a/packages/envoy/internal/catchup/lists/groups.go
++++ b/packages/envoy/internal/catchup/lists/groups.go
+@@ -41,7 +41,7 @@
+ // with ctx, whose deadline can hold the wait for a place too.
+ func (k *Keeper) AwaitGroup(ctx context.Context, store *stores.Store, seq uint64) error {
+ 	return k.groups.await(ctx, k.settings.Clock, seq, func(ctx context.Context, seq uint64) error {
+-		if _, err := store.ReadLog(ctx, seq); err != nil && !stores.MissingNumber(err) && !errors.Is(err, bus.ErrBrokenHeader) {
++		if _, err := store.ReadLog(ctx, seq); err != nil && (!stores.MissingNumber(err) || errors.Is(err, bus.ErrBrokenHeader)) {
+ 			return err
+ 		}
+ 		return nil

@@ -63,7 +63,7 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 				}
 			}
 			if setting.value != "" {
-				stored := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "whole.bin"}, "whole.bin", "application/octet-stream", make([]byte, core.MaxArtifactBlobSizeForTest), "alice")
+				stored := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "whole.bin"}, "whole.bin", "application/octet-stream", make([]byte, core.MaxArtifactBlobSizeForTest), "alice")
 				if stored.Code != http.StatusCreated {
 					t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
 				}

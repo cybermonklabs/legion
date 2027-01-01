@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -539,8 +540,8 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	left := apitest.WantStatus(t, "read the subscribers after every report",
 		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/subscribers?limit=200", nil, issue.Login), http.StatusOK)
 	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/issues/{key}/subscribers"), left)
-	subscribers := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, left)
-	if subscribers.Total != len(subscribers.Items) || slices.ContainsFunc(subscribers.Items, func(row core.SubscriberForTest) bool { return row.SessionID == program.Session }) {
+	subscribers := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, left)
+	if subscribers.Total != len(subscribers.Items) || slices.ContainsFunc(subscribers.Items, func(row conversationkit.SubscriberForTest) bool { return row.SessionID == program.Session }) {
 		t.Fatalf("after every report the subscribers are %+v, want them all on one page and no %s", subscribers, program.Session)
 	}
 }
@@ -887,11 +888,17 @@ func moveEventIDs(t *testing.T, database *store.Store, fromTheClock time.Duratio
 func copyTables(t *testing.T, database *store.Store) (restore func()) {
 	t.Helper()
 	const plainTables = `select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r'`
+	script := func(what, statements string) {
+		t.Helper()
+		if err := storetest.RunScript(context.Background(), database.Pool, "begin; set local statement_timeout = 0; "+statements+"; commit"); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
 	var newest int64
 	if err := database.Pool.QueryRow(t.Context(), `select last_value from public.events_id_seq`).Scan(&newest); err != nil {
 		t.Fatalf("copy the event ids: %v", err)
 	}
-	apitest.SeedExec(t, database, "a copy of every table", `
+	script("a copy of every table", `
 		create schema backup;
 		do $$ declare name text; begin
 			for name in `+plainTables+` loop
@@ -900,7 +907,7 @@ func copyTables(t *testing.T, database *store.Store) (restore func()) {
 		end $$`)
 	return func() {
 		t.Helper()
-		apitest.SeedExec(t, database, "every table as the copy has it", `
+		script("every table as the copy has it", `
 			do $$ declare name text; columns text; switch text; switches text[]; begin
 				perform set_config('session_replication_role', 'replica', true);
 				switches := array(select format('alter table %s %%s trigger %I', tgrelid::regclass, tgname)

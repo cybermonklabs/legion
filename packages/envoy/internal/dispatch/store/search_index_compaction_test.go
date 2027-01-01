@@ -215,7 +215,8 @@ type deafProcess struct {
 }
 
 func (p *deafProcess) configure(config *pgxpool.Config) {
-	config.MaxConns = 1 // each look finds its statements prepared by the first one, and hears no answer before the cancel
+	// Each statement is one message, so the cancel does not wait for the answer to a prepare, which the process would not hear.
+	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	config.ConnConfig.Tracer = p
 	dial := config.ConnConfig.DialFunc
 	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -1000,6 +1001,56 @@ func TestAnotherProcessEndsOnlyAStep(t *testing.T) {
 	}
 }
 
+// A write-out of the indexes has the name and the lease of a step, and neither its limit nor its look:
+// each of its statements has 4 minutes, and no process and no operator cancels it, though a build waits
+// for it. The stand-in for bm25_spill_index keeps the limit that it finds, and waits at the gate.
+//
+// Negative controls: a write-out with the limit of the steps finds 15 minutes; a look that takes it for
+// a step ends it.
+func TestAWriteOutKeepsItsFourMinutesAndNoLookEndsIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
+	})
+	seedSearchItemsExec(t, s, "the stand-in's schema", `create schema stand_in`)
+	seedSearchItemsExec(t, s, "the limit of a write-out in seconds", `create sequence stand_in.write_out_limit`)
+	seedSearchItemsExec(t, s, "the stand-in", fmt.Sprintf(`create function stand_in.bm25_spill_index(text) returns integer
+		language plpgsql as $$ begin
+			perform setval('stand_in.write_out_limit', extract(epoch from current_setting('statement_timeout')::interval)::bigint);
+			perform pg_advisory_xact_lock(%d);
+			return null;
+		end $$`, stepGate))
+	seedSearchItemsExec(t, s, "a table that no write-out touches", `create table stand_in.elsewhere (v int)`)
+	letGo := holdStepGate(t, s)
+	wrote := make(chan error, 1)
+	go func() { wrote <- s.WriteOutSearchIndexes(ctx, SearchItemsUnwritten{before: "0"}) }()
+	awaitAtStepGate(t, s, "the write-out to reach the gate")
+	var pid int64
+	if err := s.Pool.QueryRow(ctx, `select pid from pg_stat_activity where datname = current_database() and application_name = $1`,
+		SearchIndexStepApplicationName).Scan(&pid); err != nil {
+		t.Fatalf("find the write-out by the name of a step: %v", err)
+	}
+	built := buildElsewhere(t, s, uint32(pid))
+	if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
+		t.Errorf("beside a write-out that a build waits for, a process answers %v, %v, want that it ended nothing", ended, err)
+	}
+	if held, ended, err := s.EndSearchIndexStep(ctx); err != nil || !held || ended {
+		t.Errorf("beside a write-out an operator hears %v, %v, %v, want that there is no step", held, ended, err)
+	}
+	letGo()
+	if err := testwait.Receive(t, "the write-out to end", wrote); err != nil {
+		t.Errorf("the write-out ended with %v, want that it worked to its end", err)
+	}
+	if err := testwait.Receive(t, "the build to end", built); err != nil {
+		t.Errorf("the build beside the write-out: %v", err)
+	}
+	var limit float64
+	if err := s.Pool.QueryRow(ctx, `select last_value::float8 from stand_in.write_out_limit`).Scan(&limit); err != nil || limit != (4*time.Minute).Seconds() {
+		t.Errorf("a write-out has %v s for a statement (%v), want 4 minutes", limit, err)
+	}
+}
+
 // A step runs on in PostgreSQL past the end of its process, which stopped and cancelled nothing or was
 // killed, though the server looks for clients that are gone and ends long transactions. Its session
 // keeps the lease of the steps, so the step of the next process joins nothing meanwhile. The join is
@@ -1290,5 +1341,353 @@ func TestAStepThatALimitEndsSaysWhetherItLostItsJoin(t *testing.T) {
 				t.Errorf("the step that was cut off says it left %v, want %v", step.Levels, before.Levels)
 			}
 		})
+	}
+}
+
+const savedMessage = `
+	insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+	values ('message', $1, now(), 'message', $1, $1, to_tsvector('english', $1))`
+
+func unwrittenNotes(t *testing.T, s *Store) []string {
+	t.Helper()
+	rows, err := s.Pool.Query(testwait.Context(t), `select id from search_items_unwritten order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return notes
+}
+
+func requireNotes(t *testing.T, s *Store, when string, want ...string) {
+	t.Helper()
+	if notes := unwrittenNotes(t, s); !slices.Equal(notes, want) {
+		t.Errorf("%s the notes are %q, want %q", when, notes, want)
+	}
+}
+
+// A write-out puts the memory of the indexes into segments and then clears the notes of the rows
+// that were saved before it was due. The note of a later save stays, also one of a save that was open
+// then. Where another process's step holds the lease, nothing is written and every note stays.
+//
+// Negative control: a write-out that clears the notes before it writes leaves none beside the held
+// lease.
+func TestAWriteOutClearsOnlyTheNotesOfTheRowsThatItWrote(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+	testwait.Eventually(t, "the first save to be older than every open transaction", func() bool {
+		unwritten, err := s.SearchItemsUnwritten(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return unwritten.Rows == 1
+	})
+	open, err := connectForTest(t, ctx, s).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open.Exec(ctx, savedMessage, "second"); err != nil {
+		t.Fatal(err)
+	}
+	seedSearchItemsExec(t, s, "a later message", savedMessage, "third")
+	var due SearchItemsUnwritten
+	testwait.Eventually(t, "the first save alone to be due", func() bool {
+		if due, err = s.SearchItemsUnwritten(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return due.Rows == 1
+	})
+	other, err := connectForTest(t, ctx, s).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !takeStepLease(t, other) {
+		t.Fatal("another process's step did not get the free lease")
+	}
+	before := compactionLevels(t, s)
+	if err := s.WriteOutSearchIndexes(ctx, due); !errors.Is(err, ErrSearchIndexStepHeld) {
+		t.Fatalf("the write-out beside a step answered %v, want %v", err, ErrSearchIndexStepHeld)
+	}
+	requireNotes(t, s, "beside a step", "first", "third")
+	if err := other.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteOutSearchIndexes(ctx, due); err != nil {
+		t.Fatal(err)
+	}
+	if after := compactionLevels(t, s); after.Levels[0] != before.Levels[0]+1 {
+		t.Errorf("the write-out moved the segments of %s from %v to %v, want one more", compactedIndex, before.Levels, after.Levels)
+	}
+	requireNotes(t, s, "after the write-out", "third")
+	if err := open.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireNotes(t, s, "once the open save has ended", "second", "third")
+}
+
+// TestAWriteOutGoesOnPastAnIndexThatFails writes out twice while one index fails. The other indexes
+// are written. An index of the names that fails keeps no note and is logged each time. An index of
+// the texts that fails keeps every note and is the write-out's error.
+//
+// Negative controls: a write-out that stops at the first error clears no note beside the failed index
+// of the names; one that clears whatever failed loses the note beside the failed index of the texts.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the write-outs.
+func TestAWriteOutGoesOnPastAnIndexThatFails(t *testing.T) {
+	for _, row := range []struct {
+		index string
+		notes []string
+		lines int
+	}{
+		{"search_items_name_bm25_issue", nil, 2},
+		{"search_items_bm25_ask", []string{"first"}, 0},
+	} {
+		t.Run(row.index, func(t *testing.T) {
+			logged := &logtest.Recorder{}
+			logtest.SetDefault(t, logged)
+			ctx := testwait.Context(t)
+			s := openTestStore(t)
+			seedSearchItemsExec(t, s, "the library's own write-out under another name", `alter function bm25_spill_index(text) rename to bm25_spill_index_itself`)
+			seedSearchItemsExec(t, s, "a write-out that fails on one index", `create function bm25_spill_index(index_name text) returns integer language plpgsql as $$
+				begin
+					if index_name = '`+row.index+`' then raise exception 'planted'; end if;
+					return bm25_spill_index_itself(index_name);
+				end $$`)
+			seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+			var due SearchItemsUnwritten
+			testwait.Eventually(t, "the save to be due", func() (ready bool) {
+				var err error
+				if due, err = s.SearchItemsUnwritten(ctx); err != nil {
+					t.Fatal(err)
+				}
+				return due.Rows == 1
+			})
+			before := compactionLevels(t, s)
+			for range 2 {
+				err := s.WriteOutSearchIndexes(ctx, due)
+				if (err != nil) != (row.lines == 0) || err != nil && !strings.Contains(err.Error(), row.index) {
+					t.Errorf("the write-out answers %v", err)
+				}
+			}
+			if after := compactionLevels(t, s); after.Levels[0] != before.Levels[0]+1 {
+				t.Errorf("the write-outs moved the segments of %s from %v to %v, want one more", compactedIndex, before.Levels, after.Levels)
+			}
+			requireNotes(t, s, "after two write-outs", row.notes...)
+			lines := 0
+			for _, record := range logged.Records() {
+				if record.Message == searchNameIndexNotWrittenLine {
+					lines++
+				}
+			}
+			if lines != row.lines {
+				t.Errorf("the write-outs log %d lines of a failed index of the names, want %d", lines, row.lines)
+			}
+		})
+	}
+}
+
+// TestAKeyFillWhoseRowsMoveWritesNoNote fills the keys of search items, and each change gives every index new entries. The fill
+// checks that a batch writes no other table, and a server of an earlier release checks the same. The trigger lets it pass: it
+// writes no note and moves search_items_moved on.
+//
+// Negative control: a trigger that notes these rows stops the fill.
+func TestAKeyFillWhoseRowsMoveWritesNoNote(t *testing.T) {
+	t.Parallel()
+	const items = 300
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by)
+		select 'ALPHA-' || n, 'ALPHA', n, 'Lantern ' || n, lpad(n::text, 20, '0'), '{"kind":"user","id":"carol"}' from generate_series(1, $1::int) n`, items)
+	contentExec(t, database, `insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+		select 'issue', key, project_key, key, now(), 'issue', key, title, to_tsvector('english', title) from issues where project_key = 'ALPHA'`)
+	_, keys := rowSecurityStoredProtection(t, database, "search_items")
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		return inReplicaRole(t.Context(), tx, `update search_items set `+strings.Join(keys, ` = null, `)+` = null`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `create index planted on search_items (subject_project); delete from search_items_unwritten; alter sequence search_items_moved restart`)
+	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != "search_items" })
+	err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills)
+	var stopped string
+	var keyed, notes int
+	var moved bool
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(stopped_because, ''), (select count(*) from search_items where subject_project = 'ALPHA'),
+		(select count(*) from search_items_unwritten), (select is_called from search_items_moved) from key_fill_control`).Scan(&stopped, &keyed, &notes, &moved); err != nil {
+		t.Fatal(err)
+	}
+	if err != nil || stopped != "" || keyed != items || notes != 0 || !moved {
+		t.Errorf("the fill ends with %v, stopped by %q, with %d of %d items keyed, %d notes and the sequence moved on: %t; want no stop, every item, no note and true", err, stopped, keyed, items, notes, moved)
+	}
+}
+
+// TestASaveOfALoginThatOwnsNothingLeavesItsNote runs the migration of the notes beside a login that has its rights on every
+// table from before it and none on the notes, as the login of a server of an earlier release can have. The statements with
+// which the worker of that release and of this one saves and deletes a row go through, and each save leaves its note. A
+// person's move of a message changes the access keys of its row in the same write. The row that finds no room on its page
+// gives each index an entry, and is noted; the one that stays on its page gives none, and is not.
+//
+// Negative control: with the rights of its caller the function ends the worker's save.
+func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
+	t.Parallel()
+	const moved, saved = "30000000-0000-4000-8000-000000000001", "30000000-0000-4000-8000-000000000002"
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	for _, direction := range []string{"down", "up"} {
+		runNotesMigration(t, s, direction)
+		seedSearchItemsExec(t, s, "no right on what a later migration makes", `alter default privileges in schema public revoke all on tables from dispatch_app;
+			alter default privileges in schema public revoke all on sequences from dispatch_app`)
+	}
+	beginKeyFills(t, s)
+	seedContentProjects(t, s)
+	contentExec(t, s, `insert into messages (id, issue_key, author, body) select id::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Lantern' from unnest($1::text[]) id`, []string{moved, saved})
+	login := func() *pgx.Conn {
+		t.Helper()
+		conn := connectForTest(t, ctx, s)
+		if _, err := conn.Exec(ctx, `set role dispatch_app; set dispatch.viewer_sees = 'SEEDA,SEEDB'; set dispatch.viewer_open = 'true'`); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	save := func(conn *pgx.Conn, id, text string) error {
+		one := func(value string) []string { return []string{value} }
+		_, err := conn.Exec(ctx, upsertSearchItemsQuery, one("message"), one(id), one("SEEDA"), one("KEYCASE-1"), one(`{"kind":"user","id":"carol"}`),
+			[]time.Time{time.Unix(0, 0)}, one("message"), one(id), one(""), one(text), one("'"+text+"':1"))
+		return err
+	}
+	requireStep := func(what string, err error, project string, notes ...string) {
+		t.Helper()
+		var keyed string
+		if readErr := s.Pool.QueryRow(ctx, `select coalesce((select subject_project from search_items where id = $1), '')`, moved).Scan(&keyed); err != nil || readErr != nil || keyed != project {
+			t.Errorf("%s ends with %v and leaves the moved message's row in the project %q (%v), want no error and %q", what, err, keyed, readErr, project)
+		}
+		requireNotes(t, s, "after "+what, notes...)
+		seedSearchItemsExec(t, s, "no note", `delete from search_items_unwritten`)
+	}
+	move := func(issue string) error {
+		_, err := login().Exec(ctx, `update messages set issue_key = $2 where id = $1`, moved, issue)
+		return err
+	}
+	worker := login()
+	requireStep("the first save", save(worker, moved, "lantern"), "SEEDA", moved)
+	seedSearchItemsExec(t, s, "as many rows as fill the page", `insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+		select 'issue', 'KEYCASE-' || n, 'SEEDA', 'KEYCASE-1', now(), 'issue', 'KEYCASE-1', 'filler', '' from generate_series(3, 400) n`)
+	seedSearchItemsExec(t, s, "no note", `delete from search_items_unwritten`)
+	requireStep("the move of a row that finds no room on its page", move("KEYCASE-2"), "SEEDB", moved)
+	requireStep("the move of a row that stays on its page", move("KEYCASE-1"), "SEEDA")
+	requireStep("a save beside it", save(worker, saved, "lantern"), "SEEDA", saved)
+	requireStep("a save of another text", save(worker, saved, "harbour"), "SEEDA", saved)
+	_, err := worker.Exec(ctx, deleteSearchItemsQuery, []string{"message"}, []string{saved})
+	requireStep("the deletion of a row", err, "SEEDA")
+
+	seedSearchItemsExec(t, s, "the rights of its caller", `alter function note_search_items_unwritten() security invoker`)
+	var refused *pgconn.PgError
+	if err := save(worker, saved, "lantern"); !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+		t.Errorf("control: with the rights of its caller the save ends with %v, want SQLSTATE %s", err, pgerrcode.InsufficientPrivilege)
+	}
+}
+
+func runNotesMigration(t *testing.T, s *Store, direction string) {
+	t.Helper()
+	execScript(t, testwait.Context(t), s, direction, notesMigration(t, direction))
+}
+
+func notesMigration(t *testing.T, direction string) string {
+	t.Helper()
+	text, err := migrationFiles.ReadFile("migrations/20261230080000_search_items_unwritten." + direction + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+// The migration of the notes behind an open write of search_items, which can last long. It gives up by a
+// limit of its own, so that a later write waits behind it no longer than that, and applies nothing.
+func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	runNotesMigration(t, s, "down")
+	begin := func(on interface {
+		Begin(ctx context.Context) (pgx.Tx, error)
+	}) pgx.Tx {
+		t.Helper()
+		tx, err := on.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { tx.Rollback(context.Background()) })
+		return tx
+	}
+	saving, migrating := begin(s.Pool), begin(connectForTest(t, t.Context(), s))
+	if _, err := saving.Exec(t.Context(), savedMessage, "open"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrating.Exec(t.Context(), "set local lock_timeout = 0; set local statement_timeout = '20s'"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := migrating.Exec(t.Context(), notesMigration(t, "up"))
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
+		t.Errorf("behind an open save the migration ends with %v, want it given up at a limit of its own (%s)", err, pgerrcode.LockNotAvailable)
+	}
+}
+
+// The migration of the notes, on an index that holds a row in its memory and owes a join. It writes no
+// index out, since the writes of search_items would wait with it for the searches that read the index,
+// and joins nothing. It moves the sequence on instead, which makes the worker's first pass write the
+// indexes out. Each later save gets a note.
+//
+// Negative control: a migration that writes the index out leaves it one segment more.
+func TestTheMigrationOfTheNotesLeavesTheIndexesToTheWorker(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	runNotesMigration(t, s, "down")
+	oweAJoin(t, s, 0)
+	seedSearchItemsExec(t, s, "a message without a note", savedMessage, "first")
+	before := compactionLevels(t, s).Levels
+	runNotesMigration(t, s, "up")
+	if after := compactionLevels(t, s).Levels; !slices.Equal(after, before) {
+		t.Errorf("the migration leaves %s with the segments %v, want %v as before it", compactedIndex, after, before)
+	}
+	requireNotes(t, s, "after the migration")
+	if unwritten, err := s.SearchItemsUnwritten(testwait.Context(t)); err != nil || unwritten.Moved == 0 {
+		t.Errorf("after the migration search_items_moved stands at %d (%v), want it moved on", unwritten.Moved, err)
+	}
+	seedSearchItemsExec(t, s, "a later message", savedMessage, "second")
+	seedSearchItemsExec(t, s, "a changed message", `update search_items set text = 'changed' where id = 'first'`)
+	requireNotes(t, s, "after a save and a change", "first", "second")
+}
+
+// A database that ran the first text of the migration of the notes, which wrote the indexes out itself,
+// boots with this text and runs none of it. A new database records the first text too, so a build that
+// has only that one boots on it.
+//
+// Negative control: without the line that names the first text the boot is refused.
+func TestADatabaseWithTheFirstTextOfTheNotesMigrationBoots(t *testing.T) {
+	t.Parallel()
+	const first = "1af389aec8c233972fba23dc157218eba0856b0cb5f36d4164937b49ddf2d45a"
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	recorded := func() (texts [2]string) {
+		t.Helper()
+		if err := s.Pool.QueryRow(ctx, `select checksum, applied_checksum from schema_migrations where version = 20261230080000`).Scan(&texts[0], &texts[1]); err != nil {
+			t.Fatal(err)
+		}
+		return texts
+	}
+	if texts := recorded(); texts != [2]string{first, first} {
+		t.Errorf("a new database records the texts %q, want the first one, %s, twice", texts, first)
+	}
+	seedSearchItemsExec(t, s, "the first text, which did not move the sequence", `update schema_migrations set checksum = $1, applied_checksum = $1 where version = 20261230080000`, first)
+	seedSearchItemsExec(t, s, "its sequence", `alter sequence search_items_moved restart`)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("boot this build on the database: %v", err)
+	}
+	if unwritten, err := s.SearchItemsUnwritten(ctx); err != nil || unwritten.Moved != 0 {
+		t.Errorf("after the boot search_items_moved stands at %d (%v), want it where the first text left it", unwritten.Moved, err)
 	}
 }

@@ -21,6 +21,7 @@ const (
 	searchIndexCompactionCuts        = 2
 	searchIndexVacuumLong            = 30 * time.Minute
 	searchIndexStepSlow              = 5 * time.Second
+	searchIndexWriteOutAfter         = 10 * time.Minute
 )
 
 const (
@@ -34,6 +35,7 @@ const (
 	searchIndexStepFailedLine        = "dispatch: a step that joins segments of a search index failed; a later poll tries again"
 	searchIndexCompactionPausedLine  = "dispatch: the steps that join segments of a search index were cut off twice in a row; this process joins none of that index until the pause ends"
 	searchIndexCompactionReadLine    = "dispatch: reading which search indexes have segments to join failed; a later poll tries again"
+	searchIndexWriteOutFailedLine    = "dispatch: writing the search indexes out failed; a later poll tries again"
 	searchIndexCompactionRankingLine = "dispatch: reading whether the database ranks with bm25 indexes failed; this process joins no segments of the search indexes"
 )
 
@@ -43,6 +45,8 @@ type searchIndexCompactor interface {
 	SearchIndexOwesJoin(ctx context.Context, index string) (bool, error)
 	CompactSearchIndex(ctx context.Context, index string) (store.SearchIndexStep, error)
 	EndSearchIndexStepWaitedFor(ctx context.Context) (bool, error)
+	SearchItemsUnwritten(ctx context.Context) (store.SearchItemsUnwritten, error)
+	WriteOutSearchIndexes(ctx context.Context, unwritten store.SearchItemsUnwritten) error
 }
 
 // RunSearchIndexCompaction joins the segments of the bm25 indexes of search_items for as long as
@@ -83,19 +87,32 @@ type searchIndexCompactor interface {
 // whole limit and may never end. Each process counts for itself, so each makes that many tries in
 // a pause's length. A step that was cancelled before its limit (store.ErrSearchIndexStepGaveWay)
 // neither counts as a cut nor starts the count again, and a later poll tries its index again.
-func RunSearchIndexCompaction(ctx context.Context, database *store.Store) {
+//
+// Before the joins and after each of their steps, a pass writes the indexes out and clears the notes of
+// the rows that this wrote (store.WriteOutSearchIndexes), once store.SearchItemsUnwrittenDue notes can be cleared, or
+// searchIndexWriteOutAfter after this process first saw one. The one keyword list looks each noted
+// row up and scores it itself, so the number of notes bounds that work. Where a key fill moved rows,
+// which it does not note, the next pass writes the indexes out at once, and so does the first pass of
+// a process after any such fill. A database without the notes has nothing to write out, and its joins go
+// on.
+//
+// Where oneList is false, no search reads the notes, while new searches of an index wait behind a
+// write-out that waits for a long one. So a pass then writes out only at store.SearchItemsUnwrittenKept
+// notes, whatever a fill moved. The first pass of a process with oneList writes out at once what that
+// left, where the sequence has moved or the notes are many.
+func RunSearchIndexCompaction(ctx context.Context, database *store.Store, oneList bool) {
 	ranking, err := database.SearchRanking(ctx, database.Pool)
 	if err != nil {
 		slog.Error(searchIndexCompactionRankingLine, "error", err)
 		return
 	}
 	if ranking.Ranker() == store.RankerBM25 {
-		runSearchIndexCompactionOn(ctx, clock.Real(), database)
+		runSearchIndexCompactionOn(ctx, clock.Real(), database, oneList)
 	}
 }
 
-func runSearchIndexCompactionOn(ctx context.Context, c clock.Clock, compactor searchIndexCompactor) {
-	pass := newSearchIndexCompaction(c, compactor)
+func runSearchIndexCompactionOn(ctx context.Context, c clock.Clock, compactor searchIndexCompactor, oneList bool) {
+	pass := newSearchIndexCompaction(c, compactor, oneList)
 	retry := duty.Backoff{First: searchIndexCompactionInterval, Max: searchIndexCompactionRetryMax}
 	for ctx.Err() == nil {
 		wait := searchIndexCompactionInterval
@@ -113,10 +130,13 @@ func runSearchIndexCompactionOn(ctx context.Context, c clock.Clock, compactor se
 type searchIndexCompaction struct {
 	clock     clock.Clock
 	compactor searchIndexCompactor
+	oneList   bool
 	settled   map[string]searchIndexSettled
 	cuts      map[string]int
 	paused    map[string]time.Time
 	vacuumed  map[string]searchIndexVacuum
+	unwritten time.Time
+	moved     int64
 }
 
 type searchIndexVacuum struct {
@@ -129,13 +149,46 @@ type searchIndexSettled struct {
 	at     time.Time
 }
 
-func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return &searchIndexCompaction{clock: c, compactor: compactor,
+func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor, oneList bool) *searchIndexCompaction {
+	return &searchIndexCompaction{clock: c, compactor: compactor, oneList: oneList,
 		settled: map[string]searchIndexSettled{}, cuts: map[string]int{}, paused: map[string]time.Time{}, vacuumed: map[string]searchIndexVacuum{}}
 }
 
 func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 	p.endStepWaitedFor(ctx)
+	wrote := p.writeOut(ctx)
+	joined := p.join(ctx, func() { wrote = wrote && p.writeOut(ctx) })
+	return joined && wrote
+}
+
+func (p *searchIndexCompaction) writeOut(ctx context.Context) (ok bool) {
+	unwritten, err := p.compactor.SearchItemsUnwritten(ctx)
+	if err == nil && !p.oneList && unwritten.Rows < store.SearchItemsUnwrittenKept {
+		return true
+	}
+	if moved := unwritten.Moved != p.moved; err == nil && (moved || unwritten.Rows > 0) {
+		now := p.clock.Now()
+		if p.unwritten.IsZero() {
+			p.unwritten = now
+		}
+		if !moved && unwritten.Rows < store.SearchItemsUnwrittenDue && now.Before(p.unwritten.Add(searchIndexWriteOutAfter)) {
+			return true
+		}
+		err = p.compactor.WriteOutSearchIndexes(ctx, unwritten)
+	}
+	switch {
+	case err == nil:
+		p.unwritten, p.moved = time.Time{}, unwritten.Moved
+		return true
+	case errors.Is(err, store.ErrSearchIndexStepHeld), errors.Is(err, store.ErrSearchIndexStepBusy), errors.Is(err, store.ErrNoSearchItemsUnwritten):
+		return true
+	case ctx.Err() == nil:
+		slog.Error(searchIndexWriteOutFailedLine, "error", err)
+	}
+	return false
+}
+
+func (p *searchIndexCompaction) join(ctx context.Context, afterStep func()) (ok bool) {
 	for joined := true; joined; {
 		joined = false
 		indexes, err := p.count(ctx)
@@ -188,6 +241,7 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 				slog.Log(ctx, level, searchIndexStepLine, "index", index.Index, "took", step.Took,
 					"levels_before", step.LevelsBefore, "levels", step.Levels, "cut", false)
 			}
+			afterStep()
 		}
 	}
 	return true

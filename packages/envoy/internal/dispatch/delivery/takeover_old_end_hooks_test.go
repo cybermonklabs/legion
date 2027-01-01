@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,7 +38,7 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseCreateFails(t *testing
 	tuningFor(t).retrying.Store(&retrying)
 
 	process.intake.attempt(ctx)
-	copies.storeLaterFrom(1)
+	copies.StoreLaterFrom(1)
 	passPosition(t, publisher, position)
 	process.intake.attempt(ctx)
 	if !createGivenUp(logs) || deliveryDurable(t, publisher) != nil {
@@ -98,7 +99,7 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseDeleteFails(t *testing
 			tuningFor(t).retrying.Store(&retrying)
 
 			process.intake.attempt(ctx)
-			copies.storeLaterFrom(1)
+			copies.StoreLaterFrom(1)
 			process.intake.attempt(ctx)
 			if got := deliveryDurable(t, publisher); got == nil || !got.Created.Equal(found.Created) || deletes.Sent() == 0 || recordedStart(t, ctx, pool) != 1 {
 				t.Fatalf("control: the attempt that chose the start sent %d deletes, recorded the start %d and left %s; want its delete failed, the start 1 recorded and the consumer in place: %v",
@@ -185,10 +186,10 @@ func TestACIIntakeAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 			r.moveNotificationsPosition(fetched)
 			direct, copies := r.url, r.throughThreeCopies()
 			lane, client := r.newLane(cievidence.NotificationsDurable)
-			if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, errOldEnd) || r.laneDurable(cievidence.NotificationsDurable) != nil {
-				t.Fatalf("the first take-over after the loss = %v, want %v and nothing changed before a second answer: %s", err, errOldEnd, r.logs.String())
+			if err := lane.ensureCIDurable(t.Context()); !errors.Is(err, bus.ErrOldStreamEnd) || r.laneDurable(cievidence.NotificationsDurable) != nil {
+				t.Fatalf("the first take-over after the loss = %v, want %v and nothing changed before a second answer: %s", err, bus.ErrOldStreamEnd, r.logs.String())
 			}
-			copies.storeLaterFrom(1)
+			copies.StoreLaterFrom(1)
 			last := held
 			for i := 0; i == 0 || row.grows && last <= fetched; i++ {
 				last = r.publishDelivery(contracts.GithubCIRepair, fmt.Sprintf("since-%d", i), repairOfARead)
