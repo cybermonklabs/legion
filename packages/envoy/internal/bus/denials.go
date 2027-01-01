@@ -805,7 +805,7 @@ func endedUnanswered(err error) bool {
 // shows. The server answers the flush's PING after it wrote the refusal's log line, and nats.go keeps
 // the refusal as nc's last error before the flush returns.
 func refusalOn(ctx context.Context, nc *nats.Conn, refusals *askRefusals) error {
-	behind := refusals.sentSubjects()
+	behind := refusals.behindFlush()
 	if nc.FlushWithContext(ctx) != nil {
 		return nil
 	}
@@ -861,6 +861,7 @@ type askRefusals struct {
 	asked     map[string]struct{}
 	published map[string]error
 	sent      map[string]int
+	written   map[string]struct{}
 	flushed   map[string]struct{}
 	changed   chan struct{}
 	ended     chan struct{}
@@ -868,7 +869,8 @@ type askRefusals struct {
 
 func newAskRefusals() *askRefusals {
 	return &askRefusals{
-		refused: map[string]error{}, asked: map[string]struct{}{}, published: map[string]error{}, sent: map[string]int{}, flushed: map[string]struct{}{},
+		refused: map[string]error{}, asked: map[string]struct{}{}, published: map[string]error{}, sent: map[string]int{}, written: map[string]struct{}{},
+		flushed: map[string]struct{}{},
 		changed: make(chan struct{}), ended: make(chan struct{}),
 	}
 }
@@ -925,11 +927,20 @@ func (r *askRefusals) sentTo(subject string) {
 	r.sent[subject]++
 }
 
-func (r *askRefusals) sentSubjects() []string {
+func (r *askRefusals) wrote(subject string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	subjects := make([]string, 0, len(r.sent))
-	for subject := range r.sent {
+	r.written[subject] = struct{}{}
+}
+
+func (r *askRefusals) behindFlush() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	subjects := make([]string, 0, len(r.written)+len(r.published))
+	for subject := range r.written {
+		subjects = append(subjects, subject)
+	}
+	for subject := range r.published {
 		subjects = append(subjects, subject)
 	}
 	return subjects
@@ -1008,6 +1019,10 @@ func (r *askRefusals) orRefusal(ctx context.Context, nc *nats.Conn, reply, subje
 	if !endedUnanswered(err) {
 		return err
 	}
+	return r.answerOnceHeard(ctx, nc, reply, subject, err)
+}
+
+func (r *askRefusals) answerOnceHeard(ctx context.Context, nc *nats.Conn, reply, subject string, err error) error {
 	r.heardAll(ctx, nc)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1073,25 +1088,40 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 		}
 	}
+	refusals.sentTo(msg.Subject)
 	err = nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data})
 	written()
 	if err != nil {
 		return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, err)
 	}
 	afterDefiniteAskPublish(nc)
-	refusals.sentTo(msg.Subject)
+	refusals.wrote(msg.Subject)
 	beforeDefiniteAskFlush(nc)
-	if err := nc.FlushWithContext(ctx); err != nil {
-		if answer, ok := replyIn(replies, reply); ok {
-			return replyAnswer(answer)
+	flushed := make(chan error, 1)
+	go func(flushed chan<- error) {
+		err := nc.FlushWithContext(ctx)
+		if err == nil {
+			afterDefiniteAskFlushAnswered(nc)
+			refusals.flushedBehind(msg.Subject)
 		}
-		return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, err)
+		flushed <- err
+	}(flushed)
+	var checked chan error
+	lastRead := false
+	takeFlush := func(err error) (*nats.Msg, bool, error) {
+		flushed = nil
+		if err != nil {
+			if answer, ok := replyIn(replies, reply); ok {
+				got, gotErr := replyAnswer(answer)
+				return got, true, gotErr
+			}
+			return nil, true, refusals.orRefusal(ctx, nc, reply, msg.Subject, err)
+		}
+		afterDefiniteAskFlush(nc)
+		checked = make(chan error, 1)
+		go func(checked chan<- error) { checked <- nc.LastError() }(checked)
+		return nil, false, nil
 	}
-	afterDefiniteAskFlushAnswered(nc)
-	refusals.flushedBehind(msg.Subject)
-	afterDefiniteAskFlush(nc)
-	checked := make(chan error, 1)
-	go func() { checked <- nc.LastError() }()
 	var replyRefused error
 	for {
 		changed := refusals.changes()
@@ -1101,21 +1131,35 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 		if replyRefused == nil {
 			replyRefused = refusals.replyRefusal(reply)
 		}
-		if replyRefused != nil && checked == nil {
-			return nil, replyRefused
+		if replyRefused != nil && lastRead {
+			return nil, refusals.answerOnceHeard(ctx, nc, reply, msg.Subject, replyRefused)
 		}
 		select {
 		case answer := <-replies:
 			if answer.Subject == reply {
 				return replyAnswer(answer)
 			}
+		case flushErr := <-flushed:
+			if answer, done, err := takeFlush(flushErr); done {
+				return answer, err
+			}
 		case last := <-checked:
-			checked = nil
+			checked, lastRead = nil, true
 			if subject, ok := publishRefusalOf(last); ok {
 				return nil, deniedPublishError(subject, last)
 			}
 		case <-changed:
 		case <-refusals.ended:
+			if flushed != nil {
+				select {
+				case flushErr := <-flushed:
+					if answer, done, err := takeFlush(flushErr); done {
+						return answer, err
+					}
+					continue
+				case <-ctx.Done():
+				}
+			}
 			if answer, ok := replyIn(replies, reply); ok {
 				return replyAnswer(answer)
 			}
