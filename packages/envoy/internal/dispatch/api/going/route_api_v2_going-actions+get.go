@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-actions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightDeploymentForAPI,
-		Read:  s.DeclaredRead("GET " + core.GoingCataloguePath),
+		Read:  s.DeclaredRead("GET " + GoingCataloguePath),
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
 			"routes: every tool spec agents operate Dispatch with that writes but %s%s, "+
 			"each carried whole - its own name (action), its own description, the arguments it takes (request), each "+
@@ -27,10 +27,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			goingToolsLeftOutNames(), goingToolsAwaitingV2(), goingToolsLeftOutReasons()),
 		Handler:  (&Server{Server: s}).listGoingActionsV2,
 		Resource: "going-actions", Kind: core.KindCollectionForAPI,
-		Query:       goingActionsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.GoingActionV2]{}},
-		List:        core.ListBoundsForAPI{Whole: true},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Query:    goingActionsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.GoingActionV2]{}},
+		List:     core.ListBoundsForAPI{Whole: true},
+		Refusals: core.ListRefusals(),
 	}
 })

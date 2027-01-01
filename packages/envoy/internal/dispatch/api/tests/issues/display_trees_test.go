@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -22,6 +24,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
+
+type openAPIDocuments map[core.ApiVersionForTest]map[string]any
+
+func readOpenAPIDocuments(t *testing.T) openAPIDocuments {
+	t.Helper()
+	documents := openAPIDocuments{}
+	for _, version := range testserver.OpenAPIVersions {
+		node, _ := testserver.ReadOpenAPITreeOf(t, version)
+		documents[version], _ = node.(map[string]any)
+	}
+	return documents
+}
+
+func (d openAPIDocuments) of(t *testing.T, pattern string) map[string]any {
+	t.Helper()
+	for version, document := range d {
+		if strings.HasPrefix(pattern, fmt.Sprintf("/api/v%d/", version)) {
+			return document
+		}
+	}
+	t.Fatalf("no OpenAPI document is of the version of %s", pattern)
+	return nil
+}
 
 // Every route class the dashboard reads stored text from carries that text's display tree beside
 // it when, and only when, the request holds `Dispatch-Trees: 1`, and the tree is the one
@@ -77,8 +102,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		"body": commentBody, "reply_to": commentID,
 	})
 
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
+	documents := readOpenAPIDocuments(t)
 	for _, test := range []struct{ name, pattern, target, textPath, treePath string }{
 		{"the issue's comment list", "/api/v1/issues/{key}/comments",
 			"/api/v1/issues/" + issue.Key + "/comments", "0.body", "0.body_tree"},
@@ -112,7 +136,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		{"a backlink's excerpt", "/api/v1/references",
 			"/api/v1/references?to=dispatch://" + issue.Key + "/comment/" + commentID + "&kind=replies_to",
 			"edges.0.excerpt.text", "edges.0.excerpt.text_tree"},
-		{"a decision's text", "/api/v1/issues/{key}/decisions", "", "", "decisions.0.text_tree"},
+		{"a decision's text", "/api/v2/issues/{key}/decisions", "", "", "items.0.text_tree"},
 		{"an answered ask's entry in the Decisions read", "/api/v1/issues/{key}/decisions",
 			"/api/v1/issues/" + issue.Key + "/decisions", "entries.0.answer", "entries.0.answer_tree"},
 	} {
@@ -120,7 +144,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			if test.target != "" {
 				apitest.RequireDisplayTree(t, handler, test.target, test.textPath, test.treePath)
 			}
-			apitest.RequireTreeInAnswerSchema(t, document, test.pattern, test.treePath)
+			apitest.RequireTreeInAnswerSchema(t, documents.of(t, test.pattern), test.pattern, test.treePath)
 		})
 	}
 
@@ -158,8 +182,8 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 				t.Fatalf("decode %s: %v", log.target, err)
 			}
 			want := map[string]json.RawMessage{
-				"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
-				"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
+				"comment.created": pmdoc.DisplayJSONWithout(commentBody, pmdoc.DisplayLatest, nil),
+				"message.created": pmdoc.DisplayJSONWithout(messageBody, pmdoc.DisplayLatest, nil),
 			}
 			seen := map[string]bool{}
 			for _, event := range events {
@@ -170,16 +194,16 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 					}
 				}
 				if event.Type == "ask.opened" || event.Type == "ask.answered" {
-					if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
+					if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSONWithout(askQuestion, pmdoc.DisplayLatest, nil)) {
 						t.Errorf("%s trees[payload.question] = %s", event.Type, event.Trees["payload.question"])
 					}
-					if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
+					if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSONWithout(optionLabel, pmdoc.DisplayLatest, nil)) {
 						t.Errorf("%s trees[payload.options.0.label] = %s", event.Type, event.Trees["payload.options.0.label"])
 					}
 					seen[event.Type] = true
 				}
 				if event.Type == "ask.answered" {
-					if want := pmdoc.DisplayJSON(answerText, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.answer.text"], want) {
+					if want := pmdoc.DisplayJSONWithout(answerText, pmdoc.DisplayLatest, nil); !bytes.Equal(event.Trees["payload.answer.text"], want) {
 						t.Errorf("ask.answered trees[payload.answer.text] = %s, want %s", event.Trees["payload.answer.text"], want)
 					}
 				}
@@ -242,10 +266,10 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 		if event.Payload.AskQuestion != question {
 			t.Fatalf("comment.created ask_question = %q, want the ask's question", event.Payload.AskQuestion)
 		}
-		if want := pmdoc.DisplayJSON(question, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.ask_question"], want) {
+		if want := pmdoc.DisplayJSONWithout(question, pmdoc.DisplayLatest, nil); !bytes.Equal(event.Trees["payload.ask_question"], want) {
 			t.Errorf("comment.created trees[payload.ask_question] = %s, want %s", event.Trees["payload.ask_question"], want)
 		}
-		if want := pmdoc.DisplayJSON(reply, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.body"], want) {
+		if want := pmdoc.DisplayJSONWithout(reply, pmdoc.DisplayLatest, nil); !bytes.Equal(event.Trees["payload.body"], want) {
 			t.Errorf("comment.created trees[payload.body] = %s, want %s", event.Trees["payload.body"], want)
 		}
 	}
@@ -256,15 +280,74 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 	frame := core.EventDisplayTreesForTest(model.Event{Type: "comment.created", Payload: model.CommentEventPayload{
 		Comment: model.Comment{Body: reply}, AskQuestion: question,
 	}})
-	if want := pmdoc.DisplayJSON(question, pmdoc.DisplayLatest); !bytes.Equal(frame["payload.ask_question"], want) {
+	if want := pmdoc.DisplayJSONWithout(question, pmdoc.DisplayLatest, nil); !bytes.Equal(frame["payload.ask_question"], want) {
 		t.Errorf("a live frame's trees[payload.ask_question] = %s, want %s", frame["payload.ask_question"], want)
+	}
+}
+
+func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
+	t.Parallel()
+	reason := "The **rollback** step is missing." + apitest.AgentFooter
+	quoted := "\uFEFF_a_ b" + apitest.AgentFooter
+	const item = "/11111111-1111-4111-8111-111111111111#b1"
+	latest := func(text string) json.RawMessage { return pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil) }
+	body := func(text string) json.RawMessage { return pmdoc.DisplayJSONWithout(text, pmdoc.DisplayBody, nil) }
+	review := model.ArtifactReviewEventPayload{Reason: &reason}
+	issue := model.IssueEventPayload{Issue: model.Issue{Components: model.IssueComponents{Mode: "none", Reason: &reason}}}
+	moved := model.IssueEventPayload{Reason: &quoted}
+	for _, event := range []struct {
+		what, kind string
+		payload    any
+		want       map[string]json.RawMessage
+	}{
+		{"an approval", "artifact.approved", review, map[string]json.RawMessage{"payload.reason": latest(reason)}},
+		{"a request for changes", "artifact.changes_requested", review, map[string]json.RawMessage{"payload.reason": latest(reason)}},
+		{"a rename of a reviewed document", "artifact.renamed",
+			map[string]any{"artifact": model.Artifact{Approval: &model.ArtifactApproval{State: "approved", Reason: &reason}}},
+			map[string]json.RawMessage{"payload.artifact.approval.reason": latest(reason)}},
+		{"a new issue", "issue.created", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
+		{"a changed issue", "issue.updated", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
+		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
+		{"an issue moved with a reason", "issue.updated", moved, map[string]json.RawMessage{"payload.reason": body(quoted)}},
+		{"an issue closed with a reason", "issue.closed", moved, map[string]json.RawMessage{"payload.reason": body(quoted)}},
+		{"a released claim", "issue.released", model.IssueClaimEventPayload{Reason: "closed"}, nil},
+		{"a reply to a whole message", "message.answered", model.MessageEventPayload{ReplyBody: quoted},
+			map[string]json.RawMessage{"payload.reply_body": body(quoted)}},
+		{"a reply to one block of a message", "message.answered",
+			model.MessageEventPayload{
+				Message:   model.Message{ReplyBlock: &model.ReplyBlock{Node: "message" + item, Text: quoted}},
+				ReplyBody: quoted,
+			},
+			map[string]json.RawMessage{
+				"payload.reply_body":       body(pmdoc.PieceMarkdown(quoted)),
+				"payload.reply_block.text": body(pmdoc.PieceMarkdown(quoted)),
+			}},
+		{"a reply to one block of a comment", "comment.created",
+			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "comment" + item, Text: quoted}}},
+			map[string]json.RawMessage{"payload.reply_block.text": body(pmdoc.PieceMarkdown(quoted))}},
+		{"a comment on one block of an ask", "comment.edited",
+			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "ask" + item, Text: quoted}}},
+			map[string]json.RawMessage{"payload.reply_block.text": latest(quoted)}},
+		{"an answer that chose labels", "ask.answered",
+			model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{
+				Answer: &model.AskAnswer{Selected: []string{"Yes, `keep it`", "", "**No**"}},
+			}}},
+			map[string]json.RawMessage{
+				"payload.answer.selected.0": latest("Yes, `keep it`"),
+				"payload.answer.selected.2": latest("**No**"),
+			}},
+	} {
+		trees := core.EventDisplayTreesForTest(model.Event{Type: event.kind, Payload: event.payload})
+		if !maps.EqualFunc(trees, event.want, func(got, want json.RawMessage) bool { return bytes.Equal(got, want) }) {
+			t.Errorf("%s (%s) carries the trees\n\t%s\nwant\n\t%s", event.what, event.kind, trees, event.want)
+		}
 	}
 }
 
 // A handoff's card draws each string of its body through the renderer: every top-level field
 // that holds one, and each entry of a `proof` list that is one (handoffFields). So a read of one
 // handoff with its body carries, under the header alone, the tree of each such string keyed by
-// its JSON Pointer into the body (`/summary`, `/proof/0`), each the tree pmdoc.DisplayJSON makes
+// its JSON Pointer into the body (`/summary`, `/proof/0`), each the tree pmdoc.DisplayJSONWithout makes
 // of exactly that string, and no tree of a value the card draws as JSON - a number, a boolean, an
 // object, a proof entry that is an object - or of an empty string. A field named `proof.0` and
 // the first proof entry each keep their own tree under their own pointer, and a field whose name
@@ -310,10 +393,9 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 	}
 
 	trees := func(text string) json.RawMessage {
-		return apitest.SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+		return apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 	}
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
+	documents := readOpenAPIDocuments(t)
 	byID := map[string]json.RawMessage{
 		"/summary": trees(summary), "/notes": trees(notes), "/proof/0": trees(first), "/proof/2": trees(third),
 	}
@@ -325,12 +407,12 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 		trees                 string
 		want                  map[string]json.RawMessage
 	}{
-		{"a handoff by id", "/api/v1/handoffs/{id}", "/api/v1/handoffs/" + written.ID, "field_trees", byID},
+		{"a handoff by id", "/api/v2/handoffs/{id}", "/api/v2/handoffs/" + written.ID, "field_trees", byID},
 		{"a phase's latest handoff", "/api/v1/issues/{key}/handoffs/{phase}/latest",
 			"/api/v1/issues/" + issue.Key + "/handoffs/implement/latest", "field_trees", byID},
-		{"a field named like a proof entry, and one whose name holds a slash and a tilde", "/api/v1/handoffs/{id}",
-			"/api/v1/handoffs/" + pointed.ID, "field_trees", pointedTrees},
-		{"a body that is no JSON object", "/api/v1/handoffs/{id}", "/api/v1/handoffs/" + legacyID, "field_trees", legacyTrees},
+		{"a field named like a proof entry, and one whose name holds a slash and a tilde", "/api/v2/handoffs/{id}",
+			"/api/v2/handoffs/" + pointed.ID, "field_trees", pointedTrees},
+		{"a body that is no JSON object", "/api/v2/handoffs/{id}", "/api/v2/handoffs/" + legacyID, "field_trees", legacyTrees},
 		{"the bodies of an issue's handoffs", "/api/v1/issues/{key}/handoffs/bodies", bodies, "bodies.0.field_trees", byID},
 		{"the bodies of an issue's handoffs, a field named like a proof entry", "/api/v1/issues/{key}/handoffs/bodies",
 			bodies, "bodies.1.field_trees", pointedTrees},
@@ -356,7 +438,7 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 			if !reflect.DeepEqual(got, read.want) {
 				t.Errorf("GET %s %s =\n\t%s\nwant the tree of each string the card draws\n\t%s", read.target, read.trees, got, read.want)
 			}
-			apitest.RequireTreeInAnswerSchema(t, document, read.pattern, read.trees+".summary")
+			apitest.RequireTreeInAnswerSchema(t, documents.of(t, read.pattern), read.pattern, read.trees+".summary")
 		})
 	}
 }
@@ -413,7 +495,7 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "VARY", "Vary", "A spec")
-	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v1/projects"} {
+	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v2/projects"} {
 		response := apitest.TreesRequest(t, handler, target, false)
 		got := slices.Sorted(slices.Values(response.Header().Values("Vary")))
 		if !slices.Equal(got, []string{"Accept-Encoding", "Authorization", "Cookie", "Dispatch-Trees", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}) {
@@ -493,7 +575,7 @@ func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 		if read.ID != comments[index].ID {
 			t.Fatalf("row %d is %s, want %s", index, read.ID, comments[index].ID)
 		}
-		want := pmdoc.DisplayJSON(comments[index].Body, pmdoc.DisplayLatest)
+		want := pmdoc.DisplayJSONWithout(comments[index].Body, pmdoc.DisplayLatest, nil)
 		if !bytes.Equal(read.BodyTree, want) {
 			t.Errorf("row %d reads %s, want %s", index, read.BodyTree, want)
 		}

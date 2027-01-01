@@ -58,7 +58,7 @@ historical_prerequisites() {
     fail "the base build at $base_sha has no dev embedder (DISPATCH_DEV_EMBEDDER), so it cannot search by meaning here"
   head_source=$head_sha
   [ "$control" != head-without-reader-change ] || head_source=$base_sha
-  [ -z "$control" ] || note "negative control $control: this run must fail (the document names the line it fails with)"
+  [ -z "$control" ] || note "negative control $control: this run must fail"
   local retired
   retired=$(git -C "$root" show "$head_source:packages/envoy/internal/dispatch/store/retired_indexes.go" 2>/dev/null) || retired=''
   if grep -q 'name: *"embeddings_cosine"' <<<"$retired"; then
@@ -317,6 +317,10 @@ begin reset-database
 two_builds_reset_database
 pass
 
+begin nats
+two_builds_nats
+pass
+
 begin fake-envoy
 two_builds_fake_envoy
 pass
@@ -338,11 +342,11 @@ target_url=$base_url
 actor='"actor":{"kind":"session","id":"historical-proof"}'
 owner=historical-owner@example.com
 sign_in "$owner" || fail "the base build did not sign $owner in"
-call POST /api/v1/projects "{\"key\":\"HIST\",\"name\":\"Historical search\",\"default_assignee\":\"$owner\",$actor}" >/dev/null ||
+call POST /api/v2/projects "{\"key\":\"HIST\",\"name\":\"Historical search\",\"default_assignee\":\"$owner\",$actor}" >/dev/null ||
   fail "the base build refused the project HIST"
-lexical_key=$(call POST /api/v1/issues "{\"project\":\"HIST\",\"title\":\"Quasar drift\",\"spec\":\"Quasar drift.\",$actor}" |
+lexical_key=$(call POST /api/v2/issues "{\"project\":\"HIST\",\"title\":\"Quasar drift\",\"spec\":\"Quasar drift.\",$actor}" |
   json_field key) || fail "the base build refused the lexical issue"
-meaning_key=$(call POST /api/v1/issues "{\"project\":\"HIST\",\"title\":\"Quasar\",\"spec\":\"Quasar.\",$actor}" |
+meaning_key=$(call POST /api/v2/issues "{\"project\":\"HIST\",\"title\":\"Quasar\",\"spec\":\"Quasar.\",$actor}" |
   json_field key) || fail "the base build refused the meaning-only issue"
 lexical_comment=$(call POST "/api/v1/issues/$lexical_key/comments" "{\"body\":\"Quasar drift.\",$actor}" |
   json_field id) || fail "the base build refused the lexical comment"

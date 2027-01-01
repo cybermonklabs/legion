@@ -15,10 +15,10 @@ type AdmittedIssueCloseKey struct{}
 
 type AdmittedIssueClose struct {
 	Writer  IssueWriter        `json:"-" dispatch:"private"`
-	Request *issueCloseRequest `json:"-" dispatch:"private"`
+	Request *IssueCloseRequest `json:"-" dispatch:"private"`
 }
 
-func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *issueCloseRequest {
+func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *IssueCloseRequest {
 	ctx := r.Context()
 	if access.HidesIssue(ctx, key) {
 		WriteError(w, r, apicode.IssueNotFound, "issue not found")
@@ -46,32 +46,34 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 		WriteError(w, r, apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
 		return nil
 	}
-	request := &issueCloseRequest{requestID: strings.ToLower(input.RequestID), Expected: *input.ExpectedRevision,
-		actor: closeActorOf(writer.Actor), sees: CloseSight(ctx),
-		byToken: writer.Credential != nil && writer.Credential.TokenID != ""}
+	request := &IssueCloseRequest{RequestID: strings.ToLower(input.RequestID), Expected: *input.ExpectedRevision,
+		Actor: closeActorOf(writer.Actor), Sees: CloseSight(ctx)}
 	if input.Reason != nil {
-		request.reason = *input.Reason
-		if strings.TrimSpace(request.reason) == "" || strings.ContainsRune(request.reason, 0) {
+		request.Reason = *input.Reason
+		if strings.TrimSpace(request.Reason) == "" || strings.ContainsRune(request.Reason, 0) {
 			WriteError(w, r, apicode.CloseInput, "reason must contain text without a NUL character")
 			return nil
 		}
 	}
-	request.parentOnly = request.reason != "" || (!writer.ProvesProjectDaemon(project) && !writer.Credential.IsPerson())
-	held, found, err := request.readHeld(ctx, pool, key)
+	request.parentOnly = !writer.Credential.IsPerson() && (request.Reason != "" || !writer.ProvesProjectDaemon(project))
+	held, found, err := request.ReadHeld(ctx, pool, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil
 	}
-	if err := request.authorize(ctx, pool, writer, key, project, parent, held, found); err != nil {
+	if err := request.Authorize(ctx, pool, writer, key, project, parent, held, found); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil
 	}
 	if found {
-		if err := request.refuseChangedRequest(held); err != nil {
+		if err := request.RefuseChangedRequest(held); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return nil
 		}
-		request.Record = &held
+		request.RepeatsCheckRefusal = held.RefusedForChecks()
+		if !request.RepeatsCheckRefusal {
+			request.Record = &held
+		}
 	}
 	return request
 }

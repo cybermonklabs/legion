@@ -69,16 +69,23 @@ func TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins(t *testing.T) {
 				Now:          func() time.Time { return now },
 				ServiceToken: serviceTokens(map[string]platformToken{"token": {account: catchupAccount, issued: now, expiry: now.Add(row.token)}}),
 			}
-			for user, grant := range map[string]natsgrant.Permissions{
-				"catchup-store":  natsgrant.CatchupStore(),
-				"catchup-answer": natsgrant.CatchupAnswer(),
+			for user, login := range map[string]struct {
+				grant    natsgrant.Permissions
+				families natsgrant.FamilyGrant
+				denied   []string
+			}{
+				"catchup-store": {natsgrant.CatchupStore(), natsgrant.FamilyGrantCatchupStore,
+					[]string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier", "$KV.envoy_presence._listeners", "$KV.envoy_presence.hold.barrier.*", "$KV.envoy_session_records.hold.barrier.*"}},
+				"catchup-answer": {natsgrant.CatchupAnswer(), natsgrant.FamilyGrantNone, nil},
 			} {
 				req := requestAs(user, "token")
 				req.Received = now
 				decision, err := Decide(t.Context(), deps, catchupServices(t), req)
 				require.NoError(t, err, user)
-				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: grant, Expires: now.Add(row.login), Drawn: true}, decision)
-				require.Equal(t, grant, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
+				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: login.grant, Families: login.families, Expires: now.Add(row.login), Drawn: true}, decision)
+				want := login.grant
+				want.PublishDeny = login.denied
+				require.Equal(t, want, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
 				require.Nil(t, guard(config.GlobalNATSAccount, decision), user)
 			}
 		})
@@ -147,8 +154,8 @@ func startCatchupHub(t *testing.T, widened natsgrant.Permissions) catchupHub {
 	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken},
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			decision, err := Decide(ctx, deps, services, req)
-			if err == nil {
-				decision.Grant.Publish = slices.Concat(decision.Grant.Publish, widened.Publish)
+			if err == nil && len(widened.Publish)+len(widened.Subscribe) != 0 {
+				decision.Grant.Publish = slices.DeleteFunc(slices.Concat(decision.Grant.Publish, widened.Publish), func(entry string) bool { return entry == natsgrant.LoginSubject })
 				decision.Grant.Subscribe = slices.Concat(decision.Grant.Subscribe, widened.Subscribe)
 			}
 			return decision, err
@@ -224,7 +231,7 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 		natsgrant.CatchupStoreInbox + ".reply", catchupImportReply, catchupHeartbeat,
 	}
 	refusedSubscribes := []string{
-		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* " + natsgrant.CatchupQueue,
+		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* another-queue",
 		catchupReply, natsgrant.CatchupStoreInbox + ".reply", "_INBOX.other.reply",
 	}
 	for _, row := range []struct {
@@ -258,6 +265,10 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 				require.Equal(t, row.reaches, hub.storesPresence(t, key), "%s is stored", key)
 			}
 			require.True(t, hub.receives(t, login, natsgrant.CatchupHeartbeats, "", catchupHeartbeat), "the heartbeats with no queue")
+			for _, subject := range []string{"envoy.catchup.v1.list.session.*.*", "envoy.catchup.v1.mail.session.*.*", "envoy.catchup.v1.receipt.session.*.*", "envoy.catchup.v1.refuse.session.*.*", "envoy.catchup.v1.read.session.*.*"} {
+				probe := strings.ReplaceAll(subject, "*.*", "ses_a.context-a")
+				require.True(t, hub.receives(t, login, subject, natsgrant.CatchupQueue, probe))
+			}
 			for _, entry := range refusedSubscribes {
 				subject, queue, _ := strings.Cut(entry, " ")
 				probe := strings.NewReplacer("*.*", "ses_a.context-a").Replace(subject)
@@ -267,16 +278,34 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 	}
 }
 
+func TestTheAnsweringLoginHearsWhenItsConnectionEnds(t *testing.T) {
+	t.Parallel()
+	hub := startCatchupHub(t, natsgrant.Permissions{})
+	option, _ := natscred.CatchupAnswer(hourLong(catchupAccount))
+	login := connectWith(t, hub.url, option, natsgrant.CatchupAnswerInbox).Conn
+	answer, err := login.RequestWithContext(testnats.Context(t), natsgrant.LoginSubject, nil)
+	require.NoError(t, err)
+	var info struct {
+		Data struct {
+			Expires time.Duration `json:"expires"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &info), "%s", answer.Data)
+	require.Positive(t, info.Data.Expires, "%s", answer.Data)
+	require.LessOrEqual(t, info.Data.Expires, natsgrant.MailLoginLife)
+}
+
 func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T) {
 	t.Parallel()
 	refusedPublishes := []string{
 		catchupReply, catchupImportReply, "_INBOX_envoy.session.ses_a.context-a.roles.reply", "_INBOX.other.reply", catchupHeartbeat,
 		"$KV.envoy_role_claims.INFRA.controller", "$KV.envoy_session_positions.ses_a.a1", "$O.envoy_intake_bodies.C.x",
 		"$JS.API.DIRECT.GET." + presenceStream, "$JS.API.DIRECT.GET." + presenceStream + "." + presenceKey,
-		"$JS.API.INFO", "$JS.API.STREAM.INFO." + presenceStream, "$JS.API.STREAM.MSG.GET." + presenceStream,
+		"$JS.API.INFO", "$JS.API.STREAM.MSG.DELETE." + presenceStream, "$JS.API.STREAM.PURGE." + presenceStream,
+		"$JS.API.STREAM.DELETE." + presenceStream, "$JS.API.CONSUMER.CREATE." + presenceStream + ".reader",
 		"notifications.agent.ses_a",
 	}
-	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, catchupReply, "_INBOX.other.reply", presenceKey}
+	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, catchupReply, natsgrant.CatchupAnswerInbox + ".reply", "_INBOX.other.reply", presenceKey}
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions
@@ -308,6 +337,14 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 			own, err := login.RequestWithContext(testnats.Context(t), readServiceGet, nil)
 			require.NoError(t, err)
 			require.Equal(t, "probe", string(own.Data), "the read service's own key")
+			js, err := login.JetStream(testnats.MaxWait(t))
+			require.NoError(t, err)
+			info, err := js.StreamInfo(presenceStream)
+			require.NoError(t, err)
+			require.Equal(t, presenceStream, info.Config.Name)
+			read, err := js.GetLastMsg(presenceStream, presenceKey)
+			require.NoError(t, err)
+			require.Equal(t, "probe", string(read.Data), "a session's presence")
 			require.NoError(t, login.LastError())
 
 			for _, subject := range refusedPublishes {

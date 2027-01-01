@@ -1,0 +1,15 @@
+# nats-native-session-without-its-refusal: a native session cannot send refuse, one of the four calls for its mail.
+# package: ./natsgrant/
+# must fail: TestNoClientsGrantPublishesACatchupSession
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+--- a/packages/envoy/natsgrant/native_session.go
++++ b/packages/envoy/natsgrant/native_session.go
+@@ -4,7 +4,7 @@
+ 
+ var sessionServiceVerbs = []string{
+ 	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail,
+-	native.SessionCallVerbReceipt, native.SessionCallVerbRefuse,
++	native.SessionCallVerbReceipt,
+ }
+ 
+ // NativeSession is the whole grant of a session on the path native whose program can run that path, under

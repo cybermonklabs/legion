@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -14,7 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-const hubReadRetry = time.Second
+const (
+	hubReadRetry      = time.Second
+	legionLookUpLimit = 2 * time.Second
+)
 
 type hubInbox struct {
 	mu       sync.Mutex
@@ -26,7 +31,7 @@ type hubInbox struct {
 type hubHeard struct {
 	connected, events, changes, freshnessRow bool
 	errorFreeRow                             *deliveryFreshnessRow
-	projects, issues                         map[string]struct{}
+	states, runs                             map[string]struct{}
 }
 
 func (b *hubInbox) put(add func(*hubHeard)) {
@@ -76,31 +81,26 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 			inbox.put(add)
 		}
 	}
-	named := func(names *map[string]struct{}, name string) {
-		if *names == nil {
-			*names = map[string]struct{}{}
+	signalled := func(signals *map[string]struct{}, payload string) {
+		if *signals == nil {
+			*signals = map[string]struct{}{}
 		}
-		(*names)[name] = struct{}{}
+		(*signals)[payload] = struct{}{}
 	}
 	notices.Handle(events.EventsChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
 	notices.Handle(delivery.ChangesChannel, func(string) { tell(func(heard *hubHeard) { heard.changes = true }) })
 	notices.Handle(deliveryFreshnessChannel, func(row string) { tell(func(heard *hubHeard) { heard.hearFreshness(row) }) })
-	notices.Handle(legion.StateChannel, func(project string) { tell(func(heard *hubHeard) { named(&heard.projects, project) }) })
-	notices.Handle(workflowstore.RunsChannel, func(issue string) { tell(func(heard *hubHeard) { named(&heard.issues, issue) }) })
+	notices.Handle(legion.StateChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.states, payload) }) })
+	notices.Handle(workflowstore.RunsChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.runs, payload) }) })
 	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.connected = true }) })
 }
 
 func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
-	for project := range heard.projects {
-		h.dirtyLegionProject(g, project)
-		h.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
-	}
-	for issue := range heard.issues {
-		h.dirtyLegionIssue(g, issue)
-		h.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
+	if len(heard.states)+len(heard.runs) > 0 && h.showsLegion(g) {
+		h.markLegion(g, slices.Collect(maps.Keys(heard.states)), slices.Collect(maps.Keys(heard.runs)))
 	}
 	if heard.connected {
-		h.dirtyLegionViews(g)
+		h.dirtyLegionViews(g, deliveryMarkConnected)
 	}
 	if heard.errorFreeRow != nil {
 		h.applyFreshness(g, *heard.errorFreeRow)
@@ -115,7 +115,59 @@ func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 		h.catchUp(g)
 	}
 	if heard.connected {
-		h.note(deliveryHubNote{what: "connected"})
+		h.hooks.note(deliveryHubNote{what: "connected"})
+	}
+}
+
+func (h *DeliveryHub) showsLegion(g *hubGeneration) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, view := range g.views {
+		if LegionLiveView(view.spec.kind) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
+	ctx, cancel := context.WithTimeout(g.readContext(), legionLookUpLimit)
+	defer cancel()
+	pool := h.Server.Deps.Store.Pool
+	projects, everyProject, err := legion.ProjectsOfSignals(ctx, pool, states)
+	var issues []string
+	if err == nil {
+		issues, err = workflowstore.IssuesOfSignals(ctx, pool, runs)
+	}
+	if err != nil {
+		if g.ctx.Err() == nil {
+			slog.Warn("dispatch: delivery live hub could not read whose Legion state changed; rereading every open Legion view", "error", err)
+			h.dirtyLegionViews(g, deliveryMarkRetry)
+		}
+		return
+	}
+	now := h.Clock.Now()
+	h.mu.Lock()
+	for _, view := range g.views {
+		if !LegionLiveView(view.spec.kind) {
+			continue
+		}
+		if everyProject || slices.Contains(projects, view.spec.project) {
+			h.markDirtyLocked(g, view, now, deliveryMarkLegionState)
+		}
+		if view.spec.issue != "" && slices.Contains(issues, view.spec.issue) {
+			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
+		}
+	}
+	h.mu.Unlock()
+	for _, project := range projects {
+		h.hooks.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
+	}
+	if everyProject {
+		h.hooks.note(deliveryHubNote{what: "notified", channel: legion.StateChannel})
+	}
+	for _, issue := range issues {
+		h.hooks.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
 	}
 }
 
@@ -135,10 +187,9 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 		case <-g.ctx.Done():
 			return
 		case <-g.inbox.filled:
+			ended := g.hooks.beforeHear()
 			h.hear(g, g.inbox.take())
-		case done := <-g.barrier:
-			h.catchUp(g)
-			close(done)
+			ended()
 		}
 	}
 }

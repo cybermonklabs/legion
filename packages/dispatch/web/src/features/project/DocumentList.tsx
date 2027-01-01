@@ -1,4 +1,4 @@
-import { Field, Input } from "@legion/design/ui";
+import { CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -41,7 +41,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
-      <div className="min-w-0 basis-full">
+      <div className={`flex min-w-0 basis-full flex-col ${CLEARANCE_FOR_28}`}>
         <div className="flex min-w-0 items-center gap-1">
           {document.issue_key === null ? (
             <Link

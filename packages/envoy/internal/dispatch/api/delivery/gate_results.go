@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -68,13 +69,22 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
 // A passing task-form result can record proof that the exact head carried the
-// producer's receipt. Before writing, Dispatch rechecks standing under the locks of the issue and
-// of each owner of a deciding report, and decides again from a new snapshot when that owner set
-// changed (restartOnNewOwners).
+// producer's receipt. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base
+// (R41), Dispatch counts no result at an earlier head by itself: a check that holds no result at
+// head fails until its decider records a new result or a carry (result-carries). Where only such
+// checks fail at a head the producer did not report, it records the carry of the receipt with no
+// joined approval (awaitsManualResults), so the merger gets its task and can decide. With the
+// setting off, the gate counts the pass of a check that CI does not run at the head the producer
+// reported for a merge of the base (carryManualChecks). Before writing, Dispatch rechecks standing
+// under the locks of the issue and of each owner of a deciding report, and decides again from a
+// new snapshot when that owner set changed (restartOnNewOwners). A block schema installed before
+// that write commits makes Dispatch decide again.
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	return restartOnNewOwners(func() (mergebot.IssueResults, error) {
-		return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
+		return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (mergebot.IssueResults, error) {
+			return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
+		})
 	})
 }
 
@@ -82,7 +92,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	if !commitid.Valid(head) {
 		return mergebot.IssueResults{}, core.Errorf(apicode.InvalidQuery, "the head must be a commit of "+commitid.Words)
 	}
-	if err := g.S.RequireIssueExists(ctx, issueKey); err != nil {
+	if err := checkkit.Of(g.S).RequireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	plan, err := workflowstore.NewestPlan(ctx, g.S.Deps.Store.Pool, issueKey)
@@ -99,7 +109,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := g.S.ReadIssueChecks(counted, issueKey, head, false, gate, nil)
+	body, _, err := Of(g.S).ReadIssueChecks(counted, issueKey, head, false, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -116,7 +126,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	return results, nil
 }
 
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, body core.IssueCheckResults, claims *core.GateOpenHeads, ciOKAbsent map[string]bool, workflow *workflowstore.TaskWorkflow) (mergebot.IssueResults, error) {
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, body checkkit.IssueCheckResults, claims *checkkit.GateOpenHeads, ciOKAbsent map[string]bool, workflow *workflowstore.TaskWorkflow) (mergebot.IssueResults, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
@@ -130,7 +140,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if !known {
 			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
 		}
-		applicable = checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
+		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
 	}
 	var taskResult taskGateResult
 	if workflow != nil {
@@ -141,12 +151,16 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	if known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
+	manualResults := g.S.Deps.ForwardMergeManualResults
+	if !manualResults && known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
 		if err := g.carryManualChecks(ctx, issueKey, repo, base, head, taskResult.forwardFrom, atHead, applicable); err != nil {
 			return mergebot.IssueResults{}, err
 		}
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+	if manualResults {
+		results.NoBranchNoResult = withoutManualChecks(atHead, results.NoBranchNoResult)
+	}
 	if len(results.NoBranchNoResult) > 0 {
 		pullHeads, err := g.pullHeadsOf(ctx, row)
 		if err != nil {
@@ -176,13 +190,16 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		admit := len(taskResult.carried) > 0 && results.AcceptancePassed && len(results.Failing) == 0
 		priorApproval := taskResult.snapshot != nil && taskResult.sourceReceipt != "" &&
 			taskResult.snapshot.HasJoinedApproval(taskResult.snapshot.Pull(repo, number), taskResult.sourceReceipt)
+		if !admit && manualResults && awaitsManualResults(taskResult, head, atHead, applicable, results.Failing) {
+			admit, taskResult.awaiting, taskResult.joinedProof = true, true, nil
+		}
 		if !admit && !priorApproval {
 			return results, nil
 		}
 		if admit && taskResult.joinedProof != nil {
 			taskResult.verificationBasis = checkapply.VerificationBasis{
 				Artifact: body.VerificationArtifactID, Branch: row.ApplicabilityBranch(),
-				Checks: checkapply.RequiredWordsFor(core.CheckapplyChecks(atHead), applicable),
+				Checks: checkapply.RequiredWordsFor(checkkit.CheckapplyChecks(atHead), applicable),
 			}
 			for _, check := range atHead {
 				if check.When == docs.CheckWhenBeforeMerge && slices.Contains(applicable, check.BlockID) &&
@@ -222,6 +239,41 @@ func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHea
 	return heads, nil
 }
 
+// awaitsManualResults reports whether the decision carries the producer's receipt to head, a head
+// the producer did not report, and every check that fails there is a before_merge check that CI
+// does not prove and that holds no result at head. After a merge of the base, such a check needs a
+// new result or a carry that its decider records (R41: the merger when it made the merge, else the
+// tester, else the reviewer); Dispatch counts no earlier head's pass by itself. The carry of the
+// receipt rests on its own proof (MergeEvidence: the acceptance carry and the conflict worker's
+// read), and the merger's readiness needs it (pullHoldsReport), so the gate records it while the
+// check waits, and the merger gets its task. A joined approval recorded there before, when the
+// check passed, is withdrawn and the carry kept (withdrawJoinedApprovalKeepingCarry). A failure, a
+// check CI proves, or a missing task step is no such wait.
+func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
+	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
+		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
+		return false
+	}
+	waiting := make(map[string]bool)
+	for _, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) ||
+			check.PassStands.Answer == model.PassStandsYes {
+			continue
+		}
+		if check.CICheck != "" || check.PassStands.Answer != model.PassStandsNo ||
+			check.PassStands.Reason != model.PassStandsReasonNoResult {
+			return false
+		}
+		waiting[check.BlockID] = true
+	}
+	for _, name := range failing {
+		if !waiting[name] {
+			return false
+		}
+	}
+	return true
+}
+
 func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, head, from string, checks []displaymodel.CheckBlock, applicable []string) error {
 	missing := make(map[string]int)
 	observed := make(map[string]bool)
@@ -253,7 +305,7 @@ func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, h
 			continue
 		}
 		delete(observed, prior)
-		previous, _, err := g.S.ReadIssueChecks(ctx, issue, prior, false, &core.CiGate{}, nil)
+		previous, _, err := Of(g.S).ReadIssueChecks(ctx, issue, prior, false, &checkkit.CiGate{}, nil)
 		if err != nil {
 			return err
 		}
@@ -326,7 +378,7 @@ func (g *GateReader) forwardTaskParent(ctx context.Context, repo, base, head str
 	return topic, nil
 }
 
-func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *core.GateOpenHeads) (delivery.AttributedHead, error) {
+func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *checkkit.GateOpenHeads) (delivery.AttributedHead, error) {
 	heads, err := g.S.Deps.Attributor.HeadsAttributedTo(ctx, g.S.Deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
 	if err == nil {
 		heads, err = claims.Heads(ctx, g.S, issueKey, heads)
@@ -433,10 +485,10 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, repo string) (mergebot.IssueResults, []core.GateUnread) {
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, repo string) (mergebot.IssueResults, []GateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
-	var unread []core.GateUnread
+	var unread []GateUnread
 	for _, check := range atHead {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
@@ -449,9 +501,9 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
-			unread = append(unread, core.GateUnread{Check: check.BlockID, Block: check})
+			unread = append(unread, GateUnread{Check: check.BlockID, Block: check})
 		}
-		if answer == model.PassStandsUnknown && reason == core.PassStandsReasonRecordUndecided {
+		if answer == model.PassStandsUnknown && reason == checkkit.PassStandsReasonRecordUndecided {
 			results.RecordUndecided = append(results.RecordUndecided, check.BlockID)
 		}
 		if answer != model.PassStandsYes {
@@ -467,7 +519,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
 			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == core.CiCaseAbsent && ciOKAbsent[check.BlockID]) {
+				(check.CI == nil || check.CI.Case == checkkit.CiCaseAbsent && ciOKAbsent[check.BlockID]) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}
 		}
@@ -476,7 +528,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 }
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
-	return core.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+	return checkkit.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		return !result.CIAbsent && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
 	}))
 }
@@ -485,6 +537,19 @@ const gateReadAtHead = "at head"
 
 func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
+}
+
+// withoutManualChecks drops from the interim waiver (NoBranchNoResult) each check that CI does
+// not run. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, a merge of the base leaves such a check
+// with no result at the merge commit until its decider records a result or a carry there (R41),
+// so the waiver would let that head merge undecided: the setting ends the waiver for these checks.
+// A CI check whose ci-ok run proves no check keeps its waiver; the setting does not change how CI
+// results count.
+func withoutManualChecks(checks []displaymodel.CheckBlock, waived []string) []string {
+	return slices.DeleteFunc(slices.Clone(waived), func(id string) bool {
+		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == id })
+		return at >= 0 && checks[at].CI == nil
+	})
 }
 
 func withoutNewestFailures(checks []displaymodel.CheckBlock, waived []string, pullHeads map[string]bool) []string {
@@ -507,4 +572,40 @@ func newestResultFailed(check displaymodel.CheckBlock, pullHeads map[string]bool
 		}
 	}
 	return newest != nil && newest.Verdict == "fail"
+}
+
+type GateUnread struct {
+	Check string                  `json:"-" dispatch:"private"`
+	Block displaymodel.CheckBlock `json:"-" dispatch:"private"`
+}
+
+func (u GateUnread) Cause() string {
+	var causes []string
+	subjects := u.Block.PassStands.Subjects
+	for _, subject := range subjects {
+		if subject.Reason != model.PassSubjectReasonReadFailed {
+			continue
+		}
+		pull := "no pull request"
+		if subject.Basis.PullRequest != nil {
+			pull = fmt.Sprintf("#%d", *subject.Basis.PullRequest)
+		}
+		cause := fmt.Sprintf("subject %s %s at %s", subject.Basis.Kind, pull, subject.Basis.Commit)
+		if subject.CI != nil {
+			cause += fmt.Sprintf(": ci %s %s", subject.CI.Case, subject.CI.Detail)
+		}
+		causes = append(causes, cause)
+	}
+	if ci := u.Block.CI; ci != nil && ci.Case == string(checkkit.CiCaseReadFailed) {
+		causes = append(causes, fmt.Sprintf("ci %s at %s: %s", ci.Case, ci.Commit, ci.Detail))
+	}
+	for _, result := range u.Block.Results {
+		if stands := result.CommitStands; stands != nil && stands.Reason == model.ReasonReadFailed {
+			causes = append(causes, fmt.Sprintf("result %s: its commit's place %s", result.ID, stands.Reason))
+		}
+	}
+	if len(causes) == 0 {
+		return "no failed read named"
+	}
+	return strings.Join(causes, "; ")
 }

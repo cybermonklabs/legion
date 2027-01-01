@@ -73,7 +73,7 @@ type Handoff struct {
 
 func Write(ctx context.Context, database *store.Store, opts Options, out io.Writer) (Counts, error) {
 	var counts Counts
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		return counts, fmt.Errorf("begin: %w", err)
 	}
@@ -412,7 +412,7 @@ func hideDeliveries(eventType string, fields map[string]json.RawMessage) (bool, 
 }
 
 func hideDelivery(delivery map[string]json.RawMessage) bool {
-	const failed = `"the delivery failed"`
+	const failed = `"` + contracts.HiddenDeliveryCause + `"`
 	changed := false
 	for member, shown := range map[string]string{"title": `""`, "error": failed, "resolve_error": failed} {
 		var text string

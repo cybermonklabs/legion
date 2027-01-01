@@ -51,7 +51,7 @@ import {
 } from "./api";
 import { openCardRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
-import { CONTROL_HEIGHT } from "./design-audits";
+import { CONTROL_HEIGHT, designFindings } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -104,6 +104,7 @@ import {
 } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keptWrites } from "./keyed-writes";
+import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
 import { inboxRead } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
@@ -129,6 +130,7 @@ import { focusedRowOf, focusOutcome, focusPlace, WHEEL_STILL_FRAMES } from "./ta
 import { expect, type Page, test } from "./test";
 import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
 
 // SLOW(>=2s): a list longer than two screens, then a question opened, marked and focused.
 // If this test fails because it is brittle, delete it.
@@ -5124,8 +5126,59 @@ test("with the agent list refused, the project List's header filters keep each c
   expect(whileOut, whileOut.join("; ")).toEqual([]);
 });
 
+besideTouchTest(
+  "beside a touch screen a filter's chip in the bar takes a press over 44 px of height, and a mouse on its words gets their tooltip",
+  async ({ baseURL, besideTouch }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const context = await asUser(besideTouch, "alice", {
+      baseURL,
+      viewport: { height: 900, width: 1440 },
+    });
+    const page = await context.newPage();
+    try {
+      await page.goto("/projects/CORE/issues?label=customer-request");
+      const chip = controlRow(page).getByRole("button", { name: REMOVE_CHIP });
+      await expect(chip).toBeVisible();
+      const { title } = await onHover(chip);
+      expect({ pressed: await pressedOf44(chip), title }).toEqual({
+        pressed: 44,
+        title: "Label: customer-request",
+      });
+    } finally {
+      await context.close();
+    }
+  }
+);
+
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
+
+  // SLOW(>=2s): an issue seeded, then the project page loaded twice, and a panel of filters opened on each.
+  test("at 1440 a press on a control of the open Issues filter panel, or of the panel of the filters its bar has no room for, lands on that control and on no neighbour", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "Unclaimed issue" });
+    await page.goto("/projects/CORE/issues");
+    const panel = await openFilterPanel(page);
+    for (const name of ["Unread", "Unclaimed"]) {
+      await panel.getByRole("button", { exact: true, name }).click();
+    }
+    await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(2);
+    expect
+      .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
+      .toEqual([]);
+
+    const labels = Array.from({ length: 6 }, (_, index) => `label=customer-request-${index}`);
+    await page.goto(`/projects/CORE/issues?${labels.join("&")}`);
+    await page.getByRole("button", { name: MORE_CHIPS }).click();
+    const rest = page.getByRole("dialog", { name: MORE_CHIPS });
+    await expect(rest.getByRole("button", { name: REMOVE_CHIP }).nth(1)).toBeVisible();
+    expect
+      .soft(await designFindings(page, '[role="dialog"][aria-label$=" more filters"]', "presses"))
+      .toEqual([]);
+  });
 
   // SLOW(>=2s): a View menu opened by touch, each of its rows measured and one tapped.
   test("at 390 px each choice of a View menu is 44 px high with a 16 px mark, and a tap at its far end chooses it", async ({

@@ -226,8 +226,11 @@ select r.id,
 -- issue, where no event holds it. A document version's markdown is empty, and its vector the empty
 -- vector: no event holds a document's text. document_search holds each document's newest version,
 -- as its trigger keeps it.
-insert into public.artifact_versions (artifact_id, number, markdown, mime, size, sha256, authors, named, summary, created_at, search)
-select x.artifact_id,
+-- The events fix each version's identity so independently derived snapshots can compare every column.
+insert into public.artifact_versions (id, artifact_id, number, markdown, mime, size, sha256, authors, named, summary, created_at, search)
+select md5('search corpus version:' || x.artifact_id::text || ':' ||
+           ((x.version->>'number')::integer)::text || ':' || x.event_id::text)::uuid,
+       x.artifact_id,
        (x.version->>'number')::integer,
        case when a.kind = 'doc' then '' end,
        x.version->>'mime',

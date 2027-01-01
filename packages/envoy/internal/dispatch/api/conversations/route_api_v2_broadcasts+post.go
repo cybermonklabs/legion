@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -28,11 +29,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:  core.ScopeDeploymentForAPI,
 		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayBroadcast),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
-			core.EnvoyUnreachableRefusal, core.RecoveryUnreadableRefusal,
+			core.UndeclaredKeyRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
+			core.EnvoyUnreachableRefusal, RecoveryUnreadableRefusal,
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

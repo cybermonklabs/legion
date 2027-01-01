@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // The hold gate's readReserve keeps both times free after its question to Dispatch.
@@ -28,8 +29,11 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
 			return Decision{}, err
 		}
-		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Grant); err != nil {
+		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
 			return Decision{}, err
+		}
+		if admission.Path == sessionpath.Native {
+			decision.UnreadAuthority = nil
 		}
 		if refused := valid.refusal(deps.clock().Now()); refused != nil {
 			return Decision{}, refused
@@ -72,14 +76,14 @@ func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (
 
 func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, ends time.Time) (string, error) {
 	if deps.Lists == nil {
-		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))
+		return "", noRightsNow(answer.Session, errors.New("natscallout: no store of the sessions' lists of projects"))
 	}
 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
 	defer cancel()
 	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
 	switch {
 	case err != nil:
-		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+		return "", noRightsNow(answer.Session, err)
 	case len(differs) > 0:
 		refused := refuse(labelPathAnotherList, "session path: another connection of the session holds another list of projects, which differs in: "+strings.Join(differs, ", "))
 		refused.Session = answer.Session
@@ -88,13 +92,26 @@ func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, en
 	return id, nil
 }
 
-func pathGrant(deps Deps, session string, admission sessionpath.Admission, today natsgrant.Permissions) (natsgrant.Permissions, error) {
+var errNoAuthority = errors.New("the broker's answer names no authority of the token")
+
+func (d answerDeadline) contextID() (string, error) {
+	switch {
+	case d.unread != nil:
+		return "", d.unread
+	case d.stated == nil:
+		return "", errNoAuthority
+	}
+	return d.stated.ContextID(d.answer.Session)
+}
+
+func pathGrant(deps Deps, valid answerDeadline, admission sessionpath.Admission, account string, today natsgrant.Permissions) (natsgrant.Permissions, error) {
+	session := valid.answer.Session
 	unknown := func(cause error) (natsgrant.Permissions, error) {
-		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(cause)
+		return natsgrant.Permissions{}, noRightsNow(session, cause)
 	}
 	switch {
 	case !admission.Path.Known():
-		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
+		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 	case admission.TwoSubscribes:
 		subscribes, err := natsgrant.Session(session)
 		if err != nil {
@@ -107,12 +124,24 @@ func pathGrant(deps Deps, session string, admission sessionpath.Admission, today
 		return today, nil
 	case deps.NativeGrant == nil:
 		return unknown(errors.New("natscallout: this release has no rights for a session on the path native"))
+	case account == natslayout.ClientsAccount:
+		return unknown(errors.New("natscallout: the hub's layout step places a session on the path native in " + account))
 	}
-	grant, err := deps.NativeGrant(session)
+	contextID, err := valid.contextID()
+	if err != nil {
+		return unknown(fmt.Errorf("natscallout: no context for a session on the path native: %w", err))
+	}
+	grant, err := deps.NativeGrant(session, contextID)
 	if err != nil {
 		return unknown(err)
 	}
 	return deps.answered(grant), nil
+}
+
+func noRightsNow(session string, cause error) *Refusal {
+	refused := refuse(labelPathTryAgain, "session path: the stored path is known, but the session cannot be given its rights now")
+	refused.Session = session
+	return refused.because(cause)
 }
 
 func pathRefusal(session, code string) *Refusal {

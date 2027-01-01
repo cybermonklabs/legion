@@ -100,3 +100,9 @@ test("a refused icon button whose reason is on the page is described by that tex
   expect(button.getAttribute("aria-describedby")).toBe("reason");
   expect(button.title).toBe("Only the owner assigns");
 });
+
+test("an icon button that fills its place takes the size of the place, not of a control", () => {
+  render(<IconButton fill icon="chevron-right" label="Show" />);
+  const words = [...screen.getByRole("button", { name: "Show" }).classList];
+  expect(words.filter((word) => /^(?:md:)?(?:size|[hw])-/.test(word))).toEqual(["size-full"]);
+});

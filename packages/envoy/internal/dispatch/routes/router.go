@@ -34,9 +34,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -51,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -138,7 +148,6 @@ type AppContextOptions struct {
 	DefineBound              time.Duration
 	HorizonStallAfter        time.Duration
 	HorizonWarnEvery         time.Duration
-	ListenerRosterUncached   bool
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
@@ -150,17 +159,17 @@ type AppContextOptions struct {
 	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
 	// answer.
 	GitHubFacts githubapi.Facts
-	api.ChecksDepsInput
-	api.IssuesDepsInput
-	api.DeploysDepsInput
-	api.DocumentsDepsInput
-	api.SearchDepsInput
-	api.GoingDepsInput
-	api.DeliveryDepsInput
-	api.IdentityDepsInput
-	api.AgentsDepsInput
-	api.PostsDepsInput
-	api.ProjectsDepsInput
+	checks.ChecksDepsInput
+	issues.IssuesDepsInput
+	delivery.DeploysDepsInput
+	documents.DocumentsDepsInput
+	search.SearchDepsInput
+	going.GoingDepsInput
+	delivery.DeliveryDepsInput
+	access.IdentityDepsInput
+	access.AgentsDepsInput
+	conversations.PostsDepsInput
+	access.ProjectsDepsInput
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -237,7 +246,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DefineBound:              opts.DefineBound,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
-		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		Metrics:                  opts.Metrics,
 		Shares:                   opts.Shares,
 		DashboardEntry:           opts.DashboardEntry,
@@ -251,13 +259,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DocumentsDepsInput: opts.DocumentsDepsInput,
 		SearchDepsInput:    opts.SearchDepsInput,
 		GoingDepsInput:     opts.GoingDepsInput,
-		GitHubDepsInput:    api.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional},
+		GitHubDepsInput:    github.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate, GitHubConditional: opts.GitHubConditional},
 		DeliveryDepsInput:  opts.DeliveryDepsInput,
 		IdentityDepsInput:  opts.IdentityDepsInput,
 		AgentsDepsInput:    opts.AgentsDepsInput,
 		PostsDepsInput:     opts.PostsDepsInput,
 		ProjectsDepsInput:  opts.ProjectsDepsInput,
-		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(graph.QuestionMapETagKeyInfo)},
+		GraphDepsInput:     graph.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(graph.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -425,14 +433,6 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 	return r.resolveClientAddress(handler), background
 }
 
-// MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,
-// and answers the API server's background work, so a mux that keeps what is mounted on it reads
-// the server's routes from the mounting itself.
-func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) api.Background {
-	_, background := mountOn(ctx, mux, mount, set)
-	return background
-}
-
 func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (*router, api.Background) {
 	r := newRouter(ctx)
 	r.noRooms = !set.Has(roles.Rooms)
@@ -451,15 +451,15 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	r.askAtCommit = background.AskAtCommit
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
-	githubLinkStartRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
+	authLogoutPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
+	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
-	authWhoamiPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
+	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
+	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
-	githubRESTPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
+	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
+	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -476,7 +476,9 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	nonce := auth.RandomToken("", 24)
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
-		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", apirefusal.LogFields(err)...)
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", apirefusal.LogFields(err)...)
+		}
 		identity.WriteError(w, req, apirefusal.V1, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
@@ -493,6 +495,8 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	http.SetCookie(w, oauthStateCookieFor(value, oauthStateMaxAge, !r.ctx.InsecureCookie))
 	http.Redirect(w, req, authURL, http.StatusFound)
 }
+
+func init() { apirefusal.Forwards(issuerRefusalFields) }
 
 func issuerRefusalFields(code string, err error) []any {
 	fields := append([]any{"code", code, "operation", "GET /auth/callback"}, apirefusal.LogFields(err)...)
@@ -527,13 +531,18 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
+	clientLeft := accesslog.ClosedByClient(w, err)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", issuerRefusalFields(apicode.SigninUnavailable.V1Name(), err)...)
+		if !clientLeft {
+			slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", issuerRefusalFields(apicode.SigninUnavailable.V1Name(), err)...)
+		}
 		identity.WriteError(w, req, apirefusal.V1, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	if err != nil {
-		slog.Warn("dispatch: sign-in code exchange failed", issuerRefusalFields(apicode.SigninFailed.ServerName(), err)...)
+		if !clientLeft {
+			slog.Warn("dispatch: sign-in code exchange failed", issuerRefusalFields(apicode.SigninFailed.ServerName(), err)...)
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninFailed, "sign-in failed: the sign-in issuer's answer could not be used")
 		return
 	}
@@ -547,7 +556,9 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
-		slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 		return
 	}
@@ -572,7 +583,9 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "session generation")
 			return false
 		}
@@ -584,7 +597,9 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 				apirefusal.Write(w, req, apirefusal.V1, apicode.SigninSuperseded, "another Google account signed in to this address meanwhile; start over at /auth/start")
 				return false
 			}
-			slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 			return false
 		}
@@ -607,12 +622,14 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
-			slog.Warn("dispatch: revoke sessions failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Warn("dispatch: revoke sessions failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "revoke session")
 			return
 		}
 	}
-	if err := r.ctx.People.End(req.Context(), email); err != nil {
+	if err := r.ctx.People.End(req.Context(), email); err != nil && !accesslog.ClosedByClient(w, err) {
 		slog.Warn("dispatch: forget the sign-in's refresh token failed", apirefusal.LogFields(err)...)
 	}
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
@@ -649,7 +666,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
-			identity.WriteError(w, req, apirefusal.V1, err)
+			core.WriteSignInRefusal(w, req, routeRefusalForm(req), err)
 			return
 		}
 		if verified {
@@ -659,7 +676,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	}
 	head, err := r.eventHead(req.Context())
 	if err != nil {
-		if req.Context().Err() == nil {
+		if !accesslog.ClosedByClient(w, err) {
 			slog.Warn("dispatch: whoami could not read the event log's head", apirefusal.LogFields(err)...)
 		}
 		if errors.Is(err, access.ErrEventHeadUnproven) {
@@ -683,7 +700,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		reader, err := api.ReadGitHubReader(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
-				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", apirefusal.LogFields(err)...)
+				slog.Error("dispatch: the GitHub proxy could not read what its caller sees", apirefusal.LogFields(err)...)
 			}
 			apirefusal.Write(w, req, routeRefusalForm(req), apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is")
 			return
@@ -703,7 +720,7 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 	login, err := access.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		core.ForgetEndedCaller(req.Context(), w.Header(), err)
-		writeSignInRefusal(w, req, err)
+		core.WriteSignInRefusal(w, req, routeRefusalForm(req), err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
@@ -721,6 +738,8 @@ const unmatchedRoute = "unmatched"
 
 var assetRoots = []string{"/assets"}
 
+const retainedAssetRoute = "/assets/"
+
 var sourceMapRoots = []string{"/source-maps"}
 
 const (
@@ -732,7 +751,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
-	if isReservedPath(normalized, serverRoots) {
+	if underAPIV1(req) || underAPI(req, apiV2Roots) || isReservedPath(normalized, serverRoots) {
 		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
@@ -782,7 +801,9 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if isRetainedAssetPath(normalized) && r.ctx.AssetStore != nil && text.Storable(normalized) {
-		r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
+		accesslog.HandlerFunc(retainedAssetRoute, func(w http.ResponseWriter, req *http.Request) {
+			r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
+		}, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if !isBrowserRoute(normalized) {
@@ -811,11 +832,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
 	defer cancel()
 	if err := r.retainedHeld.Acquire(ctx, MaxRetainedAssetSize); err != nil {
-		if errors.Is(err, context.Canceled) {
-			slog.Debug("dispatch: retained asset request canceled while queued for the memory cap", "key", key)
-			return
-		}
-		refuseRetainedAssetAtCap(w, req, key)
+		refuseRetainedAssetAtCap(w, req, key, err)
 		return
 	}
 	held := MaxRetainedAssetSize
@@ -829,20 +846,18 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		}(held)
 		held = 0
 	}
-	if errors.Is(err, context.Canceled) {
-		slog.Debug("dispatch: retained asset request canceled while the store read it", "key", key)
-		return
-	}
 	if errors.Is(err, ErrAssetNotFound) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		refuseRetainedAssetAtCap(w, req, key)
+		refuseRetainedAssetAtCap(w, req, key, err)
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: retained asset store failed", append([]any{"key", key}, apirefusal.LogFields(err)...)...)
+		if pending == nil || !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: retained asset store failed", append([]any{"key", key}, apirefusal.LogFields(err)...)...)
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreUnavailable, "retained asset store unavailable")
 		return
 	}
@@ -891,8 +906,10 @@ func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key, encoding 
 	http.ServeContent(w, req, key, time.Time{}, bytes.NewReader(asset))
 }
 
-func refuseRetainedAssetAtCap(w http.ResponseWriter, req *http.Request, key string) {
-	slog.Warn("dispatch: retained asset refused at the memory cap", "key", key, "cap_bytes", maxRetainedBytesHeld)
+func refuseRetainedAssetAtCap(w http.ResponseWriter, req *http.Request, key string, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		slog.Warn("dispatch: retained asset refused at the memory cap", "key", key, "cap_bytes", maxRetainedBytesHeld)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Retry-After", "1")
 	apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreBusy, "retained assets are at their memory cap; retry")
@@ -1075,12 +1092,16 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
 	switch {
-	case form == apirefusal.V2:
+	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
-	case underAPIV1(req.URL.Path) && !awaitsAPIV1Route(req):
+	case underAPIV1(req) && !awaitsAPIV1Route(req):
 		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
+		if webcaps.RequestNamesPageBuild(req) {
+			message, hint = apiV1EndedPageMessage, message
+		}
 	}
 	w.Header().Set("Connection", "close")
+	w.Header().Set("Cache-Control", "no-store")
 	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
 		return hintedBody{Code: name, Error: message, Hint: hint}
 	})
@@ -1183,10 +1204,24 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 var apiV2Roots = []string{"/api/v2"}
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
-	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		return apirefusal.V2
+	if underAPI(req, apiV2Roots) {
+		return apirefusal.V2Problem
 	}
 	return apirefusal.V1
+}
+
+func underAPI(req *http.Request, roots []string) bool {
+	return namesRoot(filepath.Clean("/"+req.URL.EscapedPath()), roots)
+}
+
+func namesRoot(escapedPath string, roots []string) bool {
+	segments := strings.SplitN(escapedPath, "/", 4)
+	if len(segments) < 3 {
+		return false
+	}
+	first, firstErr := url.PathUnescape(segments[1])
+	second, secondErr := url.PathUnescape(segments[2])
+	return firstErr == nil && secondErr == nil && slices.Contains(roots, "/"+first+"/"+second)
 }
 
 // RefuseWhileStarting answers an application request before the server opens its routes, and after
@@ -1204,15 +1239,23 @@ var apiV1Roots = []string{"/api/v1"}
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
 const apiV1EndedMessage = "Dispatch does not serve %s. " +
-	"If you typed this path, use its /api/v2 route: GET /api/v2 lists every route. " +
-	"If a dispatch command sent this request, update that command. In a Legion pod it comes with the pod's image, so install nothing there. " +
-	"Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. " +
-	"For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. " +
-	"For Codex: codex plugin add codex-envoy@legion-plugins."
+	"If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. " +
+	"If a dispatch command chose it, or its dispatch api refuses /api/v2, that command is old. " +
+	"This request stored nothing. " +
+	"To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d /tmp/dispatch.XXXXXX); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. " +
+	"If the last line is a path, call that path in place of dispatch from now on, and send this request again with it (a path that you typed: at /api/v2). " +
+	"Never update a plugin that comes with an image or a dotfiles checkout (~/.omp/plugins is then a link), as in a Legion pod. " +
+	"Only if a person installed it by hand, update it too; new sessions use it. " +
+	"In Oh My Pi: omp plugin install @sjawhar/pi-envoy @sjawhar/pi-dispatch. " +
+	"In Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins."
+
+const apiV1EndedPageMessage = "Dispatch was updated and no longer takes this request, so Retry will not help. " +
+	"Copy any text you typed, then reload the page (in the Dispatch app: close it and open it again). " +
+	"If your change is not there, make it again. If this message is still there, discard it."
 
 func deprecateAPIV1(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if underAPIV1(req.URL.Path) {
+		if underAPIV1(req) {
 			w.Header().Set("Deprecation", apiV1Deprecation)
 			w.Header().Set("Link", apiV1Index)
 		}
@@ -1242,8 +1285,8 @@ func awaitsAPIV1Route(req *http.Request) bool {
 	return pattern != ""
 }
 
-func underAPIV1(path string) bool {
-	return strings.HasPrefix(path, "/api/v1") && isReservedPath(filepath.Clean(path), apiV1Roots)
+func underAPIV1(req *http.Request) bool {
+	return strings.HasPrefix(req.URL.Path, "/api/v1") && underAPI(req, apiV1Roots)
 }
 
 func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, reason error) {

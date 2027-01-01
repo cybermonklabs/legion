@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,7 +26,7 @@ const testModelName = "candidate-x"
 func testModelRequest(t *testing.T, handler http.Handler, method, target string, body any, login, model string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := apitest.NewDispatchRequest(t, method, target, body, login)
-	request.Header.Set(core.TestModelHeader, model)
+	request.Header.Set(graphkit.TestModelHeader, model)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -51,7 +53,7 @@ func newTestModelRig(t *testing.T, hooks bool) *testModelRig {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		TestHooks:     hooks,
 		TestModels:    map[string]reviewer.Model{testModelName: candidate},
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TMH", "Test model issue", "The store holds the held texts.\n").Key
@@ -87,7 +89,7 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 		body   any
 	}{
 		{"/api/v2/definitions", define},
-		{"/api/v1/asks/" + rig.ask + "/rewrites", nil},
+		{"/api/v2/asks/" + rig.ask + "/rewrites", nil},
 	} {
 		refused := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 			return testModelRequest(t, rig.handler, http.MethodPost, route.target, route.body, "alice", testModelName)
@@ -111,7 +113,7 @@ func wantModels(t *testing.T, rig *testModelRig, from int, send func() *httptest
 		t.Fatalf("status %d %s, want %d", response.Code, response.Body.String(), status)
 	}
 	if len(want) != 0 {
-		apitest.PollUntil(t, 10*time.Second, "the model receives the request", func() bool {
+		apitest.WaitUntil(t, "the model receives the request", func() bool {
 			return len(rig.modelsSince(from)) >= len(want)
 		})
 	}

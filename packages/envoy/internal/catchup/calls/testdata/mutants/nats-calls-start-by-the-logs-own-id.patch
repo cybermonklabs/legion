@@ -1,0 +1,15 @@
+# nats-calls-start-by-the-logs-own-id: the start of a move carries the log's own id alone, so each first list brings a gap.
+# package: ./internal/catchup/calls/
+# must fail: TestALossSinceTheMoveBringsItsGap/before_the_move
+# must fail: TestTheFirstListAfterAMoveSetsThePlaceFirst
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -118,7 +118,7 @@
+ }
+ 
+ func moveFacts(record moveRecord, at lists.State, word string) mailrules.MoveFacts {
+-	start := mailrules.LogPosition{LogID: at.Log.NameAt(record.log, record.began), LogSeq: record.start}
++	start := mailrules.LogPosition{LogID: record.log, LogSeq: record.start}
+ 	facts := mailrules.MoveFacts{
+ 		Move: record.change, LogID: at.Log.Name, Start: start, StartKnown: record.startKnown, LogFirst: at.Log.Info.State.FirstSeq,
+ 		LastMove: valueOf(at.NewestList.CameBy), RecordMove: at.Record.PlaceSetFor, FirstListOpen: at.Record.FirstListOpen,

@@ -1,0 +1,34 @@
+kind: Added
+body: |-
+  `DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role:
+  `listener`, the default, as before through the Envoy listener and the notification stream, or
+  `service`, through Envoy's role service. `service` needs a running role service, and
+  `ENVOY_MACHINE_ID`, Dispatch's id in the NATS auth service, one word with no dot. Without that id, or
+  with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting. At
+  `service`, a message that the role service does not take waits and is sent again. It never goes to the
+  listener instead. A comment or a direct message that is too large for the role service is not delivered,
+  and a comment on its issue says so, where at `listener` it arrives without its text. To go back, set `listener`: the waiting messages then go out that way. The comment on
+  an undelivered event that was first sent at `service` can then say that it did not arrive when it did.
+  Where a comment mentions a session that also holds the role, and the setting changes in between, that
+  session can see the comment twice. Where the answer to a message is lost at `service`, its reader leaves
+  the role, and the setting goes back to `listener`, the role's next holder does not get the message, and a
+  comment on its issue says that Dispatch does not know whether it arrived. At `service`, an agent that
+  holds both the mentioned role and the issue's role sees a comment twice where the mention was kept, and
+  an agent that reads a kept message and gives the role up before it replies has its reply refused.
+
+  A process with the `worker` role sends the messages, on a NATS connection of its own, and it waits up
+  to five seconds at its start for NATS to admit the subscription for the answers. Once the
+  process has reached NATS, `/readyz` answers `503` and names `role_service_replies` until NATS admits it
+  for the first time. Before that connection, `/readyz` does not name it. `/healthz` gains
+  `role_delivery`, the value of the setting, and `role_service_replies`: `not_connected`, `pending`,
+  `confirmed`, `refused`, or `null` in a process that asks the role service nothing. Neither changes the
+  status of `/healthz`.
+
+  Two new ERROR lines need somebody to act, each written once a minute at most. `dispatch: NATS access is
+  missing` says that NATS refuses the subscription for the answers. `dispatch outbox: role sends are not
+  taken` gives its reason: `right_refused`, `forbidden_caller`, `topic_not_in_project`, or `outage` once
+  a message has waited five minutes and the role service has taken nothing meanwhile. Give both an alert
+  before a stack sets `service`.
+time: 2026-12-28T03:15:00Z
+custom:
+  Issue: INFRA-9354

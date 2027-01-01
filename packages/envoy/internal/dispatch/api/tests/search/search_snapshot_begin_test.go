@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,7 +43,7 @@ func TestAKeywordSearchOpensItsSnapshotWithBeginKeywordRead(t *testing.T) {
 	query := url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}
 	parameters := searchParametersOf(t, served.Server, query)
 	response := serveSearchRoute(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
-	openings := trace.routeOpenings(t, "the keyword statement", searchStatementUnknown(parameters, response), core.SearchParametersKeywordStatementForTest(parameters))
+	openings := trace.routeOpenings(t, "the keyword statement", searchStatementUnknown(parameters, response), searchkit.SearchParametersKeywordStatementForTest(parameters))
 	want := trace.methodOpening(t, "beginKeywordRead", func(ctx context.Context) (pgx.Tx, error) {
 		return api.ServerBeginKeywordReadForTest(served, ctx, parameters, api.ServerStatementBoundForTest(served))
 	})
@@ -71,7 +73,7 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	query := url.Values{"q": {"lighthouse"}}
 	parameters := searchParametersOf(t, served.Server, query)
 	response := serveSearchRoute(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
-	meaning, _ := core.MeaningStatementForForTest(core.SearchParametersStatementsForTest(parameters), parameters.Project, core.SearchParametersFilteredForTest(parameters))
+	meaning, _ := searchkit.MeaningStatementForForTest(searchkit.SearchStatementsSearchMeaningFormsForTest(searchkit.SearchParametersStatementsForTest(parameters)), parameters.Project, searchkit.SearchParametersFilteredForTest(parameters))
 	openings := trace.routeOpenings(t, "the meaning statement", searchStatementUnknown(parameters, response), meaning)
 	want := trace.methodOpening(t, "beginMeaningRead", func(ctx context.Context) (pgx.Tx, error) {
 		bound, _ := api.ServerSearchBoundsForTest(served, ctx)
@@ -113,8 +115,8 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 		name string
 		sqls []string
 	}{
-		{"the check's meaning statement", []string{core.RelatedMeaningScopedQueryForTest, core.RelatedMeaningScopedExcludingForTest}},
-		{"the check's read of other projects' answered questions", []string{core.RelatedOtherProjectsSQLForTest}},
+		{"the check's meaning statement", []string{searchkit.RelatedMeaningScopedQueryForTest, searchkit.RelatedMeaningScopedExcludingForTest}},
+		{"the check's read of other projects' answered questions", []string{searchkit.RelatedOtherProjectsSQLForTest}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			requireTheMethodsOpening(t, "POST /api/v1/projects/RBEGIN/related", read.name,
@@ -144,7 +146,7 @@ type searchBeginStatement struct {
 }
 
 func (s searchBeginStatement) reachedPostgres() bool {
-	return s.answered && (s.err == nil || core.SearchStatementEndedForTest(s.err))
+	return s.answered && (s.err == nil || searchkit.SearchStatementEndedForTest(s.err))
 }
 
 type searchBeginBatch struct {
@@ -361,7 +363,7 @@ func (s *searchBeginTrace) methodOpening(t *testing.T, method string, begin func
 		t.Fatalf("begin a transaction with %s: %v", method, err)
 	}
 	opened := len(s.statements())
-	conn := tx.Conn()
+	conn := store.ConnForTest(tx)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the transaction %s opened: %v", method, err)
 	}
@@ -405,9 +407,9 @@ func serveSearchRoute(t *testing.T, handler http.Handler, request *http.Request)
 	return apitest.ServeSearch(handler, request.WithContext(context.WithValue(testwait.Context(t), routeSearchRead{}, true)))
 }
 
-func searchParametersOf(t *testing.T, served *core.Server, query url.Values) core.SearchParameters {
+func searchParametersOf(t *testing.T, served *core.Server, query url.Values) searchkit.SearchParameters {
 	t.Helper()
-	read, err := core.ServerSearchReadForTest(served, testwait.Context(t), served.Deps.Store.Pool)
+	read, err := searchkit.ServerSearchReadForTest(served, testwait.Context(t), served.Deps.Store.Pool)
 	if err != nil {
 		t.Fatalf("read the search's ranker and missing indexes: %v", err)
 	}
@@ -415,21 +417,21 @@ func searchParametersOf(t *testing.T, served *core.Server, query url.Values) cor
 	if !known {
 		t.Fatalf("the test's search names an unknown kind: %q", query["kind"])
 	}
-	parameters := core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+	parameters := searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{
 		Text:           query.Get("q"),
 		Kinds:          kinds,
 		KeywordsOnly:   query.Get("keywords_only") == "true",
-		Limit:          core.SearchDefaultLimitForTest,
+		Limit:          searchkit.SearchDefaultLimitForTest,
 		Viewer:         apitest.EveryProjectViewer,
 		MissingIndexes: read.Missing,
 	})
-	*core.SearchParametersBuiltinForTest(parameters) = read.Builtin
+	*searchkit.SearchParametersBuiltinForTest(parameters) = read.Builtin
 	return *parameters
 }
 
-func searchStatementUnknown(parameters core.SearchParameters, response *httptest.ResponseRecorder) string {
-	missing := *core.SearchParametersMissingIndexesForTest(&parameters)
-	builtin := *core.SearchParametersBuiltinForTest(&parameters)
+func searchStatementUnknown(parameters searchkit.SearchParameters, response *httptest.ResponseRecorder) string {
+	missing := *searchkit.SearchParametersMissingIndexesForTest(&parameters)
+	builtin := *searchkit.SearchParametersBuiltinForTest(&parameters)
 	return fmt.Sprintf("the statement was built for kinds %d, missing indexes %d and builtin ranker %t as read before the search; the route answered %d %s",
 		parameters.Kinds, missing, builtin, response.Code, response.Body.String())
 }
@@ -445,9 +447,9 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		sql  string
 		ends bool
 	}{
-		{strings.Join(core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForTest), "; "), false},
-		{strings.Join(core.SearchScanSettingsForTest(*core.SearchKeywordScanForTest, core.SearchStatementBoundForTest), "; "), false},
-		{core.SearchBM25ReadPlanSettingsForTest, false},
+		{strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForTest), "; "), false},
+		{strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchKeywordScanForTest, searchkit.SearchStatementBoundForTest), "; "), false},
+		{searchkit.SearchBM25ReadPlanSettingsForTest, false},
 		{"set local transaction_timeout = 5", false},
 		{"savepoint s; set local statement_timeout = 1000", false},
 		{"rollback to savepoint s; release savepoint s", false},

@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { api, apiErrorMessage, credentialDismissalRequest } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
@@ -112,7 +112,8 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
         press
       ),
-    method: "POST",
+    request: ({ recordId }) => credentialDismissalRequest(recordId),
+    target: () => undefined,
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
 

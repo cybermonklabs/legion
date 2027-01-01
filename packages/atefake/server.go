@@ -46,7 +46,10 @@ type Config struct {
 type Template struct {
 	Command        []string          `json:"command"`
 	WorkerSelector map[string]string `json:"worker_selector"`
+	ExternalVolume bool              `json:"external_volume"`
 }
+
+const externalVolume = "volume"
 
 type Paths struct {
 	Share, Volume, Metadata string
@@ -122,7 +125,7 @@ func New(cfg Config) (*Server, error) {
 		if len(tmpl.Command) == 0 || tmpl.Command[0] == "" {
 			return nil, fmt.Errorf("template %q has no command", name)
 		}
-		templates[name] = Template{Command: slices.Clone(tmpl.Command), WorkerSelector: maps.Clone(tmpl.WorkerSelector)}
+		templates[name] = Template{Command: slices.Clone(tmpl.Command), WorkerSelector: maps.Clone(tmpl.WorkerSelector), ExternalVolume: tmpl.ExternalVolume}
 	}
 	cfg.Templates = templates
 	workers := cfg.Workers
@@ -130,7 +133,7 @@ func New(cfg Config) (*Server, error) {
 	if workers == nil {
 		workers = map[string]map[string]string{"local": nil}
 	}
-	gates, err := preview.New()
+	gates, err := preview.New(string(preview.GateExternalVolumes))
 	if err != nil {
 		return nil, err
 	}
@@ -168,12 +171,8 @@ func (s *Server) Close() error {
 	for _, a := range s.actors {
 		err = errors.Join(err, a.stop())
 	}
-	for p, a := range s.orphans {
-		if stopErr := p.stop(); stopErr != nil {
-			err = errors.Join(err, stopErr)
-		} else {
-			err = errors.Join(err, s.forgetOrphan(p, a.actor))
-		}
+	for p := range s.orphans {
+		err = errors.Join(err, s.stopOrphan(p))
 	}
 	s.mu.Unlock()
 	s.drains.Wait()
@@ -247,10 +246,19 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 	}); err != nil {
 		return nil, err
 	}
+	ctx = previewContext(ctx, s.gates)
 	return call(ctx, s, "CreateActor", nil, func() (*ateapi.Actor, error) {
 		id := metaID(in.GetMetadata())
-		if _, err := s.template(in.GetActorTemplate()); err != nil {
+		tmpl, err := s.template(in.GetActorTemplate())
+		if err != nil {
 			return nil, err
+		}
+		if tmpl.ExternalVolume && in.GetSourceTag() != nil {
+			return nil, apierror.FailedPrecondition("Tag cloning does not support ActorTemplates with external volumes")
+		}
+		if tmpl.ExternalVolume && !s.gates.IsEnabledFor(ctx, preview.GateExternalVolumes) {
+			return nil, resources.ToAPIError(field.ErrorList{field.Forbidden(field.NewPath("actor", "actor_template"),
+				"ActorTemplates with external volumes require the ExternalVolumes preview gate to be enabled on the server and the client to opt in to preview features (kubectl ate --preview, or the "+preview.Header+" header)")})
 		}
 		if s.actors[id] != nil {
 			return nil, grpcError(apierror.AlreadyExists("Actor %s already exists", id.name))
@@ -261,6 +269,9 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 		a := proto.CloneOf(in)
 		a.Metadata = newMetadata(id.space, id.name)
 		a.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
+		if tmpl.ExternalVolume {
+			a.Status.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: externalVolume}}
+		}
 		root := filepath.Join(s.cfg.StateDir, "actors", a.Metadata.Uid)
 		p := Paths{Share: filepath.Join(root, "share"), Volume: filepath.Join(root, "volume"), Metadata: metadataDir(root, "")}
 		for _, dir := range []string{p.Share, p.Volume, p.Metadata} {
@@ -351,15 +362,20 @@ func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) 
 		updated := proto.CloneOf(in)
 		updated.Status, updated.Metadata = a.record.Status, a.record.Metadata
 		defaults.Apply(updated)
-		if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), updated, a.record, false); len(errs) > 0 {
+		if errs := apivalidation.ValidateActorUpdate(previewContext(ctx, s.gates), s.gates, field.NewPath("actor"), updated, a.record, false); len(errs) > 0 {
 			return nil, resources.ToAPIError(errs)
 		}
 		if !proto.Equal(a.record.ActorTemplate, updated.ActorTemplate) {
 			if state := a.record.Status.GetState(); state != suspended {
 				return nil, apierror.FailedPrecondition("actor must be %s to change its actor template (got: %s)", suspended, state)
 			}
-			if _, err := s.template(updated.GetActorTemplate()); err != nil {
+			tmpl, err := s.template(updated.GetActorTemplate())
+			if err != nil {
 				return nil, err
+			}
+			if old, err := s.template(a.record.ActorTemplate); err == nil && old.ExternalVolume != tmpl.ExternalVolume {
+				return nil, apierror.FailedPrecondition(
+					"volumes differ between the current and the new actor template; volumes must be identical to repoint an actor")
 			}
 		}
 		a.record = updated
