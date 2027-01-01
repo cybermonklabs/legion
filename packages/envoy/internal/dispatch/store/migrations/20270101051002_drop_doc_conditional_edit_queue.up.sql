@@ -7,7 +7,7 @@
 --
 -- No .down.sql: no release at or above the rollback floor uses the table, and it holds nothing once no server of such a
 -- release waits in it.
-set local lock_timeout = '1s';
+set local lock_timeout = '500ms';
 lock table public.artifacts in access exclusive mode;
 lock table public.doc_conditional_edit_queue in access exclusive mode nowait;
 -- legion-envoy-v71.1.0 stopped using doc_conditional_edit_queue.

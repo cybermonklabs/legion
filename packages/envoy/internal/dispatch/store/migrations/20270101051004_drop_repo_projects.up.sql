@@ -7,7 +7,7 @@
 --
 -- No .down.sql: no release at or above the rollback floor uses the table. A project keeps its repository in
 -- projects.default_repo, and an issue in issues.repo.
-set local lock_timeout = '1s';
+set local lock_timeout = '500ms';
 lock table public.projects in access exclusive mode;
 lock table public.repo_projects in access exclusive mode nowait;
 -- legion-envoy-v44.0.0 stopped using repo_projects.

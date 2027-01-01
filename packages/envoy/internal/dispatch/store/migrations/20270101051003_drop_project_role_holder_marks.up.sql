@@ -6,7 +6,7 @@
 -- holds either.
 --
 -- No .down.sql: no release at or above the rollback floor uses the table.
-set local lock_timeout = '1s';
+set local lock_timeout = '500ms';
 lock table public.projects in access exclusive mode;
 lock table public.project_role_holder_marks in access exclusive mode nowait;
 -- legion-envoy-v42.3.0 stopped using project_role_holder_marks.
