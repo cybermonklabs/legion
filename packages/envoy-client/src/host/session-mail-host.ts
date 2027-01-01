@@ -1029,7 +1029,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       subject: mail.subject,
       raw: JSON.stringify(mail.envelope),
       ...(mail.elsewhere === "yes" && {
-        handledElsewhere: { from: mail.from, project: mail.project },
+        handledElsewhere: {
+          from: mail.from,
+          messageId: mail.id,
+          project: mail.project,
+          storedAt: mail.storedAt,
+        },
       }),
     };
     entry.owing ??= append({ kind: "owed", payload: { identity, debt, ...factsOf(entry) } }).then(
