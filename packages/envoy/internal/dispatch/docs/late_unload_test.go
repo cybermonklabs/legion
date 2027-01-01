@@ -1082,6 +1082,7 @@ func (r *reloadedRoom) requireNothingCounted(when string) {
 func TestAWriteReturnsWhereItsIssuesCloseTakesTheRoomBeforeItPublishes(t *testing.T) {
 	t.Parallel()
 	service, database := newRetiringRoomService(t, nil)
+	loads := watchRoomLoads(service)
 	artifactID := createDocument(t, database, "# First")
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -1111,9 +1112,13 @@ func TestAWriteReturnsWhereItsIssuesCloseTakesTheRoomBeforeItPublishes(t *testin
 	if service.srv.GetDoc(artifactID) != nil {
 		t.Fatal("the close returned with the document's room still resident")
 	}
+	loadsBeforePublish := loads.count()
 	publish.release()
 	if err := testwait.Receive(t, "the write to return once its room is gone", written); err != nil {
 		t.Fatalf("write: %v", err)
+	}
+	if again := loads.count() - loadsBeforePublish; again != 0 {
+		t.Errorf("the write loaded its closed room %d times as it published, want 0", again)
 	}
 	if text := strings.TrimSpace(storedMarkdown(t, database, artifactID)); text != "after" {
 		t.Fatalf("the store holds %q once the write returned, want its text", text)
