@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/reports/{receipt}", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, Read: core.ReadNoHistory,
+		Sight: routing.SightPath, FullMembersOnly: true, Read: core.ReadNoHistory,
 		Description: "Read the named receipt in its current state, including when a later report replaced a returned receipt. " +
 			"Only the issue's own proven daemon or the receipt's proven worker can read it. " +
 			"With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does.",

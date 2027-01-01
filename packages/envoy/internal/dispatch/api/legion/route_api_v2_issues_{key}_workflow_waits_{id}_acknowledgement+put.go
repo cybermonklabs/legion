@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}/acknowledgement", Caller: core.CallerRule{Kind: core.CallerWorkflowWaitSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Sight: core.SightPathForAPI, FullMembersOnly: true,
 		Description: "The current proven architect acknowledges the first matching answer or deadline. " +
 			"For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. " +
 			"Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch, and say with end_reason how it ended. " +

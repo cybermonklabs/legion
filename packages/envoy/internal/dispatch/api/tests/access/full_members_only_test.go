@@ -1,0 +1,82 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer sends each route whose declaration sets FullMembersOnly as a
+// limited member, at their own sign-in and with their personal token, at a project that they see, at one that they don't and
+// at one that doesn't exist. Each route gives one answer for all three, 403 RESTRICTED_MEMBER unless its caller rule refuses
+// the caller before. A full member is never refused so.
+func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
+	t.Parallel()
+	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
+	handler := fixture.Rig.Handler
+	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "a limited member's token", apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v2/me/agent-tokens", map[string]any{"name": "an agent", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}, apitest.SightRestricted), http.StatusCreated)).Token
+	restricted := apicode.RestrictedMember.Name()
+	marked, refused := 0, map[string]int{}
+	for _, route := range testserver.ServedRoutes(fixture.Rig.Served) {
+		if !route.FullMembersOnly {
+			continue
+		}
+		marked++
+		name := route.Method + " " + route.Pattern
+		seen, key := fixture.Path(route, fixture.Seen, false), "NOSUCH"
+		if !strings.Contains(route.Pattern, "/projects/{key}") {
+			key += "-404"
+		}
+		paths := map[string]string{
+			"a row that they see": seen, "a row that they don't see": fixture.Path(route, fixture.Hidden, false),
+			"a row that doesn't exist": strings.Replace(seen, "/"+fixture.Value(route, "key", fixture.Seen), "/"+key, 1),
+		}
+		for caller, send := range map[string]func(path string) *httptest.ResponseRecorder{
+			"at their sign-in": func(path string) *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, sightRequest(route, path, apitest.SightRestricted))
+				return response
+			},
+			"with their token": func(path string) *httptest.ResponseRecorder {
+				return apitest.AgentRequest(t, handler, route.Method, path, testserver.RouteProbeBodyValue(route), token)
+			},
+		} {
+			answers := map[apitest.RefusalAnswer][]string{}
+			for what, path := range paths {
+				response := send(path)
+				answers[apitest.GateRefusalOf(response)] = append(answers[apitest.GateRefusalOf(response)], what)
+				if response.Code != http.StatusForbidden {
+					t.Errorf("%s, a limited member %s, %s: %d %.300s, want a 403", name, caller, what, response.Code, response.Body)
+				}
+			}
+			if len(answers) != 1 {
+				t.Errorf("%s, a limited member %s: %d answers, want one: %v", name, caller, len(answers), answers)
+			}
+			for answer := range answers {
+				if answer.Code == restricted {
+					refused[caller]++
+				} else if !refusesEveryBrowser(route.Caller) {
+					t.Errorf("%s, a limited member %s: %+v, want %s", name, caller, answer, restricted)
+				}
+			}
+		}
+		control := httptest.NewRecorder()
+		handler.ServeHTTP(control, sightRequest(route, seen, apitest.SightControl))
+		if apitest.GateRefusalOf(control).Code == restricted {
+			t.Errorf("%s, a full member: %d %.300s", name, control.Code, control.Body)
+		}
+	}
+	if marked == 0 || refused["at their sign-in"] == 0 || refused["with their token"] == 0 {
+		t.Fatalf("%d routes are for full members alone, and %v of them refused a limited member by that", marked, refused)
+	}
+}
