@@ -127,24 +127,6 @@ func textNotFound(err error) error {
 
 const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
 
-func (s *Server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	path, err := s.Deps.Docs.BlockPath(r.Context(), artifact.ID, r.PathValue("block_id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, path)
-}
-
 func (s *Server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {
 	var holds bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `
@@ -1042,7 +1024,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		core.WriteError(w, r, apicode.InvalidVersion, "named versions require a summary")
 		return
 	}
-	if err := validateArtifactRequestRef(r); err != nil {
+	if _, err := core.ParseArtifactID(r.PathValue("id")); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -1056,7 +1038,6 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.SuccessorValue(r, "id", artifact.ID)
 	eventOwner := core.OwnerForArtifact(artifact)
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.RequireOpenOwner(ctx, tx, eventOwner); err != nil {
@@ -1138,7 +1119,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.SuccessorValue(r, "id", artifact.ID)
 	if err := editedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1370,14 +1350,6 @@ func LoadArtifactHeads(ctx context.Context, q core.Queryer, artifacts []*model.A
 	}
 	apply()
 	return heads, nil
-}
-
-func validateArtifactRequestRef(r *http.Request) error {
-	if r.PathValue("key") != "" {
-		return nil
-	}
-	_, err := core.ParseArtifactID(r.PathValue("id"))
-	return err
 }
 
 func (s *Server) loadArtifactRowForRequest(ctx context.Context, q core.Queryer, r *http.Request) (model.Artifact, error) {

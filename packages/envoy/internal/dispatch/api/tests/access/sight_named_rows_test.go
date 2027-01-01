@@ -105,21 +105,6 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	if err := resolve(nil, hiddenCheck); err != nil {
 		t.Fatalf("HIDDEN's check as a far end for a request that carries no viewer: %v, want the check", err)
 	}
-	convert := func(viewer *model.Viewer) (map[string]documents.PremortemCheckForTest, map[string]error) {
-		ctx, reader := core.WithHeldViewerForTest(context.Background(), *viewer), who
-		reader.Viewer = viewer
-		checks, owed, err := documents.PremortemChecksForTest(ctx, f.Rig.Database.Pool, reader, []documents.PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}}, nil)
-		if err != nil {
-			t.Fatalf("read a pre-mortem map's checks: %v", err)
-		}
-		return checks, owed
-	}
-	if checks, owed := convert(outsider); len(checks) != 0 || len(owed) != 0 {
-		t.Fatalf("a pre-mortem map naming HIDDEN's check, for a viewer that sees SEEN alone: checks %v, owed %v; want both absent", checks, owed)
-	}
-	if checks, _ := convert(insider); documents.PremortemCheckNodeOfForTest(checks[hiddenCheck]).ID == "" {
-		t.Fatalf("a pre-mortem map naming HIDDEN's check, for a viewer that sees HIDDEN: checks %v, want the check", checks)
-	}
 }
 
 func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {

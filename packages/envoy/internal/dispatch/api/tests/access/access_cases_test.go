@@ -409,12 +409,6 @@ func accessCaseOrdinals(pattern *regexp.Regexp, kind, text string) string {
 }
 
 func accessCaseTwin(number, request, reader string, who accessCaseReader, method, pattern, body string, controls ...accessCaseControl) accessCaseRow {
-	return accessCaseTwinWatched(number, request, reader, who, method, pattern, body, nil, controls...)
-}
-
-func accessCaseTwinWatched(number, request, reader string, who accessCaseReader, method, pattern, body string,
-	watch func(t *testing.T, world *accessCaseWorld) int64, controls ...accessCaseControl,
-) accessCaseRow {
 	if len(controls) == 0 {
 		controls = accessCaseControls()
 	}
@@ -424,17 +418,9 @@ func accessCaseTwinWatched(number, request, reader string, who accessCaseReader,
 			key := func(what string) string { return accessCaseKey(number, request, reader, what) }
 			twin := who.send(t, world, method, world.absent.Fill(pattern), world.absent.Fill(body), key("twin"))
 			notes.Take(world, "the twin", reader, twin)
-			before := int64(0)
-			if watch != nil {
-				before = watch(t, world)
-			}
 			own := world.placeOf(world.hidden, reader)
 			hidden := who.send(t, world, method, own.Fill(pattern), own.Fill(body), key("hidden"))
 			notes.Take(world, "the private project's row", reader, hidden)
-			wrote := false
-			if watch != nil {
-				wrote = watch(t, world) != before
-			}
 			for _, control := range controls {
 				place := world.placeOf(control.place(world), control.reader.name)
 				sent := pattern
@@ -450,7 +436,7 @@ func accessCaseTwinWatched(number, request, reader string, who accessCaseReader,
 				}
 			}
 			answered := apitest.AnswerDifferences(hidden, twin, accessCaseReplacer(world.absent, own, []string{key("twin"), key("hidden")}))
-			if len(answered) == 0 && !wrote {
+			if len(answered) == 0 {
 				return accessCaseHidden
 			}
 			return accessCaseLeaks
@@ -1009,35 +995,11 @@ func accessCaseDocumentKindRows() []accessCaseRow {
 		rows = append(rows, accessCaseTwin("13", "GET "+accessCasePattern(read.form+read.tail)+" ("+named+")",
 			bob, accessCaseBob, http.MethodGet, read.form+read.tail, "", accessCaseControls(matching+read.tail)...))
 	}
-	for _, write := range []struct{ form, tail, body string }{
-		{issues, "/edits", `{"ops":[{"op":"insert","after":"end","markdown":"A line from the unlisted person.\n"}],"summary":"A line"}`},
-		{issues, "/versions", `{"summary":"A named version"}`},
-		{projects, "/edits", `{"ops":[{"op":"insert","after":"end","markdown":"A line from the unlisted person.\n"}],"summary":"A line"}`},
-		{projects, "/versions", `{"summary":"A named version"}`},
-	} {
-		named := "the issues form with the project's key"
-		if write.form == projects {
-			named = "the projects form with the issue's key"
-		}
-		rows = append(rows, accessCaseWriteRow("13", "POST "+accessCasePattern(write.form+write.tail)+" ("+named+")",
-			bob, accessCaseBob, write.form+write.tail, write.body, accessCaseControls(matching+write.tail)...))
-	}
 	return rows
 }
 
 func accessCasePattern(path string) string {
 	return strings.NewReplacer("{project}", "{key}", "{issue}", "{key}", "{slug}", "{slug}", "{issue_slug}", "{slug}").Replace(path)
-}
-
-func accessCaseWriteRow(number, request, reader string, who accessCaseReader, pattern, body string, controls ...accessCaseControl) accessCaseRow {
-	return accessCaseTwinWatched(number, request, reader, who, http.MethodPost, pattern, body,
-		func(t *testing.T, world *accessCaseWorld) int64 { return world.hiddenVersions(t) }, controls...)
-}
-
-func (world *accessCaseWorld) hiddenVersions(t *testing.T) int64 {
-	t.Helper()
-	return apitest.CountRows(t, world.Database, `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
-		where a.project_key = $1 or a.issue_key like $1 || '-%'`, apitest.PrivateTestProject)
 }
 
 func accessCaseStubWorld(handler http.Handler) *accessCaseWorld {

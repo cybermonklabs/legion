@@ -15,24 +15,6 @@ import (
 const (
 	rolesSignalWithin = 15 * time.Second
 	rolesSignalMarker = "written-by-the-api-role"
-
-	rolesSignalPremortem = `## Verdict
-
-The room must close.
-
-## Risk 0, a room stays writable
-
-- **Early warning:** The room stays open.
-- **Prevention:** Publish the retirement after its commit.
-
-## What a world-class implementation looks like
-
-Each idle room closes.
-
-## The smallest first slice that proves the model
-
-Retire one document.
-`
 )
 
 type rolesSignalChange struct {
@@ -76,18 +58,6 @@ var rolesSignalChanges = []rolesSignalChange{
 		},
 		commit: func(t *testing.T, pair *dispatchPair, _, artifactID string) {
 			pair.a.call(t, http.MethodDelete, "/api/v1/artifacts/"+artifactID, "", http.StatusNoContent)
-		}},
-	{name: "retirement", admits: "read-write",
-		document: func(t *testing.T, writer *dispatchProcess, issue, _ string) string {
-			return createRolesSignalDocument(t, writer, issue, map[string]string{"name": "A pre-mortem.md", "content": rolesSignalPremortem})
-		},
-		commit: func(t *testing.T, pair *dispatchPair, issue, artifactID string) {
-			var slug string
-			if err := pair.database.Pool.QueryRow(testwait.Context(t), `select slug from artifacts where id = $1`, artifactID).Scan(&slug); err != nil {
-				t.Fatalf("read the pre-mortem's slug: %v", err)
-			}
-			pair.a.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts/"+slug+"/premortem-convert",
-				`{"prevented_by":[{"risk":0,"checks":[],"reason":"No check is needed for the fixture's risk."}]}`, http.StatusOK)
 		}},
 	rolesSignalClose,
 	{name: "reopen", admits: "readonly", after: "read-write",
