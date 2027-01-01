@@ -160,12 +160,12 @@ func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.
 	return false
 }
 
-func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string, passFact *OwnCI) (IssueResults, error) {
 	tester, err := b.newStagingTester()
 	if err != nil {
 		return IssueResults{}, err
 	}
-	return b.readIssueForTester(ctx, repo, event, pr, head, base, tester, nil)
+	return b.readIssueForTester(ctx, repo, event, pr, head, base, tester, passFact)
 }
 
 func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string, kept *OwnCI) (IssueResults, error) {

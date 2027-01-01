@@ -1060,6 +1060,12 @@ The six share one module, which pins their dependency versions, and one image; t
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
+- The merge bot reads a pull request's own CI from GitHub at each judged pass, and reads it once in that pass: the window's `mergebot.View.WouldTake` reads it, and the step that records the pass's evaluation gives that answer (`mergebot.Bot.OnEvaluation`) in place of a second read.
+  `mergebot.View.Facts` begins each pass's answers and the evaluation takes them, so no answer reaches a later pass.
+  An answer that could not be read, a fact `WouldTake` took from its take cache, each recheck of the latest evaluation (after a lease-held pass, or when the group's waits change) and the retry of a record that failed read GitHub again.
+  So a run that changes while the pass reads reaches the group at the next judged pass, where a second read in the same pass would have seen it.
+  A staging's readiness and a landing read their own answers.
+
 - At its start the server gives the Go runtime a memory limit of three quarters of its container's (`memorybudget.SetGoLimit`), and `GOMEMLIMIT` wins over it.
   Without it, the runtime does not know the container's limit, and lets the heap grow to twice what is live even past that.
   The shares of the caches and of the open documents follow the container's memory, or `GOMEMLIMIT` where it is set, and never this limit.

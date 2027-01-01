@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The merge bot reads a pull request's own CI once in each judged pass of the merge window, where it
+  read it twice: the window's read of whether the bot would take the pull request, and then the
+  bot's step that records the pass's group. The step now gives the answer the window read from
+  GitHub in the same pass, for the same pull request, head and base branch. No answer is given to
+  a later pass: each pass reads GitHub again, as before. So a run that changes while the window
+  reads it reaches the recorded group at the next judged pass, where the step's second read saw it
+  in the same pass. An answer that could not be read, each recheck of the latest judged pass, the
+  retry of a group record that failed, a staging's readiness and a landing read GitHub as before.
+time: 2027-01-01T05:49:23Z
+custom:
+    Issue: INFRA-3663

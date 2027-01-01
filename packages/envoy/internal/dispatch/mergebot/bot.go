@@ -116,7 +116,10 @@ const GitHubCaller = "merge_bot"
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
 // clean-base-merge-only proof. A failed read is not ready. OwnCI reads the fact on the pull
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
-// fact. Now is the bot's time, time.Now when nil.
+// fact. The step that records a pass's evaluation gives, once, the fact the window's WouldTake read
+// from GitHub in that pass for the same pull request, head and base branch, in place of a second
+// read of GitHub in the same pass; it reads GitHub for each other fact, and no fact is given to a
+// later pass. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -162,6 +165,7 @@ type Bot struct {
 	passes         map[string]time.Time
 	dropped        map[string]int
 	nextEvaluation uint64
+	passOwnCI      map[string]map[passOwnCIKey]OwnCI
 
 	step     sync.Mutex
 	lastSeen map[string]time.Time
@@ -202,6 +206,7 @@ type evaluated struct {
 	refresh    bool
 	snapshot   mergewindow.Snapshot
 	evaluation mergewindow.Evaluation
+	ownCI      map[passOwnCIKey]OwnCI
 }
 
 func (seen *evaluated) readinessCurrent() bool {
@@ -213,6 +218,7 @@ func (b *Bot) init() {
 		b.wake = make(chan struct{}, 1)
 		b.pending = map[string][]evaluated{}
 		b.passes = map[string]time.Time{}
+		b.passOwnCI = map[string]map[passOwnCIKey]OwnCI{}
 		b.lastSeen, b.latest, b.outcomes = map[string]time.Time{}, map[string]evaluated{}, map[string]*outcomeState{}
 	})
 }
@@ -239,7 +245,9 @@ func (b *Bot) WantsJudgement(repo string) bool {
 // OnEvaluation keeps the evaluation e of repo's snapshot s, which a pass of the window judged, for
 // the bot's next step, and wakes its loop. It reads nothing and waits for nothing, so no pass of
 // the window waits on the bot, whatever its reads of GitHub or its records wait on: it runs inside
-// the window's lease, before the pass posts. A repository in ModeOff is left out here.
+// the window's lease, before the pass posts. It takes with e the facts on the pull requests' own
+// ci that WouldTake read from GitHub since Facts began this pass, and the step that first records e
+// gives them in place of a second read. A repository in ModeOff is left out here.
 func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 	if b.Modes.Of(repo) == ModeOff {
 		return
@@ -258,7 +266,9 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 		b.dropped[repo] += count
 	}
 	b.nextEvaluation++
-	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e})
+	ownCI := b.passOwnCI[repo]
+	delete(b.passOwnCI, repo)
+	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e, ownCI: ownCI})
 	b.mu.Unlock()
 	b.Wake()
 }
@@ -343,6 +353,7 @@ func (b *Bot) Step(ctx context.Context) {
 				break
 			}
 			seen := queue[0]
+			queue[0].ownCI = nil
 			b.mu.Unlock()
 			if seen.at.After(b.lastSeen[repo]) {
 				b.lastSeen[repo] = seen.at
@@ -352,7 +363,7 @@ func (b *Bot) Step(ctx context.Context) {
 			if err != nil {
 				break
 			}
-			seen.refresh = retry
+			seen.refresh, seen.ownCI = retry, nil
 			b.latest[repo] = seen
 			b.mu.Lock()
 			queue = b.pending[repo]
@@ -588,7 +599,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if !held || !readyBeforeIssue(pr, &admission, seen.snapshot.DefaultBranch, bases[pr.BaseRef], seen.snapshot.Producer.DispatchApp).Ready {
 			continue
 		}
-		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef])
+		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef], seen.passOwnCI(pr))
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue
