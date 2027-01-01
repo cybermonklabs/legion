@@ -235,12 +235,7 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of the test targets of //... at the staging commit was given (--query-file)") {
 		return out
 	}
-	var tests []queryTarget
-	for _, target := range r.Query {
-		if target.test() && !target.manual() {
-			tests = append(tests, target)
-		}
-	}
+	tests := queryTests(r.Query)
 	if len(tests) == 0 {
 		out.unread("no list of the test targets of //... at the staging commit was given (--query-file)")
 		return out
@@ -261,31 +256,39 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 			out.fail("part %s's BEP names commit %s and base %s, expected %s and %s", part.Job, part.BEP.Commit, part.BEP.Base, r.Staging.SHA, r.Staging.BaseSHA)
 		}
 	}
-	if r.Batches == nil {
-		out.unread("the target reports at the staging commit %s were not read", r.Staging.SHA)
-		return out
+	checkTargetBatches(&out, r.Run, r.Staging, tests, r.Group.Parts, r.Batches)
+	return out
+}
+
+// checkTargetBatches checks the target reports Dispatch holds at the staging commit for the run:
+// one batch of the run, a selection whose reached set is the list of test targets, and a report of
+// each test target for each member that agrees with the parts' Bazel events and test.xml files.
+func checkTargetBatches(out *result, run string, staging *buildStaging, tests []queryTarget, parts []buildPartRead, batches []targetReportBatch) {
+	if batches == nil {
+		out.unread("the target reports at the staging commit %s were not read", staging.SHA)
+		return
 	}
-	for _, batch := range r.Batches {
-		if batch.Run != r.Run {
-			out.fail("target reports at the staging commit %s belong to run %s, not the run %s that Dispatch accepted", r.Staging.SHA, batch.Run, r.Run)
+	for _, batch := range batches {
+		if batch.Run != run {
+			out.fail("target reports at the staging commit %s belong to run %s, not the run %s that Dispatch accepted", staging.SHA, batch.Run, run)
 		}
 	}
-	i := slices.IndexFunc(r.Batches, func(b targetReportBatch) bool { return b.Run == r.Run })
+	i := slices.IndexFunc(batches, func(b targetReportBatch) bool { return b.Run == run })
 	if i < 0 {
-		if len(r.Batches) == 0 {
-			out.unread("Dispatch holds no target reports at the staging commit %s", r.Staging.SHA)
+		if len(batches) == 0 {
+			out.unread("Dispatch holds no target reports at the staging commit %s", staging.SHA)
 		}
-		return out
+		return
 	}
-	if _, g := uniqueBy("batches", r.Batches, func(batch targetReportBatch) string { return batch.Run }); len(g) != 0 {
-		g.from("the target reports").report(&out)
-		return out
+	if _, g := uniqueBy("batches", batches, func(batch targetReportBatch) string { return batch.Run }); len(g) != 0 {
+		g.from("the target reports").report(out)
+		return
 	}
-	batch := r.Batches[i]
-	if batch.Commit != r.Staging.SHA {
-		out.fail("the batch of run %s names commit %q, not the staging commit %s", r.Run, batch.Commit, r.Staging.SHA)
+	batch := batches[i]
+	if batch.Commit != staging.SHA {
+		out.fail("the batch of run %s names commit %q, not the staging commit %s", run, batch.Commit, staging.SHA)
 	}
-	out.summary = append(out.summary, fmt.Sprintf("run %s: %d test targets of //..., %d reports at %s", r.Run, len(tests), len(batch.Reports), r.Staging.SHA))
+	out.summary = append(out.summary, fmt.Sprintf("run %s: %d test targets of //..., %d reports at %s", run, len(tests), len(batch.Reports), staging.SHA))
 	listed := make([]string, len(tests))
 	for i, target := range tests {
 		listed[i] = target.Label
@@ -298,28 +301,38 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		if reached := slices.Sorted(slices.Values(selection.Reached)); !slices.Equal(reached, listed) {
 			out.fail("the selection report's reached set (%d targets) differs from the check's list of the test targets of //... (%d targets)", len(reached), len(listed))
 		}
-		if selection.Commit != r.Staging.SHA || selection.Base != r.Staging.BaseSHA {
+		if selection.Commit != staging.SHA || selection.Base != staging.BaseSHA {
 			out.fail("the selection report names a different staging commit or base")
 		}
-		checkReportMembers(&out, "the selection", r.Staging.Members, []targetReport{{Members: selection.Members}})
+		checkReportMembers(out, "the selection", staging.Members, []targetReport{{Members: selection.Members}})
 	}
-	evidence := groupTargetEvidence(r.Group.Parts)
+	evidence := groupTargetEvidence(parts)
 	for _, target := range tests {
 		reports := slices.DeleteFunc(slices.Clone(batch.Reports), func(t targetReport) bool { return t.Target != target.Label })
 		if len(reports) == 0 {
-			out.fail("%s, a test target of //..., has no report at the staging commit %s", target.Label, r.Staging.SHA)
+			out.fail("%s, a test target of //..., has no report at the staging commit %s", target.Label, staging.SHA)
 			continue
 		}
-		checkReportMembers(&out, target.Label, r.Staging.Members, reports)
+		checkReportMembers(out, target.Label, staging.Members, reports)
 		external := slices.Contains(target.Tags, "external")
 		for _, report := range reports {
 			if report.External != external {
 				out.fail("%s: the report's external field is %t, but the target's tags give %t", target.Label, report.External, external)
 			}
-			checkTargetReport(&out, target.Label, report, evidence[target.Label])
+			checkTargetReport(out, target.Label, report, evidence[target.Label])
 		}
 	}
-	return out
+}
+
+// queryTests returns the test targets of a list of //... that are not tagged manual.
+func queryTests(query []queryTarget) []queryTarget {
+	var tests []queryTarget
+	for _, target := range query {
+		if target.test() && !target.manual() {
+			tests = append(tests, target)
+		}
+	}
+	return tests
 }
 
 func checkReportMembers(out *result, label string, members []goalMember, reports []targetReport) {
