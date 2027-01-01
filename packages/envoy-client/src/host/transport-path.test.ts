@@ -823,6 +823,22 @@ test("a host without a server for the native path names only the relay, and a na
   await host.close();
 });
 
+test("a host without a server for the native path asks again by itself, and opens the relay once an answer names it", async () => {
+  jest.useFakeTimers();
+  const host = rig({ servers: { ...PATH_SERVERS, native: undefined } });
+  host.answers.push(token("native"), token("native"), token("legacy"));
+  await host.controller.start();
+  expect([host.mints, host.connections]).toEqual([1, []]);
+  await pass(600_000);
+  expect(host.mints).toBe(3);
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  expect(host.connections.map(({ path, input }) => [path, input.servers])).toEqual([
+    ["relay", PATH_SERVERS.relay],
+  ]);
+  expect(host.told).toEqual(["unavailable"]);
+  await host.close();
+});
+
 test("each path opens with the servers of its own list", async () => {
   const host = rig();
   host.answers.push(token("native"));
