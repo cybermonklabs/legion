@@ -199,24 +199,6 @@ After the high control stops gracefully and passes its unchanged-frozen-XID chec
 
 a running Dispatch reads a stored text that starts with a byte order mark, U+FEFF, as the browser's Markdown parser does, driven over HTTP through the real `envoy-dispatch` built from this checkout and started by the browser suite's harness (`packages/dispatch/e2e/harness-up.ts`), on a database of its own for each of its three parts in a loopback PostgreSQL the caller names:
 
-## `leak-guard-image-job.sh`
-
-  the published worker image's own `git` and `jj` refuse a push the shared public leak check refuses and clear a push that can only write to a local path, driven as one Kubernetes Job on the image digest the caller names, under the rules of `docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`, "Running a workload in the cluster from a role":
-  k1 — a commit whose message carries an invented host, one whose author identity carries it, one whose only hit is an added line of a tracked file, one whose only hit is the branch name, and a clean one — under `git push` and under `jj git push` in each shape jj's own help in that image enumerates (the bare shape, `--all`, `--change`, `--named` and `--deleted`, the last a ref change with no commit), with `git ls-remote` read before and after every push, the added-line case and the branch-name case reported as checks of their own, each refusal the shared check's, naming the record the stand-in check found the host in, and the run failed outright where a shape the script drives is gone from jj;
-  the same pushes under a stand-in check that clears every call, which land with no `LEAK CHECK` line printed;
-  k7's two setup failures at those same call sites, on the clean case — the stand-in check removed so that none resolves, and a stand-in that exits 2 for an internal error — each of which must refuse under both commands as a setup failure (`LEAK CHECK SETUP ERROR`) and name the failure it met;
-
-  - One case, `local-path`, is the added-line case from a repository whose every remote is a local bare repository, pushed to that repository by its path with `git push` and with `jj git push --bookmark`, with the stand-in check that refuses the host named.
-    The hook clears a push that can only write to a local path before the guard runs, so each push lands with no `LEAK CHECK` line printed.
-
-  - One more case, `jj-push-author-from-trailer`, drives the push step of `legion jj` in a repository of its own whose one remote is a local bare repository: one identity makes a commit with `jj new`, the implementer's identity describes it with `jj commit -m` and a `Legion-Role: implementer` trailer, and `jj git push --bookmark` sends it with `LEGION_ROLE_IDENTITIES` set for that push alone and no shared check named.
-
-  The Job runs no launcher, so the daemon hands it no shared check.
-  It writes stand-ins into its `emptyDir`:
-  a shared check that clears every call, one that refuses a push naming the invented host (it reads the pushed commits with `git log` and names the record it found the host in), and one that exits 2.
-
-  it carries the wrappers and the hook, so every case gets the head's verdict on it.
-
 ## `left-session-claims.sh`
 
 and the daemon in the driver's process, booted through `run` with `dispatch_url` at that server, reading those events, on a database of its own, with a cap of three and the design gate off, so a root's tree opens with no approval and starts its planning.

@@ -766,8 +766,19 @@ class PackageResultsTest(LocalBuildStep):
         runner, ran = self.build_and_test("larger", LEGION_PACKAGE_TESTS="larger", BAZEL_EXIT_test="3")
         self.assertEqual(ran.returncode, 3, ran.stderr)
         self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
-        self.assertIn("--test_size_filters=medium,large,enormous", (runner / "test.args").read_text().splitlines())
-        self.assertIn("--flaky_test_attempts=1", (runner / "test.args").read_text().splitlines())
+        arguments = (runner / "test.args").read_text().splitlines()
+        self.assertIn("--test_size_filters=medium,large,enormous", arguments)
+        self.assertIn("--flaky_test_attempts=1", arguments)
+        clock_names = (
+            "test.outputs/casecap/go-cases.jsonl",
+            "test_attempts/attempt_1.outputs/casecap/go-1234.jsonl",
+            "test.outputs/stall-notice-envoy.replay/casecap/go-cases.jsonl",
+        )
+        patterns = [flag.split("=", 1)[1] for flag in arguments if flag.startswith("--remote_download_regex=")]
+        for name in clock_names:
+            with self.subTest(name=name):
+                path = f"bazel-out/k8-fastbuild/testlogs/pkg/go_test/{name}"
+                self.assertTrue(any(re.fullmatch(pattern, path) for pattern in patterns))
 
     def test_only_a_complete_empty_selection_can_pass_without_running_bazel(self):
         for marker, expected in ((HEAD, 0), ("", 1), ("e" * 40, 1)):
@@ -787,6 +798,61 @@ class RecorderTest(LocalBuildStep):
             full=("test-build.timeout", "test-build.exit")) for client in ("stops-on-term", "ignores-term")}
         cls.both, ran = cls.build_and_test("both", **BOTH)
         cls.both_exit = ran.returncode
+        base = cls.temp / "collector base"
+        collector = Path(".github/scripts/ci-collect-test-reports.py")
+        (base / collector).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / collector, base / collector)
+        git_environment = dict(cls.environment, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *args],
+                                           cwd=base, env=git_environment, text=True).strip()
+
+        git("init", "-q")
+        git("commit", "-qm", "before the collector", "--allow-empty")
+        before = git("rev-parse", "HEAD")
+        git("add", collector)
+        git("commit", "-qm", "comparison base with collector")
+        current = git("rev-parse", "HEAD")
+        cls.collector_base = dict(GIT_DIR=str(base / ".git"), LEGION_BASE_SHA=current)
+        cls.collector_bootstrap = dict(cls.collector_base, LEGION_BASE_SHA=before, TESTED_SHA=current)
+
+    def test_keeps_go_clocks_for_passing_and_failed_attempts(self):
+        runner = self.temp / "two attempts"
+        reports = runner / "bazel-bep"
+        reports.mkdir(parents=True)
+        testlogs = runner / "out" / "k8-fastbuild" / "testlogs"
+        (runner / "testlogs-path").write_text(f"{testlogs}\n")
+        label = "//pkg:go_test"
+        attempts = []
+        clock_names = ("casecap/go-1234.jsonl", "stall-notice-envoy.replay/casecap/go-cases.jsonl")
+        for attempt, (status, go_clock) in enumerate(zip(("FAILED", "PASSED"), clock_names), 1):
+            target = testlogs / "pkg" / "go_test"
+            prefix = target / "test_attempts" / "attempt_1" if attempt == 1 else target / "test"
+            sources = {
+                "test.xml": prefix.with_suffix(".xml"),
+                "test.log": prefix.with_suffix(".log"),
+                f"test.outputs/{go_clock}": prefix.with_suffix(".outputs") / go_clock,
+            }
+            for name, source in sources.items():
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text(f"{name}, attempt {attempt}\n")
+            attempts.append({
+                "id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": attempt}},
+                "testResult": {"status": status, "testActionOutput": [
+                    {"name": name, "uri": source.as_uri()} for name, source in sources.items()
+                ]},
+            })
+        (reports / "bep.json").write_text(events(*attempts) + "\n")
+        ran = self.step("Collect test reports", runner, **self.collector_base)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        failed = reports / "failed-tests/pkg/go_test/run-1-shard-1-attempt-1"
+        passed = reports / "test-reports/pkg/go_test/run-1-shard-1-attempt-2"
+        for attempt, (root, clock) in enumerate(zip((failed, passed), clock_names), 1):
+            name = f"test.outputs/{clock}"
+            self.assertEqual((root / name).read_text(), f"{name}, attempt {attempt}\n")
+        self.assertTrue((failed / "test.log").is_file())
+        self.assertFalse((passed / "test.log").exists())
 
     def test_only_required_stops_on_the_first_build_failure(self):
         # A failed test stops no other test of any run: Bazel's --test_keep_going stays on.
@@ -890,7 +956,7 @@ class RecorderTest(LocalBuildStep):
                 with (private / "raw/bep.json").open("a") as raw:
                     raw.write(events(summary("//:after_cleanup", "FAILED")) + "\n")
                 for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
-                    ran = self.step(step, runner)
+                    ran = self.step(step, runner, **self.collector_base)
                     self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
                 record = json.loads((records / "ci-failed-targets.json").read_text())
@@ -924,7 +990,7 @@ class RecorderTest(LocalBuildStep):
         with (records / "bep.json").open("a") as late:
             late.write(events(summary("//:after_cleanup", "FAILED")) + "\n")
         for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
-            ran = self.step(step, runner, GITHUB_WORKSPACE=str(old))
+            ran = self.step(step, runner, GITHUB_WORKSPACE=str(old), **self.collector_bootstrap)
             self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
         record = json.loads((records / "ci-failed-targets.json").read_text())
