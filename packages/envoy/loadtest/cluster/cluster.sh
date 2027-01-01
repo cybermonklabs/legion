@@ -9640,6 +9640,7 @@ replay_lists_wait() {
     (($(now) - began < REPLAY_LISTS_SECONDS)) || {
       note "replay-mix $name: $load has not made its lists within $REPLAY_LISTS_SECONDS s; stopping it"
       runner_wait "$job" 0 "$dir" >/dev/null || true
+      [ "$REPLAY_PHASE_JOB" != "$job" ] || REPLAY_PHASE_JOB=""
       die "replay-mix $name: $load was still making its lists from the copy after $REPLAY_LISTS_SECONDS s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent"
     }
     sleep "$REPLAY_LISTS_POLL_SECONDS"
