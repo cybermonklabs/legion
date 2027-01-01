@@ -11,11 +11,11 @@ import (
 
 const repoProjectsDropVersion = 20270101142004
 
-// TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForHalfASecondAtMost has the runner drop the table while another
+// TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaitingForASecond has the runner drop the table while another
 // transaction has read projects and stays open, and reads projects again and again until the table is gone. Each read has
 // twice the half second that the migration may wait, and none reaches that bound. The control is the plain drop, which waits
 // for the open transaction without a bound of its own: a read behind it does reach it.
-func TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForHalfASecondAtMost(t *testing.T) {
+func TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaitingForASecond(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openMigratedTestStore(t, repoProjectsDropVersion-1)

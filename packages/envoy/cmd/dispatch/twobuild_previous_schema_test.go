@@ -47,12 +47,16 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	edited := "The previous release edits the text that it read."
-	previous.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", jsonBody(t, map[string]any{
-		"ops":          []map[string]string{{"op": "replace", "find": "The first block of this document.", "with": edited}},
-		"precondition": map[string]string{"document": previous.documentToken(t, document)},
+	previous.editWhatItRead(t, document, "The first block of this document.", "The previous release edits the text that it read.")
+}
+
+func (p *dispatchProcess) editWhatItRead(t *testing.T, document, find, with string) {
+	t.Helper()
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", jsonBody(t, map[string]any{
+		"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
+		"precondition": map[string]string{"document": p.documentToken(t, document)},
 	}), http.StatusOK)
-	if text := previous.documentText(t, document); !strings.Contains(text, edited) {
-		t.Errorf("after its edit, the previous release reads\n%s", text)
+	if text := p.documentText(t, document); !strings.Contains(text, with) {
+		t.Errorf("the edit %q is not in the text that its server reads:\n%s", with, text)
 	}
 }
