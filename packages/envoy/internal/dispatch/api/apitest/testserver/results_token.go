@@ -28,7 +28,8 @@ type LimitedToken struct {
 func (c *BrokerCaller) presentingProbe(t *testing.T, table []core.ApiRouteForTest, route core.ApiRouteForTest, token string) *http.Request {
 	t.Helper()
 	request := ReadOnlyWalkToken{Token: token}.Probe(t, c, table, route)
-	row := sha256.Sum256([]byte(route.Method + " " + route.Pattern))
+	method, pattern := route.CalledAddress()
+	row := sha256.Sum256([]byte(method + " " + pattern + " " + route.Method + " " + route.Pattern))
 	request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey+"-"+hex.EncodeToString(row[:8]))
 	return request
 }
