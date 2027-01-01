@@ -1,7 +1,6 @@
 package store
 
 import (
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -54,7 +53,7 @@ var judgedEventTypes = []string{
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
-	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released",
+	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
 	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
@@ -81,24 +80,25 @@ func withoutCheckInEvents(types []string) []string {
 	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
 }
 
-// RowSecurityCheckInEventsSQL renders the stamp of events that judges checkInEventTypes. It is the function
-// alone: the stamp reads the same columns as before, so the triggers that the content stages made stay as they are.
+const checkInEventsMigration = "20270101055022_events_check_in_judged"
+
+// RowSecurityCheckInEventsSQL renders the stamp that judges both check-in events.
 func RowSecurityCheckInEventsSQL() (string, error) {
-	stamp, err := RowSecurityClasses.stampSQL("events")
-	if err != nil {
-		return "", err
-	}
-	function, _, found := strings.Cut(stamp, "create or replace trigger ")
-	if !found {
-		return "", errors.New("row security: the stamp of events has no trigger to leave out")
-	}
-	return "-- 20270101025729_events_check_in_judged.up.sql: the stamp of events judges " + strings.Join(checkInEventTypes, " and ") + ",\n" +
+	const head = "-- " + checkInEventsMigration + ".up.sql: the stamp of events judges check_in.changed and check_in.reminded,\n" +
 		"-- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and\n" +
 		"-- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before\n" +
 		"-- gave each type that nobody judged to the readers of every project.\n" +
 		"--\n" +
 		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
-		"-- content stages made stay as they are.\n" + function, nil
+		"-- content stages made stay as they are.\n"
+	return eventsStampSQL(head, RowSecurityClasses)
+}
+
+// RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
+func RowSecurityCheckInEventsDownSQL() (string, error) {
+	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
+		"-- Run it only once no process serves a build that writes check-in events.\n"
+	return eventsStampSQL(head, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
 }
 
 var contentRelations = []string{

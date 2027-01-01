@@ -309,6 +309,7 @@ const approvalFollowers = "approval_followers"
 var sessionMembers = map[string][]string{
 	"check_in.changed":           {"session_id", "previous_session_id"},
 	"check_in.reminded":          {"session_id"},
+	"issue.role_failed":          {"session"},
 	"project.controller_changed": {"session", "previous_session"},
 	"step.recorded":              {"session"},
 }

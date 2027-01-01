@@ -41,9 +41,7 @@
     "resolved_at": null,
     "resolved_by": null,
     "artifact_name": "",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "suppress_route": false,
     "thread_root_id": "e94efe26-2262-4b5f-88be-3ede9103c1c5",
     "mentions_decide_routes": true

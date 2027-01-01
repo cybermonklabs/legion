@@ -33,16 +33,15 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	classes = beforeCheckIns(classes)
 	events := classes["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed"
+		return kind == "node.changed" || kind == roleFailedEventType
 	}), withoutCheckInEvents(ownerlessEventTypes))
 	classes["events"] = events
 	return classes
 }
 
-// RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed. It is the stamp as
-// 20261230165500 made it, before 20270101025729 judged checkInEventTypes (beforeCheckIns).
+// RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, beforeCheckIns(cloneRowSecurityClasses(beforeOnePlan(RowSecurityClasses))))
+	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(beforeRoleFailed(RowSecurityClasses)))
 }
 
 // RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.
