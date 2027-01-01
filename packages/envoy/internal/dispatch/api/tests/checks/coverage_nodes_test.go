@@ -36,12 +36,22 @@ func TestTheCoverageReadListsTheGapsOfTheConversationTree(t *testing.T) {
 	proposal := rig.proposedRequirement(issue)
 	onlyProposed := rig.requirement(issue)
 	rig.ops(issue, true, map[string]any{"op": "create", "kind": "check", "text": "An agent's check.", "serves": []string{onlyProposed.Address}, "fields": map[string]string{"when": "after_merge"}})
+	dropped := rig.requirement(issue)
+	kept := rig.requirement(issue)
+	movedOn := rig.check(issue, "A check that serves another requirement now.", dropped, map[string]string{"when": "after_merge"})
+	rig.ops(issue, false, map[string]any{"op": "set", "node": movedOn.Address, "revision": movedOn.Revision, "serves": []string{dropped.Address, kept.Address}})
+	underKept := rig.ops(issue, false, map[string]any{"op": "move", "node": movedOn.Address, "under": kept.Address})[0]
+	rig.ops(issue, false, map[string]any{"op": "set", "node": movedOn.Address, "revision": underKept.Revision, "serves": []string{kept.Address}})
+	if node, listed := listedCheck(t, rig.checks(issue), movedOn.Address); !listed || !slices.Equal(node.Serves, []string{kept.Address}) {
+		t.Fatalf("the checks read lists %s serving %v (listed %v), want %s alone", movedOn.Address, node.Serves, listed, kept.Address)
+	}
 
 	before := apitest.ReadCoverage(t, rig.handler, issue)
 	want := []string{
 		"r1 has no check", "r2 has no check",
 		unchecked.Address + " has no check",
 		onlyProposed.Address + " has no check",
+		dropped.Address + " has no check",
 	}
 	if before.HasPlan || !slices.Equal(before.Gaps, want) {
 		t.Fatalf("the gaps with no plan are %q (has_plan %v), want %q", before.Gaps, before.HasPlan, want)
@@ -65,6 +75,9 @@ func TestTheCoverageReadListsTheGapsOfTheConversationTree(t *testing.T) {
 		unchecked.Address + " has no check",
 		checked.Address + " has no plan task",
 		onlyProposed.Address + " has no check",
+		dropped.Address + " has no check",
+		dropped.Address + " has no plan task",
+		kept.Address + " has no plan task",
 		"t2 serves no requirement",
 	}
 	if !after.HasPlan || !slices.Equal(after.Gaps, want) {
