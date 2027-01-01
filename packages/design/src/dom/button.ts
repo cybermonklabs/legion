@@ -1,4 +1,4 @@
-import { buttonLook, type StandardButtonVariant } from "../ui/button-look";
+import { buttonControlLook, type StandardButtonVariant } from "../ui/button-look";
 import { ICONS, type IconName, OWN_STROKE, SOLID_ICONS } from "../ui/icons";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -76,7 +76,7 @@ export function createButton(doc: Document, options: DomButtonOptions): HTMLButt
   if (look === "selection-bar" || look === "outline-handle") {
     button.className = OWN_LOOK[look];
   } else {
-    button.className = buttonLook(look, label === undefined);
+    button.className = buttonControlLook(look, label === undefined);
     button.setAttribute("data-design-focus", "");
   }
   button.type = type;
