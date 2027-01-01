@@ -37,15 +37,11 @@ func RunRelayBeside(t *testing.T, served *api.ServerForTest) *apitest.RecordingO
 
 func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher) {
 	t.Helper()
-	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	RunRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
 // RunRelayBesideUntil starts a relay on the test server and passes its stop function to atEnd.
 func RunRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
-	runRelayBesideUntil(served, publisher, atEnd)
-}
-
-func runRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
 	_, admitted := publisher.(AdmittedOutboxPublisher)
 	deps := outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,

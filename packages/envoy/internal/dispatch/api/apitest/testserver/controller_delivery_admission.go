@@ -133,7 +133,7 @@ func answerAdmission[Request any](data []byte, run func(Request) (any, error)) e
 // publishes through Publisher, stores each automatic copy through Admission
 // (ControllerDeliveryAdmission), and hands each copy Admission stored to a Publisher that records
 // what it publishes (apitest.RecordingOutboxPublisher) as published. A relay on it runs with the
-// gate on (runRelayBesideUntil).
+// gate on (RunRelayBesideUntil).
 type AdmittedOutboxPublisher struct {
 	outbox.Publisher
 	Admission *envoybustest.Client

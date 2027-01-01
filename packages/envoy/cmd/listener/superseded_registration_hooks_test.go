@@ -179,6 +179,17 @@ func (c *accessCase) registerAnotherPerson(t *testing.T, proof string, projects 
 	return recorder
 }
 
+func (c *accessCase) requireRecordFollowsPriv(t *testing.T, want bool) {
+	t.Helper()
+	record, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
+	if err != nil || !found {
+		t.Fatalf("read the known-session record: found %t, %v", found, err)
+	}
+	if follows := slices.Contains(record.Topics, c.topics("PRIV")[0]); follows != want {
+		t.Errorf("the known-session record holds topics %v; want PRIV's records among them: %t", record.Topics, want)
+	}
+}
+
 func (c *accessCase) requireStoredProjects(t *testing.T, want ...string) {
 	t.Helper()
 	entry, found, err := c.rig.deps.sessions.StoredByWriter(testwait.Context(t), accessSession)
@@ -293,6 +304,7 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 				if follows := slices.Contains(interest.Topics, contracts.DispatchRecordTopicPrefix+"PRIV.>"); err != nil || follows != keeps {
 					t.Fatalf("the session follows %v (%v); want PRIV's records among them: %t", interest.Topics, err, keeps)
 				}
+				c.requireRecordFollowsPriv(t, keeps)
 				if row.point == beforeRowWrite && (interest.MachineID != moved.MachineID || interest.Dir != moved.Dir) {
 					t.Fatalf("the session's row names %s in %q, want the newer registration's %s in %q", interest.MachineID, interest.Dir, moved.MachineID, moved.Dir)
 				}
@@ -542,7 +554,9 @@ func TestARefusedRegistrationFreesOnlyARoleThatNothingNewerHolds(t *testing.T) {
 // or a topic of PRIV from the session, and finds that a newer registration with PRIV has stored its
 // entry meanwhile. As it gives back what it took, another refused registration takes PRIV out of that
 // entry, and finds nothing left to take. The session has neither the role nor the topic in the end. In
-// the control the entry keeps PRIV, and so does the session.
+// the control the entry keeps PRIV, and so does the session. The newer registration completes its
+// known-session record from the row while the topic is out of it, and the record follows the topic
+// again where the session does.
 func TestARefusedRegistrationGivesNothingBackThatTheNextOneTookAway(t *testing.T) {
 	t.Parallel()
 	const role = "PRIV.access-reviewer"
@@ -563,8 +577,16 @@ func TestARefusedRegistrationGivesNothingBackThatTheNextOneTookAway(t *testing.T
 				switch {
 				case taken && taking.CompareAndSwap(1, 2):
 					c.storeNewerEntry(t, "INFRA", "PRIV")
-				case !taken && taking.CompareAndSwap(2, 3) && row.refused:
-					narrowStoredProjects(t, c.rig.deps.sessions, accessSession, "INFRA")
+				case !taken && taking.CompareAndSwap(2, 3):
+					if !row.claims {
+						if err := reconcileFollowedTopics(testwait.Context(t), c.rig.deps, accessSession, nil, true); err != nil {
+							t.Errorf("complete the newer registration's record from the row without the topic: %v", err)
+						}
+						c.requireRecordFollowsPriv(t, false)
+					}
+					if row.refused {
+						narrowStoredProjects(t, c.rig.deps.sessions, accessSession, "INFRA")
+					}
 				}
 			}
 			if !row.claims {
@@ -603,6 +625,7 @@ func TestARefusedRegistrationGivesNothingBackThatTheNextOneTookAway(t *testing.T
 				t.Errorf("the session follows %v; want the topic of PRIV among them: %t", interest.Topics, !row.refused)
 			}
 			if !row.claims {
+				c.requireRecordFollowsPriv(t, !row.refused)
 				return
 			}
 			claim, err := c.rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), role)
@@ -788,6 +811,7 @@ func TestARegistrationKeepsATopicThatARefusalRemovedBeforeItsEntry(t *testing.T)
 	c.rig.harness.sessionClock.Advance(time.Millisecond)
 	requireStatus(t, newer(), http.StatusOK, "the newer registration, sent again")
 	c.requireStoredProjects(t, "INFRA", "PRIV")
+	c.requireRecordFollowsPriv(t, true)
 	relayed := []contracts.Envelope{c.record(t, "INFRA", true), c.record(t, "PRIV", true)}
 	requireFrames(t, c.standIn.receive(t, 2), relayed...)
 	c.requireNone(t)
@@ -938,4 +962,24 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 			records.requireHeld(t, privIntruder, "after the registration", map[string]bool{holdingProcess: !superseded})
 		})
 	}
+}
+
+func TestARegistrationThatCannotReadTheListOfPrivateProjectsAsksAgain(t *testing.T) {
+	t.Parallel()
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	c.registerForProof(t, "INFRA", "PRIV")
+	requireStatus(t, c.claimWith(t, c.rig.caller, c.token("INFRA", "PRIV"), accessSession), http.StatusOK, "the session's claim")
+	list := &c.private.private.view
+	readable := list.Swap(nil)
+	stopKnownRecord(t, c.private, accessSession, func(context.Context, int) error {
+		list.Store(readable)
+		return nil
+	})
+	register := func() *httptest.ResponseRecorder {
+		return c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA", "PRIV")...)
+	}
+
+	requirePrivateListOutage(t, register(), "the registration that could not read the list at first")
+	requireStatus(t, register(), http.StatusForbidden, "the registration made again")
+	c.requireHolder(t, accessRole, "")
 }

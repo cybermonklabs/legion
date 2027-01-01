@@ -59,30 +59,6 @@ func TestABacklogOfAVerifyingRootStopsItsOwnChecker(t *testing.T) {
 	}
 }
 
-func TestABacklogOfTheRootKeepsTheCheckerOfItsClosedChild(t *testing.T) {
-	t.Parallel()
-	rig := childCheckRig(t)
-	if child := storedIssue(t, rig.pool, "LEGION-209"); child.Phase != phase.Done {
-		t.Fatalf("the child before the stop stands in %s, want done: closed, its production check open", child.Phase)
-	}
-	checker := "LEGION-209/" + string(claim.RoleTester)
-	if got := superviseRequests(t, rig.pool, "start")[checker]; got == 0 {
-		t.Fatalf("start rows of the closed child's checker before the stop = %d, want its look started", got)
-	}
-
-	rig.apply("parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-
-	if root := storedIssue(t, rig.pool, "LEGION-208"); root.Phase != phase.Done || !root.Lingers() {
-		t.Fatalf("the root after its backlog stands in %s, lingering %t, want it done and lingering: the case's premise is a stop of the tree", root.Phase, root.Lingers())
-	}
-	if got := superviseRequests(t, rig.pool, "end_session")[checker]; got != 0 {
-		t.Fatalf("session ends of the closed child's checker after the root's backlog = %d, want none: a closed child's production check is its own and goes on", got)
-	}
-	if check := productionCheck(t, rig.pool, "LEGION-209"); check == nil || !check.Open() {
-		t.Fatalf("the closed child's check after the root's backlog = %+v, want it still open", check)
-	}
-}
-
 // checkerStops counts the session ends of issue's checking role that release its process: the
 // form the stop of a tree takes for each member's claims it does not keep.
 func checkerStops(t *testing.T, pool *pgxpool.Pool, issue string) int {

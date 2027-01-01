@@ -21,6 +21,7 @@ import {
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
+import { withoutHostIntent } from "@legion/pi-shared/host-intent";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
@@ -73,6 +74,7 @@ import {
   hasTrialJournalEntry,
   type LaunchTrialPrompt,
   latestVendorBaseRecord,
+  ranOnVendorBase,
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
   type TrialPromptLineage,
@@ -735,9 +737,7 @@ export default function legionExtension(pi: PiApi): void {
     assigneeOf: async (issueKey) => {
       try {
         const client = await sessionDispatchClient();
-        if (!client) {
-          return (await hostLineage()?.assigneeOf(issueKey)) ?? undefined;
-        }
+        if (!client) throw new Error("the session has no Dispatch settings");
         const details = await client.getIssue(issueKey);
         const read = details ? Reflect.get(details, "assignee") : undefined;
         return typeof read === "string" ? read : undefined;
@@ -790,15 +790,22 @@ export default function legionExtension(pi: PiApi): void {
     pi.appendEntry("experiments", record);
   };
   pi.on("before_agent_start", async (event, context) => {
-    if (!vendorBaseTrial.enabled || !event.systemPrompt) return undefined;
+    const base = event.systemPrompt;
+    if (!base) return undefined;
+    const withoutTrial = () =>
+      ranOnVendorBase(context.sessionManager.getBranch?.() ?? [])
+        ? { systemPrompt: base, replaceSystemPromptPrefix: true }
+        : undefined;
+    if (!vendorBaseTrial.enabled) return withoutTrial();
     const sessionID = context.sessionManager.getSessionId();
-    const { blocks, exposure } = await vendorBaseTrial.blocks({
+    const { blocks, exposure, undecided } = await vendorBaseTrial.blocks({
       ...(await vendorBaseInput(context)),
-      blocks: event.systemPrompt,
+      blocks: base,
     });
     if (context.sessionManager.getSessionId() !== sessionID) return undefined;
     journalVendorBase(context, exposure);
-    return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
+    if (blocks) return { systemPrompt: blocks, replaceSystemPromptPrefix: true };
+    return undecided ? undefined : withoutTrial();
   });
 
   const memoryArm = hasMemoryArm(process.env.OTEL_RESOURCE_ATTRIBUTES);
@@ -1031,30 +1038,35 @@ export default function legionExtension(pi: PiApi): void {
     if (legionToolRegistered) return;
     legionToolRegistered = true;
     pi.registerTool(
-      createLegionTool({
-        pi,
-        daemon: roleDaemon,
-        session: (context) => {
-          const sessionID = context.sessionManager.getSessionId();
-          const active = claimSession.capability(sessionID);
-          if (active !== undefined) {
-            return { kind: active.role === "architect" ? "architect" : "phase-worker", ...active };
-          }
-          if (controllerSession.isClaimedSession(sessionID)) {
-            return { kind: "controller", sessionID, reader: controllerSession.reader(sessionID) };
-          }
-          throw new Error("legion is available only to this session's registered claim");
-        },
-        controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
-        onUpdateAnswered,
-        onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
-        env: process.env,
-        handoffReport: paneHandoffReport(process.env),
-        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
-        dispatch: sessionDispatchClient,
-        tellAgent,
-        publishWait,
-      })
+      withoutHostIntent(
+        createLegionTool({
+          pi,
+          daemon: roleDaemon,
+          session: (context) => {
+            const sessionID = context.sessionManager.getSessionId();
+            const active = claimSession.capability(sessionID);
+            if (active !== undefined) {
+              return {
+                kind: active.role === "architect" ? "architect" : "phase-worker",
+                ...active,
+              };
+            }
+            if (controllerSession.isClaimedSession(sessionID)) {
+              return { kind: "controller", sessionID, reader: controllerSession.reader(sessionID) };
+            }
+            throw new Error("legion is available only to this session's registered claim");
+          },
+          controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
+          onUpdateAnswered,
+          onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
+          env: process.env,
+          handoffReport: paneHandoffReport(process.env),
+          branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+          dispatch: sessionDispatchClient,
+          tellAgent,
+          publishWait,
+        })
+      )
     );
   };
 

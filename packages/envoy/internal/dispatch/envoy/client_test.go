@@ -44,14 +44,6 @@ func withLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
 }
 
-func identityTokenFile(t *testing.T) (path, token string) {
-	t.Helper()
-	path = filepath.Join(t.TempDir(), "listener-account-token")
-	token = accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
-	writeAccountToken(t, path, token)
-	return path, token
-}
-
 func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	held, reached := make(chan struct{}), make(chan struct{}, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -553,26 +545,6 @@ func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 	}
 }
 
-func TestInterestReturnsOneSessionsTopics(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/interests/s1" || r.Method != http.MethodGet {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"s1","topics":["notifications.dispatch.issue.T-1.>"],"updated_at":42}`))
-	}))
-	defer listener.Close()
-
-	interest, err := New(listener.URL).Interest(context.Background(), "s1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: "s1", Topics: []string{"notifications.dispatch.issue.T-1.>"}, UpdatedAt: 42}}
-	if !reflect.DeepEqual(interest, want) {
-		t.Fatalf("interest = %#v, want %#v", interest, want)
-	}
-}
-
 func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 	for _, tc := range []struct {
 		session string
@@ -586,7 +558,7 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
 		}))
-		_, err := New(listener.URL).Interest(context.Background(), tc.session, "")
+		_, err := New(listener.URL).Interest(context.Background(), tc.session, "notifications.dispatch.issue.T-1.marker")
 		listener.Close()
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%d for %s: err = %v, want ErrNotFound", tc.status, tc.session, err)
@@ -1545,6 +1517,54 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	}
 }
 
+func TestAClasslessRefusalOfDispatchsSendIsAnOrdinaryOutage(t *testing.T) {
+	identity := sendIdentity(t)
+	const reason = `controller delivery classification "" refused from source "dispatch" session "" event "e1" to "notifications.agent.s1"`
+	calls := map[string]func(*Client) error{
+		"send": func(client *Client) error {
+			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
+			return err
+		},
+		"publish": func(client *Client) error {
+			_, err := client.PublishToRole(context.Background(), RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
+			return err
+		},
+	}
+	answer := func(t *testing.T, call func(*Client) error, code string) (int, error) {
+		t.Helper()
+		asked := make(chan struct{}, 8)
+		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			asked <- struct{}{}
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: code, Error: reason, Expected: []string{"controller_delivery"}})
+		}))
+		defer listener.Close()
+		err := call(New(listener.URL, identity))
+		return len(asked), err
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			uncodedAsks, uncoded := answer(t, call, "")
+			codedAsks, coded := answer(t, call, listenerwire.CodeControllerDeliveryClassRequired)
+			if !errors.Is(coded, ErrUnavailable) || !errors.Is(coded, ErrUnreachable) {
+				t.Fatalf("the classless refusal gave %v, want ErrUnavailable and ErrUnreachable, the outage that Dispatch retries", coded)
+			}
+			for _, other := range []error{ErrControllerDeliveryUnavailable, ErrStoreUnconfirmed, ErrReceiptTimeout, ErrNotFound} {
+				if errors.Is(coded, other) {
+					t.Errorf("the classless refusal gave %v, which is %v", coded, other)
+				}
+			}
+			if uncoded == nil || coded.Error() != uncoded.Error() || codedAsks != uncodedAsks {
+				t.Errorf("with its code the refusal gave %v after %d requests, without a code %v after %d; want the same", coded, codedAsks, uncoded, uncodedAsks)
+			}
+			if _, control := answer(t, call, listenerwire.CodeControllerDeliveryUnavailable); !errors.Is(control, ErrControllerDeliveryUnavailable) {
+				t.Fatalf("control: the code of an unavailable gate gave %v, want ErrControllerDeliveryUnavailable", control)
+			}
+		})
+	}
+}
+
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
@@ -1595,6 +1615,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		},
 		{name: "a listener that is starting", status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`},
 		{name: "an answer that does not decode", status: http.StatusAccepted, body: `{"event_id":`},
+		{name: "a 2xx that no listener answers a publish with", status: http.StatusCreated, body: `{"event_id":"envelope-5","holder":"s1"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked map[string]any

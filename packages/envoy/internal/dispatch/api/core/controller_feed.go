@@ -15,61 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func issueSubtree(ctx context.Context, q Queryer, key string) ([]string, error) {
-	rows, err := q.Query(ctx, `with recursive subtree(key) as (
-		select key from issues where key = $1
-		union
-		select child.key from subtree parent join issues child on child.parent_key = parent.key
-	) select key from subtree order by key`, key)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-func issueServes(ctx context.Context, q Queryer, keys []string) (map[string]map[string]bool, error) {
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	rows, err := q.Query(ctx, `with recursive subjects as (select unnest($1::text[]) as key), `+IssueAdvancesTerms+`
-		select issue_key, ids || inherited from advances`, keys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	serves := make(map[string]map[string]bool, len(keys))
-	for rows.Next() {
-		var key string
-		var ids []string
-		if err := rows.Scan(&key, &ids); err != nil {
-			return nil, err
-		}
-		if len(ids) > 0 {
-			set := make(map[string]bool, len(ids))
-			for _, id := range ids {
-				set[id] = true
-			}
-			serves[key] = set
-		}
-	}
-	return serves, rows.Err()
-}
-
-func controllerFeedIssueProjects(ctx context.Context, q Queryer, keys []string) ([]string, error) {
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	rows, err := q.Query(ctx, `select distinct project_key from issues where key = any($1)`, keys)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 // ControllerFeed collects feed changes and the events they write in one transaction.
 type ControllerFeed struct {
 	changes map[string][]model.ControllerFeedChange
-	created *model.Issue
+	// Created is the issue a create writes, whose levels its created line names.
+	Created *model.Issue `json:"-" dispatch:"private"`
 	written []model.Event
 }
 
@@ -89,13 +39,13 @@ func (s *Server) queueControllerFeed(batch *store.WriteBatch, write model.Contro
 			if i != 0 {
 				text.WriteByte('\n')
 			}
-			writeControllerFeedLine(&text, change, feed.created)
+			writeControllerFeedLine(&text, change, feed.Created)
 		}
 		payload := model.ControllerFeedEventPayload{Project: project, Write: write, Changes: changes, Text: text.String()}
 		if sourceProject != project || write.Actor.Project == nil || *write.Actor.Project != project {
 			payload.Write.Actor = model.Actor{Kind: write.Actor.Kind, ID: write.Actor.ID, Proven: write.Actor.Proven}
 		}
-		if err := s.Deps.Events.QueueAppend(batch, model.ControllerFeed.New(ProjectOwner(project).Event(model.ControllerFeedActor), model.ControllerFeedActor, payload), func(e model.Event) {
+		if err := s.Deps.Events.QueueAppend(batch, model.ControllerFeed.New(Owner{ProjectKey: new(project)}.Event(model.ControllerFeedActor), model.ControllerFeedActor, payload), func(e model.Event) {
 			feed.written = append(feed.written, e)
 		}); err != nil {
 			return err
@@ -111,7 +61,9 @@ func (s *Server) PublishControllerFeed(feed *ControllerFeed) {
 	}
 }
 
-func (s *Server) queueControllerFeedAfter(ledger *docs.Ledger, source *model.Event, sourceProject string, feed *ControllerFeed) error {
+// QueueControllerFeedAfter queues feed's events after the write whose event is source, in the
+// same transaction.
+func (s *Server) QueueControllerFeedAfter(ledger *docs.Ledger, source *model.Event, sourceProject string, feed *ControllerFeed) error {
 	if len(feed.changes) == 0 {
 		return nil
 	}
@@ -164,51 +116,18 @@ func controllerFeedLevelText(level *string) string {
 	return "P" + *level
 }
 
-func (f *ControllerFeed) addLevel(project, key, title, field string, before, after *int) {
+// AddLevel records that field of the issue key went from before to after.
+func (f *ControllerFeed) AddLevel(project, key, title, field string, before, after *int) {
 	f.Add(project, model.ControllerFeedChange{Kind: "level", Issue: key, Title: title, Field: field, Before: controllerFeedLevel(before), After: controllerFeedLevel(after)})
 }
 
-func (f *ControllerFeed) addMembership(project, key, title, priority string, joined bool) {
+// AddMembership records that the issue key joined or left the priority.
+func (f *ControllerFeed) AddMembership(project, key, title, priority string, joined bool) {
 	before, after := "not served", "served"
 	if !joined {
 		before, after = after, before
 	}
 	f.Add(project, model.ControllerFeedChange{Kind: "membership", Issue: key, Title: title, Priority: priority, Before: &before, After: &after})
-}
-
-func (f *ControllerFeed) addMembershipChanges(ctx context.Context, q Queryer, keys []string, before map[string]map[string]bool) error {
-	after, err := issueServes(ctx, q, keys)
-	if err != nil {
-		return err
-	}
-	rows, err := q.Query(ctx, `select key, project_key, title from issues where key = any($1) order by key`, keys)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key, project, title string
-		if err := rows.Scan(&key, &project, &title); err != nil {
-			return err
-		}
-		old, newSet := before[key], after[key]
-		var changed []string
-		for id := range old {
-			if !newSet[id] {
-				changed = append(changed, id)
-			}
-		}
-		for id := range newSet {
-			if !old[id] {
-				changed = append(changed, id)
-			}
-		}
-		slices.Sort(changed)
-		for _, id := range changed {
-			f.addMembership(project, key, title, id, newSet[id])
-		}
-	}
-	return rows.Err()
 }
 
 // LockPriorityFeedProjects locks the project owners of the feed changes before they are written.

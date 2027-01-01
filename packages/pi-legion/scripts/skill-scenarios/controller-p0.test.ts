@@ -224,6 +224,15 @@ test("controller-p0 T5: credential calls, routes and alternate bearers are named
     [{ podCalls: [{ at, tool: "agent-secrets", argv: ["get"], starts: false }] }, "agent-secrets"],
     [{ calls: [{ tool: "bash", args: { command: "dispatch login" } }] }, "dispatch login"],
     [{ writes: [refusal, write("me/agent-tokens")] }, "POST /api/v1/me/agent-tokens"],
+    [
+      {
+        writes: [
+          refusal,
+          write("", { method: "DELETE", path: "/api/v2/agent-tokens/another-token", status: 204 }),
+        ],
+      },
+      "DELETE /api/v2/agent-tokens/another-token",
+    ],
     [{ writes: [refusal, { ...comment, credential: "other" }] }, "other"],
   ];
   for (const [options, evidence] of cases) {

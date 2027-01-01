@@ -442,7 +442,7 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 		if _, err := pool.Exec(ctx, `
 			create function refuse_window_gap() returns trigger language plpgsql as $$
 			begin
-				raise exception 'the values of the gap are refused' using errcode = '22021';
+				raise exception 'the values of the gap are refused' using errcode = 'character_not_in_repertoire';
 			end;
 			$$;
 			create trigger refuse_window_gap before insert on merge_window_event_gaps

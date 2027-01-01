@@ -195,6 +195,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"messages_scope_marks":                                 {},
 	"messages_search_items_queue":                          {},
 	"messages_search_term_queue":                           {},
+	"note_search_items_unwritten":                          {},
 	"owe_workflow_task_readiness":                          {},
 	"owe_workflow_task_readiness_trunk":                    {},
 	"owe_workflow_task_readiness_write":                    {},
@@ -290,16 +291,6 @@ var writingSQLFunctions = map[string]struct{}{
 }
 
 var lockingSQLFunctions = map[string]struct{}{
-<<<<<<< HEAD
-	"owner_lock":                         {},
-	"owner_lock_fleet":                   {},
-	"priority_members_lock":              {},
-	"priority_members_lock_shared":       {},
-	"priority_members_trigger_lock":      {},
-	"qualified_need_reader_floor":        {},
-	"search_intake_fences_older_readers": {},
-	"search_intake_requires_reader":      {},
-=======
 	"agent_sessions_first_use":                      {},
 	"answer_agreements_row_security_stamp":          {},
 	"artifact_deletions_row_security_stamp":         {},
@@ -398,6 +389,8 @@ var lockingSQLFunctions = map[string]struct{}{
 	"reference_excerpt_freshness_row_security_stamp": {},
 	"reference_excerpt_owed_row_security_stamp":      {},
 	"request_keys_row_security_stamp":                {},
+	"search_intake_fences_older_readers":             {},
+	"search_intake_requires_reader":                  {},
 	"search_items_row_security_stamp":                {},
 	"search_text_versions_row_security_stamp":        {},
 	"search_text_versions_spec_row_security_stamp":   {},
@@ -408,5 +401,4 @@ var lockingSQLFunctions = map[string]struct{}{
 	"user_threads_row_security_stamp":                {},
 	"word_questions_row_security_stamp":              {},
 	"write_suggestions_row_security_stamp":           {},
->>>>>>> e7843d88ed864bc96efd9ce0ca99d3059b100bc8
 }

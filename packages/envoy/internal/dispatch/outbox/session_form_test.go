@@ -100,8 +100,9 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 				if err != nil {
 					t.Fatalf("build the event's envelope: %v", err)
 				}
+				item.ControllerDelivery = contracts.ControllerDeliveryRoutine
 				deps := rig.deps()
-				deps.SessionCopyForm = before
+				deps.SessionCopyForm, deps.ControllerDeliveryGate = before, true
 				sender := rig.client.WindowUntil(nil)
 				if path.session {
 					placed, err := before.Place("TT", s.holder)
@@ -109,7 +110,7 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 						t.Fatalf("place the first copy: %v", err)
 					}
 					item.Topic = placed.Topic
-					err = <-publishCopy(sender, placed.Subject, item)
+					err = <-publishAutomaticCopy(t.Context(), deps, s.holder, placed.Subject, item, storedCopy(placed.Subject, item).MsgID, nil)
 					if err != nil {
 						t.Fatalf("store the first copy: %v", err)
 					}
@@ -200,7 +201,7 @@ func TestACopyForASessionThatTheFormCannotNameStaysOnItsAgentSubjectWithOneWarni
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newRoleRig(t)
 			event, agent := tc.owe(t, rig, tc.session), contracts.LegacyAgentSubject(tc.session)
-			deps := rig.deps()
+			deps := rig.guardedDeps(t, nil)
 			deps.SessionCopyForm = true
 			var logged logtest.Recorder
 			logtest.SetDefault(t, &logged)

@@ -42,6 +42,7 @@ type Ledger struct {
 	fixed           bool
 	staged          stagedWrites
 	events          []model.Event
+	afterPublish    []func()
 	live            map[string]*liveWrite
 	order           []string
 	versions        []ledgerVersion
@@ -52,7 +53,6 @@ type Ledger struct {
 	wholeTexts      map[string]wholeText
 	uploads         []uploadOrphans
 	owedSettlements []string
-	committed       []func()
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
 	flushes         []*RoomFlush
@@ -640,12 +640,17 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // documents and the events. A write that fails rolls back the whole transaction and publishes
 // nothing.
 //
+// The write then gives its owners back (store.LeaveOwners), and Commit reads each document again to
+// tell whether the written text is still there (LostOps). It returns once it knows.
+//
 // A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
 // among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
 // returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
 // no room fails. Where COMMIT itself fails without proof that nothing is stored
 // (store.CommitStoredNothing), a room that went on without the write could contradict the stored
-// history, so its rooms fail and load again.
+// history, so its rooms fail and load again. They fail before Commit lets go of their state: the
+// rollback has already let go of the documents' locks, and a request that waited for one must not
+// read a room that holds what was not stored.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -661,19 +666,18 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.writes.CommitReading(ctx, read); err != nil {
 		return err
 	}
+	l.afterPublish = slices.Insert(l.afterPublish, 0, func() { events.ObserveCommitted(ctx, l.events...) })
 	l.publish()
-	l.publishEvents()
-	events.ObserveCommitted(ctx, l.events...)
-	for _, room := range l.owedSettlements {
-		l.service.scheduleSettle(room)
-	}
-	for _, done := range l.committed {
-		done()
-	}
 	return nil
 }
 
-func (l *Ledger) onceCommitted(done func()) { l.committed = append(l.committed, done) }
+// AfterPublish adds a step that Commit takes once the documents and the events of the ledger are
+// published, while the write still has its turn. A write whose text is checked publishes its own events
+// in a step: Commit gives the owner back before that check, so an event published after Commit could go
+// out after those of the owner's next write.
+func (l *Ledger) AfterPublish(step func()) {
+	l.afterPublish = append(l.afterPublish, step)
+}
 
 func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
@@ -692,8 +696,8 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
 		l.service.serviceSeams.runCheckRenderingAtCommit(write)
-		if shadow := write.newShadow(); shadow != nil {
-			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
+		if len(write.updates) > 0 {
+			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: write.newShadow()})
 		}
 	}
 	for index := range l.closing {
@@ -705,12 +709,13 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(err error) {
+	err := l.service.commitConsuming(ctx, commit, captures, func(err error) []roomFailure {
 		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
 			l.forgetOwnerTakes()
 		}
 		l.ownerTakes = nil
 		l.endRebuilds()
+		return l.failures(err)
 	})
 	if err == nil {
 		resolveInFlightRuns(l.inFlight, true)
@@ -726,7 +731,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		case store.CommitStoredNothing(err):
 			l.release()
 		default:
-			l.fail(err)
+			l.finishLiveWrites()
 		}
 		l.flushes = nil
 		return err
@@ -785,7 +790,13 @@ func flushCapture(flush *RoomFlush) roomCapture {
 	return roomCapture{room: flush.room, capture: authorCapture{state: flush.state}, flush: flush}
 }
 
-func (s *Service) commitConsuming(ctx context.Context, commit func(context.Context) error, captures []roomCapture, ended func(error)) error {
+type roomFailure struct {
+	room  string
+	state *roomState
+	cause error
+}
+
+func (s *Service) commitConsuming(ctx context.Context, commit func(context.Context) error, captures []roomCapture, ended func(error) []roomFailure) error {
 	sorted := slices.Clone(captures)
 	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
 	locked := make([]roomCapture, 0, len(sorted))
@@ -818,11 +829,26 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 			}
 		}
 	}
+	var replaced []roomFailure
 	if ended != nil {
-		ended(err)
+		for _, failure := range ended(err) {
+			if !holds(failure.state) || failure.state.released {
+				replaced = append(replaced, failure)
+				continue
+			}
+			s.failRoomLocked(failure.room, failure.state, failure.cause)
+		}
 	}
 	for _, held := range locked {
 		s.unlockState(held.room, held.capture.state)
+	}
+	if err != nil {
+		for _, held := range locked {
+			s.runAfterCommitFailed(held.room)
+		}
+	}
+	for _, failure := range replaced {
+		s.failRoom(failure.room, failure.cause)
 	}
 	for _, shadow := range dropped {
 		shadow.release()
@@ -844,9 +870,7 @@ func (l *Ledger) Discard() {
 }
 
 func (l *Ledger) release() {
-	for _, artifactID := range l.order {
-		l.service.finishLiveWrite(l.live[artifactID])
-	}
+	l.finishLiveWrites()
 	l.versions = nil
 	l.flushes = nil
 	l.readBacks = nil
@@ -867,7 +891,7 @@ func (l *Ledger) release() {
 	l.owners = nil
 	l.lockedOwners = nil
 	l.events = nil
-	l.committed = nil
+	l.afterPublish = nil
 	l.signals = nil
 	l.forgetOwnerTakes()
 	l.endRebuilds()
@@ -1147,27 +1171,54 @@ func (l *Ledger) repairedOf(artifactID, markdown string) bool {
 }
 
 func (l *Ledger) publish() {
+	var published []publishedWrite
+	defer func() {
+		for _, write := range published {
+			if !write.finished {
+				l.service.finishPublished(write)
+			}
+		}
+	}()
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; !write.finished {
-			l.service.publishLiveWrite(write)
+			if shown, ok := l.service.publishLiveWrite(write); ok {
+				published = append(published, shown)
+			}
 		}
+	}
+	l.publishEvents()
+	for _, room := range l.owedSettlements {
+		l.service.scheduleSettle(room)
+	}
+	for _, step := range l.afterPublish {
+		step()
+	}
+	store.LeaveOwners(l.tx)
+	for _, write := range published {
+		l.service.checkPublished(write)
 	}
 }
 
-func (l *Ledger) fail(cause error) {
+func (l *Ledger) failures(cause error) []roomFailure {
+	if cause == nil || store.CommitStoredNothing(cause) {
+		return nil
+	}
+	var failures []roomFailure
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
-			l.service.failRoom(flush.room, fmt.Errorf("commit flushed document updates: %w", cause))
+			failures = append(failures, roomFailure{room: flush.room, state: flush.state, cause: fmt.Errorf("commit flushed document updates: %w", cause)})
 		}
 	}
 	for _, artifactID := range l.order {
-		write := l.live[artifactID]
-		if write.finished {
-			continue
+		if write := l.live[artifactID]; len(write.updates) > 0 {
+			failures = append(failures, roomFailure{room: artifactID, state: write.state, cause: fmt.Errorf("commit live document write: %w", cause)})
 		}
-		if len(write.updates) > 0 {
-			l.service.failRoom(artifactID, fmt.Errorf("commit live document write: %w", cause))
-		}
-		l.service.finishLiveWrite(write)
+	}
+	return failures
+}
+
+func (l *Ledger) finishLiveWrites() {
+	for _, artifactID := range l.order {
+		l.service.finishLiveWrite(l.live[artifactID])
 	}
 }

@@ -1,6 +1,6 @@
 /** @stack real the Artifacts disclosures use PostgreSQL's reference graph. */
 import { createIssue, createProject } from "./api";
-import { sql } from "./psql";
+import { insertItems } from "./hand-written-rows";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
@@ -20,7 +20,7 @@ test("Artifacts reads reference counts before opening either disclosure", async 
   const other = await createIssue({ project: "REF", title: "Reference source" });
   const target = sqlLiteral(issue.key);
   const source = sqlLiteral(other.key);
-  await sql(`
+  await insertItems(`
     with incoming as (
       insert into comments (issue_key, author, body)
       select ${source}, '{"kind":"user","id":"alice"}'::jsonb,

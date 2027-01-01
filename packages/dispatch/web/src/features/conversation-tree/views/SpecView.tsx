@@ -1,14 +1,15 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { firstLineIn, type TreeRow } from "../assemble";
 import { furtherSources, specGroups, stands } from "./tree-views";
 import {
   Byline,
+  COLUMNS_WIDE_FIRST,
   Empty,
   INLINE_LINK,
   Item,
   OpenLink,
-  PAIR_WIDE_FIRST,
   SaidWords,
   STRUCK,
   useView,
@@ -78,29 +79,58 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
   );
 }
 
+const BESIDE =
+  "min-w-0 pb-4 pl-6 @min-[960px]/view:col-start-2 @min-[960px]/view:row-start-[span_var(--source-lines)] @min-[960px]/view:pt-4 @min-[960px]/view:pl-0";
+
 export function SpecView(): ReactNode {
   const { tree } = useView();
   const groups = specGroups(tree);
   if (groups.length === 0) return <Empty words={VIEW_WORDS.noRequirements} />;
-  return groups.map((group) => {
-    const source = group.source === null ? undefined : tree.rows.get(group.source);
-    return (
-      <div
-        className={PAIR_WIDE_FIRST}
-        data-view-group={group.source ?? ""}
-        key={group.requirements[0]}
-      >
-        <div className="flex min-w-0 flex-col gap-3">
-          {group.requirements.map((id) => (
-            <Requirement id={id} key={id} />
-          ))}
+  const sourceKeys = occurrenceKeys(groups, (group) => group.source ?? "");
+  const parts: ReactNode[] = [];
+  let rule = 1;
+  for (const [index, { requirements, source: sourceId }] of groups.entries()) {
+    const source = sourceId === null ? undefined : tree.rows.get(sourceId);
+    const foot = rule + requirements.length + 1;
+    if (index > 0) {
+      parts.push(
+        <div
+          className="col-span-full border-t border-page-line"
+          key={`above ${sourceKeys[index]}`}
+          style={{ gridRow: rule }}
+        />
+      );
+    }
+    for (const [at, id] of requirements.entries()) {
+      const above = at === 0 ? "pt-4" : "pt-3";
+      const below = source === undefined ? "pb-4" : "pb-2 @min-[960px]/view:pb-4";
+      parts.push(
+        <div
+          className={`col-start-1 min-w-0 ${above} ${at === requirements.length - 1 ? below : ""}`}
+          key={id}
+          style={{ gridRow: rule + 1 + at }}
+        >
+          <Requirement id={id} />
         </div>
-        {source === undefined ? null : (
-          <div className="min-w-0 pl-6 @min-[960px]/view:pl-0">
-            <Source row={source} />
-          </div>
-        )}
-      </div>
-    );
-  });
+      );
+    }
+    if (source !== undefined) {
+      parts.push(
+        <div
+          className={BESIDE}
+          key={sourceKeys[index]}
+          style={
+            {
+              "--source-lines": requirements.length + 1,
+              gridRowEnd: foot + 1,
+            } as CSSProperties
+          }
+        >
+          <Source row={source} />
+        </div>
+      );
+    }
+    rule = foot + 1;
+  }
+  return <div className={`grid grid-cols-[minmax(0,1fr)] ${COLUMNS_WIDE_FIRST}`}>{parts}</div>;
 }

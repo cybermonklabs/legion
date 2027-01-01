@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,11 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-type roleRouteRig struct {
-	*dispatchRig
-	sends *sendWatch
-}
 
 type sendWatch struct {
 	mu      sync.Mutex
@@ -71,12 +65,6 @@ func (s *sendWatch) wrap(next http.Handler) http.Handler {
 	})
 }
 
-func (s *sendWatch) beforeNextSend(step func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.before = step
-}
-
 func roleRouteDispatchMux(
 	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, configure func(*dispatchapi.DepsInput),
 ) http.Handler {
@@ -110,35 +98,6 @@ func roleRouteDispatchMux(
 	return mux
 }
 
-func (rig *roleRouteRig) heard(t *testing.T, s *rigSession, texts []string, watched ...string) map[string][]relayedFrame {
-	t.Helper()
-	all := slices.Concat(texts, watched)
-	frames := map[string][]relayedFrame{}
-	take := func(frame relayedFrame) {
-		for _, text := range all {
-			if strings.Contains(string(frame.msg.Data), text) {
-				frames[text] = append(frames[text], frame)
-			}
-		}
-	}
-	for {
-		var missing []string
-		for _, text := range texts {
-			if len(frames[text]) == 0 {
-				missing = append(missing, text)
-			}
-		}
-		if len(missing) == 0 {
-			break
-		}
-		take(testwait.Receive(t, fmt.Sprintf("a copy of each of %q at %s", missing, s.id), s.standIn.frames))
-	}
-	for _, frame := range rig.relayedBeforeMarker(t, s, "role-route-marker-") {
-		take(frame)
-	}
-	return frames
-}
-
 func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIssuer, *ciphertokentest.StubBroker, *ciphertokentest.Caller) {
 	t.Helper()
 	useDispatchPrincipal(rig.cold, rigDispatchPrincipal)
@@ -153,6 +112,7 @@ func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIss
 	}, v1Routes(t, rig.cold))
 	return listener, issuer, broker, ciphertokentest.NewCaller(t)
 }
+
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
 

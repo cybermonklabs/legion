@@ -7,7 +7,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { captureCommand } from "./commands.ts";
 import { asObject, field, isStrings, listField, stringField } from "./json.ts";
@@ -81,7 +81,7 @@ export async function prepareJudgeHome(home: string, modelsFile: string | null):
   const profile = join(home, ".omp", "profiles", JUDGE_PROFILE);
   await mkdir(join(profile, "agent"), { recursive: true });
   await writeFile(join(profile, ".no-shared-setup"), "");
-  if (modelsFile !== null) await copyFile(modelsFile, join(profile, "agent", "models.yml"));
+  if (modelsFile !== null) await symlink(modelsFile, join(profile, "agent", "models.yml"));
   const settings = join(home, "judge-settings.yml");
   await writeFile(settings, JUDGE_SETTINGS);
   return settings;

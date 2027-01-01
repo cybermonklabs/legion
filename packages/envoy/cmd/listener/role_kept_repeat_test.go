@@ -24,10 +24,20 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 	t.Parallel()
+	testAnOldEventThatDispatchWroteReachesTheAgentOnce(t, contracts.ControllerDeliveryDeliberate)
+}
+
+func TestAnOldRoutineEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
+	t.Parallel()
+	testAnOldEventThatDispatchWroteReachesTheAgentOnce(t, contracts.ControllerDeliveryRoutine)
+}
+
+func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class string) {
 	subject := contracts.LegacyAgentSubject(passHolder)
 	type agent struct {
 		rig      *passRig
@@ -113,7 +123,7 @@ func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 			t.Run(row.name+", "+place.name, func(t *testing.T) {
 				t.Parallel()
 				a := agent{rig: newPassRig(t), event: passEvent(passRole), storedOn: place.subject}
-				a.event.IssuedAt = time.Now().Add(-5 * time.Hour).UnixMilli()
+				a.event.IssuedAt, a.event.ControllerDelivery = time.Now().Add(-5*time.Hour).UnixMilli(), class
 				a.read = func() *sessionStandIn { return startSessionStandIn(t, a.rig.url, passHolder, answerDone) }
 				reader := row.run(t, a)
 				a.rig.awaitLaneDrained(t)
@@ -379,9 +389,15 @@ func (r *passRig) registersTaking(t *testing.T, modes ...string) {
 func (r *passRig) requireDeadLetters(t *testing.T, item contracts.Envelope, want int) {
 	t.Helper()
 	letters := 0
-	for _, letter := range r.copies(t, contracts.LegacyAgentSubject(item.SourceSession)) {
-		if letter.Source == "envoy" && letter.SourceEventID == item.EventID {
-			letters++
+	subjects := []string{contracts.LegacyAgentSubject(item.SourceSession)}
+	if lane, err := native.NoticeSubject(contracts.NoProject, item.SourceSession); err == nil {
+		subjects = append(subjects, lane)
+	}
+	for _, subject := range subjects {
+		for _, letter := range r.copies(t, subject) {
+			if letter.Source == "envoy" && letter.SourceEventID == item.EventID {
+				letters++
+			}
 		}
 	}
 	if letters != want {
@@ -838,7 +854,7 @@ func TestAMessageWhoseLateFrameHasADamagedCopyArrivesAsWithoutOne(t *testing.T) 
 			}
 			keepUnderCallersKey(t, client, passRole, first, bus.Keep{})
 			keepUnderCallersKey(t, client, passRole, later, bus.Keep{})
-			rig.drainsItsLane(t)
+			rig.requireDrained(t, *rig.deps.delivery)
 			requireInOrder(t, "the holder, beside the frame stored late,", rig.forwards(t, passHolder), first, later, first)
 		})
 	}
@@ -939,7 +955,7 @@ func TestATakeoverWriterStoresPastACopyThatReachesNobody(t *testing.T) {
 					}
 				}
 				rig.claimed(t, passHolder, passRole, "INFRA")
-				rig.drainsItsLane(t)
+				rig.requireDrained(t, *rig.deps.delivery)
 				want := []contracts.Envelope{item}
 				if !row.marks {
 					want = append(want, item)

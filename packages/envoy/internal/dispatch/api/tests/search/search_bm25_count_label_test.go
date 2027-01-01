@@ -11,52 +11,65 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func withoutCountLabel(t *testing.T, count string, scope core.SearchProjectScopeForTest) string {
+func withoutCountLabel(t *testing.T, count, label string) string {
 	t.Helper()
-	label := core.SearchBM25LabelForTest(scope) + " and "
+	label += " and "
 	if labels := strings.Count(count, label); labels != 1 {
 		t.Fatalf("the count tests the project label %d times, want once:\n%s", labels, count)
 	}
 	return strings.Replace(count, label, "", 1)
 }
 
-func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest, meaning bool,
-	read core.SearchBM25ReadForTest, unlabel bool) apitest.StatementAnswer {
+func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest, meaning bool,
+	read searchkit.SearchBM25ReadForTest, unlabel bool) apitest.StatementAnswer {
 	t.Helper()
-	scope := core.SearchParametersProjectScopeForTest(parameters)
+	scope := searchkit.SearchParametersProjectScopeForTest(parameters)
 	page := presentPageStatement(parameters, meaning)
-	count := core.SearchParametersBm25CountForTest(parameters)
-	labels := strings.Count(page, core.SearchBM25LabelForTest(scope)+" and ")
+	count := searchkit.SearchParametersBm25CountForTest(parameters)
+	labels := strings.Count(page, searchkit.SearchBM25LabelForTest(scope)+" and ")
 	if count == "" {
-		if labels != 1 || !strings.Contains(countedCTE(t, page), core.SearchBM25LabelForTest(scope)) {
+		if labels != 1 || !strings.Contains(countedCTE(t, page), searchkit.SearchBM25LabelForTest(scope)) {
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
 		}
 		if unlabel {
-			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), scope), 1)
+			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), searchkit.SearchBM25LabelForTest(scope)), 1)
 		}
-		return apitest.ReadStatementAnswer(t, ctx, database, page, core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+		return apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
 	}
 	if labels != 0 {
 		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
 	}
 	if unlabel {
-		count = withoutCountLabel(t, count, scope)
+		count = withoutCountLabel(t, count, searchkit.SearchBM25CountLabelForTest(scope, *searchkit.SearchParametersListsForTest(&parameters)))
 	}
 	var matched int64
-	if err := database.Pool.QueryRow(ctx, count, core.SearchBM25CountArgumentsForTest(parameters, core.SearchBM25ReadEngineForTest(&read))...).Scan(&matched); err != nil {
+	if err := database.Pool.QueryRow(ctx, count, searchkit.SearchBM25CountArgumentsForTest(parameters, searchkit.SearchBM25ReadEngineForTest(&read))...).Scan(&matched); err != nil {
 		t.Fatalf("run the count statement: %v", err)
 	}
-	(*core.SearchBM25ReadMatchedForTest(&read)) = &matched
-	return apitest.ReadStatementAnswer(t, ctx, database, page, core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+	(*searchkit.SearchBM25ReadMatchedForTest(&read)) = &matched
+	return apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
 }
 
 // If this test fails because it is brittle, delete it.
 func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
+	theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t, kindLists)
+}
+
+// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the same
+// counts with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t, oneList)
+}
+
+func theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	for _, form := range countForms(t) {
@@ -77,8 +90,8 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 			{"meaning, every project", "orrery", "", nil, true},
 		} {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing})
+				parameters := onLists(t, database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchkit.SearchDefaultLimitForTest,
+					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing}), lists)
 				text, path := testserver.Bm25ReadOf(t, database, parameters)
 				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 				got := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
@@ -98,6 +111,18 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 // If this test fails because it is brittle, delete it.
 func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()
+	theCappedCountComparisonSeesAStaleLabel(t, kindLists)
+}
+
+// TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList is the control of the comparison
+// with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theCappedCountComparisonSeesAStaleLabel(t, oneList)
+}
+
+func theCappedCountComparisonSeesAStaleLabel(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	var stale string
@@ -108,12 +133,12 @@ func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	}
 	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
-				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing})
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
+				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing, Lists: lists})
 			text, path := testserver.Bm25ReadOf(t, database, parameters)
 			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)
-			if !slices.Contains(core.SearchBM25ReadIdsForTest(&read), stale) {
-				t.Fatalf("the read without its label answers %v, want %s among them, which the control needs", core.SearchBM25ReadIdsForTest(&read), stale)
+			if !slices.Contains(searchkit.SearchBM25ReadIdsForTest(&read), stale) {
+				t.Fatalf("the read without its label answers %v, want %s among them, which the control needs", searchkit.SearchBM25ReadIdsForTest(&read), stale)
 			}
 			got := countLabelAnswer(t, ctx, database, parameters, false, read, false)
 			want := countLabelAnswer(t, ctx, database, parameters, false, read, true)

@@ -250,6 +250,11 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 			if info.Config.FilterSubject != "" || !slices.Equal(info.Config.FilterSubjects, consumerFilterSubjects(subjects)) {
 				t.Fatalf("%s filters %q and %v after the migration, want no filter subject and %v", namesConsumer(index), info.Config.FilterSubject, info.Config.FilterSubjects, consumerFilterSubjects(subjects))
 			}
+			for _, filter := range info.Config.FilterSubjects {
+				if !SubjectContains("notifications.>", filter) {
+					t.Errorf("%s filters %s after the migration, which its filter notifications.> did not take", namesConsumer(index), filter)
+				}
+			}
 		}
 	})
 

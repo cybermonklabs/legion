@@ -57,10 +57,10 @@ func TestARoleHandOffWhoseCopyIsUnreadNamesNoSessionThePrivateRuleHides(t *testi
 	const stopped = "ses_handoff_stopped"
 	for _, row := range []struct {
 		name, project string
-		named         bool
+		lineNamed     bool
 	}{
 		{"a session of a project the sender may not see", "PRIV", false},
-		{"control: a session the sender sees", "PUB", true},
+		{"control: a session the sender sees, which the listener's line names", "PUB", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -80,8 +80,15 @@ func TestARoleHandOffWhoseCopyIsUnreadNamesNoSessionThePrivateRuleHides(t *testi
 			if tries.Load() != 1 || answer.Code != http.StatusServiceUnavailable {
 				t.Fatalf("after %d hand-offs the publish answered %d %s, want 503 after one", tries.Load(), answer.Code, answer.Body)
 			}
-			if named := strings.Contains(answer.Body.String(), stopped); named != row.named {
-				t.Fatalf("the answer %d %s names %s: %t, want %t", answer.Code, answer.Body, stopped, named, row.named)
+			if strings.Contains(answer.Body.String(), stopped) {
+				t.Fatalf("the answer %d %s names %s, want no session in it", answer.Code, answer.Body, stopped)
+			}
+			lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeStoredCopyUnreadable)})
+			if len(lines) != 1 {
+				t.Fatalf("the publish wrote %d lines recorded %s, want one", len(lines), outcomeStoredCopyUnreadable)
+			}
+			if cause, _ := lines[0]["error"].(string); !strings.Contains(cause, "read sequence") || row.lineNamed && !strings.Contains(cause, stopped) {
+				t.Fatalf("the publish's line holds %q, want the stored read's cause, naming %s: %t", cause, stopped, row.lineNamed)
 			}
 		})
 	}

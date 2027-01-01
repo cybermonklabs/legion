@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -360,7 +362,9 @@ func TestTheV1TenfoldMixReadsEachListAsOftenAsItsSizeAsks(t *testing.T) {
 // Tenth's corpus, its variables as the Job's v1_counts sets them. It answers one row for each form
 // of the mix and no other but its checks, which are 0; and a Dispatch built from this tree, read by
 // the load client as the load reads it, answers each form whole with as many issues, but for the
-// route_status forms, whose roster this Dispatch has no listener for. The label and the priority
+// route_status forms, whose roster this Dispatch has no listener for. One project is private, as in
+// Tenfold's seed (writePrivateProject): a person's own token does not see it, so the count of a form
+// read with a token leaves its issues out, and one that does not is too high. The label and the priority
 // the mix writes out are those of Tenfold's corpus, whose run checks them. Each check fails once
 // another value matches more issues.
 func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
@@ -371,12 +375,22 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	private, err := writePrivateProject(ctx, db.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mix, err := loadRouteMix(issueListV1TenfoldMixName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := bindIssueList(corpus, "test", mix); err != nil {
 		t.Fatal(err)
+	}
+	var tokenForms []string
+	for _, rt := range mix.Routes {
+		if rt.Identity == identityToken {
+			tokenForms = append(tokenForms, rt.Caller)
+		}
 	}
 	text, err := os.ReadFile(v1TenfoldCountsName)
 	if err != nil {
@@ -387,7 +401,8 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 		priorities = append(priorities, p.ID)
 	}
 	variables := map[string]string{"big_project": corpus.LargestProject, "smallest_project": restrictedReaderProject(corpus).Key, "parent": corpus.ParentOf20,
-		"pinned_by": corpus.PinnedBy, "priorities": "{" + strings.Join(priorities, ",") + "}", "reached_sessions": "{}", "held_roles": "{}"}
+		"pinned_by": corpus.PinnedBy, "priorities": "{" + strings.Join(priorities, ",") + "}", "reached_sessions": "{}", "held_roles": "{}",
+		"private_project": private.Key, "token_forms": "{" + strings.Join(tokenForms, ",") + "}"}
 	count := func(variables map[string]string) map[string]int64 {
 		t.Helper()
 		statements := regexp.MustCompile(`:'([a-z_]+)'`).ReplaceAllStringFunc(string(text), func(variable string) string {
@@ -424,6 +439,11 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 		return out
 	}
 	counts := count(variables)
+	everyReader := maps.Clone(variables)
+	everyReader["token_forms"] = "{}"
+	if shown, all := counts["v1-page-50"], count(everyReader)["v1-page-50"]; shown != all-int64(private.Issues) {
+		t.Errorf("v1-page-50, read with a token, counts %d of %d issues, want the %d of %s left out", shown, all, private.Issues, private.Key)
+	}
 	var checks []string
 	for form, total := range counts {
 		if !strings.HasPrefix(form, "check:") {
@@ -436,6 +456,10 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 	}
 
 	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, 4)
+	tokens, err := mintTokens(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range mix.Routes {
 		rt := &mix.Routes[i]
 		want, counted := counts[rt.Caller]
@@ -448,7 +472,11 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 			continue
 		}
 		rt.form.perSecond = 0
-		res, _ := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), who{person: corpus.PinnedBy}, "")
+		as := who{person: rt.person}
+		if rt.Identity == identityToken {
+			as = who{token: tokens[issuelistseed.Login(0)]}
+		}
+		res, _ := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), as, "")
 		if res.whole == nil || res.whole.wrong != "" || res.whole.count != want || want == 0 {
 			t.Errorf("%s answers %d, %v and %+v, want its %d issues whole", rt.Caller, res.status, res.err, res.whole, want)
 		}
@@ -511,6 +539,76 @@ func TestTheV1TenfoldRenderRefusesAPartItsSideDoesNotRun(t *testing.T) {
 	}
 }
 
+func TestTheV1CountsTakeThePrivateProjectAndTheTokenForms(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile(heapOnlyScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	if !found {
+		t.Fatal("cannot load the harness functions")
+	}
+	const (
+		forms = `{"form":"v1-page-50","identity":"token"}` + "\n" + `{"form":"v1-all","identity":"app:person-0"}` + "\n" + `{"form":"v1-done","identity":"token"}`
+		corps = `{"largest_project":"P01","projects":[{"key":"P01","issues":9},{"key":"P02","issues":1},{"key":"P03","issues":0}],"parent_of_20":"P01-5","pinned_by":"person-0","priorities":[{"id":"a"},{"id":"b"}]%s}`
+	)
+	private := fmt.Sprintf(corps, `,"private_project":"P02"`)
+	for _, c := range []struct {
+		name, side, profile, corpus, forms string
+		given, refused                     string
+	}{
+		{"the head", "head", "tenfold", private, forms, "private_project=P02\ntoken_forms={v1-page-50,v1-done}\n", ""},
+		{"the base, which shows every project", "base", "tenfold", private, forms, "private_project=P02\ntoken_forms={}\n", ""},
+		{"the small corpus, which has no private project", "head", "tenth", fmt.Sprintf(corps, ""), forms, "private_project=\ntoken_forms={v1-page-50,v1-done}\n", ""},
+		{"a whole corpus with no private project", "head", "tenfold", fmt.Sprintf(corps, ""), forms, "", "names no private project"},
+		{"a mix with no form that carries a token", "head", "tenfold", private, `{"form":"v1-all","identity":"app:person-0"}`, "", "no form that carries a token"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			work := t.TempDir()
+			for name, body := range map[string]string{
+				"issue-list-corpus.json": c.corpus, "forms.jsonl": c.forms, "stack.json": `{"ports":{"listener":1}}`,
+				"run.sh": definitions + `
+mode=v1-tenfold profile=$TEST_PROFILE side=$TEST_SIDE out=$LOADTEST_ROOT/out lt=$LOADTEST_ROOT
+stack_json=$LOADTEST_ROOT/stack.json scheduled_forms=$LOADTEST_ROOT/forms.jsonl
+v2_listener_roster() { echo '{"reached":[],"held":[]}' >"$out/totals/roster-$1.json"; }
+upload() { :; }
+stop_test_pg() { :; }
+copy_logs() { :; }
+stack_psql() { printf '%s\n' "$@" >"$LOADTEST_ROOT/given-$1"; }
+v1_counts
+`,
+			} {
+				if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("bash", filepath.Join(work, "run.sh"))
+			cmd.Env = append(os.Environ(), "LOADTEST_ROOT="+work, "TEST_PROFILE="+c.profile, "TEST_SIDE="+c.side)
+			output, err := cmd.CombinedOutput()
+			if c.refused != "" {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 4 || !strings.Contains(string(output), c.refused) {
+					t.Fatalf("v1_counts ended with %v, want exit 4 naming %q:\n%s", err, c.refused, output)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("v1_counts: %v\n%s", err, output)
+			}
+			for _, database := range []string{"dispatch_seed", "dispatch"} {
+				given, err := os.ReadFile(filepath.Join(work, "given-"+database))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.ReplaceAll(string(given), "-v\n", ""); !strings.Contains(got, "\n"+c.given) {
+					t.Errorf("the counts of %s were given\n%s\nwant among them\n%s", database, got, c.given)
+				}
+			}
+		})
+	}
+}
+
 // TestTheV1TenfoldModeRunsItsPartsAloneOrInTurn runs the mode with its stack, its builds and its test
 // binaries stood in for: a part given alone runs alone, and none given runs the three, the later
 // ones after a load that failed too. The mode exits 0 where every part holds, 3 where a rule or a
@@ -529,21 +627,27 @@ func TestTheV1TenfoldModeRunsItsPartsAloneOrInTurn(t *testing.T) {
 		holds  = "PASS: every one of 8 rules of the /api/v1 issue list holds."
 		broken = "FAIL: 2 of 8 rules of the /api/v1 issue list fail."
 	)
-	const load, statistics, pairs = "load at 51;", "part-2 head;", "part-3 head base loadgen;"
+	const (
+		load       = "load at 51;"
+		pairs      = "part-3 head base loadgen;"
+		raised     = "locks raised;"
+		statistics = "part-2 head;"
+		tenfold    = "part-3-tenfold head base loadgen;"
+	)
 	for _, c := range []struct {
 		name, part, report, verdict string
 		status                      int
 		ran, said                   string
 		aside                       string
 	}{
-		{"the three parts", "", holds, "PASS", 0, load + statistics + pairs, "v1-tenfold pass", ""},
+		{"the three parts", "", holds, "PASS", 0, load + pairs + raised + statistics + tenfold, "v1-tenfold pass", ""},
 		{"part 1 alone", "1", holds, "PASS", 0, load, "v1-tenfold pass", ""},
-		{"part 2 alone", "2", holds, "PASS", 0, statistics, "v1-tenfold pass", ""},
-		{"part 3 alone", "3", holds, "PASS", 0, pairs, "v1-tenfold pass", ""},
-		{"a load that fails its rules", "", broken, "PASS", 3, load + statistics + pairs, "part 1 (2 of 8 rules of the /api/v1 issue list fail, report.md) failed", ""},
+		{"part 2 alone", "2", holds, "PASS", 0, raised + statistics, "v1-tenfold pass", ""},
+		{"part 3 alone", "3", holds, "PASS", 0, pairs + raised + tenfold, "v1-tenfold pass", ""},
+		{"a load that fails its rules", "", broken, "PASS", 3, load + pairs + raised + statistics + tenfold, "part 1 (2 of 8 rules of the /api/v1 issue list fail, report.md) failed", ""},
 		{"a load with no verdict", "1", "panic", "PASS", 4, load, "gave no verdict", ""},
-		{"a test that fails", "3", holds, "FAIL", 3, pairs, "TestNoV1ListTakesMoreDatabaseTimeThanTheBase failed", ""},
-		{"a test that skips", "2", holds, "SKIP", 4, statistics, "TestEachV1ListEndsWholeWithNoStatistics SKIP", ""},
+		{"a test that fails", "3", holds, "FAIL", 3, pairs + raised + tenfold, "TestNoV1ListTakesMoreDatabaseTimeThanTheBase TestNoV1TenfoldListTakesMoreDatabaseTimeThanTheBase failed", ""},
+		{"a test that skips", "2", holds, "SKIP", 4, raised + statistics, "TestEachV1ListEndsWholeWithNoStatistics SKIP", ""},
 		{name: "a base set aside that fails its rules", part: "1", report: broken, verdict: "PASS", status: 3, ran: load, said: "part 1 (2 of 8 rules of the /api/v1 issue list fail, report.md) failed", aside: "STEP issue-lists IS SET ASIDE"},
 		{name: "a base set aside on which every rule holds", part: "1", report: holds, verdict: "PASS", status: 4, ran: load, said: "no rule failed, so it is no control", aside: "STEP issue-lists IS SET ASIDE"},
 	} {
@@ -565,6 +669,7 @@ run_tests() {
   printf '%s\t%s\t%s\n' "$3" "$4" "$TEST_VERDICT" >>"$verdicts"
 }
 for stub in fills_done v1_counts report_head disk_report upload start_test_pg build_test_binary build_v1_program fetch_commit export_base copy_logs; do eval "$stub() { :; }"; done
+raise_test_pg_locks() { ran="${ran}locks raised;"; }
 stop_test_pg() { echo "ran: $ran"; }
 run_v1_tenfold
 `

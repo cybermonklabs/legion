@@ -41,7 +41,7 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 	}
 	h.mu.Unlock()
 	newest, _ := log.taken.Newest()
-	h.note(deliveryHubNote{what: "events seeded", eventID: newest})
+	h.hooks.note(deliveryHubNote{what: "events seeded", eventID: newest})
 	return true
 }
 
@@ -117,7 +117,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 		if len(page) < deliveryLivePage {
 			g.log.passTo(safe)
 			newest, _ := g.log.taken.Newest()
-			h.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
+			h.hooks.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
 			break
 		}
 	}
@@ -177,7 +177,7 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.mu.Lock()
 	h.applyEventLocked(g, event, now)
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "event", eventID: event.ID})
+	h.hooks.note(deliveryHubNote{what: "event", eventID: event.ID})
 }
 
 func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
@@ -255,7 +255,7 @@ func issueEventP0(eventType string, stored json.RawMessage) (key string, p0, dec
 	case issue.Status == "done":
 		return issue.Key, false, true
 	case !issue.NoResolvedPriority:
-		return issue.Key, isPriorityZero(issue.ResolvedPriority), true
+		return issue.Key, IsPriorityZero(issue.ResolvedPriority), true
 	case issue.Priority != nil:
 		return issue.Key, *issue.Priority == 0, true
 	default:

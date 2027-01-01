@@ -110,8 +110,8 @@ type Reading struct {
 }
 
 // Read answers the facts of every issue the scope has Legion phase work for, open or closed, as
-// of the window's end, read in one repeatable-read snapshot when db can begin a transaction.
-func Read(ctx context.Context, db store.Queryer, scope Scope, window Window) (Reading, error) {
+// of the window's end, read in one read-only repeatable-read Snapshot.
+func Read(ctx context.Context, db store.Snapshots, scope Scope, window Window) (Reading, error) {
 	if !window.From.IsZero() {
 		return Reading{}, fmt.Errorf("independent.Read covers the whole history up to To; non-zero Window.From %s is unsupported", window.From.UTC().Format(time.RFC3339))
 	}

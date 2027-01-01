@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
 			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
-			core.WholeCIJobAbsentText +
+			checkkit.WholeCIJobAbsentText +
 			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
 			"role is optional and never stored: the stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
@@ -28,9 +29,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"If the pin matches but the block index still holds different words after one retry, the request " +
 			"returns 409 BLOCK_INDEX_OWED and records nothing. " +
 			"A role the request names is at most 32 characters of a-z, 0-9 and -, " +
-			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
+			"verdict pass or fail, commit " + commitid.Words + ", request_id, where named, step/<Legion step record id> " +
+			"or delivery/<delivery id> with an id of 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and - " +
+			"(400 RESULT_INPUT otherwise), and the counts default " +
 			"to 0; a pass counting any failed, skipped or " +
-			"excluded case is 400 RESULT_CONTRADICTS. For a fresh result, the commit must be held by the repository the check's issue " +
+			"excluded case, or a pass with ran false, is 400 RESULT_CONTRADICTS. request_id names the request the attempt " +
+			"answered; Dispatch sets attempt_id, <request_id>/<check issue>/<check block id>/<n>, n counting that " +
+			"request's results of the check, this one included; ran false records an attempt that did not run, whose " +
+			"verdict is fail. The result and result.recorded carry each where it is set. For a fresh result, the commit must be held by the repository the check's issue " +
 			"resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch " +
 			"stores at the commit decides with no read), or by one in which the issue's external links name an open or " +
 			"merged GitHub pull request " +
@@ -60,7 +66,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).recordIssueResultV2,
 		Resource: "results", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals:    checkResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),

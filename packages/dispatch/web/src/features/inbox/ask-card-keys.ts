@@ -1,8 +1,8 @@
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 import { focusAnswerField } from "./answer-place";
 import { ASK_OPTION_KEYS, allInOwnCard, askOptionForKey, inOwnCard } from "./option-digits";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export interface AskCardActions {
   rewrite?: () => void;

@@ -19,6 +19,7 @@ import {
   newBench,
   runTo,
   THIRD_SESSION,
+  told,
 } from "../../test/native/role-cases";
 
 const UNAVAILABLE = '{"protocol":1,"result":"unavailable","retry_after_ms":60000}';
@@ -102,7 +103,7 @@ describe("the end", () => {
       await bench.run(10);
       await closed;
       expect(bench.asked("heartbeat", "end")).toEqual(["heartbeat", "end", "end"]);
-      expect(bench.askedAt("end").at(-1)).toBeCloseTo(from + lateBy / 1_000, 1);
+      expect(bench.askedAt("end").at(-1)).toBeCloseTo(from + Math.max(lateBy, 250) / 1_000, 1);
       expect(bench.service.isLive(SESSION, "process-1")).toBe(false);
     }
   });
@@ -617,6 +618,34 @@ describe("the end", () => {
       await closed;
       expect(bench.askedAt("end")).toEqual([expect.closeTo(from, 1)]);
       expect(bench.asked("release")).toEqual([]);
+    });
+  }
+
+  for (const [what, before, reads] of [
+    ["from before the end has shown no lease, and the end asks nothing", 0.5, 0],
+    ["that goes as the end begins shows no lease, and the end asks once itself", 0, 2],
+  ] as const) {
+    test(`rule 15: the only claim is told to wait, a look ${what}`, async () => {
+      const bench = newBench();
+      bench.service.plan("claim", told(60));
+      bench.start();
+      await bench.run(0.5);
+      if (before > 0) void bench.program.mail.release(REVIEWER, "release");
+      await bench.run(before);
+      expect(bench.asked("claim", "read")).toEqual([
+        "claim reviewer soft",
+        ...(before > 0 ? ["read reviewer"] : []),
+      ]);
+      bench.forgetAsked();
+      void bench.program.mail.release(REVIEWER, "release");
+      const from = bench.now;
+      let endedAt = Number.POSITIVE_INFINITY;
+      void bench.program.mail.close(MINUTE * 1_000).then(() => {
+        endedAt = bench.now;
+      });
+      await bench.run(20);
+      expect(bench.asked("read")).toHaveLength(reads);
+      expect(endedAt - from).toBeLessThan(1);
     });
   }
 

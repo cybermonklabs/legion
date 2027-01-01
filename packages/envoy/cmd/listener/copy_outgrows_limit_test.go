@@ -43,8 +43,8 @@ func TestAMessageThatOutgrowsTheLimitWhenCopiedHoldsBackNoneBehindIt(t *testing.
 			func(t *testing.T, rig *sizedRig, role string) {
 				sweep := newKeptRoleSweep()
 				sweepAgain(t, rig.cfg, sweep)
-				walk := rig.cfg.roleKeepDrains.walked.Load()
-				if walk == nil || len(walk.lanes[role][keptLane{role: role}]) != 2 {
+				walk := endedKeptWalk(t, rig.cfg)
+				if len(walk.lanes[role][keptLane{role: role}]) != 2 {
 					t.Fatalf("the sweep left the drains the walk %+v, want one with both messages of role %s", walk, role)
 				}
 				sweepAgain(t, rig.cfg, sweep)

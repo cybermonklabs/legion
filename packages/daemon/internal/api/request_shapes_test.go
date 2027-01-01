@@ -72,7 +72,7 @@ var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/operator/intake/discard":         sameBuild + " (`legion intake discard`)",
 	"POST /legion/v1/operator/project/p0-bound":       sameBuild + " (`legion project set-p0-bound`)",
 	"POST /legion/v1/operator/project/p0-bound/clear": sameBuild + " (`legion project clear-p0-bound`)",
-	"POST " + OperatorCheckRescheduleRoute:            sameBuild + " (`legion project reschedule-check`)",
+	"POST " + OperatorCheckRescheduleRoute:            "only an older `legion project reschedule-check` sends this body, and the route answers each well-formed one 409 CHECK_NOT_WAITING (entry production-check-reports-close)",
 }
 
 var routesReadingNoBody = map[string]bool{
@@ -88,6 +88,7 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/resume":         true,
 	"POST /legion/v1/operator/claims/{token}/forget-session": true,
 	"POST /legion/v1/phase/retry":                            true,
+	"POST /legion/v1/repositories/visibility":                true,
 }
 
 func requestFieldPaths(t *testing.T, typ reflect.Type) []string {

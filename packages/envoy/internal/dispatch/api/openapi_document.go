@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type openAPIEmit struct {
@@ -193,5 +194,5 @@ func emitOpenAPIDocument(
 }
 
 func openAPIRoutes(version core.ApiVersion) []core.ApiRoute {
-	return servedAt(version, (&server{Server: &core.Server{}}).routes())
+	return requestkit.ServedAt(version, (&server{Server: &core.Server{}}).routes())
 }

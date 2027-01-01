@@ -145,7 +145,7 @@ const (
 			- (clock_timestamp() - transaction_timestamp())) as remaining) held`
 )
 
-var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
+var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, TransactionTimeout}
 
 var errKeyFillOutOfTime error = &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled,
 	Message: "the fill's transaction has no time left for its next statement"}
@@ -162,14 +162,14 @@ func boundStatement(ctx context.Context, tx pgx.Tx) error {
 }
 
 func ranOutOfTime(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, "25P04")
+	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, TransactionTimeout)
 }
 
 func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {
 	if err := boundStatement(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := tx.Prepare(ctx, statement, statement); err != nil {
+	if _, err := pgxConnOf(tx).Prepare(ctx, statement, statement); err != nil {
 		return err
 	}
 	return boundStatement(ctx, tx)
@@ -333,14 +333,6 @@ const keyFillMarkSeen = `select not exists (
 			union all select transaction, database from pg_prepared_xacts
 		) held(id, database) where held.id = earlier.id::xid and held.database <> current_database()))`
 
-// FillKeys gives the rows stored before their table had key columns what they belong to.
-// It commits batches of blocks, or parts of a block that does not fit, and records each batch's
-// counts and completed blocks in key_fills. A later call repeats any partly filled block.
-// A table is done after a walk over all its blocks finds no row left to fill.
-func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
-	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
-}
-
 // RowSecurityOwedTables returns the sorted canonical table names whose rows are unfinished repairs of stored keys.
 func RowSecurityOwedTables() []string {
 	var tables []string
@@ -428,15 +420,6 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 	return strings.Join(counted, " or ")
 }
 
-// UnsourcedRows names each table in which the ended key fill counted rows whose source is not there, with their number.
-func (s *Store) UnsourcedRows(ctx context.Context) (counted []string, err error) {
-	if err := s.Pool.QueryRow(ctx, `select array(select unsourced || ' rows of ' || table_name from public.key_fills
-		where unsourced > 0 and done_at is not null order by table_name)`).Scan(&counted); err != nil {
-		return nil, fmt.Errorf("read which rows the key fill left without their source: %w", err)
-	}
-	return counted, nil
-}
-
 func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classes RowSecurityList, tables []string) error {
 	for _, table := range tables {
 		var found int64
@@ -492,6 +475,11 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		classes.holdDependents(held)
 		log.Error("dispatch: the key fill goes on without a table that it could not finish and the tables that take keys from it",
 			"error", err, "table", fill.table, "left_out", slices.Sorted(maps.Keys(held)))
+		if unfinished, passed := errors.AsType[*unfinishedRowError](err); passed && fill.turn != "" {
+			if err := s.waitForRow(ctx, unfinished, fill.table); err != nil {
+				failed = append(failed, err)
+			}
+		}
 	}
 	return errors.Join(failed...)
 }
@@ -631,6 +619,9 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		},
 		unsourced: unsourced,
 		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
+			if len(placing.waiting) != 0 {
+				guard.walked = walkedBlocks{}
+			}
 			var counted *int64
 			if unsourced != nil {
 				counted = &reached.unsourced
@@ -820,6 +811,7 @@ type blockWalk struct {
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	step := blockStep{blocks: keyFillBlocks}
 	for {
+		step.first = ""
 		done, err := s.walkAttempt(ctx, walk, &step)
 		if err == nil && walk.after != nil {
 			if err := walk.after(ctx); err != nil {
@@ -937,6 +929,12 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 				return false, err
 			}
 			place.unsourced += found
+		}
+	}
+	if walk.guard != nil && span.row == 0 {
+		walk.guard.walked = walkedBlocks{table: walk.over, first: fmt.Sprintf("(%d,0)", place.next), past: span.past}
+		if span.next >= blocks {
+			walk.guard.walked.past = pastRowPlaces
 		}
 	}
 	place.next = span.next

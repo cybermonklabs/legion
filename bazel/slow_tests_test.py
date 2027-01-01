@@ -787,6 +787,25 @@ def rule(label, size=None, timeout=None, shards=None, tags=()):
     return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs}})
 
 
+SHARDED = "//pkg:sharded_test"
+TAKER = "//pkg:taker_a_test"
+SECOND_TAKER = "//pkg:taker_b_test"
+
+
+def sharded(shards):
+    """The source of a shard move: medium, moderate and a 120 s deadline, in shards parts."""
+    return rule(SHARDED, "medium", "moderate", shards=shards, tags=("deadline:120",))
+
+
+def taker(label=TAKER, size="medium", timeout="moderate", shards=None, tags=("deadline:120",)):
+    return rule(label, size, timeout, shards, tags)
+
+
+def takes(label=TAKER):
+    """The row of a test that takes one shard of SHARDED."""
+    return f"{label}\t-\t-\tmoved from {SHARDED}\n"
+
+
 NATIVE_REFILL = "//packages/envoy/scripts:e2e_refill_native"
 
 
@@ -1011,6 +1030,77 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 2, problems)
         self.assertTrue(any("//pkg:second_test: shard_count rose from 1 to 4" in problem for problem in problems))
         self.assertTrue(any("//pkg:second_test - is a row added after the change base" in problem for problem in problems))
+
+    def test_a_new_single_shard_target_takes_one_shard_its_source_gives_up(self):
+        self.assertEqual(self.check([sharded(23), taker()], [sharded(24)], {ROWS_FILE: LISTED + takes()}), [])
+
+    def test_a_new_test_above_60_s_that_names_no_source_fails_beside_a_dropped_shard(self):
+        for name, rows, expected in (
+                ("no row", LISTED, f"{TAKER}: a new test above 60 s (medium, moderate, 310 s)"),
+                ("no move", LISTED + f"{TAKER}\t-\t-\tslow\n", f"{TAKER} - is a row added after the change base")):
+            with self.subTest(name):
+                problems = self.check([sharded(23), taker()], [sharded(24)], {ROWS_FILE: rows})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(expected, problems[0])
+
+    def test_a_source_whose_shard_count_did_not_drop_gives_no_shard(self):
+        problems = self.check([sharded(24), taker()], [sharded(24)], {ROWS_FILE: LISTED + takes()})
+        self.assertEqual(problems, [(f"{ROWS_FILE}: {TAKER} moves from {SHARDED}, which this change keeps above 60 s "
+                                     "rather than removes or cuts, and its shard_count did not drop (24 at the change "
+                                     "base, 24 in this tree)")])
+
+    def test_a_source_gives_no_more_shards_than_its_shard_count_drops(self):
+        rows = {ROWS_FILE: LISTED + takes() + takes(SECOND_TAKER)}
+        takers = [taker(), taker(SECOND_TAKER)]
+        problems = self.check([sharded(23), *takers], [sharded(24)], rows)
+        self.assertEqual(problems, [(f"{ROWS_FILE}: {SECOND_TAKER} moves from {SHARDED}, which this change keeps "
+                                     f"above 60 s rather than removes or cuts, and it gave up 1 shard, which {TAKER} "
+                                     "takes")])
+        self.assertEqual(self.check([sharded(22), *takers], [sharded(24)], rows), [])
+
+    def test_a_taker_whose_budget_is_refused_leaves_the_shard_to_the_next(self):
+        rows = {ROWS_FILE: LISTED + takes() + takes(SECOND_TAKER)}
+        problems = self.check([sharded(23), taker(size="large"), taker(SECOND_TAKER)], [sharded(24)], rows)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{ROWS_FILE}: {TAKER} (large, 310 s) is above {SHARDED} (medium, 310 s), the target it moves "
+                      "from", problems[0])
+
+    def test_a_test_that_takes_a_shard_keeps_its_sources_size_timeout_and_deadline(self):
+        kept = f"{ROWS_FILE}: {TAKER}"
+        for name, head, expected in (
+                ("larger size", taker(size="large"),
+                 f"{kept} (large, 310 s) is above {SHARDED} (medium, 310 s), the target it moves from"),
+                ("longer timeout", taker(timeout="long"),
+                 f"{kept} (medium, 910 s) is above {SHARDED} (medium, 310 s), the target it moves from"),
+                ("higher deadline", taker(tags=("deadline:180",)),
+                 f"{kept}: its limit of 180 s is above the 120 s of {SHARDED}, the target it takes a shard of"),
+                ("no deadline", taker(tags=()),
+                 f"{kept}: its limit of 310 s is above the 120 s of {SHARDED}, the target it takes a shard of"),
+                ("smaller size", taker(size="small"),
+                 (f"{kept} (small, moderate) takes a shard of {SHARDED} (medium, moderate): a test that takes a "
+                  "shard keeps the size and timeout of its source")),
+                ("two shards", taker(shards=2), f"{TAKER}: shard_count rose from 1 to 2")):
+            with self.subTest(name):
+                problems = self.check([sharded(23), head], [sharded(24)], {ROWS_FILE: LISTED + takes()})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(expected, problems[0])
+
+    def test_only_a_new_test_takes_a_shard(self):
+        problems = self.check([sharded(23), taker()], [sharded(24), taker()], {ROWS_FILE: LISTED + takes()})
+        self.assertEqual(problems, [(f"{ROWS_FILE}: {TAKER} moves from {SHARDED}, which this change keeps above 60 s "
+                                     f"rather than removes or cuts, and {TAKER} runs at the change base: only a new "
+                                     "test takes a shard its source gives up")])
+
+    def test_a_shard_move_uses_none_of_the_removed_tests_that_pay_for_moved_parts(self):
+        rows = LISTED + "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n" + takes()
+        base = [rule("//pkg:old_test"), rule("//pkg:gone_test"), sharded(24)]
+        head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), sharded(23), taker()]
+        self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
+
+    def test_a_test_that_takes_a_shard_keeps_one_where_its_source_drops_to_one(self):
+        problems = self.check([sharded(1), taker(shards=2)], [sharded(2)], {ROWS_FILE: LISTED + takes()})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{TAKER}: shard_count rose from 1 to 2", problems[0])
 
     def test_a_shortened_source_can_transfer_shards_only_after_dropping_its_own(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"

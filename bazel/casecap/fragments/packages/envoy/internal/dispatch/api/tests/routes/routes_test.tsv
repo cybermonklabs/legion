@@ -67,7 +67,6 @@
 ["TestAReplayCarriesTheFirstAnswersHeaders"]	300
 ["TestAReplayKeepsTheFirstAnswersShape"]	300
 ["TestAReplyBlockAtACutIsLeftOut"]	300
-["TestARequestKeysRowIsOneOfItsStates"]	300
 ["TestARespelledChecksWordsAreLeftOutAtACut"]	300
 ["TestAResultsDryRunAnswersOneLineUnderBothVersions"]	300
 ["TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut"]	300
@@ -83,7 +82,6 @@
 ["TestAV1AnswerLinksTheV2RouteThatAnswersForIt"]	300
 ["TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore"]	300
 ["TestAV1ReadAnswersAsItDidBefore"]	300
-["TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand"]	300
 ["TestAV2AcceptanceWriteWaitsForAnOpenChildOfAnotherProject"]	300
 ["TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing"]	300
 ["TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing"]	300
@@ -244,9 +242,6 @@
 ["TestServerProcessesWithNothingLiveRequiresACredential"]	300
 ["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300
 ["TestTheAskListOfASourceAnswersItsQuestionMap"]	300
-["TestTheBackgroundWaitHoldsForAnOpenLiveSocket"]	300
-["TestTheBackgroundWaitHoldsForTheDeliveryHub"]	300
-["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300
 ["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300
 ["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300
 ["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300
@@ -261,7 +256,6 @@
 ["TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503"]	300
 ["TestTheLiveSocketRefusesACutTokenNamingTheCut"]	300
 ["TestTheLiveSocketRefusesAReadOnlyPersonalToken"]	300
-["TestTheMountedServerAnswersEachReadOnlyTokenByItsClass"]	300
 ["TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass"]	300
 ["TestThePastTimeIssueListingRefusesAFilterWithNoHistory"]	300
 ["TestTheReaderWordsArePaged"]	300

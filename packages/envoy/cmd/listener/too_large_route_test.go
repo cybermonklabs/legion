@@ -518,7 +518,7 @@ func inventoryWebhooks(t *testing.T) {
 			continue
 		}
 		t.Run(hook.path, func(t *testing.T) {
-			handler := hook.handler(ghrename.Publishing(client, ghrename.Renames{}, logging.New("inventory")), nil, nil, nil, nil)
+			handler := hook.handler(ghrename.Publishing(client, ghrename.Renames{}, logging.New("inventory")), nil, nil, nil, nil, nil)
 			call := func(key, body string) *httptest.ResponseRecorder {
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, row.request(key, body))
@@ -607,8 +607,12 @@ func watchSubjects(t *testing.T, url string, subjects ...string) *subjectWatch {
 		if msg.Subject != w.control && !slices.ContainsFunc(w.patterns, func(pattern string) bool { return subjectMatches(pattern, msg.Subject) }) {
 			return
 		}
+		subject := msg.Subject
+		if msg.Header.Get(bus.ConnectionProbeHeader) != "" {
+			subject += " (probe)"
+		}
 		w.mu.Lock()
-		w.seen = append(w.seen, msg.Subject)
+		w.seen = append(w.seen, subject)
 		w.mu.Unlock()
 	})
 	if err != nil {
