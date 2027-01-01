@@ -1908,11 +1908,6 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 
 func (r *outbox) personHandoverStands(ctx context.Context, row record.OutboxRow, status string, issue dispatch.Issue) (bool, error) {
 	if !issue.HandedOver {
-		// An earlier attempt that Dispatch took before the label went lands before the row finishes, so an
-		// approval read before that write cannot pass the gate before intake applies its event.
-		if _, err := r.earlierAttemptReached(ctx, row, status, issue); err != nil {
-			return false, err
-		}
 		r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
 		return false, nil
 	}
