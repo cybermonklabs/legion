@@ -781,6 +781,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   For a scoped issue, the daemon waits for the ready owner's verified checkout before saving the first acceptance notice.
   Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache.
   This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  An unavailable repository cache holds the replacement too if the new pod needs it.
   A role that needs a different checkout waits for that pod's update round before it starts.
 
 - `runtime.kubernetes.sandbox.microvm.keep_volume_limit` acts only where a launch creates an issue Sandbox with a kept claim template, a new one or one that replaces a Sandbox without a kept claim (`keptCreateTurn` in `internal/runtime/sandbox/keptlimit.go`).
@@ -823,6 +824,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
 
 - An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
+  A replacement that uses a repository cache also waits, once nothing holds the pod, if that cache is not ready.
   The round asks no agent anything and reads no workspace.
   An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.
   A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
@@ -837,10 +839,19 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role that the launcher runs sends no activity report, so it gets no hold for background work.
   Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
   A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
+  So the daemon replaces such a pod before any launch goes into it, wherever nothing holds the pod (`roundPodEnds`).
   Only the project's pause holds it.
+  The sweep makes that replacement after its walk, through the runtime's `ReplaceIssuePod` (`replaceIssuePodForRound`), which ends the round's own pod of the issue's Sandbox as `ReplacePod` ends a pod, and replaces nothing where the issue has no Sandbox, where the Sandbox is suspended, or where it holds another pod.
+  It reads the claims again before the pod's launch turn and under it, and gives the replacement up for that sweep while a claim's machine is in a decision, which can be a launch into the pod that has not recorded its process yet, while a claim records a process in the pod or its launch waits on it, while the project's pause holds the pod, or where a role of the issue started a turn after the replacement began.
+  A replacement by issue that Kubernetes refuses is retried at the next sweep.
+  A launch reads the same rule when it runs (`roundPodEndsAtLaunch`, the Sandbox runtime's `RoundPodEnds`, `relaunch.go`).
   Under the pod's launch turn, a launch that would keep the live pod of its issue asks the daemon whether the round over that pod ends by this rule, so the rule is read when the launch runs and not when its claim was resumed.
+  Where no role process runs in the pod and nothing holds it, the launch replaces the pod as the round's own replacement and starts its role in a new pod, so the role is launched once.
+  As the round's replacement does, the launch keeps the pod while a report on the pod's disk has no answer or while the repository cache the new pod needs is not ready.
   It evicts the pod as a round's replacement does, and where the eviction does not land, the launch waits for the round (`runtime.AwaitingPodRound`) and is charged nothing against its launch budget.
   The next sweep reads the replaced pod gone, or another pod in its place, and ends the round with the replacement's line, marked `atLaunch` (`endRoundALaunchReplaced`).
+  In every other case the launch goes into the kept pod, which the round replaces once nothing holds it, as for any claim.
+  Once the round replaces that pod, each role launched into it is launched a second time, through the wake pacing: that is what keeping the pod costs.
   An end of a round names a role as one that was in the round's pod only where an agent of that role registered in that pod, or where the daemon cannot know which pods it registered in (`roundWorkers`).
 
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.

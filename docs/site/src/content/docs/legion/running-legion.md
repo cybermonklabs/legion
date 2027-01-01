@@ -2018,6 +2018,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    A release whose daemon can no longer serve an older pod raises the floor.
    A pod below it is kept until a role waits for a new pod or the issue has left its repository.
    Then an update round replaces it once nothing holds it, with no time limit; a project pause holds the replacement until the resume.
+   An unavailable repository cache holds the replacement too if the new pod needs it.
    Or move the issue to `backlog`, and to `todo` once the release runs and its old pod is gone.
    Either way, have the roles of those issues push before you take the release.
    At a release that moves the
