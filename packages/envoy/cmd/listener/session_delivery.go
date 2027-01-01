@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
@@ -341,8 +342,11 @@ func (m *sessionDelivery) clk() clock.Clock {
 // that create. The registration is answered 200 whatever the repair did. The session's relay
 // pauses until the session's next heartbeat creates the consumer again, which comes within one
 // heartbeat interval (contracts.SessionHeartbeat, 90 s, unless the client's ENVOY_HEARTBEAT_MS
-// sets another). The fresh naming mode creates each consumer under a new name, so it never meets
-// the race.
+// sets another). The registration's own create, sent before this call (sendCreate), can meet the
+// same race and is not retried either: its caller is answered 503 consumer_error before the row or
+// the entry is written, or, where NATS refuses the create only after consumerCreateGrace, 200 with
+// the start kept for the next registration (keptCreate). The fresh naming mode creates each
+// consumer under a new name, so it never meets the race.
 //
 // unlock is the release of the session's lock the registration holds. A repair whose read or call
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
@@ -1779,20 +1783,15 @@ func (m *interestMutation) Inc(labels ...[2]string) {
 	}
 }
 
-func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
-	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, removal, err, mutation))
-	return err
-}
-
 func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation) error {
 	if err != nil && (!mutation.mayHaveWritten.Load() || storeAnswer(err)) {
 		return nil
 	}
-	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil)
+	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil, nil)
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger, restored ...string) {
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, restored...))
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, nil))
 }
 
 func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
@@ -1806,13 +1805,38 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 	return removal.TookTopic || len(removal.Removed) > 0
 }
 
-func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored ...string) error {
-	entry, _ := d.sessions.Get(sessionID)
-	if len(restored) > 0 {
-		if stored, found, err := d.sessions.StoredByWriter(ctx, sessionID); err == nil && found {
-			entry = stored
-		}
+func (d *listenerDeps) restoredTopics(topics []string, followed *session.KnownExpiry) *session.RestoredTopics {
+	if len(topics) == 0 {
+		return nil
 	}
+	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Followed: followed}
+}
+
+func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSession) []string {
+	return func(record session.KnownSession) []string {
+		if !record.ScopeRecorded() {
+			return nil
+		}
+		projects := session.TokenProjects{Named: record.ScopeProjects(), Refused: record.ScopeRefusedProjects()}.Received()
+		hold := d.privateProjects.storageHold(projects)
+		var repositories []string
+		complete := false
+		if d.repositories != nil {
+			repositories, complete = d.repositories.standing(projects)
+		}
+		return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
+			if d.repositories != nil && strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+				owner, name, single := copyrules.GithubSubjectRepository(topic)
+				return !complete || !single || !repositoryAmong(repositories, owner, name)
+			}
+			refused, err := hold.topicRefused(record.SessionID, topic)
+			return err != nil || refused
+		})
+	}
+}
+
+func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored *session.RestoredTopics) error {
+	entry, _ := d.sessions.Get(sessionID)
 	judged := false
 	readRow := func(ctx context.Context) ([]string, bool, error) {
 		judged = true
@@ -1834,7 +1858,7 @@ func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID str
 		}
 		return topics, true, nil
 	}
-	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored...)
+	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored)
 	if err == nil && !judged {
 		_, _, err = readRow(ctx)
 	}
@@ -1842,6 +1866,7 @@ func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID str
 }
 
 var (
+	errAdmissionUnconfirmed       = errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
 	errRecordOriginUnfenced       = errors.New("the known-session record's ordinary-source origin does not fence this registration's row mutation")
 	errRecordDoesNotEstablish     = errors.New("the leader's full known-session record does not establish this registration")
 	errRecordTopicsNotEstablished = errors.New("the leader's full known-session record does not establish the requested topics")
@@ -1849,7 +1874,8 @@ var (
 
 func registrationCompletionCode(ctx context.Context, err error) string {
 	switch {
-	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished):
+	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished),
+		errors.Is(err, session.ErrBucketReplacedSince):
 		return listenerwire.CodeStoreConflict
 	case storeAnswered(ctx, err):
 		return storeAnswerCode(err)
@@ -1870,7 +1896,7 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		rowTopics = row.Topics
 		return rowTopics, true, nil
 	}
-	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent); err != nil {
+	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent, nil); err != nil {
 		return err
 	}
 	if !judged {
@@ -1882,7 +1908,7 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		return nil
 	}
 	if !admissionAfterRow {
-		return errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
+		return errAdmissionUnconfirmed
 	}
 	held, _, origin, found, err := d.known.ReadFullWithin(ctx, requested.SessionID, admission)
 	if err != nil {

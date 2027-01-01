@@ -112,7 +112,7 @@ func TestTheMonitorAlarmsAtExitOnlyWhenNoPodCanDeliver(t *testing.T) {
 					t.Fatalf("the pod delivered %q", got.data)
 				}
 				if row.name == "active with a lost binding" {
-					recreateListenerDurable(t, rig.client, rig.consumer)
+					recreateListenerDurable(t, connectPublisher(t, uri), rig.consumer)
 					if report := rig.receiver.report(); report.State != receiveActive || !report.SubscriptionValid || !rig.receiver.receiveUp() {
 						t.Fatalf("control: losing the durable binding also stopped the local subscription: %+v", report)
 					}

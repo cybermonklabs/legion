@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -249,6 +251,44 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 				t.Errorf("the copy's payload is %s (%v), want %s, which names the repository acme/widgets.js", item.Payload, err, today.Payload)
 			}
 		})
+	}
+}
+
+// TestADirectSendIsEnrolledWhileItsProbeWaits proves that the listener makes the reads of the enrolment
+// while the session has not answered its probe yet, so that a slow answer takes none of their time.
+func TestADirectSendIsEnrolledWhileItsProbeWaits(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-slow-probe", storeWords))
+	const target = "ses_form_slow_probe"
+	fields := map[string]any{"direct_send": rig.enroll(t, target)}
+	wire, reads, giveUp := testnats.Connect(t, rig.url), make(chan *natsgo.Msg, 1<<10), testwait.Context(t)
+	if _, err := wire.ChanSubscribe("$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, reads); err != nil {
+		t.Fatalf("subscribe to the reads of the sessions' entries: %v", err)
+	}
+	if err := wire.FlushWithContext(giveUp); err != nil {
+		t.Fatalf("flush that subscription: %v", err)
+	}
+	var readFirst atomic.Bool
+	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+		for !readFirst.Load() && giveUp.Err() == nil {
+			select {
+			case read := <-reads:
+				readFirst.Store(strings.Contains(string(read.Data), testnats.KVSubject(bus.SessionBucket, target)))
+			case <-giveUp.Done():
+			}
+		}
+		return &natsgo.Msg{Data: []byte(bus.RelayReplyDone)}, nil
+	}
+
+	stored, origins := rig.storedBy(t, func() {
+		rig.sendAs(t, testDispatchPrincipal, target, fields).requireStatus(t, "the direct send", http.StatusOK)
+	})
+
+	if !readFirst.Load() {
+		t.Error("the listener read the session's entry for the enrolment only after the probe was answered")
+	}
+	if len(stored) != 1 || stored[0].Header.Get(bus.FirstHandlingHeader) != formEpoch || origins != 1 {
+		t.Errorf("the send stored %d copies with %d origin records, want one copy enrolled under %q and one record", len(stored), origins, formEpoch)
 	}
 }
 

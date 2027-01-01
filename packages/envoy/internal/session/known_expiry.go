@@ -172,8 +172,10 @@ func StartKey(streamID string, made time.Time) *ExpiryKey {
 	if at <= 0 {
 		return nil
 	}
-	return &ExpiryKey{StreamID: frontKeyPrefix + "start:" + streamID, Sequence: uint64(at)}
+	return &ExpiryKey{StreamID: startKeyStream(streamID), Sequence: uint64(at)}
 }
+
+func startKeyStream(streamID string) string { return frontKeyPrefix + "start:" + streamID }
 
 // AfterKeyStream is the key stream of a possible loss, which no message names: what followed an open set's place can
 // have left the stream before it was handed out. Under the stream's own identity it could share a key with a message
@@ -271,6 +273,20 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 	return &next
 }
 
+func (e *KnownExpiry) withFollowsOf(before *KnownExpiry) *KnownExpiry {
+	if e == nil || before == nil || e.StreamID != before.StreamID {
+		return e
+	}
+	next := *e
+	next.Follows = slices.Clone(e.Follows)
+	for _, follow := range before.Follows {
+		if !slices.ContainsFunc(next.Follows, func(held ExpiryFollow) bool { return held.Topic == follow.Topic }) {
+			next.Follows = append(next.Follows, follow)
+		}
+	}
+	return &next
+}
+
 func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
 	k.Expiry = held.Expiry
@@ -327,6 +343,7 @@ const knownExpiryWriteKey = "expiry_write"
 
 type knownExpiryWrite struct {
 	Origin   uint64 `json:"origin"`
+	Over     uint64 `json:"over,omitempty"`
 	Previous uint64 `json:"previous"`
 }
 
@@ -342,18 +359,20 @@ func sameKnownSource(before, after []byte) bool {
 	return maps.EqualFunc(read, written, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
-func knownSourceOrigin(stored bus.LeaderEntry, unknown map[string]json.RawMessage, revision uint64) uint64 {
+func knownSourceOrigin(stored bus.LeaderEntry, unknown map[string]json.RawMessage, revision uint64) (origin, over uint64) {
 	if revision != stored.Revision {
-		return 0
+		return 0, 0
+	}
+	previous, err := strconv.ParseUint(stored.Header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64)
+	if err != nil {
+		return revision, 0
 	}
 	var written knownExpiryWrite
 	if json.Unmarshal(unknown[knownExpiryWriteKey], &written) == nil &&
-		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision {
-		if previous, err := strconv.ParseUint(stored.Header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64); err == nil && previous == written.Previous {
-			return written.Origin
-		}
+		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision && previous == written.Previous {
+		return written.Origin, written.Over
 	}
-	return revision
+	return revision, previous
 }
 
 func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
@@ -442,7 +461,7 @@ func (s *KnownSessions) UpdateExpiry(ctx context.Context, sessionID string, chan
 			return nil
 		}
 		if sameKnownSource(before, value) {
-			marker, err := json.Marshal(knownExpiryWrite{Origin: prior.origin, Previous: prior.revision})
+			marker, err := json.Marshal(knownExpiryWrite{Origin: prior.origin, Over: prior.over, Previous: prior.revision})
 			if err != nil {
 				return err
 			}

@@ -740,18 +740,93 @@ func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 // missing, so it stands for each loss on the record as well. answered says that the session has answered a message since
 // that frame, so the wait for a further notice is over before it is written. A record that was replaced unread does not
 // say whether the session saw that notice, or an earlier one under the same key, so there it stands for its gap alone and
-// holds back no other.
+// holds back no other. So it does where a loss was found once more had left the stream than that gap tells, since that
+// loss can have come after the frame. The key of a relay's own start names no place in the stream, and there the front
+// counts that the session had confirmed before it.
 func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone ExpiryKey, answered bool, under time.Time) {
 	e.Notice(gone)
 	if slices.Contains(e.Notices, gone) && !e.reported(gone) {
 		e.Told = false
-		if e.missesConfirmations() || e.waitsReplaced() {
+		if e.missesConfirmations() || e.waitsReplaced() || e.judgedPast(gone) {
 			e.Reports = append(e.Reports, ExpiryReport{Key: gone, Notices: []ExpiryKey{gone}})
 			return
 		}
 		e.report(permits, gone, under)
 		e.Told = e.Told && !answered
 	}
+}
+
+// PendingBeside reports whether a judgement can change the record or tell the session anything beside fronts, the front
+// gaps that their own frames tell.
+func (e *KnownExpiry) PendingBeside(fronts []ExpiryKey) bool {
+	if e == nil {
+		return false
+	}
+	reports, notices := e.beside(fronts)
+	return e.Unsettled() || len(e.Lost)+len(reports)+len(notices) > 0
+}
+
+// ConfirmBeside is Confirm where the session confirmed key before the reports of fronts were written. A front that is
+// confirmed by then was told by an earlier notice: its report goes, and what that covers beside the gap stays to be told.
+func (e *KnownExpiry) ConfirmBeside(fronts []ExpiryKey, key ExpiryKey) {
+	told := e.Told
+	reports, notices := e.setAside(fronts)
+	e.Confirm(key)
+	if len(e.putBack(reports, notices)) > 0 {
+		e.Told = told
+	}
+}
+
+// ReportBeside is Report where the session hears of fronts by the frames of its relay's starts. It tells none of them, and
+// what their reports cover beside the gap it tells by a notice of its own, once that is due. Each front keeps what else it
+// covered and takes in nothing, so its confirmation clears no loss that was found after its frame. answered reports
+// whether the session has answered a message since the frame of a front, which ends the wait for a further notice.
+func (e *KnownExpiry) ReportBeside(fronts []ExpiryKey, answered func(front ExpiryKey) bool, permits func(ExpiryAccessFacts) bool, key ExpiryKey, under time.Time) (report *ExpiryReport, fresh bool) {
+	told := e.Told
+	reports, notices := e.setAside(fronts)
+	report, fresh = e.Report(permits, key, under)
+	for _, front := range e.putBack(reports, notices) {
+		e.Told = fresh || told && !answered(front)
+	}
+	return report, fresh
+}
+
+func (e *KnownExpiry) setAside(fronts []ExpiryKey) (reports []ExpiryReport, notices []ExpiryKey) {
+	reports = slices.DeleteFunc(slices.Clone(e.Reports), func(report ExpiryReport) bool { return !slices.Contains(fronts, report.Key) })
+	notices = slices.DeleteFunc(slices.Clone(e.Notices), func(notice ExpiryKey) bool { return !slices.Contains(fronts, notice) })
+	e.Reports, e.Notices = e.beside(fronts)
+	e.Told = e.Told && len(reports) == 0
+	return reports, notices
+}
+
+func (e *KnownExpiry) putBack(reports []ExpiryReport, notices []ExpiryKey) []ExpiryKey {
+	for _, report := range reports {
+		if !e.HasConfirmed(report.Key) {
+			report.Losses = slices.DeleteFunc(slices.Clone(report.Losses), e.reported)
+			report.Notices = slices.DeleteFunc(slices.Clone(report.Notices), e.reported)
+			e.Reports = append(e.Reports, report)
+		}
+	}
+	notices = slices.DeleteFunc(notices, e.HasConfirmed)
+	e.Notices = append(e.Notices, notices...)
+	return notices
+}
+
+func (e *KnownExpiry) beside(fronts []ExpiryKey) (reports []ExpiryReport, notices []ExpiryKey) {
+	if len(fronts) == 0 {
+		return e.Reports, e.Notices
+	}
+	for _, report := range e.Reports {
+		if !slices.Contains(fronts, report.Key) {
+			reports = append(reports, report)
+		}
+	}
+	for _, notice := range e.Notices {
+		if !slices.Contains(fronts, notice) {
+			notices = append(notices, notice)
+		}
+	}
+	return reports, notices
 }
 
 func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey, under time.Time) (report *ExpiryReport, fresh bool) {
@@ -794,6 +869,16 @@ func (e *KnownExpiry) frontTells(notice ExpiryKey, losses []ExpiryKey) bool {
 	return !slices.ContainsFunc(losses, func(lost ExpiryKey) bool {
 		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID || lost.Sequence > notice.Sequence
 	})
+}
+
+func (e *KnownExpiry) judgedPast(front ExpiryKey) bool {
+	switch front.StreamID {
+	case FrontKeyStream(e.Judged.StreamID):
+		return e.Judged.Sequence > front.Sequence
+	case startKeyStream(e.Judged.StreamID):
+		return e.Judged.Sequence > e.ConfirmedPosition(e.Judged.StreamID)
+	}
+	return false
 }
 
 func (e *KnownExpiry) missesConfirmations() bool {

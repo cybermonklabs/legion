@@ -16,8 +16,8 @@ import (
 // where every registration write (PutWithin, PutSettingTold, PutAt, PutClearingGap and
 // PutClearingGapKeepingMachine) and every renewal (RenewWithin) also records the session's
 // last-seen time under `seen.<session token>` (bus.LastSeenKey), the one record every listener pod
-// answers LastSeen for a lapsed session from, a pod that started after the session lapsed included.
-// A registry is opened without it and answers LastSeen from its own process until then
+// answers LastSeenEntry for a lapsed session from, a pod that started after the session lapsed included.
+// A registry is opened without it and answers LastSeenEntry from its own process until then
 // (lastSeenLocked), which a restart forgets. No listener of this build calls it.
 //
 // The handle is on one NATS connection. A registry given the zero bus.KeyValue has no bucket and
@@ -28,16 +28,10 @@ func (r *SessionRegistry) SetLastSeenBucket(kv bus.KeyValue) {
 	r.mu.Unlock()
 }
 
-// LastSeen is sessionID's last registration write, in Unix milliseconds, or 0 when there is none to
-// report, so callers can report why an otherwise durable reference stopped resolving: the UpdatedAt
-// of LastSeenEntry.
-func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 {
-	return r.LastSeenEntry(ctx, sessionID).UpdatedAt
-}
-
-// LastSeenEntry is the registration whose write LastSeen reports, whose scope says which callers
-// may see that time (cmd/listener's lastSeenOf), or the zero SessionEntry when there is none to
-// report.
+// LastSeenEntry is sessionID's last registration, so callers can report why an otherwise durable
+// reference stopped resolving: its UpdatedAt is the time of that write, in Unix milliseconds, and its
+// scope says which callers may see that time (cmd/listener's lastSeenOf). It is the zero SessionEntry
+// when there is none to report.
 //
 // With the last-seen bucket (SetLastSeenBucket) it is the registration this pod's cache holds, while
 // that registration is live. Otherwise, once the session lapsed (its registration expired or was

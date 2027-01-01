@@ -183,8 +183,8 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 			item := dispatchItem(row.sessionID)
 			var read legionEntryRead
 			got, err := decideSend(ctx, rig.deps, &target, sendDuty{
-				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), read: &read,
-				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, &read),
+				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), probe: rig.deps.probeOf(row.sessionID),
+				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(row.sessionID)), &read),
 			})
 			if err != nil || got != row.want {
 				t.Fatalf("a send to %s is decided %+v (%v), want %+v", row.sessionID, got, err, row.want)
@@ -480,6 +480,22 @@ func TestTheSendRouteAndTheResolveJudgeTheRelayProbeAlike(t *testing.T) {
 			requireUntouched(t, row.sessionID)
 		})
 	}
+	t.Run("no entry, and the probe of a keyed repeat fails", func(t *testing.T) {
+		keyed := map[string]any{"idempotency_key": uuid.NewString()}
+		if first := rig.sendAsDispatch(t, running, keyed); first.status != http.StatusOK {
+			t.Fatalf("control: the first send is answered %d %s, want 200", first.status, first.raw)
+		}
+		unanswered.Store(&failed)
+		repeat := rig.sendAsDispatch(t, running, keyed)
+		unanswered.Store(nil)
+		if repeat.status != http.StatusServiceUnavailable || !strings.Contains(repeat.raw, `"code":"`+listenerwire.CodeMaybeStored+`"`) {
+			t.Errorf("the repeat of a stored message is answered %d %s, want 503 under the code %s", repeat.status, repeat.raw, listenerwire.CodeMaybeStored)
+		}
+		if answer := rig.sendAsDispatch(t, running, keyed); answer.status != http.StatusOK || !strings.Contains(answer.raw, `"duplicate":true`) {
+			t.Errorf("control: the repeat once the probe is answered: %d %s, want 200 for the stored copy", answer.status, answer.raw)
+		}
+		requireUntouched(t, running)
+	})
 	t.Run("a read for a private item to a session that only its record names", func(t *testing.T) {
 		requireRead(t, running, "PRIV", unresponsive)
 		requireRead(t, stopped, "PRIV", listenerwire.ResolvedStopped)
@@ -991,6 +1007,168 @@ func TestTheResolveEndpointHandsOffOrWakesOnceUnderTheDedupeKey(t *testing.T) {
 		requireRefusal(t, "a send to a stopped session", rig.resolve(t, resolveRequest(dispatchItem(late), late)), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableBusy)
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, late)
 	})
+}
+
+func TestTheResolveActsOnNoMessageThatIsStoredAlready(t *testing.T) {
+	t.Parallel()
+	const (
+		words              = "the words of this message"
+		private            = "PRIV"
+		stopped, handedOff = listenerwire.DispatchOutcomeStopped, listenerwire.DispatchOutcomeHandedOff
+		undeclared         = "ses_repeat_undeclared"
+	)
+	rig := newEndpointsRig(t)
+	agents := withLegionAgent(t, rig.deps, legionAgentEntry("ses_repeat_agent", "INFRA-400", "implementer"))
+	names := 400
+	agent := func(t *testing.T) string {
+		t.Helper()
+		names++
+		sessionID := fmt.Sprintf("ses_repeat_agent_%d", names)
+		putLegionAgent(t, agents, legionAgentEntry(sessionID, fmt.Sprintf("INFRA-%d", names), "implementer"))
+		return sessionID
+	}
+	recordedAgent := func(t *testing.T) string {
+		t.Helper()
+		sessionID := agent(t)
+		rig.register(t, sessionID, nil)
+		rig.stop(t, sessionID)
+		return sessionID
+	}
+	type message struct {
+		sessionID, subject, msgID, key string
+		item                           contracts.Envelope
+		project                        any
+	}
+	send := func(t *testing.T, sessionID, project string) message {
+		t.Helper()
+		sent := message{sessionID: sessionID, key: uuid.NewString()}
+		sent.item = contracts.AgentSendEnvelope(sessionID, sent.key, contracts.Message{Source: "dispatch", Text: words})
+		var err error
+		if sent.subject, sent.item.Topic, err = contracts.DispatchSessionCopyNames(project, sessionID); err != nil {
+			t.Fatalf("name the subject of %s in %q: %v", sessionID, project, err)
+		}
+		sent.msgID = bus.KeyedMsgID(sent.item, contracts.LegacyAgentSubject(sessionID))
+		if project == private {
+			sent.project = private
+		}
+		return sent
+	}
+	store := func(t *testing.T, sent message, item contracts.Envelope) {
+		t.Helper()
+		if ack, err := rig.harness.client.PublishAckAsKeptFor(testwait.Context(t), sent.subject, item, sent.msgID, bus.Keep{}); err != nil || ack.Duplicate {
+			t.Fatalf("store the copy of %s on %s: %+v (%v)", sent.sessionID, sent.subject, ack, err)
+		}
+	}
+	request := func(sent message, connectedOnly bool) map[string]any {
+		return resolveRequest(sent.item, sent.sessionID, map[string]any{"subject": sent.subject, "project": sent.project, "connected_only": connectedOnly})
+	}
+	route := func(t *testing.T, sent message, fields map[string]any) (sendAnswer, bool) {
+		t.Helper()
+		body := map[string]any{"idempotency_key": sent.key, "message": words}
+		maps.Copy(body, fields)
+		answer := rig.sendAsDispatch(t, sent.sessionID, body)
+		return answer, strings.Contains(answer.raw, `"duplicate":true`)
+	}
+	requireUntouched := func(t *testing.T, sessionID string) {
+		t.Helper()
+		rig.requireHandoffs(t, sessionID, 0)
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
+	}
+	rig.register(t, undeclared, nil)
+	rig.stop(t, undeclared)
+	rig.standIn(t, undeclared)
+	var betweenReads atomic.Pointer[message]
+	rig.deps.handoff.retain = func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
+		if sent := betweenReads.Swap(nil); sent != nil {
+			store(t, *sent, sent.item)
+		}
+		return rig.harness.client.PublishRetained(ctx, subject, data, msgID)
+	}
+	rig.serve(t)
+
+	for _, row := range []struct {
+		name, project string
+		target        func(*testing.T) string
+		control       string
+	}{
+		{"a copy on the session's own subject", "", recordedAgent, handedOff},
+		{"a copy on Dispatch's form of the session's subject", "INFRA", recordedAgent, handedOff},
+		{"a copy of a private item", private, recordedAgent, stopped},
+		{"a copy for a session that no record names", "", agent, handedOff},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sessionID := row.target(t)
+			t.Run("the stored message", func(t *testing.T) {
+				sent := send(t, sessionID, row.project)
+				store(t, sent, sent.item)
+				for _, connectedOnly := range []bool{false, true} {
+					rig.requireOutcome(t, fmt.Sprintf("its repeat, connected_only %t", connectedOnly), request(sent, connectedOnly), stopped)
+				}
+				requireUntouched(t, sessionID)
+			})
+			t.Run("control: another message", func(t *testing.T) {
+				rig.requireOutcome(t, "it", request(send(t, sessionID, row.project), false), row.control)
+				if row.control == stopped {
+					rig.requireOneWake(t, sessionID, words)
+					return
+				}
+				rig.requireHandoffs(t, sessionID, 1)
+			})
+		})
+	}
+
+	t.Run("a copy for a running session that takes no mode, connected_only", func(t *testing.T) {
+		sent := send(t, undeclared, "")
+		store(t, sent, sent.item)
+		rig.requireOutcome(t, "its repeat", request(sent, true), listenerwire.DispatchOutcomeConnected)
+		if answer, duplicate := route(t, sent, map[string]any{"connected_only": true}); answer.status != http.StatusOK || answer.State != sessionStateConnected || !duplicate {
+			t.Errorf("control: the route answers the same repeat %d %s, want 200 connected for the stored copy", answer.status, answer.raw)
+		}
+	})
+
+	t.Run("a copy that is stored between the lookup and the hand-off", func(t *testing.T) {
+		sent := send(t, recordedAgent(t), "")
+		betweenReads.Store(&sent)
+		rig.requireOutcome(t, "the send", request(sent, false), stopped)
+		if betweenReads.Load() != nil {
+			t.Error("control: the resolve reached no hand-off, so no copy was stored between")
+		}
+		requireUntouched(t, sent.sessionID)
+	})
+
+	t.Run("another message under the send's key", func(t *testing.T) {
+		sent := send(t, recordedAgent(t), "")
+		other := sent.item
+		other.DedupeKey = "another-" + uuid.NewString()
+		store(t, sent, other)
+		requireRefusal(t, "the send", rig.resolve(t, request(sent, false)), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
+		requireUntouched(t, sent.sessionID)
+	})
+
+	for _, first := range []string{"the resolve", "the route"} {
+		t.Run("a hand-off that "+first+" stored, once the session runs again", func(t *testing.T) {
+			sent := send(t, recordedAgent(t), "")
+			if first == "the route" {
+				if answer, duplicate := route(t, sent, nil); answer.status != http.StatusOK || answer.RecipientState != string(session.Gone) || duplicate {
+					t.Fatalf("control: the route answers %d %s, want 200 for a new hand-off", answer.status, answer.raw)
+				}
+			} else {
+				rig.requireOutcome(t, "the send", request(sent, false), handedOff)
+			}
+			rig.requireHandoffs(t, sent.sessionID, 1)
+			rig.requireOutcome(t, "its repeat while the session is stopped", request(sent, false), handedOff)
+			rig.requireHandoffs(t, sent.sessionID, 1)
+			rig.register(t, sent.sessionID, deliveryModes(nil))
+			rig.requireOutcome(t, "its repeat", request(sent, false), handedOff)
+			if answer, duplicate := route(t, sent, nil); answer.status != http.StatusOK || answer.RecipientState != string(session.Gone) || !duplicate {
+				t.Errorf("the route answers the repeat %d %s, want 200 for the stored hand-off", answer.status, answer.raw)
+			}
+			if copies := rig.storedOn(t, contracts.LegacyAgentSubject(sent.sessionID)); copies != 0 {
+				t.Errorf("the stream holds %d copies on the subject of %s beside the hand-off, want none", copies, sent.sessionID)
+			}
+			rig.requireHandoffs(t, sent.sessionID, 1)
+		})
+	}
 }
 
 func TestAResolvedHandOffThatTheStreamMayHoldSaysSo(t *testing.T) {

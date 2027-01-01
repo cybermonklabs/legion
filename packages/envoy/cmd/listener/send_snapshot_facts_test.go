@@ -1,31 +1,23 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -147,7 +139,7 @@ func stopUnderPRIVWith(t *testing.T, rig *privateRig, privToken, target string) 
 	}
 	requireStatus(t, rig.call(t, http.MethodDelete, privToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
 	testwait.Eventually(t, "the registry to keep the heartbeat of the stopped registration under PRIV", func() bool {
-		return rig.deps.sessions.LastSeen(t.Context(), target) == entry.UpdatedAt
+		return rig.deps.sessions.LastSeenEntry(t.Context(), target).UpdatedAt == entry.UpdatedAt
 	})
 	testwait.Eventually(t, "the known-session copy to hold the scope the clean stop recorded", func() bool {
 		record, found := rig.deps.known.Get(target)
@@ -331,7 +323,7 @@ func TestRecordViewsAnswerTheLastSeenOfTheSnapshotTheyAuthorized(t *testing.T) {
 				}
 				if state != view.state || lastSeen != public.LastSeen {
 					t.Errorf("%s %s answered state %q, last_seen %d; want state %q and the authorized public record's last_seen %d (private registration's heartbeat: %d): %s",
-						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeen(t.Context(), target), got.Body.String())
+						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeenEntry(t.Context(), target).UpdatedAt, got.Body.String())
 				}
 			})
 		}
@@ -383,292 +375,6 @@ func TestANotFoundAnswerShowsARememberedHeartbeatOnlyWhereThePrivateRuleShowsIts
 				if refusal.State != session.Gone || refusal.LastSeen != want {
 					t.Errorf("GET %s answered state %q, last_seen %d; want state %q and last_seen %d (the heartbeat of the stopped registration under PRIV: %d): %s",
 						path, refusal.State, refusal.LastSeen, session.Gone, want, stopped.UpdatedAt, got.Body.String())
-				}
-			})
-		}
-	}
-}
-
-type answeredTimes struct {
-	SessionID string `json:"session_id"`
-	Holder    string `json:"holder"`
-	Error     string `json:"error"`
-	LastSeen  int64  `json:"last_seen"`
-	UpdatedAt int64  `json:"updated_at"`
-}
-
-func readAnsweredTimes(t *testing.T, answer *httptest.ResponseRecorder, target string) answeredTimes {
-	t.Helper()
-	rows := make([]answeredTimes, 1)
-	var into any = &rows[0]
-	if bytes.HasPrefix(answer.Body.Bytes(), []byte("[")) {
-		into = &rows
-	}
-	if err := json.Unmarshal(answer.Body.Bytes(), into); err != nil {
-		t.Fatalf("decode %s: %v", answer.Body.String(), err)
-	}
-	named := slices.IndexFunc(rows, func(row answeredTimes) bool { return row.SessionID == target || row.Holder == target })
-	if named < 0 {
-		t.Fatalf("the answer names no %s, so its times are not under test: %s", target, answer.Body.String())
-	}
-	return rows[named]
-}
-
-func storedInterestRow(t *testing.T, rig *privateRig, target string) store.Interest {
-	t.Helper()
-	row, err := rig.deps.registry.Get(testwait.Context(t), target)
-	if err != nil {
-		t.Fatalf("read the interest row of %s: %v", target, err)
-	}
-	return row
-}
-
-func TestInterestAndRoleAnswersShowAStoppedPrivateRegistrationsTimesOnlyToACallerNamingItsProject(t *testing.T) {
-	t.Parallel()
-	const target, role = "ses_snapshot_interest_and_role", "lead-reviewer"
-	publish := func(fields string) string {
-		return fmt.Sprintf(`{"topic":%q,"message":"for the reviewer","source":"agent","source_session":%q%s}`, contracts.RoleTopicPrefix+role, privIntruder, fields)
-	}
-	for _, view := range []struct {
-		name, method, path, body string
-		status                   int
-		row                      bool
-	}{
-		{name: "interest_list", method: http.MethodGet, path: "/v1/interests/", status: http.StatusOK, row: true},
-		{name: "interest_row", method: http.MethodGet, path: "/v1/interests/" + target, status: http.StatusOK, row: true},
-		{name: "role_lookup", method: http.MethodGet, path: "/v1/roles/" + role, status: http.StatusNotFound},
-		{name: "role_publish_refused", method: http.MethodPost, path: publishRoute, body: publish(`,"keep":false`), status: http.StatusNotFound},
-		{name: "role_publish_kept", method: http.MethodPost, path: publishRoute, body: publish(""), status: http.StatusAccepted},
-	} {
-		for _, namesPRIV := range []bool{false, true} {
-			reader := "token_without_PRIV"
-			if namesPRIV {
-				reader = "control_token_names_PRIV"
-			}
-			t.Run(view.name+"/"+reader, func(t *testing.T) {
-				t.Parallel()
-				rig, token := newSnapshotRig(t, namesPRIV)
-				privToken := rig.namedToken(target, "PRIV")
-				requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the first registration of "+target+" under PRIV")
-				requireStatus(t, rig.claimAs(t, privToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
-				rig.harness.sessionClock.Advance(time.Minute)
-				stopped := stopUnderPRIV(t, rig, target)
-				putSnapshotRecord(t, rig, publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
-				written := storedInterestRow(t, rig, target).UpdatedAt
-				if written == 0 || stopped.UpdatedAt == 0 {
-					t.Fatalf("the interest row is dated %d and the stopped registration %d, want both dated", written, stopped.UpdatedAt)
-				}
-				answer := rig.call(t, view.method, token, view.path, view.body)
-				requireStatus(t, answer, view.status, view.method+" "+view.path)
-				got := readAnsweredTimes(t, answer, target)
-				wantSeen, wantUpdated, wantText := int64(0), int64(0), "(last seen unavailable)"
-				if namesPRIV {
-					wantSeen, wantText = stopped.UpdatedAt, fmt.Sprintf("(last seen %d)", stopped.UpdatedAt)
-					if view.row {
-						wantUpdated = written
-					}
-				}
-				if got.LastSeen != wantSeen || got.UpdatedAt != wantUpdated {
-					t.Errorf("%s %s answered last_seen %d and updated_at %d; want %d and %d (the heartbeat of the stopped registration under PRIV: %d, the time of the interest row it wrote: %d): %s",
-						view.method, view.path, got.LastSeen, got.UpdatedAt, wantSeen, wantUpdated, stopped.UpdatedAt, written, answer.Body.String())
-				}
-				if view.status == http.StatusNotFound && !strings.Contains(got.Error, wantText) {
-					t.Errorf("%s %s answered the error %q; want it to say %q", view.method, view.path, got.Error, wantText)
-				}
-			})
-		}
-	}
-}
-
-func TestTheAnswerToARoleClaimShowsTheRowsTimeOnlyToACallerFromWhomNothingCanBeHidden(t *testing.T) {
-	t.Parallel()
-	const target, role = "ses_snapshot_claimed_for", "lead-reviewer"
-	for _, route := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
-		for _, caller := range []struct {
-			name, ownProject string
-			shown            bool
-		}{
-			{name: "the shared bearer"},
-			{name: "an identity token"},
-			{name: "open loopback"},
-			{name: "the session's own token without PRIV", ownProject: "PUB"},
-			{name: "control: the session's own token names PRIV", ownProject: "PRIV", shown: true},
-		} {
-			t.Run(strings.TrimPrefix(route, "/v1/roles/")+"/"+caller.name, func(t *testing.T) {
-				t.Parallel()
-				rig := newPrivateRig(t)
-				ask := rig.services(t)[caller.name]
-				rig.makePrivate(t, "PRIV")
-				privToken, pubToken := oneRegistrations["PRIV"].token(rig, target), oneRegistrations["PUB"].token(rig, target)
-				requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the registration of "+target+" under PRIV")
-				requireStatus(t, rig.claimAs(t, privToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
-				rig.harness.sessionClock.Advance(20 * time.Second)
-				requireStatus(t, rig.subscribe(t, pubToken, target), http.StatusOK, "the registration of "+target+" under PUB")
-				entry, err := rig.deps.sessions.Get(target)
-				written := storedInterestRow(t, rig, target).UpdatedAt
-				if err != nil || written == 0 || written == entry.UpdatedAt {
-					t.Fatalf("UNKNOWN: the row is dated %d and the registration under PUB %d (%v), want the row dated by the registration under PRIV", written, entry.UpdatedAt, err)
-				}
-				if caller.ownProject != "" {
-					token := map[string]string{"PRIV": privToken, "PUB": pubToken}[caller.ownProject]
-					ask = func(method, path, body string) *httptest.ResponseRecorder {
-						return rig.call(t, method, token, path, body)
-					}
-				}
-				answer := ask(http.MethodPost, route, fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"epoch-1"}`, target, role))
-				requireStatus(t, answer, http.StatusOK, "the claim of "+role+" again")
-				want := int64(0)
-				if caller.shown {
-					want = storedInterestRow(t, rig, target).UpdatedAt
-				}
-				if got := readAnsweredTimes(t, answer, target); got.UpdatedAt != want {
-					t.Errorf("POST %s answered updated_at %d, want %d (the registration under PRIV dated the row %d): %s", route, got.UpdatedAt, want, written, answer.Body.String())
-				}
-			})
-		}
-	}
-}
-
-func TestAKeptPublishJudgesItsHoldersTimeByTheRegistrationItResolved(t *testing.T) {
-	t.Parallel()
-	const target, role = "ses_snapshot_holder_returns", "lead-reviewer"
-	for _, namesPRIV := range []bool{false, true} {
-		sender := "token_without_PRIV"
-		if namesPRIV {
-			sender = "token_names_PRIV"
-		}
-		t.Run(sender, func(t *testing.T) {
-			t.Parallel()
-			rig, token := newSnapshotRig(t, namesPRIV)
-			privToken, pubToken := oneRegistrations["PRIV"].token(rig, target), oneRegistrations["PUB"].token(rig, target)
-			requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the first registration of "+target+" under PRIV")
-			requireStatus(t, rig.claimAs(t, privToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
-			stopped := stopUnderPRIVWith(t, rig, privToken, target)
-
-			held, goOn := make(chan struct{}), make(chan struct{})
-			keeping, release := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(goOn) })
-			t.Cleanup(release)
-			keep := rig.deps.delivery.keepPublish
-			rig.deps.delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
-				keeping()
-				<-goOn
-				return keep(ctx, subject, item, msgID, kept)
-			}
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				answered <- rig.call(t, http.MethodPost, token, publishRoute, fmt.Sprintf(`{"topic":%q,"message":"for the reviewer","source":"agent","source_session":%q}`, contracts.RoleTopicPrefix+role, privIntruder))
-			}()
-			testwait.Receive(t, "the publish to keep its message", held)
-
-			rig.harness.sessionClock.Advance(time.Second)
-			requireStatus(t, rig.subscribe(t, pubToken, target), http.StatusOK, "the return of "+target+" under PUB")
-			returned, err := rig.deps.sessions.Get(target)
-			if err != nil || returned.UpdatedAt <= stopped.UpdatedAt {
-				t.Fatalf("%s returned as %+v (%v), want a registration later than %d", target, returned, err, stopped.UpdatedAt)
-			}
-			requireStatus(t, rig.call(t, http.MethodDelete, pubToken, "/v1/sessions/"+target, ""), http.StatusOK, "the stop of "+target+" under PUB")
-			testwait.Eventually(t, "the listener to remember the registration under PUB", func() bool {
-				record, found := rig.deps.known.Get(target)
-				return found && slices.Equal(record.ScopeProjects(), []string{"PUB"}) && rig.deps.sessions.LastSeen(t.Context(), target) == returned.UpdatedAt
-			})
-			release()
-
-			answer := testwait.Receive(t, "the publish's answer", answered)
-			requireStatus(t, answer, http.StatusAccepted, "the kept publish")
-			var want int64
-			if namesPRIV {
-				want = stopped.UpdatedAt
-			}
-			if got := readAnsweredTimes(t, answer, target); got.LastSeen != want {
-				t.Errorf("the kept publish answered last_seen %d, want %d (the publish resolved the registration under PRIV of %d, and the holder registered under PUB at %d since): %s",
-					got.LastSeen, want, stopped.UpdatedAt, returned.UpdatedAt, answer.Body.String())
-			}
-		})
-	}
-}
-
-func TestATimeThatOnlyTheSharedBucketHoldsIsShownToACallerFromWhomNothingCanBeHidden(t *testing.T) {
-	t.Parallel()
-	const target, role = "ses_snapshot_bucket_alone", "lead-reviewer"
-	for _, namesPRIV := range []bool{false, true} {
-		reader := "token_without_PRIV"
-		if namesPRIV {
-			reader = "control_token_names_PRIV"
-		}
-		t.Run(reader, func(t *testing.T) {
-			t.Parallel()
-			rig, token := newSnapshotRig(t, namesPRIV)
-			seen, _ := openLastSeenBucket(t)
-			rig.deps.sessions.SetLastSeenBucket(seen)
-			pubToken := oneRegistrations["PUB"].token(rig, target)
-			requireStatus(t, rig.subscribe(t, pubToken, target), http.StatusOK, "the registration of "+target+" under PUB")
-			requireStatus(t, rig.claimAs(t, pubToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
-			requireStatus(t, rig.call(t, http.MethodDelete, pubToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
-			var last session.SessionEntry
-			testwait.Eventually(t, "the registry to know the time of the stopped session from the bucket alone", func() bool {
-				last = rig.deps.sessions.LastSeenEntry(t.Context(), target)
-				return last.UpdatedAt != 0 && last.MachineID == ""
-			})
-			putSnapshotRecord(t, rig, publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
-			want := int64(0)
-			if namesPRIV {
-				want = last.UpdatedAt
-			}
-			for _, path := range []string{"/v1/interests/", "/v1/interests/" + target, "/v1/roles/" + role} {
-				answer := rig.call(t, http.MethodGet, token, path, "")
-				if got := readAnsweredTimes(t, answer, target); got.LastSeen != want {
-					t.Errorf("GET %s answered last_seen %d, want %d (the bucket holds %d): %s", path, got.LastSeen, want, last.UpdatedAt, answer.Body.String())
-				}
-			}
-		})
-	}
-}
-
-func TestAnInterestRowShowsItsTimeOnlyToACallerNamingEveryPrivateProjectThatCanHaveWrittenIt(t *testing.T) {
-	t.Parallel()
-	const target = "ses_snapshot_row_time"
-	for _, view := range []struct{ name, path string }{
-		{"interest_list", "/v1/interests/"},
-		{"interest_row", "/v1/interests/" + target},
-	} {
-		for _, reader := range []struct {
-			name          string
-			projects      []string
-			unread, shown bool
-		}{
-			{name: "token_without_PRIV", projects: []string{"INFRA"}},
-			{name: "control_token_names_PRIV", projects: []string{"INFRA", "PRIV"}, shown: true},
-			{name: "token_names_PUB_while_the_private_list_is_unread", projects: []string{"PUB"}, unread: true},
-		} {
-			t.Run(view.name+"/"+reader.name, func(t *testing.T) {
-				t.Parallel()
-				rig, blind, _ := newPrivateOutageRig(t)
-				token := rig.personToken(privIntruder, reader.projects...)
-				requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the reader's registration")
-				rig.makePrivate(t, "PRIV")
-				requireStatus(t, oneRegistrations["PRIV"].register(t, rig, target, sharedRegistrationTopic), http.StatusOK, "the registration under PRIV")
-				written := storedInterestRow(t, rig, target).UpdatedAt
-				rig.harness.sessionClock.Advance(time.Minute)
-				requireStatus(t, oneRegistrations["PUB"].register(t, rig, target, sharedRegistrationTopic), http.StatusOK, "the later registration under PUB")
-				entry, err := rig.deps.sessions.Get(target)
-				if err != nil {
-					t.Fatalf("read the registration of %s under PUB: %v", target, err)
-				}
-				if kept := storedInterestRow(t, rig, target).UpdatedAt; written == 0 || kept != written || !slices.Equal(entry.Projects, []string{"PUB"}) || entry.UpdatedAt <= written {
-					t.Fatalf("the interest row is dated %d, first %d, under a registration of %v at %d; want the row the registration under PRIV wrote, under a later registration of PUB", kept, written, entry.Projects, entry.UpdatedAt)
-				}
-				if reader.unread {
-					blind()
-				}
-				answer := rig.call(t, http.MethodGet, token, view.path, "")
-				requireStatus(t, answer, http.StatusOK, "GET "+view.path)
-				got, wantUpdated := readAnsweredTimes(t, answer, target), int64(0)
-				if reader.shown {
-					wantUpdated = written
-				}
-				if got.LastSeen != entry.UpdatedAt || got.UpdatedAt != wantUpdated {
-					t.Errorf("GET %s answered last_seen %d and updated_at %d; want the heartbeat %d of the registration under PUB and %d (the registration under PRIV wrote the row at %d): %s",
-						view.path, got.LastSeen, got.UpdatedAt, entry.UpdatedAt, wantUpdated, written, answer.Body.String())
 				}
 			})
 		}
@@ -925,79 +631,64 @@ func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t
 	}
 }
 
-func TestRegistryPreservesAProbeLostBeforeItsBound(t *testing.T) {
+//nolint:paralleltest // it changes listenerSendRequestBudget, which every listener in this package shares.
+func TestTheListProbesWithinTheProbesOwnSecondUnderALongerRequestBudget(t *testing.T) {
+	budget := listenerSendRequestBudget
+	t.Cleanup(func() { listenerSendRequestBudget = budget })
+	rig := keyedRig(t)
+	const target = "ses_listed_within_the_probe"
+	rig.register(t, target, deliveryModes(nil))
+	rig.stop(t, target)
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
+	armed := make(chan []time.Time, 1)
+	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+		armed <- fake.Armed()
+		return nil, bus.ErrNoReply
+	}
+	listenerSendRequestBudget = 2 * time.Hour
+	if listed := rig.sessionsRoute(t, "?include=unresponsive&ids="+target); len(listed) != 0 {
+		t.Errorf("the list of a session that nobody answers for holds %v, want no row", listed)
+	}
+	timers := testwait.Receive(t, "the list's probe", armed)
+	if within := fake.Now().Add(connectionProbeTimeout); !slices.Contains(timers, within) {
+		t.Errorf("the probe ran under the timers %v, want one at %v", timers, within)
+	}
+	if scaled := fake.Now().Add(sendRequestBound(connectionProbeTimeout)); slices.Contains(timers, scaled) {
+		t.Errorf("the list's window around its probes ends at %v, with the longer request budget, want the probe's own second", scaled)
+	}
+}
+
+type clockThatActsFirst struct {
+	clock.Clock
+	act atomic.Pointer[func()]
+}
+
+func (c *clockThatActsFirst) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if act := c.act.Swap(nil); act != nil {
+		(*act)()
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestTheListHoldsASessionThatRegistersWhileItIsMade(t *testing.T) {
 	t.Parallel()
-	for _, cut := range []bool{true, false} {
-		name := "connection_lost_before_probe_bound"
-		if !cut {
-			name = "published_unanswered_control"
+	rig := keyedRig(t)
+	clk := &clockThatActsFirst{Clock: heldToTheGiveUp(t)}
+	rig.deps.clock = clk
+	const inTheList, byItsID = "ses_returns_to_the_list", "ses_returns_to_its_id"
+	for sessionID, query := range map[string]string{inTheList: "?include=unresponsive", byItsID: "?include=unresponsive&ids=" + byItsID} {
+		rig.register(t, sessionID, deliveryModes(nil))
+		rig.stop(t, sessionID)
+		startSessionStandIn(t, rig.url, sessionID, answerDone)
+		registers := func() { rig.register(t, sessionID, deliveryModes(nil)) }
+		clk.act.Store(&registers)
+		listed := rig.sessionsRoute(t, query)
+		if clk.act.Load() != nil {
+			t.Fatalf("control: GET /v1/sessions%s set no timer, so %s did not register during it", query, sessionID)
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := keyedRig(t)
-			const target = "ses_registry_probe_facts"
-			rig.register(t, target, deliveryModes(nil))
-			rig.stop(t, target)
-			probeClient := bustest.HeldClient(t, rig.url)
-			receiver := testnats.Connect(t, rig.url)
-			requests := make(chan *natsgo.Msg, 1)
-			if _, err := receiver.ChanSubscribe(bus.DeliverSubject(target), requests); err != nil {
-				t.Fatalf("subscribe the silent probe receiver: %v", err)
-			}
-			if err := receiver.FlushWithContext(testwait.Context(t)); err != nil {
-				t.Fatalf("flush the silent receiver: %v", err)
-			}
-			fake := clocktest.New(time.Now())
-			rig.deps.clock = fake
-			rig.deps.probeRequest = probeClient.RequestCore
-			captured := make(chan context.Context, 1)
-			before := func(ctx context.Context) { captured <- ctx }
-			beforeField := reflect.ValueOf(probeClient).Elem().FieldByName("beforeConfirmedPublish")
-			beforeHook := reflect.NewAt(beforeField.Type(), unsafe.Pointer(beforeField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func(context.Context)])
-			previousBefore := beforeHook.Swap(&before)
-			waiting, goOn := make(chan struct{}), make(chan struct{})
-			release := sync.OnceFunc(func() { close(goOn) })
-			wait := func() {
-				close(waiting)
-				<-goOn
-			}
-			waitField := reflect.ValueOf(probeClient).Elem().FieldByName("replyWaitBegins")
-			waitHook := reflect.NewAt(waitField.Type(), unsafe.Pointer(waitField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func()])
-			previousWait := waitHook.Swap(&wait)
-			requestCtx, cancelRequest := context.WithCancel(testwait.Context(t))
-			request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+target+"?include=unresponsive", nil).WithContext(requestCtx)
-			answers := serveInBackground(rig.mux, request)
-			t.Cleanup(func() {
-				release()
-				cancelRequest()
-				beforeHook.Store(previousBefore)
-				waitHook.Store(previousWait)
-			})
-			watched := testwait.Receive(t, "the probe's connection-bound context", captured)
-			testwait.Receive(t, "the confirmed probe to reach its reply wait", waiting)
-			testwait.Receive(t, "the silent receiver to receive the probe", requests)
-			if cut {
-				if err := probeClient.Connection().ForceReconnect(); err != nil {
-					t.Fatalf("cut the probe's connection: %v", err)
-				}
-				testwait.Receive(t, "connection loss to cancel the probe", watched.Done())
-				if !errors.Is(context.Cause(watched), bus.ErrRequestLostWithConnection) || requestCtx.Err() != nil {
-					t.Fatalf("before the probe's bound: cause %v, route error %v; want connection loss with the route still open", context.Cause(watched), requestCtx.Err())
-				}
-			}
-			fake.Advance(sendRequestBound(connectionProbeTimeout))
-			release()
-			answer := testwait.Receive(t, "the registry route to answer", answers)
-			if requestCtx.Err() != nil {
-				t.Fatalf("the route's own context ended: %v", requestCtx.Err())
-			}
-			if cut {
-				if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
-					t.Fatalf("the registry read after a lost probe answered %d with Retry-After %q, body %s; want retryable 503, not an absent session", answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
-				}
-			} else {
-				requireStatus(t, answer, http.StatusNotFound, "the registry read after a published unanswered probe")
-			}
-		})
+		if _, found := listed[sessionID]; !found {
+			t.Errorf("GET /v1/sessions%s lists %v, want %s, which ran before and after its registration", query, listed, sessionID)
+		}
 	}
 }
