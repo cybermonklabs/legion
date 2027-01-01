@@ -13,10 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -104,6 +107,121 @@ func TestAskReplyTurnDecidesWhoTheAskWaitsOn(t *testing.T) {
 	}](t, detail).OpenAsks; len(open) != 1 || open[0].WaitingOn != "human" || open[0].LastReply == nil || open[0].LastReply.Author.Kind != "session" {
 		t.Fatalf("issue open_asks = %#v, want waiting_on human beside the session's last_reply", open)
 	}
+}
+
+func TestWithdrawAnswerReturnsTheTurnToThePerson(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Withdraw after Ask back", "A spec.")
+	apitest.AssignIssue(t, handler, issue.Key, "alice")
+	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
+	v1Path := "/api/v1/asks/" + ask.ID
+	v2Path := "/api/v2/asks/" + ask.ID
+
+	askBack := func(body string) model.Comment {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body": body, "ask_id": ask.ID, "turn": "agent",
+		}, "alice")
+		apitest.RequireTaken(t, "Ask back", response, http.StatusCreated)
+		reply := apitest.DecodeBody[model.Comment](t, response)
+		if reply.ID == "" || reply.Turn == nil || *reply.Turn != "agent" {
+			t.Fatalf("Ask back response = %+v, want a saved reply with turn agent", reply)
+		}
+		return reply
+	}
+	checkV1 := func(t *testing.T, wantTurn string, reply model.Comment) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, v1Path, nil, "alice")
+		apitest.RequireTaken(t, v1Path, response, http.StatusOK)
+		detail := apitest.DecodeBody[askroutes.AskRead](t, response)
+		if detail.Ask.WaitingOn != wantTurn {
+			t.Errorf("%s waiting_on = %q, want %q", v1Path, detail.Ask.WaitingOn, wantTurn)
+		}
+		replies := detail.Replies
+		if len(replies) == 0 || replies[len(replies)-1].ID != reply.ID ||
+			replies[len(replies)-1].Turn == nil || *replies[len(replies)-1].Turn != "agent" {
+			t.Errorf("%s replies = %+v, want the latest reply %s with turn agent", v1Path, replies, reply.ID)
+		}
+	}
+	readInbox := func(t *testing.T, path string) apiinbox.MeInboxForTest {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		apitest.RequireTaken(t, path, response, http.StatusOK)
+		return apitest.DecodeBody[apiinbox.MeInboxForTest](t, response)
+	}
+	checkInboxCount := func(t *testing.T, want int) {
+		t.Helper()
+		const path = "/api/v2/me/inbox?shape=counts"
+		if got := readInbox(t, path).Counts.AsksWaiting; got != want {
+			t.Errorf("%s counts.asks_waiting = %d, want %d", path, got, want)
+		}
+	}
+
+	reply := askBack("Which release would this ship in?")
+	checkV1(t, "agent", reply)
+	checkInboxCount(t, 0)
+	answered := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
+	if answered.State != "answered" || answered.Answer == nil || answered.Answer.At.IsZero() {
+		t.Fatalf("answer response = %+v, want the answered ask with its answer time", answered)
+	}
+	withdraw := apitest.DispatchRequest(t, handler, http.MethodPut, v2Path+"/state", map[string]any{
+		"state": "open", "expected_answer_at": apiform.Timestamp(answered.Answer.At),
+	}, "alice")
+	apitest.RequireTaken(t, "withdraw the answer", withdraw, http.StatusOK)
+	if reopened := apitest.DecodeBody[displaymodel.AskWriteV2](t, withdraw); reopened.ID != ask.ID || reopened.State != "open" || reopened.Answer != nil {
+		t.Fatalf("withdraw response = %+v, want the same ask open without an answer", reopened)
+	}
+
+	checkReopened := func(t *testing.T, waitingOn string, last *model.AskLastReply) {
+		t.Helper()
+		if waitingOn != "human" {
+			t.Errorf("waiting_on = %q, want human", waitingOn)
+		}
+		if last == nil || last.Author.Kind != "user" || last.Author.ID != "alice" || last.CreatedAt != apiform.Timestamp(reply.CreatedAt) {
+			t.Errorf("last_reply = %+v, want Alice's Ask back at %s", last, apiform.Timestamp(reply.CreatedAt))
+		}
+	}
+	t.Run("v1 ask", func(t *testing.T) {
+		checkV1(t, "human", reply)
+	})
+	t.Run("v2 ask", func(t *testing.T) {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, v2Path, nil, "alice")
+		apitest.RequireTaken(t, v2Path, response, http.StatusOK)
+		detail := apitest.DecodeBody[displaymodel.AskV2](t, response)
+		checkReopened(t, detail.WaitingOn, detail.LastReply)
+	})
+	t.Run("v1 Inbox", func(t *testing.T) {
+		row := apitest.ReadInboxRow(t, handler, ask.ID)
+		checkReopened(t, row.WaitingOn, row.LastReply)
+	})
+	t.Run("v2 Inbox", func(t *testing.T) {
+		inbox := readInbox(t, "/api/v2/me/inbox?type=question")
+		if len(inbox.Items) != 1 || inbox.Items[0].Ask == nil || inbox.Items[0].Ask.ID != ask.ID {
+			t.Errorf("Inbox items = %+v, want one question with ID %s", inbox.Items, ask.ID)
+		} else {
+			row := inbox.Items[0].Ask
+			checkReopened(t, row.WaitingOn, row.LastReply)
+		}
+		if inbox.Counts.AsksWaiting != 1 {
+			t.Errorf("Inbox counts.asks_waiting = %d, want 1", inbox.Counts.AsksWaiting)
+		}
+	})
+	t.Run("Inbox count", func(t *testing.T) {
+		checkInboxCount(t, 1)
+	})
+	t.Run("waiting count", func(t *testing.T) {
+		const path = "/api/v2/me/asks/waiting-count"
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		apitest.RequireTaken(t, path, response, http.StatusOK)
+		if got := apitest.DecodeBody[apiinbox.AsksWaitingCount](t, response).Count; got != 1 {
+			t.Errorf("%s count = %d, want 1", path, got)
+		}
+	})
+
+	newReply := askBack("Can this wait for the next release?")
+	checkV1(t, "agent", newReply)
+	checkInboxCount(t, 0)
 }
 
 func openAskRows(t *testing.T, handler http.Handler) []apitest.TurnAskRow {
