@@ -53,23 +53,14 @@ func SequentialTests(root, tag, input string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, hasTests, err := taggedFiles(dir, tag)
+	sequential, hasTests, err := readTaggedFiles(dir, tag, sequentialNames)
 	if err != nil {
 		return nil, err
 	}
 	if !hasTests {
 		return nil, fmt.Errorf("no test files constrained by //go:build %s", tag)
 	}
-	var sequential []string
-	for _, path := range files {
-		found, err := sequentialNames(path)
-		if err != nil {
-			return nil, err
-		}
-		sequential = append(sequential, found...)
-	}
-	slices.Sort(sequential)
-	return slices.Compact(sequential), nil
+	return sequential, nil
 }
 
 func packageDir(root, input string) (string, error) {
@@ -87,23 +78,31 @@ func packageDir(root, input string) (string, error) {
 }
 
 func taggedNames(dir, tag string) ([]string, bool, error) {
+	names, hasTests, err := readTaggedFiles(dir, tag, testNames)
+	if err == nil && hasTests && len(names) == 0 {
+		err = fmt.Errorf("%s: no tests constrained by //go:build %s alone or with testhooks", dir, tag)
+	}
+	if err != nil {
+		return nil, hasTests, err
+	}
+	return names, hasTests, nil
+}
+
+func readTaggedFiles(dir, tag string, read func(path string) ([]string, error)) ([]string, bool, error) {
 	files, hasTests, err := taggedFiles(dir, tag)
 	if err != nil {
 		return nil, hasTests, err
 	}
-	var names []string
+	var found []string
 	for _, path := range files {
-		found, err := testNames(path)
+		names, err := read(path)
 		if err != nil {
 			return nil, true, err
 		}
-		names = append(names, found...)
+		found = append(found, names...)
 	}
-	if hasTests && len(names) == 0 {
-		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone or with testhooks", dir, tag)
-	}
-	slices.Sort(names)
-	return slices.Compact(names), hasTests, nil
+	slices.Sort(found)
+	return slices.Compact(found), hasTests, nil
 }
 
 func taggedFiles(dir, tag string) ([]string, bool, error) {

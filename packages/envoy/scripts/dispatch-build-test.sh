@@ -122,21 +122,24 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
   IFS=, read -r -a groups <<< "$dedicated"
   count=${#groups[@]}
   ((TEST_TOTAL_SHARDS > count && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
-  declare -A seen=()
+  declare -A taken=()
+  for name in ${skipped//|/ }; do
+    taken[$name]=skip
+  done
   for name in ${dedicated//[,+]/ }; do
-    [[ ! -v seen[$name] && "|$skipped|" != *"|$name|"* ]] || usage
-    seen[$name]=1
+    [[ ! -v taken[$name] ]] || usage
+    taken[$name]=group
   done
   sequential=$("$tagged_tests" --tag "$tag" --sequential "$package") || {
-    echo "dispatch-build-test.sh: tagged-tests could not name the tests of $package tagged $tag that do not call t.Parallel, so no test ran" >&2
+    echo "dispatch-build-test.sh: tagged-tests could not name the tests of $package tagged $tag that do not begin with t.Parallel, so no test ran" >&2
     exit 1
   }
   ungrouped=()
   for name in $sequential; do
-    [[ -v seen[$name] || "|$skipped|" == *"|$name|"* ]] || ungrouped+=("$name")
+    [[ -v taken[$name] ]] || ungrouped+=("$name")
   done
   if ((${#ungrouped[@]} > 0)); then
-    echo "dispatch-build-test.sh: ${ungrouped[*]} of $package tagged $tag do not call t.Parallel, and DISPATCH_TWOBUILD_DEDICATED_TESTS puts them in no group, so a pool shard would run them one after another: put each in a group, and no test ran" >&2
+    echo "dispatch-build-test.sh: ${ungrouped[*]} of $package tagged $tag do not begin with t.Parallel, and DISPATCH_TWOBUILD_DEDICATED_TESTS puts them in no group, so a pool shard would run them one after another: put each in a group, and no test ran" >&2
     exit 1
   fi
   : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"

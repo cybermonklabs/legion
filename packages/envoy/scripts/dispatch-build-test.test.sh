@@ -188,7 +188,7 @@ for index in 0 2; do
   code=0
   sharded TestDedicated "$index" 3 SEQUENTIAL="TestDedicated TestLoneA TestLoneB" || code=$?
   expect_refusal "a-sequential-test-in-no-group-runs-nothing-in-shard-$index" 1 \
-    "TestLoneA TestLoneB of packages/envoy/cmd/dispatch tagged twobuild do not call t.Parallel" "$code"
+    "TestLoneA TestLoneB of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
 done
 
 code=0
