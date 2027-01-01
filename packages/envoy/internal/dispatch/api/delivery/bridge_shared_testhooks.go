@@ -131,12 +131,14 @@ func NewHeadStatesForTest(f HeadStatesFieldsForTest) *headStates {
 }
 
 func NewTaskGateResultForTest(f TaskGateResultFieldsForTest) *taskGateResult {
-	return &taskGateResult{basis: f.Basis, carried: f.Carried, snapshot: f.Snapshot, sourceTask: f.SourceTask}
+	return &taskGateResult{accepted: f.Accepted, basis: f.Basis, carried: f.Carried, failing: f.Failing, snapshot: f.Snapshot, sourceTask: f.SourceTask}
 }
 
 type TaskGateResultFieldsForTest struct {
+	Accepted   bool
 	Basis      workflowstore.MergeEvidenceBasis
 	Carried    []string
+	Failing    []string
 	Snapshot   *workflowstore.TaskWorkflow
 	SourceTask string
 }
